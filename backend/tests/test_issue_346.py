@@ -1,5 +1,7 @@
 """Catalog selection for task-lineage table locations."""
 
+import pytest
+
 from semantica_dataagent.canonical import Record
 from semantica_dataagent.task_stage import _table_resolver
 
@@ -394,3 +396,128 @@ def test_custom_parser_sql_normalization_failure_does_not_abort_build():
     )
     assert result.status == "success"
     assert result.column_status == "failed"
+
+
+@pytest.mark.parametrize("deleted_kind", ["table", "field"])
+def test_deleted_entity_drives_real_incremental_stage_dispatch(
+    tmp_path, monkeypatch, deleted_kind
+):
+    """A deletion-only entity diff must reach the task stage from run_build."""
+    import json
+
+    from test_entity_incremental_build import (
+        _InMemoryGraph,
+        _InMemoryVectors,
+        _run_build,
+        _setup_db,
+        _wire_stores,
+    )
+
+    from semantica_dataagent import knowledge, stages, task_stage
+    from semantica_dataagent.stage_contract import StageResult
+
+    _setup_db(tmp_path, monkeypatch)
+    source = tmp_path / "source"
+    source.mkdir()
+    tables_path = source / "tables.json"
+    tables_path.write_text(
+        json.dumps([{"database": "shop", "name": "orders", "comment": "orders"}])
+    )
+    storage = _wire_stores(monkeypatch, source, _InMemoryGraph(), _InMemoryVectors())
+    calls = []
+
+    def observe_stage(records, generation, handles):
+        calls.append(handles.is_incremental)
+        return StageResult()
+
+    observe_stage.__module__ = task_stage.__name__
+    monkeypatch.setattr(stages, "STAGES", [observe_stage])
+    full = _run_build(storage, "full")
+    assert full["status"] == "succeeded", full["error"]
+    calls.clear()
+    unchanged = _run_build(storage, "incremental")
+    assert unchanged["status"] == "succeeded", unchanged["error"]
+    assert not calls
+    if deleted_kind == "field":
+        original_difference = knowledge.hash_difference
+
+        def field_deletion(previous, current):
+            result = original_difference(previous, current)
+            if any(key.startswith("table:") for key in result["deleted"]):
+                result["deleted"] = {"field:shop.orders.id"}
+            return result
+
+        monkeypatch.setattr(knowledge, "hash_difference", field_deletion)
+    tables_path.write_text("[]")
+    deleted = _run_build(storage, "incremental")
+    assert deleted["status"] == "succeeded", deleted["error"]
+    assert calls == [True], (
+        f"deleting a {deleted_kind} entity must dispatch the task stage"
+    )
+
+
+def test_stage_warnings_are_persisted_in_build_log(tmp_path, monkeypatch):
+    import json
+    from collections import Counter
+
+    from test_entity_incremental_build import _setup_db
+
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.db import Build, sessions
+    from semantica_dataagent.stage_contract import StageResult
+
+    _setup_db(tmp_path, monkeypatch)
+    with sessions().begin() as db:
+        row = Build(
+            project_id="default",
+            build_type="full",
+            status="running",
+            started_at="2026-11-23T00:00:00Z",
+            counts="{}",
+        )
+        db.add(row)
+        db.flush()
+        build_id = row.id
+
+    class Storage:
+        is_incremental = False
+
+        def embedding_counts(self):
+            return dict.fromkeys(
+                (
+                    "embedding_inputs",
+                    "embedding_unique",
+                    "embedding_cache_hits",
+                    "embedding_cache_misses",
+                ),
+                0,
+            )
+
+    def stage(records, generation, storage):
+        return StageResult(
+            warnings=[
+                "WARNING: Ambiguous lineage table shop.orders: hive.shop.orders, internal.shop.orders"
+            ]
+        )
+
+    logs = []
+    knowledge._run_stages_and_reconcile(
+        build_id,
+        "test",
+        Storage(),
+        [],
+        [],
+        Counter(),
+        [],
+        logs,
+        [stage],
+        lambda *_: None,
+    )
+    with sessions()() as db:
+        persisted = json.loads(db.get(Build, build_id).logs)
+    assert any(
+        entry["level"] == "info"
+        and entry["message"]
+        == "WARNING: Ambiguous lineage table shop.orders: hive.shop.orders, internal.shop.orders"
+        for entry in persisted
+    )

@@ -200,3 +200,86 @@ def check_incremental_relink(ctx):
         else:
             lineage_path.write_bytes(original_lineage)
         driver.close()
+
+
+def check_declared_catalog_edges(ctx):
+    """Execute the declaration reconciliation Cypher against isolated Neo4j nodes."""
+    from semantica_dataagent.canonical import Record
+    from semantica_dataagent.relationships import reconcile
+
+    generation = ctx.generation + "_decl"
+    driver = GraphDatabase.driver(
+        ctx.config.neo4j_uri, auth=(ctx.config.neo4j_user, ctx.runtime.password)
+    )
+    try:
+        with driver.session() as session:
+
+            class Storage:
+                build_id = ctx.build_id
+                is_incremental = True
+
+                def execute(self, query, parameters):
+                    return [dict(row) for row in session.run(query, parameters)]
+
+            tables = [
+                {"catalog": catalog, "database": "i346_decl", "name": name}
+                for catalog in ("hive", "internal")
+                for name in ("orders", "output")
+            ]
+            lineage = [
+                {
+                    "upstream": "hive.i346_decl.orders",
+                    "downstream": "hive.i346_decl.output",
+                    "task_id": "i346f_qualified",
+                    "evidence": "declared",
+                    "parse_status": "success",
+                },
+                {
+                    "upstream": "i346_decl.orders",
+                    "downstream": "i346_decl.output",
+                    "task_id": "i346f_ambiguous",
+                    "evidence": "declared",
+                    "parse_status": "success",
+                },
+            ]
+            records = [Record("table", table, "fixture") for table in tables] + [
+                Record("lineage", edge, "fixture") for edge in lineage
+            ]
+            try:
+                session.run(
+                    "UNWIND $rows AS row CREATE (t:SDAEntity:SDATable) SET t = row, t.generation = $generation",
+                    rows=tables,
+                    generation=generation,
+                ).consume()
+                reconcile(Storage(), records, generation)
+                actual = [
+                    dict(row)
+                    for row in session.run(
+                        "MATCH (a:SDATable {generation:$g})-[r:DEPENDS_ON]->(b:SDATable {generation:$g}) RETURN a.catalog AS source, a.name AS source_name, b.catalog AS target, b.name AS target_name, r.task_id AS task ORDER BY task,source,target",
+                        g=generation,
+                    )
+                ]
+                expected = [
+                    {
+                        "source": "hive",
+                        "source_name": "orders",
+                        "target": "hive",
+                        "target_name": "output",
+                        "task": "i346f_qualified",
+                    }
+                ]
+                ctx.require(actual == expected, f"declared catalog endpoints: {actual}")
+                return {"edges": actual}
+            finally:
+                session.run(
+                    "MATCH (n:SDAEntity {generation:$g}) DETACH DELETE n", g=generation
+                ).consume()
+                remaining = session.run(
+                    "MATCH (n:SDAEntity {generation:$g}) RETURN count(n) AS count",
+                    g=generation,
+                ).single()["count"]
+                ctx.require(
+                    remaining == 0, f"declaration generation remains: {remaining}"
+                )
+    finally:
+        driver.close()
