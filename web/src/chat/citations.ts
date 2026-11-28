@@ -134,7 +134,7 @@ function citationKey(ref: string): string {
   if (type === "table" || type === "field") {
     const parts = tablePartsFromRef(ref);
     if (parts)
-      return `table:${[parts.catalog, parts.database, parts.name].filter(Boolean).join(".")}`;
+      return `table:${JSON.stringify([parts.catalog ?? "", parts.database, parts.name])}`;
   }
   return ref;
 }

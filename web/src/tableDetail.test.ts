@@ -38,3 +38,30 @@ test("catalog distinguishes detail URLs, cached requests, and refs", async () =>
   ).toBe("lake");
   expect(fetcher).toHaveBeenCalledTimes(2);
 });
+
+test("422 的结构化候选保留 catalog 内逗号和空格", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      Response.json(
+        {
+          detail:
+            "Ambiguous table; specify catalog. Candidates: hive, lake.shop.orders, internal.shop.orders",
+          candidates: [
+            { catalog: "hive, lake", database: "shop", name: "orders" },
+            { catalog: "internal", database: "shop", name: "orders" },
+          ],
+        },
+        { status: 422 },
+      ),
+    ),
+  );
+  await expect(
+    loadTableDetail("token", "shop", "orders"),
+  ).rejects.toMatchObject({
+    candidates: [
+      { catalog: "hive, lake", database: "shop", name: "orders" },
+      { catalog: "internal", database: "shop", name: "orders" },
+    ],
+  });
+});

@@ -8,6 +8,11 @@ def check_table_details_and_dimension_lookup(ctx):
     )
     detail = ambiguous.json()["detail"]
     ctx.require(
+        {item["catalog"] for item in ambiguous.json()["candidates"]}
+        == {"hive", "internal"},
+        f"wrong structured candidates: {ambiguous.text}",
+    )
+    ctx.require(
         "hive.i348shop.orders" in detail and "internal.i348shop.orders" in detail,
         f"missing candidates: {detail}",
     )
@@ -52,4 +57,9 @@ def check_table_details_and_dimension_lookup(ctx):
         "lookup_dim_values", {"table": "i348default.orders", "keyword": "hive_only"}
     )
     ctx.require(defaults == [], f"default catalog mixed with hive: {defaults}")
+    default_table = ctx.rest.get("/api/v1/tables/i348default/orders")
+    ctx.require(
+        default_table.status_code == 200 and not default_table.json().get("catalog"),
+        f"wrong default: {default_table.text}",
+    )
     return {"detail_candidates": detail}

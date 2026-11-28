@@ -359,20 +359,13 @@ def test_validate_sql_requires_catalog_only_when_knowledge_records_it(monkeypatc
     assert "hive.shop.orders" in table_issues[0]["suggestion"]
 
 
-def test_sample_api_requires_catalog_only_when_knowledge_records_it(monkeypatch):
+def test_sample_metadata_resolves_single_catalog_for_reading(monkeypatch):
     from semantica_dataagent import knowledge
-    from semantica_dataagent.mcp_contract import ToolInvalidInput
     from semantica_dataagent.sample_api import _table_metadata
 
     monkeypatch.setattr(knowledge, "describe", lambda **_: [_metadata("hive")])
 
-    try:
-        _table_metadata("shop.orders")
-    except ToolInvalidInput as error:
-        message = str(error)
-    else:
-        raise AssertionError("unqualified sample must be rejected")
-    assert "完整限定" in message
+    assert _table_metadata("shop.orders")["catalog"] == "hive"
     assert _table_metadata("hive.shop.orders")["catalog"] == "hive"
 
 
@@ -633,3 +626,16 @@ def test_validate_records_and_table_stage_distinguish_tables_by_catalog():
     )
     with pytest.raises(ValueError, match="missing table"):
         table_stage.write([records[0], missing_catalog_field], "test", Storage())
+
+
+def test_sample_execution_does_not_promote_unqualified_catalog(monkeypatch):
+    import asyncio
+
+    from semantica_dataagent import knowledge, sample_api
+    from semantica_dataagent.mcp_contract import ToolInvalidInput
+
+    monkeypatch.setattr(knowledge, "describe", lambda **_: [_metadata("hive")])
+    monkeypatch.setattr(sample_api, "current_requester", lambda: object())
+    monkeypatch.setattr(sample_api, "_project_type", lambda _: "warehouse")
+    with pytest.raises(ToolInvalidInput, match="完整限定"):
+        asyncio.run(sample_api.sample_table_data("shop.orders"))

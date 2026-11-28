@@ -363,6 +363,7 @@ def table_recall(
 def _table_aliases(tree) -> tuple[set[str], dict[str, str]]:
     tables: set[str] = set()
     aliases: dict[str, str] = {}
+    short_names: dict[str, set[str]] = {}
     for table in tree.find_all(exp.Table):
         name = ".".join(part for part in (table.catalog, table.db, table.name) if part)
         if not name:
@@ -370,9 +371,15 @@ def _table_aliases(tree) -> tuple[set[str], dict[str, str]]:
         name = _full_name(name)
         tables.add(name)
         aliases[name] = name
+        if table.catalog and table.db:
+            short = _full_name(f"{table.db}.{table.name}")
+            short_names.setdefault(short, set()).add(name)
         alias = table.alias_or_name
         if alias:
-            aliases[alias.lower()] = name
+            short_names.setdefault(alias.lower(), set()).add(name)
+    for short, names in short_names.items():
+        if len(names) == 1:
+            aliases.setdefault(short, next(iter(names)))
     return tables, aliases
 
 
@@ -390,7 +397,7 @@ def _columns(tree, aliases: dict[str, str]) -> set[tuple[str | None, str]]:
             )
             or None
         )
-        found.add((aliases.get(owner) if owner else None, name))
+        found.add((aliases.get(owner, owner) if owner else None, name))
     return found
 
 

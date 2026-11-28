@@ -3,6 +3,7 @@
 from typing import Annotated, ClassVar, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -145,13 +146,31 @@ def table_detail(
         and (catalog is None or (row.get("catalog") or "") == catalog)
     ]
     if catalog is None and len(matches) > 1:
+        defaults = [row for row in matches if not row.get("catalog")]
+        if len(defaults) == 1:
+            return defaults[0]
         names = sorted(
             ".".join(part for part in (row.get("catalog"), database, table) if part)
             for row in matches
         )
-        raise HTTPException(
+        candidates = sorted(
+            (
+                {
+                    "catalog": row.get("catalog") or "",
+                    "database": database,
+                    "name": table,
+                }
+                for row in matches
+            ),
+            key=lambda row: (row["catalog"], row["database"], row["name"]),
+        )
+        return JSONResponse(
             status_code=422,
-            detail="Ambiguous table; specify catalog. Candidates: " + ", ".join(names),
+            content={
+                "detail": "Ambiguous table; specify catalog. Candidates: "
+                + ", ".join(names),
+                "candidates": candidates,
+            },
         )
     match = next(iter(matches), None)
     if match is None:

@@ -1124,3 +1124,43 @@ def test_table_detail_requires_catalog_for_colliding_tables(client, monkeypatch)
         c.get("/api/v1/tables/shop/orders?catalog=absent", headers=headers).status_code
         == 404
     )
+
+
+def test_detail_structured_candidates_and_default_catalog(client, monkeypatch):
+    from semantica_dataagent import knowledge
+
+    c, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    rows = [
+        {
+            "catalog": catalog,
+            "database": "shop",
+            "name": "orders",
+            "comment": "",
+            "ref": f"table:{catalog}.shop.orders",
+            "fields": [],
+            "documents": [],
+        }
+        for catalog in ("hive, lake", "internal")
+    ]
+    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: rows)
+    response = c.get("/api/v1/tables/shop/orders", headers=headers)
+    assert response.status_code == 422
+    assert response.json().get("candidates") == [
+        {"catalog": "hive, lake", "database": "shop", "name": "orders"},
+        {"catalog": "internal", "database": "shop", "name": "orders"},
+    ]
+    rows.append(
+        {
+            "database": "shop",
+            "name": "orders",
+            "comment": "default",
+            "ref": "table:shop.orders",
+            "fields": [],
+            "documents": [],
+        }
+    )
+    assert (
+        c.get("/api/v1/tables/shop/orders", headers=headers).json()["comment"]
+        == "default"
+    )

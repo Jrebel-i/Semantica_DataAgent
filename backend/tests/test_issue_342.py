@@ -447,3 +447,94 @@ def test_dimension_values_resolves_single_or_default_catalog(monkeypatch):
     assert knowledge.dimension_values("shop", "orders", "code", catalog="hive") == [
         "hive"
     ]
+
+
+def test_fk_values_distinguish_catalog_case(monkeypatch):
+    from types import SimpleNamespace
+
+    from semantica_dataagent import fk_probing, knowledge
+
+    tables = [
+        {
+            "catalog": c,
+            "database": "shop",
+            "name": "orders",
+            "fields": [{"name": "code"}],
+        }
+        for c in ("Hive", "hive")
+    ]
+    indexed = fk_probing._index_physical_tables(tables)
+    monkeypatch.setattr(knowledge, "settings", dict)
+    monkeypatch.setattr(
+        fk_probing.project_context,
+        "from_values",
+        lambda *args: SimpleNamespace(generation="g"),
+    )
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
+    monkeypatch.setattr(
+        knowledge,
+        "execute",
+        lambda *_: [
+            {
+                "catalog": c,
+                "database": "shop",
+                "table": "orders",
+                "field": "code",
+                "values": values,
+            }
+            for c, values in [("Hive", ["A", "B"]), ("hive", ["C", "D"])]
+        ],
+    )
+    result = fk_probing._load_generation_dimension_values(indexed, project_id="default")
+    assert result.get(("Hive.shop.orders", "code")) == {"A", "B"}
+    assert result.get(("hive.shop.orders", "code")) == {"C", "D"}
+
+
+def test_sample_metadata_uses_default_or_lists_catalog_candidates(monkeypatch):
+    import pytest
+
+    from semantica_dataagent import knowledge, sample_api
+    from semantica_dataagent.mcp_contract import ToolInvalidInput
+
+    rows = [
+        {"database": "shop", "name": "orders"},
+        {"catalog": "hive", "database": "shop", "name": "orders"},
+    ]
+    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: rows)
+    assert sample_api._table_metadata("shop.orders") == rows[0]
+    rows[0]["catalog"] = "lake"
+    with pytest.raises(ToolInvalidInput) as exc:
+        sample_api._table_metadata("shop.orders")
+    assert "hive.shop.orders" in str(exc.value) and "lake.shop.orders" in str(exc.value)
+
+
+def test_sample_metadata_matches_catalog_case_exactly(monkeypatch):
+    import pytest
+
+    from semantica_dataagent import knowledge, sample_api
+    from semantica_dataagent.mcp_contract import ToolInvalidInput
+
+    rows = [
+        {"catalog": catalog, "database": "shop", "name": "orders"}
+        for catalog in ("Hive", "hive")
+    ]
+    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: rows)
+    assert sample_api._table_metadata("Hive.shop.orders") == rows[0]
+    assert sample_api._table_metadata("hive.shop.orders") == rows[1]
+    with pytest.raises(ToolInvalidInput):
+        sample_api._table_metadata("HIVE.shop.orders")
+
+
+def test_fk_index_preserves_dots_within_catalog_and_database():
+    from semantica_dataagent import fk_probing
+
+    tables = [
+        {"catalog": cat, "database": db, "name": "orders", "fields": [{"name": "code"}]}
+        for cat, db in (("a.b", "c"), ("a", "b.c"))
+    ]
+    indexed = fk_probing._index_physical_tables(tables)
+    assert len(indexed) == 2
+    assert {(row.catalog, row.database) for row in indexed.values()} == {
+        ("a.b", "c"),
+        ("a", "b.c"),
+    }

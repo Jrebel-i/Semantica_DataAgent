@@ -3,11 +3,16 @@ import { safeDecodePath } from "./paths";
 
 export type TableSummary = components["schemas"]["TableSummary"];
 export type TableDetail = components["schemas"]["TableView"];
+export type TableCandidate = {
+  catalog: string;
+  database: string;
+  name: string;
+};
 
 const detailCache = new Map<string, Promise<TableDetail>>();
 
 export class AmbiguousTableError extends Error {
-  constructor(public candidates: string[]) {
+  constructor(public candidates: TableCandidate[]) {
     super("Ambiguous table");
   }
 }
@@ -50,10 +55,21 @@ export function loadTableDetail(
   }).then(async (response) => {
     if (response.status === 422) {
       const body = await response.json().catch(() => null);
-      const detail = typeof body?.detail === "string" ? body.detail : "";
-      const prefix = "Ambiguous table; specify catalog. Candidates: ";
-      if (detail.startsWith(prefix))
-        throw new AmbiguousTableError(detail.slice(prefix.length).split(", "));
+      if (
+        Array.isArray(body?.candidates) &&
+        body.candidates.every(
+          (item: unknown) =>
+            typeof item === "object" &&
+            item !== null &&
+            "catalog" in item &&
+            typeof item.catalog === "string" &&
+            "database" in item &&
+            typeof item.database === "string" &&
+            "name" in item &&
+            typeof item.name === "string",
+        )
+      )
+        throw new AmbiguousTableError(body.candidates as TableCandidate[]);
     }
     if (!response.ok) throw new Error(`table detail: ${response.status}`);
     return response.json() as Promise<TableDetail>;

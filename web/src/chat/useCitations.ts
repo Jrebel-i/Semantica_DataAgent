@@ -4,16 +4,19 @@ import {
   AmbiguousTableError,
   loadTableDetail,
   tablePartsFromRef,
+  type TableCandidate,
 } from "../tableDetail";
 import type { CitationDetail, DocumentView } from "./types";
 import { copyText } from "./sse";
 
 export function useCitations({
   token,
+  project,
   messages: t,
   setError,
 }: {
   token: string;
+  project?: string;
   messages: Messages;
   setError: (message: string) => void;
 }) {
@@ -24,7 +27,9 @@ export function useCitations({
     null,
   );
   const [citationError, setCitationError] = useState("");
-  const [citationCandidates, setCitationCandidates] = useState<string[]>([]);
+  const [citationCandidates, setCitationCandidates] = useState<
+    TableCandidate[]
+  >([]);
   const [citationLoading, setCitationLoading] = useState(false);
 
   function resetCitation() {
@@ -50,17 +55,18 @@ export function useCitations({
           token,
           parts.database,
           parts.name,
-          undefined,
+          project,
           catalog ?? parts.catalog,
         );
         if (sequence !== citationSequence.current) return;
         setCitationDetail({ kind: "table", ref, table });
       } else if (type === "document") {
         const docId = `document:${value.split("#", 1)[0]}`;
-        const response = await fetch(
-          `/api/v1/document?${new URLSearchParams({ doc_id: docId })}`,
-          { headers: { Authorization: `Bearer ${token}` } },
-        );
+        const params = new URLSearchParams({ doc_id: docId });
+        if (project) params.set("project", project);
+        const response = await fetch(`/api/v1/document?${params}`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         if (!response.ok) throw new Error();
         const document = (await response.json()) as DocumentView;
         if (sequence !== citationSequence.current) return;

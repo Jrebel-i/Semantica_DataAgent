@@ -5,7 +5,11 @@ import type { Messages } from "../i18n";
 import { Markdown } from "../Markdown";
 import { safeDecodePath } from "../paths";
 import { TaskLineage } from "../TaskLineage";
-import { tablePartsFromRef, type TableDetail } from "../tableDetail";
+import {
+  tablePartsFromRef,
+  type TableDetail,
+  type TableCandidate,
+} from "../tableDetail";
 import type { CitationDetail, CitationLabel } from "./types";
 
 export function ContextDrawer({
@@ -19,6 +23,7 @@ export function ContextDrawer({
   citationCandidates,
   onChooseCandidate,
   token,
+  project,
   onClose,
 }: {
   messages: Messages;
@@ -28,9 +33,10 @@ export function ContextDrawer({
   selectedTable: TableDetail | null;
   citationLoading: boolean;
   citationError: string;
-  citationCandidates: string[];
-  onChooseCandidate: (candidate: string) => void;
+  citationCandidates: TableCandidate[];
+  onChooseCandidate: (candidate: TableCandidate) => void;
   token: string;
+  project?: string;
   onClose: () => void;
 }) {
   const t = messages;
@@ -59,10 +65,12 @@ export function ContextDrawer({
             <p>{t.selectCatalog}</p>
             {citationCandidates.map((candidate) => (
               <Button
-                key={candidate}
+                key={JSON.stringify(candidate)}
                 onClick={() => onChooseCandidate(candidate)}
               >
-                {candidate}
+                {[candidate.catalog, candidate.database, candidate.name]
+                  .filter(Boolean)
+                  .join(".")}
               </Button>
             ))}
           </div>
@@ -111,6 +119,7 @@ export function ContextDrawer({
               {citationRef.startsWith("field:") ? (
                 <ColumnLineage
                   token={token}
+                  project={project}
                   table={`${selectedTable.catalog ? `${selectedTable.catalog}.` : ""}${selectedTable.database}.${selectedTable.name}`}
                   column={citationRef
                     .slice(6)
@@ -121,6 +130,7 @@ export function ContextDrawer({
               ) : (
                 <TaskLineage
                   token={token}
+                  project={project}
                   messages={t}
                   table={`${selectedTable.catalog ? `${selectedTable.catalog}.` : ""}${selectedTable.database}.${selectedTable.name}`}
                   showTasks={false}

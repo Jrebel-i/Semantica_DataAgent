@@ -143,14 +143,44 @@ class FkCandidate:
     def normalized_pair_key(self) -> frozenset[tuple[tuple[str, str], tuple[str, str]]]:
         return frozenset(
             (
-                (self.from_table.lower(), fc.lower()),
-                (self.to_table.lower(), tc.lower()),
+                (
+                    _physical_parts_key(
+                        self.from_catalog, self.from_database, self.from_table_name
+                    ),
+                    fc.lower(),
+                ),
+                (
+                    _physical_parts_key(
+                        self.to_catalog, self.to_database, self.to_table_name
+                    ),
+                    tc.lower(),
+                ),
             )
-            if (self.from_table.lower(), fc.lower())
-            <= (self.to_table.lower(), tc.lower())
+            if (
+                _physical_parts_key(
+                    self.from_catalog, self.from_database, self.from_table_name
+                ),
+                fc.lower(),
+            )
+            <= (
+                _physical_parts_key(
+                    self.to_catalog, self.to_database, self.to_table_name
+                ),
+                tc.lower(),
+            )
             else (
-                (self.to_table.lower(), tc.lower()),
-                (self.from_table.lower(), fc.lower()),
+                (
+                    _physical_parts_key(
+                        self.to_catalog, self.to_database, self.to_table_name
+                    ),
+                    tc.lower(),
+                ),
+                (
+                    _physical_parts_key(
+                        self.from_catalog, self.from_database, self.from_table_name
+                    ),
+                    fc.lower(),
+                ),
             )
             for fc, tc in zip(self.from_columns, self.to_columns, strict=True)
         )
@@ -197,6 +227,22 @@ def _canonical_table_name(meta: Mapping[str, Any]) -> str:
     db = str(meta.get("database") or "").strip()
     name = str(meta.get("name") or "").strip()
     return ".".join(part for part in (cat, db, name) if part)
+
+
+def _physical_table_key(name: str) -> str:
+    parts = name.strip().rsplit(".", 2)
+    if len(parts) == 3:
+        return ".".join((parts[0], parts[1].lower(), parts[2].lower()))
+    return name.strip().lower()
+
+
+def _physical_parts_key(catalog: str | None, database: str, name: str) -> str:
+    def escape(part: str) -> str:
+        return part.replace("%", "%25").replace(".", "%2E")
+
+    return ".".join(
+        escape(part) for part in (catalog or "", database.lower(), name.lower()) if part
+    )
 
 
 def _singularize(word: str) -> str:
@@ -283,7 +329,7 @@ def _index_physical_tables(
             fields_by_lower[fname.lower()] = fdict
             if fdict.get("partition") is True:
                 partition_cols.add(fname.lower())
-        indexed[canonical.lower()] = _PhysicalTable(
+        indexed[_physical_parts_key(cat, db_name, tbl_name)] = _PhysicalTable(
             canonical_name=canonical,
             catalog=cat,
             database=db_name,
@@ -308,8 +354,8 @@ def _existing_relationship_pairs(
         for rel in meta.get("relationships") or ():
             if not isinstance(rel, Mapping):
                 continue
-            from_t = str(rel.get("from_table") or "").strip().lower()
-            to_t = str(rel.get("to_table") or "").strip().lower()
+            from_t = _physical_table_key(str(rel.get("from_table") or ""))
+            to_t = _physical_table_key(str(rel.get("to_table") or ""))
             if not from_t and rel.get("from_database") and rel.get("from_table"):
                 from_t = ".".join(
                     p
@@ -368,7 +414,9 @@ def _is_trivial_self_link(
     to_tbl: _PhysicalTable,
     to_cols: Sequence[str],
 ) -> bool:
-    if from_tbl.canonical_name.lower() != to_tbl.canonical_name.lower():
+    if _physical_parts_key(
+        from_tbl.catalog, from_tbl.database, from_tbl.name
+    ) != _physical_parts_key(to_tbl.catalog, to_tbl.database, to_tbl.name):
         return False
     return [c.lower() for c in from_cols] == [c.lower() for c in to_cols]
 
@@ -495,7 +543,7 @@ def _load_generation_dimension_values(
                 for tbl in indexed_tables.values():
                     by_db_tbl.setdefault(
                         (
-                            (tbl.catalog or "").lower(),
+                            (tbl.catalog or ""),
                             tbl.database.lower(),
                             tbl.name.lower(),
                         ),
@@ -503,7 +551,7 @@ def _load_generation_dimension_values(
                     ).append(tbl)
                 for row in rows:
                     db_l = str(row.get("database") or "").lower()
-                    catalog_l = str(row.get("catalog") or "").lower()
+                    catalog_l = str(row.get("catalog") or "")
                     tb_l = str(row.get("table") or "").lower()
                     fd_l = str(row.get("field") or "").lower()
                     raw_vals = row.get("values") or []
@@ -519,7 +567,14 @@ def _load_generation_dimension_values(
                             fd_l in tbl.fields_by_lower
                             and fd_l not in tbl.partition_cols
                         ):
-                            values_by_col[(tbl.canonical_name.lower(), fd_l)] = cleaned
+                            values_by_col[
+                                (
+                                    _physical_parts_key(
+                                        tbl.catalog, tbl.database, tbl.name
+                                    ),
+                                    fd_l,
+                                )
+                            ] = cleaned
                 return values_by_col
             except Exception:
                 logger.debug(
@@ -573,7 +628,12 @@ def _load_generation_dimension_values(
                 if isinstance(v, str) and v.strip()
             }
             if len(cleaned) >= 2:
-                values_by_col[(tbl.canonical_name.lower(), fname.lower())] = cleaned
+                values_by_col[
+                    (
+                        _physical_parts_key(tbl.catalog, tbl.database, tbl.name),
+                        fname.lower(),
+                    )
+                ] = cleaned
     return values_by_col
 
 
@@ -669,8 +729,12 @@ def recall_fk_candidates(
 
     # Path 1: Query history frequent equi-join pairs
     for jp in join_pairs:
-        from_tbl = indexed.get(jp.from_table.lower())
-        to_tbl = indexed.get(jp.to_table.lower())
+        from_tbl = indexed.get(
+            _physical_parts_key(jp.from_catalog, jp.from_database, jp.from_table_name)
+        )
+        to_tbl = indexed.get(
+            _physical_parts_key(jp.to_catalog, jp.to_database, jp.to_table_name)
+        )
         if from_tbl is None or to_tbl is None:
             continue
         f_cols: list[str] = []
@@ -1004,7 +1068,7 @@ async def _resolve_table_latest_partitions(
     if not tbl.partition_cols:
         return [], None
 
-    cache_key = tbl.canonical_name.lower()
+    cache_key = _physical_parts_key(tbl.catalog, tbl.database, tbl.name)
     async with cache_lock:
         if cache_key in cache:
             return cache[cache_key]
@@ -1101,8 +1165,14 @@ async def probe_fk_candidates(
     async def _probe_one(cand: FkCandidate) -> FkProbeOutcome | None:
         if abort_event.is_set():
             return None
-        from_tbl = indexed.get(cand.from_table.lower())
-        to_tbl = indexed.get(cand.to_table.lower())
+        from_tbl = indexed.get(
+            _physical_parts_key(
+                cand.from_catalog, cand.from_database, cand.from_table_name
+            )
+        )
+        to_tbl = indexed.get(
+            _physical_parts_key(cand.to_catalog, cand.to_database, cand.to_table_name)
+        )
         if from_tbl is None or to_tbl is None:
             return FkProbeOutcome(
                 candidate=cand,

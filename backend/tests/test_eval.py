@@ -249,3 +249,30 @@ def test_catalog_is_retained_for_recall_and_caliber():
     )
     assert sql_satisfies_caliber(question, "SELECT o.id FROM hive.shop.orders o")
     assert not sql_satisfies_caliber(question, "SELECT o.id FROM lake.shop.orders o")
+
+
+def test_caliber_respects_explicit_column_owners():
+    from semantica_dataagent.eval import Question, sql_satisfies_caliber
+
+    q = Question(
+        id="q",
+        question="q",
+        expected_tables=["hive.shop.orders"],
+        expected_fields=["hive.shop.orders.id"],
+        caliber="x",
+        reference_sql="SELECT id FROM hive.shop.orders",
+    )
+    assert not sql_satisfies_caliber(
+        q, "SELECT shop.other.id FROM hive.shop.orders JOIN hive.shop.other ON 1=1"
+    )
+    assert not sql_satisfies_caliber(
+        q,
+        "SELECT lake.shop.orders.id FROM hive.shop.orders JOIN lake.shop.orders ON 1=1",
+    )
+    assert not sql_satisfies_caliber(q, "SELECT unknown.id FROM hive.shop.orders")
+    assert not sql_satisfies_caliber(
+        q, "SELECT orders.id FROM lake.shop.orders JOIN hive.shop.orders ON 1=1"
+    )
+    assert sql_satisfies_caliber(
+        q, "SELECT shop.orders.id FROM hive.shop.orders JOIN hive.shop.other ON 1=1"
+    )

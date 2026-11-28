@@ -16,6 +16,7 @@ import {
   AmbiguousTableError,
   summaryFromDetail,
   type TableDetail,
+  type TableCandidate,
   type TableSummary,
 } from "./tableDetail";
 
@@ -96,7 +97,7 @@ export function KnowledgePage({
   const [tableCandidates, setTableCandidates] = useState<{
     database: string;
     name: string;
-    candidates: string[];
+    candidates: TableCandidate[];
   } | null>(null);
   const [detailRetry, setDetailRetry] = useState(0);
   const [linkedDocument, setLinkedDocument] = useState<Document | null>(null);
@@ -356,6 +357,12 @@ export function KnowledgePage({
       setReadingDoc(null);
       return;
     }
+    const defaults = matching.filter((row) => !row.catalog);
+    if (matching.length > 1 && defaults.length === 1) {
+      setSelected(defaults[0]);
+      setReadingDoc(null);
+      return;
+    }
     const parts = name.split(".");
     if (parts.length < 2) return;
     const databaseName = parts.length >= 3 ? parts[1] : parts[0];
@@ -364,9 +371,11 @@ export function KnowledgePage({
       setTableCandidates({
         database: databaseName,
         name: tableName,
-        candidates: matching.map((row) =>
-          [row.catalog, row.database, row.name].filter(Boolean).join("."),
-        ),
+        candidates: matching.map((row) => ({
+          catalog: row.catalog ?? "",
+          database: row.database,
+          name: row.name,
+        })),
       });
       return;
     }
@@ -397,13 +406,11 @@ export function KnowledgePage({
     }
   }
 
-  async function chooseTableCandidate(candidate: string) {
+  async function chooseTableCandidate(candidate: TableCandidate) {
     if (!tableCandidates) return;
-    const { database, name } = tableCandidates;
+    const { database, name } = candidate;
     const generation = projectGeneration.current;
-    const suffix = `${database}.${name}`;
-    const catalog =
-      candidate === suffix ? "" : candidate.slice(0, -(suffix.length + 1));
+    const catalog = candidate.catalog;
     try {
       const row = await loadTableDetail(
         token,
@@ -795,10 +802,12 @@ export function KnowledgePage({
                   <p>{messages.selectCatalog}</p>
                   {tableCandidates.candidates.map((candidate) => (
                     <Button
-                      key={candidate}
+                      key={JSON.stringify(candidate)}
                       onClick={() => void chooseTableCandidate(candidate)}
                     >
-                      {candidate}
+                      {[candidate.catalog, candidate.database, candidate.name]
+                        .filter(Boolean)
+                        .join(".")}
                     </Button>
                   ))}
                 </div>

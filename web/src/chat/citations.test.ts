@@ -178,3 +178,11 @@ test("同名表引用按 catalog 分组并保留字段", () => {
   expect(groups[0].label.title).toBe("hive.shop.orders · 字段：code");
   expect(groups[1].label.title).toBe("lake.shop.orders · 字段：code");
 });
+
+test("转义点位于不同身份字段时引用不会合并", () => {
+  const groups = mergeCitations([
+    { ref: "table:a%2Eb.c.orders", type: "table" },
+    { ref: "table:a.b%2Ec.orders", type: "table" },
+  ]);
+  expect(groups).toHaveLength(2);
+});

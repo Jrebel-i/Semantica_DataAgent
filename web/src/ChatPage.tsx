@@ -28,7 +28,6 @@ import { TurnBlock } from "./chat/TurnBlock";
 import { ConversationSidebar } from "./chat/ConversationSidebar";
 import { Composer } from "./chat/Composer";
 import { ContextDrawer } from "./chat/ContextDrawer";
-import { tablePartsFromRef } from "./tableDetail";
 import { CorrectionDraftDrawer } from "./chat/CorrectionDraftDrawer";
 import { ProviderSettingsPage } from "./chat/ProviderSettings";
 import { isPublishedPair, useProviders } from "./chat/useProviders";
@@ -200,6 +199,11 @@ export function ChatPage({
     onError: setError,
   });
 
+  const currentConversation = [...conversations, ...archivedConversations].find(
+    (conversation) => conversation.id === currentConversationId,
+  );
+  const citationProject = currentConversation?.project_id || projectId;
+
   const {
     catalogMode,
     catalogLoaded,
@@ -255,7 +259,12 @@ export function ChatPage({
     openCitation,
     copySql,
     closeCitation,
-  } = useCitations({ token, messages: t, setError });
+  } = useCitations({
+    token,
+    project: citationProject === "default" ? undefined : citationProject,
+    messages: t,
+    setError,
+  });
 
   const selectedProject = projects.find((project) => project.id === projectId);
   const projectArchived = selectedProject?.status === "archived";
@@ -660,9 +669,6 @@ export function ChatPage({
     }
   }
 
-  const currentConversation = [...conversations, ...archivedConversations].find(
-    (conversation) => conversation.id === currentConversationId,
-  );
   const conversationSelectionChanged = Boolean(
     currentConversationId &&
     currentConversation &&
@@ -1029,16 +1035,12 @@ export function ChatPage({
               citationError={citationError}
               citationCandidates={citationCandidates}
               onChooseCandidate={(candidate) => {
-                const parts = tablePartsFromRef(citationRef);
-                if (!parts) return;
-                const suffix = `${parts.database}.${parts.name}`;
-                const catalog =
-                  candidate === suffix
-                    ? ""
-                    : candidate.slice(0, -(suffix.length + 1));
-                void openCitation(citationRef, catalog);
+                void openCitation(citationRef, candidate.catalog);
               }}
               token={token}
+              project={
+                citationProject === "default" ? undefined : citationProject
+              }
               onClose={closeCitation}
             />
           )}
