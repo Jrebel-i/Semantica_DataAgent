@@ -348,17 +348,20 @@ def reconcile(storage, records, generation):
         for record in records
         if record.kind == "lineage"
     ]
+    from .task_stage import _physical_edge_rows, _table_resolver
+
+    resolve, _ = _table_resolver(records)
     storage.execute(
         """UNWIND $rows AS row
-        UNWIND [i IN range(0, size(row.upstream) - 1) WHERE substring(row.upstream, i, 1) = '.' | i] AS up_sep
-        UNWIND [i IN range(0, size(row.downstream) - 1) WHERE substring(row.downstream, i, 1) = '.' | i] AS down_sep
-        MATCH (up:SDATable {generation:$generation, database:substring(row.upstream, 0, up_sep), name:substring(row.upstream, up_sep + 1)})
-        MATCH (down:SDATable {generation:$generation, database:substring(row.downstream, 0, down_sep), name:substring(row.downstream, down_sep + 1)})
-        MERGE (up)-[r:DEPENDS_ON {task_id: coalesce(row.task_id, ''), upstream: row.upstream, downstream: row.downstream}]->(down)
-        ON CREATE SET r.evidence = row.evidence, r.parse_status = row.parse_status, r.source_file = row.source_file, r.source_key = row.source_key, r.source_files = row.source_files, r.build_id = $build_id""",
+        MATCH (up:SDATable {generation:$generation, database:row.source.database, name:row.source.name})
+        WHERE coalesce(up.catalog, '') = row.source.catalog
+        MATCH (down:SDATable {generation:$generation, database:row.target.database, name:row.target.name})
+        WHERE coalesce(down.catalog, '') = row.target.catalog
+        MERGE (up)-[r:DEPENDS_ON {task_id: coalesce(row.properties.task_id, ''), upstream: row.properties.upstream, downstream: row.properties.downstream}]->(down)
+        ON CREATE SET r.evidence = row.properties.evidence, r.parse_status = row.properties.parse_status, r.source_file = row.properties.source_file, r.source_key = row.properties.source_key, r.source_files = row.properties.source_files, r.build_id = $build_id""",
         {
             "generation": generation,
-            "rows": lineage,
+            "rows": _physical_edge_rows(lineage, resolve),
             "build_id": storage.build_id,
         },
     )

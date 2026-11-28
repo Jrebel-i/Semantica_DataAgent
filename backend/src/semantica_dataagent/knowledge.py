@@ -1055,6 +1055,7 @@ def _should_run_stage(stage, selected, storage) -> bool:
     if module.endswith("task_stage"):
         return (
             bool(getattr(storage, "rebuilt_table_keys", None))
+            or bool(getattr(storage, "_deleted_table_or_field", False))
             or bool(getattr(storage, "_touched_lineage", False))
             or any(
                 r.kind in {"task", "lineage", "column_lineage", "table", "field"}
@@ -1096,6 +1097,8 @@ def _run_stages_and_reconcile(
             counts[key] += delta
         counts.update(result.counts)
         failures.extend(result.failures)
+        for warning in result.warnings:
+            _record_log(build_id, logs, _stage_name(stage), warning)
         summary = ", ".join(
             f"{key}={value}" for key, value in sorted(stage_counts.items())
         )
@@ -1449,6 +1452,10 @@ def run_build(build_id):
                 storage.is_incremental = True
                 storage._dirty_tables = dirty_tables
                 storage._touched_lineage = touched_lineage
+                storage._deleted_table_or_field = use_entity_diff and any(
+                    key.startswith(("table:", "field:"))
+                    for key in entity_changes["deleted"]
+                )
                 # Pre-compute embeddings BEFORE mutating Neo4j/Milvus so embedding
                 # failures leave the live generation completely untouched.
                 storage.precompute_vectors(precompute_texts)
