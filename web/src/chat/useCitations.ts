@@ -1,6 +1,10 @@
 import { useRef, useState } from "react";
 import type { Messages } from "../i18n";
-import { loadTableDetail, tablePartsFromRef } from "../tableDetail";
+import {
+  AmbiguousTableError,
+  loadTableDetail,
+  tablePartsFromRef,
+} from "../tableDetail";
 import type { CitationDetail, DocumentView } from "./types";
 import { copyText } from "./sse";
 
@@ -20,6 +24,7 @@ export function useCitations({
     null,
   );
   const [citationError, setCitationError] = useState("");
+  const [citationCandidates, setCitationCandidates] = useState<string[]>([]);
   const [citationLoading, setCitationLoading] = useState(false);
 
   function resetCitation() {
@@ -28,11 +33,12 @@ export function useCitations({
     setCitationDetail(null);
   }
 
-  async function openCitation(ref: string) {
+  async function openCitation(ref: string, catalog?: string) {
     const sequence = ++citationSequence.current;
     setCitationRef(ref);
     setCitationDetail(null);
     setCitationError("");
+    setCitationCandidates([]);
     setCitationLoading(true);
     const type = ref.split(":", 1)[0];
     const value = ref.slice(ref.indexOf(":") + 1);
@@ -40,7 +46,13 @@ export function useCitations({
       if (type === "table" || type === "field") {
         const parts = tablePartsFromRef(ref);
         if (!parts) throw new Error();
-        const table = await loadTableDetail(token, parts.database, parts.name);
+        const table = await loadTableDetail(
+          token,
+          parts.database,
+          parts.name,
+          undefined,
+          catalog ?? parts.catalog,
+        );
         if (sequence !== citationSequence.current) return;
         setCitationDetail({ kind: "table", ref, table });
       } else if (type === "document") {
@@ -60,8 +72,13 @@ export function useCitations({
           message: t.citationUnsupported,
         });
       }
-    } catch {
-      if (sequence === citationSequence.current)
+    } catch (error) {
+      if (
+        sequence === citationSequence.current &&
+        error instanceof AmbiguousTableError
+      )
+        setCitationCandidates(error.candidates);
+      else if (sequence === citationSequence.current)
         setCitationError(t.citationNotFound);
     } finally {
       if (sequence === citationSequence.current) setCitationLoading(false);
@@ -89,6 +106,7 @@ export function useCitations({
     citationRef,
     citationDetail,
     citationError,
+    citationCandidates,
     citationLoading,
     resetCitation,
     openCitation,

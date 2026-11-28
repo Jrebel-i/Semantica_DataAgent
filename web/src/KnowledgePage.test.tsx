@@ -1375,3 +1375,42 @@ test("支持在字段、表关联与派生文档上通过语义覆盖草案发�
     ).toBe(true),
   );
 });
+
+test("表详情歧义时显示候选并按所选 catalog 加载", async () => {
+  const row = table("shop", "orders");
+  installFetch([row]);
+  const fallback = vi.mocked(fetch).getMockImplementation()!;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/v1/tables/shop/orders")) {
+      const catalog = new URL(url, "http://localhost").searchParams.get(
+        "catalog",
+      );
+      if (catalog === null)
+        return Response.json(
+          {
+            detail:
+              "Ambiguous table; specify catalog. Candidates: hive.shop.orders, lake.shop.orders",
+          },
+          { status: 422 },
+        );
+      return Response.json({ ...row, catalog, comment: `${catalog} chosen` });
+    }
+    return fallback(url, init);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "lake.shop.orders" }),
+  );
+  expect(await screen.findByText("lake chosen")).toBeTruthy();
+  await waitFor(() =>
+    expect(
+      fetcher.mock.calls.some(
+        ([url]) =>
+          String(url).includes("table-lineage?") &&
+          new URL(String(url), "http://localhost").searchParams.get("table") ===
+            "lake.shop.orders",
+      ),
+    ).toBe(true),
+  );
+});

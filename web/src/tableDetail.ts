@@ -6,6 +6,12 @@ export type TableDetail = components["schemas"]["TableView"];
 
 const detailCache = new Map<string, Promise<TableDetail>>();
 
+export class AmbiguousTableError extends Error {
+  constructor(public candidates: string[]) {
+    super("Ambiguous table");
+  }
+}
+
 export function clearTableDetailCache() {
   detailCache.clear();
 }
@@ -14,9 +20,13 @@ export function tableDetailUrl(
   database: string,
   name: string,
   project?: string,
+  catalog?: string,
 ): string {
   const url = `/api/v1/tables/${encodeURIComponent(database)}/${encodeURIComponent(name)}`;
-  return project ? `${url}?project=${encodeURIComponent(project)}` : url;
+  const params = new URLSearchParams();
+  if (project) params.set("project", project);
+  if (catalog !== undefined) params.set("catalog", catalog);
+  return params.size ? `${url}?${params}` : url;
 }
 
 export function loadTableDetail(
@@ -24,13 +34,27 @@ export function loadTableDetail(
   database: string,
   name: string,
   project?: string,
+  catalog?: string,
 ): Promise<TableDetail> {
-  const key = JSON.stringify([token, database, name, project ?? ""]);
+  const key = JSON.stringify([
+    token,
+    database,
+    name,
+    project ?? "",
+    catalog ?? null,
+  ]);
   const cached = detailCache.get(key);
   if (cached) return cached;
-  const request = fetch(tableDetailUrl(database, name, project), {
+  const request = fetch(tableDetailUrl(database, name, project, catalog), {
     headers: { Authorization: `Bearer ${token}` },
-  }).then((response) => {
+  }).then(async (response) => {
+    if (response.status === 422) {
+      const body = await response.json().catch(() => null);
+      const detail = typeof body?.detail === "string" ? body.detail : "";
+      const prefix = "Ambiguous table; specify catalog. Candidates: ";
+      if (detail.startsWith(prefix))
+        throw new AmbiguousTableError(detail.slice(prefix.length).split(", "));
+    }
     if (!response.ok) throw new Error(`table detail: ${response.status}`);
     return response.json() as Promise<TableDetail>;
   });
@@ -56,14 +80,19 @@ export function summaryFromDetail(row: TableDetail): TableSummary {
 
 export function tablePartsFromRef(
   ref: string,
-): { database: string; name: string } | null {
+): { catalog?: string; database: string; name: string } | null {
   if (!ref.startsWith("table:") && !ref.startsWith("field:")) return null;
   const parts = ref.slice(ref.indexOf(":") + 1).split(".");
   if (parts.length < 2) return null;
+  const qualified = parts.length === (ref.startsWith("field:") ? 4 : 3);
+  const offset = qualified ? 1 : 0;
   return {
-    database: safeDecodePath(parts[0]),
+    ...(qualified ? { catalog: safeDecodePath(parts[0]) } : {}),
+    database: safeDecodePath(parts[offset]),
     name: safeDecodePath(
-      ref.startsWith("field:") ? parts[1] : parts.slice(1).join("."),
+      ref.startsWith("field:")
+        ? parts[offset + 1]
+        : parts.slice(offset + 1).join("."),
     ),
   };
 }

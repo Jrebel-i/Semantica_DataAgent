@@ -13,6 +13,7 @@ import { safeDecodePath } from "./paths";
 import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
 import {
   loadTableDetail,
+  AmbiguousTableError,
   summaryFromDetail,
   type TableDetail,
   type TableSummary,
@@ -92,6 +93,11 @@ export function KnowledgePage({
   const [detail, setDetail] = useState<TableDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState(false);
+  const [tableCandidates, setTableCandidates] = useState<{
+    database: string;
+    name: string;
+    candidates: string[];
+  } | null>(null);
   const [detailRetry, setDetailRetry] = useState(0);
   const [linkedDocument, setLinkedDocument] = useState<Document | null>(null);
   const [expandedColumn, setExpandedColumn] = useState("");
@@ -127,6 +133,7 @@ export function KnowledgePage({
     setTables([]);
     setHasAnyTables(false);
     setCategories([]);
+    setTableCandidates(null);
     setSelected(null);
     setReadingDoc(null);
     setDetail(null);
@@ -212,14 +219,27 @@ export function KnowledgePage({
     }
     let cancelled = false;
     setDetail(null);
+    setTableCandidates(null);
     setDetailLoading(true);
     setDetailError(false);
-    loadTableDetail(token, selected.database, selected.name, project)
+    loadTableDetail(
+      token,
+      selected.database,
+      selected.name,
+      project,
+      selected.catalog ?? undefined,
+    )
       .then((row) => {
         if (!cancelled) setDetail(row);
       })
-      .catch(() => {
-        if (!cancelled) setDetailError(true);
+      .catch((error: unknown) => {
+        if (!cancelled && error instanceof AmbiguousTableError)
+          setTableCandidates({
+            database: selected.database,
+            name: selected.name,
+            candidates: error.candidates,
+          });
+        else if (!cancelled) setDetailError(true);
       })
       .finally(() => {
         if (!cancelled) setDetailLoading(false);
@@ -227,7 +247,14 @@ export function KnowledgePage({
     return () => {
       cancelled = true;
     };
-  }, [token, project, selected?.database, selected?.name, detailRetry]);
+  }, [
+    token,
+    project,
+    selected?.database,
+    selected?.name,
+    selected?.catalog,
+    detailRetry,
+  ]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -319,13 +346,13 @@ export function KnowledgePage({
   }
 
   async function selectTableByName(name: string) {
-    const found = tables.find(
+    const matching = tables.filter(
       (row) =>
         `${row.database}.${row.name}` === name ||
         (row.catalog && `${row.catalog}.${row.database}.${row.name}` === name),
     );
-    if (found) {
-      setSelected(found);
+    if (matching.length === 1) {
+      setSelected(matching[0]);
       setReadingDoc(null);
       return;
     }
@@ -333,6 +360,16 @@ export function KnowledgePage({
     if (parts.length < 2) return;
     const databaseName = parts.length >= 3 ? parts[1] : parts[0];
     const tableName = parts.length >= 3 ? parts.slice(2).join(".") : parts[1];
+    if (matching.length > 1) {
+      setTableCandidates({
+        database: databaseName,
+        name: tableName,
+        candidates: matching.map((row) =>
+          [row.catalog, row.database, row.name].filter(Boolean).join("."),
+        ),
+      });
+      return;
+    }
     const generation = projectGeneration.current;
     try {
       const row = await loadTableDetail(
@@ -340,13 +377,47 @@ export function KnowledgePage({
         databaseName,
         tableName,
         project,
+        parts.length >= 3 ? parts[0] : undefined,
       );
       if (generation !== projectGeneration.current) return;
       setSelected(summaryFromDetail(row));
       setReadingDoc(null);
       setError(false);
+    } catch (error) {
+      if (
+        generation === projectGeneration.current &&
+        error instanceof AmbiguousTableError
+      )
+        setTableCandidates({
+          database: databaseName,
+          name: tableName,
+          candidates: error.candidates,
+        });
+      else if (generation === projectGeneration.current) setError(true);
+    }
+  }
+
+  async function chooseTableCandidate(candidate: string) {
+    if (!tableCandidates) return;
+    const { database, name } = tableCandidates;
+    const generation = projectGeneration.current;
+    const suffix = `${database}.${name}`;
+    const catalog =
+      candidate === suffix ? "" : candidate.slice(0, -(suffix.length + 1));
+    try {
+      const row = await loadTableDetail(
+        token,
+        database,
+        name,
+        project,
+        catalog,
+      );
+      if (generation !== projectGeneration.current) return;
+      setTableCandidates(null);
+      setSelected({ ...summaryFromDetail(row), catalog: row.catalog ?? "" });
+      setReadingDoc(null);
     } catch {
-      if (generation === projectGeneration.current) setError(true);
+      if (generation === projectGeneration.current) setDetailError(true);
     }
   }
 
@@ -719,6 +790,19 @@ export function KnowledgePage({
                   }
                 />
               )}
+              {tableCandidates && (
+                <div role="alert">
+                  <p>{messages.selectCatalog}</p>
+                  {tableCandidates.candidates.map((candidate) => (
+                    <Button
+                      key={candidate}
+                      onClick={() => void chooseTableCandidate(candidate)}
+                    >
+                      {candidate}
+                    </Button>
+                  ))}
+                </div>
+              )}
               {detailLoading && !detail && (
                 <p className="muted">{messages.loadingTable}</p>
               )}
@@ -816,7 +900,7 @@ export function KnowledgePage({
                                 <tr>
                                   <td colSpan={6}>
                                     <ColumnLineage
-                                      table={`${selected.database}.${selected.name}`}
+                                      table={`${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}`}
                                       column={field.name}
                                       token={token}
                                       project={project}
@@ -887,7 +971,7 @@ export function KnowledgePage({
                       {messages.contextLineage}
                     </h2>
                     <TaskLineage
-                      table={`${selected.database}.${selected.name}`}
+                      table={`${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}`}
                       token={token}
                       project={project}
                       messages={messages}

@@ -98,10 +98,17 @@ export function citationLabel(ref: string): CitationLabel {
   if (type === "table" || type === "field") {
     const parts = tablePartsFromRef(ref);
     if (parts) {
-      const full = `${parts.database}.${parts.name}`;
+      const full = [parts.catalog, parts.database, parts.name]
+        .filter(Boolean)
+        .join(".");
       let title = full;
       if (type === "field") {
-        const column = safeDecodePath(value.split(".").slice(2).join("."));
+        const column = safeDecodePath(
+          value
+            .split(".")
+            .slice(parts.catalog ? 3 : 2)
+            .join("."),
+        );
         if (column) title = `${full} · ${column}`;
       }
       return { kind: "table", label: middleEllipsis(full), title };
@@ -126,7 +133,8 @@ function citationKey(ref: string): string {
   if (type === "document") return `document:${value.split("#", 1)[0]}`;
   if (type === "table" || type === "field") {
     const parts = tablePartsFromRef(ref);
-    if (parts) return `table:${parts.database}.${parts.name}`;
+    if (parts)
+      return `table:${[parts.catalog, parts.database, parts.name].filter(Boolean).join(".")}`;
   }
   return ref;
 }
@@ -135,7 +143,7 @@ function fieldName(ref: string): string | undefined {
   if (!ref.startsWith("field:")) return undefined;
   const parts = ref.slice(6).split(".");
   if (parts.length < 3) return undefined;
-  return safeDecodePath(parts.slice(2).join("."));
+  return safeDecodePath(parts.slice(parts.length === 4 ? 3 : 2).join("."));
 }
 
 export function mergeCitations(citations: Citation[]): CitationGroup[] {
@@ -165,7 +173,9 @@ export function mergeCitations(citations: Citation[]): CitationGroup[] {
   for (const group of groups.values()) {
     if (group.label.kind !== "table" || group.fields.length === 0) continue;
     const parts = tablePartsFromRef(group.openRef);
-    const table = parts ? `${parts.database}.${parts.name}` : group.label.title;
+    const table = parts
+      ? [parts.catalog, parts.database, parts.name].filter(Boolean).join(".")
+      : group.label.title;
     group.label = {
       ...group.label,
       title: `${table} · 字段：${group.fields.join("、")}`,

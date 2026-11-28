@@ -167,3 +167,14 @@ test("同一文档的多个 chunk 与同表字段合并为同一个引用", () =
   expect(table?.fields).toEqual(["amount", "status"]);
   expect(table?.label.title).toBe("shop.orders · 字段：amount、status");
 });
+
+test("同名表引用按 catalog 分组并保留字段", () => {
+  const groups = mergeCitations([
+    { ref: "table:hive.shop.orders", type: "table" },
+    { ref: "field:hive.shop.orders.code", type: "field" },
+    { ref: "field:lake.shop.orders.code", type: "field" },
+  ]);
+  expect(groups).toHaveLength(2);
+  expect(groups[0].label.title).toBe("hive.shop.orders · 字段：code");
+  expect(groups[1].label.title).toBe("lake.shop.orders · 字段：code");
+});

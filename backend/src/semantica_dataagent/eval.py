@@ -337,7 +337,11 @@ def hit_table(hit: dict[str, Any]) -> str | None:
         database = hit.get("database")
         name = hit.get("name")
         if database and name:
-            return _full_name(f"{database}.{name}")
+            return _full_name(
+                ".".join(
+                    str(part) for part in (hit.get("catalog"), database, name) if part
+                )
+            )
     return None
 
 
@@ -360,7 +364,7 @@ def _table_aliases(tree) -> tuple[set[str], dict[str, str]]:
     tables: set[str] = set()
     aliases: dict[str, str] = {}
     for table in tree.find_all(exp.Table):
-        name = ".".join(part for part in (table.db, table.name) if part)
+        name = ".".join(part for part in (table.catalog, table.db, table.name) if part)
         if not name:
             continue
         name = _full_name(name)
@@ -378,7 +382,14 @@ def _columns(tree, aliases: dict[str, str]) -> set[tuple[str | None, str]]:
         name = column.name.lower()
         if not name:
             continue
-        owner = column.table.lower() if column.table else None
+        owner = (
+            ".".join(
+                part.lower()
+                for part in (column.catalog, column.db, column.table)
+                if part
+            )
+            or None
+        )
         found.add((aliases.get(owner) if owner else None, name))
     return found
 

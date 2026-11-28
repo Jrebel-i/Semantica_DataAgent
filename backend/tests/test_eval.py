@@ -231,3 +231,21 @@ def test_reports_are_written_as_markdown_and_json(questions, tmp_path):
     data = json.loads(payload.read_text(encoding="utf-8"))
     assert data["metrics"]["questions"] == 3
     assert len(data["results"]) == 3
+
+
+def test_catalog_is_retained_for_recall_and_caliber():
+    from semantica_dataagent.eval import Question, sql_satisfies_caliber
+
+    hit = {"type": "table", "catalog": "hive", "database": "shop", "name": "orders"}
+    assert table_recall(["hive.shop.orders"], [hit])[0] == 1.0
+    question = Question(
+        id="catalog",
+        question="orders",
+        expected_tables=["hive.shop.orders"],
+        expected_fields=["hive.shop.orders.id"],
+        caliber="orders",
+        reference_sql="SELECT o.id FROM hive.shop.orders o",
+        notes="",
+    )
+    assert sql_satisfies_caliber(question, "SELECT o.id FROM hive.shop.orders o")
+    assert not sql_satisfies_caliber(question, "SELECT o.id FROM lake.shop.orders o")

@@ -1225,3 +1225,19 @@ def test_turn_feedback_accurate_accepts_propose_query_plan_turn(
             "SELECT COUNT(*) FROM shop.orders WHERE dt = '2026-01-01'" in prop["patch"]
         )
         assert "doris" in prop["patch"]
+
+
+def test_extract_tables_preserves_catalog_and_aliases():
+    from semantica_dataagent.eval_questions import extract_tables_and_fields
+
+    tables, fields = extract_tables_and_fields("SELECT o.id FROM hive.shop.orders o")
+    assert tables == ["hive.shop.orders"]
+    assert fields == ["hive.shop.orders.id"]
+    assert extract_tables_and_fields("SELECT id FROM shop.orders") == (
+        ["shop.orders"],
+        ["shop.orders.id"],
+    )
+    assert extract_tables_and_fields("SELECT id FROM orders") == (
+        ["orders"],
+        ["orders.id"],
+    )

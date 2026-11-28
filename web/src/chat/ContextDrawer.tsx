@@ -5,7 +5,7 @@ import type { Messages } from "../i18n";
 import { Markdown } from "../Markdown";
 import { safeDecodePath } from "../paths";
 import { TaskLineage } from "../TaskLineage";
-import type { TableDetail } from "../tableDetail";
+import { tablePartsFromRef, type TableDetail } from "../tableDetail";
 import type { CitationDetail, CitationLabel } from "./types";
 
 export function ContextDrawer({
@@ -16,6 +16,8 @@ export function ContextDrawer({
   selectedTable,
   citationLoading,
   citationError,
+  citationCandidates,
+  onChooseCandidate,
   token,
   onClose,
 }: {
@@ -26,6 +28,8 @@ export function ContextDrawer({
   selectedTable: TableDetail | null;
   citationLoading: boolean;
   citationError: string;
+  citationCandidates: string[];
+  onChooseCandidate: (candidate: string) => void;
   token: string;
   onClose: () => void;
 }) {
@@ -50,13 +54,26 @@ export function ContextDrawer({
       <div className="context-body">
         {citationLoading && <p>{t.loadingCitation}</p>}
         {citationError && <Alert type="error" title={citationError} />}
+        {citationCandidates.length > 0 && (
+          <div role="alert">
+            <p>{t.selectCatalog}</p>
+            {citationCandidates.map((candidate) => (
+              <Button
+                key={candidate}
+                onClick={() => onChooseCandidate(candidate)}
+              >
+                {candidate}
+              </Button>
+            ))}
+          </div>
+        )}
         {selectedTable ? (
           <div className="context-schema">
             <div className="context-schema-head">
               <div className="context-schema-title">
                 <strong>
                   {safeDecodePath(
-                    `${selectedTable.database}.${selectedTable.name}`,
+                    `${selectedTable.catalog ? `${selectedTable.catalog}.` : ""}${selectedTable.database}.${selectedTable.name}`,
                   )}
                 </strong>
                 {selectedTable.comment && (
@@ -94,14 +111,18 @@ export function ContextDrawer({
               {citationRef.startsWith("field:") ? (
                 <ColumnLineage
                   token={token}
-                  table={`${selectedTable.database}.${selectedTable.name}`}
-                  column={citationRef.slice(6).split(".").slice(2).join(".")}
+                  table={`${selectedTable.catalog ? `${selectedTable.catalog}.` : ""}${selectedTable.database}.${selectedTable.name}`}
+                  column={citationRef
+                    .slice(6)
+                    .split(".")
+                    .slice(tablePartsFromRef(citationRef)?.catalog ? 3 : 2)
+                    .join(".")}
                 />
               ) : (
                 <TaskLineage
                   token={token}
                   messages={t}
-                  table={`${selectedTable.database}.${selectedTable.name}`}
+                  table={`${selectedTable.catalog ? `${selectedTable.catalog}.` : ""}${selectedTable.database}.${selectedTable.name}`}
                   showTasks={false}
                 />
               )}

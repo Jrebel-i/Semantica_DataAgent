@@ -28,6 +28,7 @@ import { TurnBlock } from "./chat/TurnBlock";
 import { ConversationSidebar } from "./chat/ConversationSidebar";
 import { Composer } from "./chat/Composer";
 import { ContextDrawer } from "./chat/ContextDrawer";
+import { tablePartsFromRef } from "./tableDetail";
 import { CorrectionDraftDrawer } from "./chat/CorrectionDraftDrawer";
 import { ProviderSettingsPage } from "./chat/ProviderSettings";
 import { isPublishedPair, useProviders } from "./chat/useProviders";
@@ -248,6 +249,7 @@ export function ChatPage({
     citationRef,
     citationDetail,
     citationError,
+    citationCandidates,
     citationLoading,
     resetCitation,
     openCitation,
@@ -1025,6 +1027,17 @@ export function ChatPage({
               selectedTable={selectedTable}
               citationLoading={citationLoading}
               citationError={citationError}
+              citationCandidates={citationCandidates}
+              onChooseCandidate={(candidate) => {
+                const parts = tablePartsFromRef(citationRef);
+                if (!parts) return;
+                const suffix = `${parts.database}.${parts.name}`;
+                const catalog =
+                  candidate === suffix
+                    ? ""
+                    : candidate.slice(0, -(suffix.length + 1));
+                void openCitation(citationRef, catalog);
+              }}
               token={token}
               onClose={closeCitation}
             />
