@@ -518,10 +518,9 @@ class _InMemoryGraph:
                 )
                 if task_node is None:
                     continue
-                for target_name in row[field]:
-                    if "." not in target_name:
-                        continue
-                    db_name, tbl_name = target_name.split(".", 1)
+                for db_name, tbl_name, catalog in [
+                    (row["database"], row["name"], row["catalog"])
+                ]:
                     tbl = next(
                         (
                             n
@@ -530,6 +529,7 @@ class _InMemoryGraph:
                             and n["props"].get("generation") == gen
                             and n["props"].get("database") == db_name
                             and n["props"].get("name") == tbl_name
+                            and (n["props"].get("catalog") or "") == catalog
                         ),
                         None,
                     )
@@ -551,10 +551,8 @@ class _InMemoryGraph:
 
         if "MATCH (a:SDATable" in q and "DEPENDS_ON" in q:
             for row in params["rows"]:
-                if "." not in row["upstream"] or "." not in row["downstream"]:
-                    continue
-                up_db, up_tbl = row["upstream"].split(".", 1)
-                dn_db, dn_tbl = row["downstream"].split(".", 1)
+                up_db, up_tbl = row["source"]["database"], row["source"]["name"]
+                dn_db, dn_tbl = row["target"]["database"], row["target"]["name"]
                 a = next(
                     (
                         n
@@ -583,20 +581,16 @@ class _InMemoryGraph:
                             "type": "DEPENDS_ON",
                             "start": a["id"],
                             "end": b["id"],
-                            "props": dict(row),
+                            "props": dict(row["properties"]),
                         }
                     )
             return {"success": True, "records": []}
 
         if "FIELD_DEPENDS_ON" in q and "CREATE (a)-[r:FIELD_DEPENDS_ON]->(b)" in q:
             for row in params["rows"]:
-                if (
-                    "." not in row["upstream_table"]
-                    or "." not in row["downstream_table"]
-                ):
-                    continue
-                up_db, up_tbl = row["upstream_table"].split(".", 1)
-                dn_db, dn_tbl = row["downstream_table"].split(".", 1)
+                up_db, up_tbl = row["source"]["database"], row["source"]["name"]
+                dn_db, dn_tbl = row["target"]["database"], row["target"]["name"]
+                row = row["properties"]
                 a = next(
                     (
                         n

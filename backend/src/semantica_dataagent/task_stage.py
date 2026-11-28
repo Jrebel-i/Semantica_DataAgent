@@ -64,20 +64,130 @@ def _edge_provenance(task, declarations, build_id):
     }
 
 
+def _table_resolver(records):
+    qualified, unqualified = {}, {}
+    for record in records:
+        if record.kind != "table":
+            continue
+        data = record.data
+        key = (data.get("catalog") or "", data["database"], data["name"])
+        catalog, database, name = key
+        unqualified.setdefault(f"{database}.{name}", set()).add(key)
+        if catalog:
+            qualified.setdefault(f"{catalog}.{database}.{name}", set()).add(key)
+    warnings = set()
+
+    def resolve(name, *, warn=True):
+        choices = qualified.get(name) or unqualified.get(name) or set()
+        if len(choices) == 1:
+            return next(iter(choices))
+        defaults = [key for key in choices if not key[0]]
+        if len(defaults) == 1:
+            return defaults[0]
+        if choices and warn:
+            candidates = sorted(
+                ".".join(part for part in key if part) for key in choices
+            )
+            warnings.add(
+                f"WARNING: Ambiguous lineage table {name}: {', '.join(candidates)}"
+            )
+        return None
+
+    return resolve, warnings
+
+
+def _location(key):
+    return {"catalog": key[0], "database": key[1], "name": key[2]}
+
+
+def _physical_edge_rows(rows, resolve, upstream="upstream", downstream="downstream"):
+    result = []
+    for row in rows:
+        a, b = resolve(row[upstream]), resolve(row[downstream])
+        if a and b:
+            result.append(
+                {"source": _location(a), "target": _location(b), "properties": row}
+            )
+    return result
+
+
+def _write_physical(storage, generation, rows, edges, resolve, *, relink=False):
+    for direction, relationship in (("reads", "READS"), ("writes", "PRODUCES")):
+        locations = []
+        for row in rows:
+            for name in row[direction]:
+                key = resolve(name)
+                if key:
+                    locations.append({"ref": row["ref"], **_location(key)})
+        storage.execute(
+            f"""UNWIND $rows AS row MATCH (task:SDATask {{generation:$generation, ref:row.ref}})
+            MATCH (table:SDATable {{generation:$generation, database:row.database, name:row.name}})
+            WHERE coalesce(table.catalog, '') = row.catalog
+            MERGE (task)-[:{relationship}]->(table)""",
+            {"rows": locations, "generation": generation},
+        )
+    verb = "MERGE" if relink else "CREATE"
+    identity = (
+        " {task_id: row.properties.task_id, upstream: row.properties.upstream, downstream: row.properties.downstream}"
+        if relink
+        else ""
+    )
+    setting = "ON CREATE SET" if relink else "SET"
+    storage.execute(
+        f"""UNWIND $rows AS row
+        MATCH (a:SDATable {{generation:$generation, database:row.source.database, name:row.source.name}})
+        WHERE coalesce(a.catalog, '') = row.source.catalog
+        MATCH (b:SDATable {{generation:$generation, database:row.target.database, name:row.target.name}})
+        WHERE coalesce(b.catalog, '') = row.target.catalog
+        {verb} (a)-[r:DEPENDS_ON{identity}]->(b) {setting} r = row.properties""",
+        {"rows": _physical_edge_rows(edges, resolve), "generation": generation},
+    )
+
+
+class _ParserSchema(dict):
+    """Present a uniform nesting depth to sqlglot while retaining lookup names."""
+
+    def items(self):
+        items = list(super().items())
+        if not any(name.count(".") == 2 for name, _ in items):
+            return items
+        prefix = "__sda_unqualified__"
+        while any(name.startswith(prefix + ".") for name, _ in items):
+            prefix += "_"
+        return [
+            (f"{prefix}.{name}" if name.count(".") == 1 else name, fields)
+            for name, fields in items
+        ]
+
+
 def write(records, generation, storage):
     all_records = storage.all_records if storage.all_records is not None else records
     all_tasks = [r for r in all_records if r.kind == "task"]
     all_declarations = [r for r in all_records if r.kind == "lineage"]
+    resolve, warnings = _table_resolver(all_records)
     schema = {}
     for record in all_records:
         if record.kind == "field":
             field = record.data
-            schema.setdefault(f"{field['database']}.{field['table']}", []).append(
-                field["name"]
-            )
-    parsed_tasks = {
-        task.data["name"]: parse_task(task, schema=schema) for task in all_tasks
-    }
+            catalog = field.get("catalog") or ""
+            db, table = field["database"], field["table"]
+            key = (catalog, db, table)
+            names = [f"{db}.{table}"]
+            if catalog:
+                names.append(f"{catalog}.{db}.{table}")
+            for name in names:
+                if resolve(name, warn=False) == key:
+                    schema.setdefault(name, []).append(field["name"])
+    parsed_tasks = {}
+    for task in all_tasks:
+        preliminary = parse_task(task, schema={})
+        used_names = set(preliminary.reads) | set(preliminary.writes)
+        task_schema = {
+            name: columns for name, columns in schema.items() if name in used_names
+        }
+        parsed_tasks[task.data["name"]] = parse_task(
+            task, schema=_ParserSchema(task_schema)
+        )
     rebuild_all = (
         not storage.is_incremental
         or any(record.kind == "lineage" for record in records)
@@ -250,31 +360,7 @@ def write(records, generation, storage):
             "build_id": storage.build_id,
         },
     )
-    storage.execute(
-        """UNWIND $rows AS row MATCH (task:SDATask {generation:$generation, ref:row.ref})
-        UNWIND row.reads AS name
-        UNWIND [i IN range(0, size(name) - 1) WHERE substring(name, i, 1) = '.' | i] AS sep
-        MATCH (table:SDATable {generation:$generation, database:substring(name, 0, sep), name:substring(name, sep + 1)})
-        MERGE (task)-[:READS]->(table)""",
-        {"rows": rows, "generation": generation},
-    )
-    storage.execute(
-        """UNWIND $rows AS row MATCH (task:SDATask {generation:$generation, ref:row.ref})
-        UNWIND row.writes AS name
-        UNWIND [i IN range(0, size(name) - 1) WHERE substring(name, i, 1) = '.' | i] AS sep
-        MATCH (table:SDATable {generation:$generation, database:substring(name, 0, sep), name:substring(name, sep + 1)})
-        MERGE (task)-[:PRODUCES]->(table)""",
-        {"rows": rows, "generation": generation},
-    )
-    storage.execute(
-        """UNWIND $rows AS row
-        UNWIND [i IN range(0, size(row.upstream) - 1) WHERE substring(row.upstream, i, 1) = '.' | i] AS up_sep
-        UNWIND [i IN range(0, size(row.downstream) - 1) WHERE substring(row.downstream, i, 1) = '.' | i] AS down_sep
-        MATCH (a:SDATable {generation:$generation, database:substring(row.upstream, 0, up_sep), name:substring(row.upstream, up_sep + 1)})
-        MATCH (b:SDATable {generation:$generation, database:substring(row.downstream, 0, down_sep), name:substring(row.downstream, down_sep + 1)})
-        CREATE (a)-[r:DEPENDS_ON]->(b) SET r = row""",
-        {"rows": edges, "generation": generation},
-    )
+    _write_physical(storage, generation, rows, edges, resolve)
     if rows:
         storage.add_vectors(
             [r["ref"] for r in rows],
@@ -299,7 +385,10 @@ def write(records, generation, storage):
     if (
         storage.is_incremental
         and not rebuild_all
-        and getattr(storage, "rebuilt_table_keys", None)
+        and (
+            getattr(storage, "rebuilt_table_keys", None)
+            or getattr(storage, "_deleted_table_or_field", False)
+        )
     ):
         rebuilt_table_names: set[str] = set()
         for cat, db, tbl in storage.rebuilt_table_keys:
@@ -316,65 +405,44 @@ def write(records, generation, storage):
             ref = bounded_ref("task:" + quote(tname, safe=""), truncations)
             declared = list(declarations.get(tname, {}))
             result, resolved = resolve_task(task, declared, parsed_tasks[tname])
-            reads = sorted(
-                n
-                for n in (set(result.reads) | {u for u, _ in declared})
-                if n in rebuilt_table_names
+            reads = sorted(set(result.reads) | {u for u, _ in declared})
+            writes = sorted(set(result.writes) | {d for _, d in declared})
+            if not getattr(
+                storage, "_deleted_table_or_field", False
+            ) and not rebuilt_table_names.intersection(reads + writes):
+                continue
+            relink_rows.append(
+                {"ref": ref, "reads": reads, "writes": writes, "name": tname}
             )
-            writes = sorted(
-                n
-                for n in (set(result.writes) | {d for _, d in declared})
-                if n in rebuilt_table_names
-            )
-            if reads or writes:
-                relink_rows.append({"ref": ref, "reads": reads, "writes": writes})
             for u, d, e in resolved:
-                if u in rebuilt_table_names or d in rebuilt_table_names:
-                    relink_edges.append(
-                        {
-                            "upstream": u,
-                            "downstream": d,
-                            "evidence": e,
-                            "parse_status": result.status,
-                            "task_id": tname,
-                            "ref": ref,
-                            **_edge_provenance(
-                                task,
-                                declarations.get(tname, {}).get((u, d), []),
-                                storage.build_id,
-                            ),
-                        }
-                    )
-        if relink_rows:
-            storage.execute(
-                """UNWIND $rows AS row MATCH (task:SDATask {generation:$generation, ref:row.ref})
-                UNWIND row.reads AS name
-                UNWIND [i IN range(0, size(name) - 1) WHERE substring(name, i, 1) = '.' | i] AS sep
-                MATCH (table:SDATable {generation:$generation, database:substring(name, 0, sep), name:substring(name, sep + 1)})
-                MERGE (task)-[:READS]->(table)""",
-                {"rows": relink_rows, "generation": generation},
-            )
-            storage.execute(
-                """UNWIND $rows AS row MATCH (task:SDATask {generation:$generation, ref:row.ref})
-                UNWIND row.writes AS name
-                UNWIND [i IN range(0, size(name) - 1) WHERE substring(name, i, 1) = '.' | i] AS sep
-                MATCH (table:SDATable {generation:$generation, database:substring(name, 0, sep), name:substring(name, sep + 1)})
-                MERGE (task)-[:PRODUCES]->(table)""",
-                {"rows": relink_rows, "generation": generation},
-            )
-        if relink_edges:
-            storage.execute(
-                """UNWIND $rows AS row
-                UNWIND [i IN range(0, size(row.upstream) - 1) WHERE substring(row.upstream, i, 1) = '.' | i] AS up_sep
-                UNWIND [i IN range(0, size(row.downstream) - 1) WHERE substring(row.downstream, i, 1) = '.' | i] AS down_sep
-                MATCH (a:SDATable {generation:$generation, database:substring(row.upstream, 0, up_sep), name:substring(row.upstream, up_sep + 1)})
-                MATCH (b:SDATable {generation:$generation, database:substring(row.downstream, 0, down_sep), name:substring(row.downstream, down_sep + 1)})
-                MERGE (a)-[r:DEPENDS_ON {task_id: row.task_id, upstream: row.upstream, downstream: row.downstream}]->(b)
-                ON CREATE SET r = row""",
-                {"rows": relink_edges, "generation": generation},
-            )
+                relink_edges.append(
+                    {
+                        "upstream": u,
+                        "downstream": d,
+                        "evidence": e,
+                        "parse_status": result.status,
+                        "task_id": tname,
+                        "ref": ref,
+                        **_edge_provenance(
+                            task,
+                            declarations.get(tname, {}).get((u, d), []),
+                            storage.build_id,
+                        ),
+                    }
+                )
+        storage.execute(
+            "MATCH (t:SDATask {generation:$generation})-[r:READS|PRODUCES]->(:SDATable {generation:$generation}) WHERE t.ref IN $refs DELETE r",
+            {"generation": generation, "refs": [row["ref"] for row in relink_rows]},
+        )
+        storage.execute(
+            "MATCH (:SDATable {generation:$generation})-[r:DEPENDS_ON]->(:SDATable {generation:$generation}) WHERE r.task_id IN $names DELETE r",
+            {"generation": generation, "names": [row["name"] for row in relink_rows]},
+        )
+        _write_physical(
+            storage, generation, relink_rows, relink_edges, resolve, relink=True
+        )
     column_count, column_failures = write_column_lineage(
-        all_records, all_tasks, parsed_tasks, schema, generation, storage
+        all_records, all_tasks, parsed_tasks, schema, generation, storage, resolve
     )
     failures.extend(column_failures)
     column_failure_tasks = len({failure["task_id"] for failure in column_failures})
@@ -387,10 +455,13 @@ def write(records, generation, storage):
             **truncations,
         },
         failures=failures,
+        warnings=sorted(warnings),
     )
 
 
-def write_column_lineage(records, tasks, parsed_tasks, schema, generation, storage):
+def write_column_lineage(
+    records, tasks, parsed_tasks, schema, generation, storage, resolve=None
+):
     """Reconcile field edges against the complete source snapshot on every build."""
     declared = {}
     for record in records:
@@ -467,19 +538,22 @@ def write_column_lineage(records, tasks, parsed_tasks, schema, generation, stora
         {"generation": generation},
         detach=False,
     )
+    if resolve is None:
+        resolve, _ = _table_resolver(records)
     storage.execute(
         """UNWIND $rows AS row
-        UNWIND [i IN range(0, size(row.upstream_table) - 1)
-                WHERE substring(row.upstream_table, i, 1) = '.' | i] AS up_sep
-        UNWIND [i IN range(0, size(row.downstream_table) - 1)
-                WHERE substring(row.downstream_table, i, 1) = '.' | i] AS down_sep
-        MATCH (a:SDAField {generation:$generation,
-               database:substring(row.upstream_table, 0, up_sep),
-               table:substring(row.upstream_table, up_sep + 1), name:row.upstream_field})
-        MATCH (b:SDAField {generation:$generation,
-               database:substring(row.downstream_table, 0, down_sep),
-               table:substring(row.downstream_table, down_sep + 1), name:row.downstream_field})
-        CREATE (a)-[r:FIELD_DEPENDS_ON]->(b) SET r = row""",
-        {"rows": rows, "generation": generation},
+        MATCH (a:SDAField {generation:$generation, database:row.source.database,
+               table:row.source.name, name:row.properties.upstream_field})
+        WHERE coalesce(a.catalog, '') = row.source.catalog
+        MATCH (b:SDAField {generation:$generation, database:row.target.database,
+               table:row.target.name, name:row.properties.downstream_field})
+        WHERE coalesce(b.catalog, '') = row.target.catalog
+        CREATE (a)-[r:FIELD_DEPENDS_ON]->(b) SET r = row.properties""",
+        {
+            "rows": _physical_edge_rows(
+                rows, resolve, "upstream_table", "downstream_table"
+            ),
+            "generation": generation,
+        },
     )
     return len(rows), failures
