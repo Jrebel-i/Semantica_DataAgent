@@ -486,17 +486,24 @@ def _load_generation_dimension_values(
                 rows = knowledge.execute(
                     knowledge.read_graph(vals),
                     f"MATCH (v:{dim_label} {{generation:$generation}}) "
-                    "RETURN v.database AS database, v.table AS table, "
+                    "WHERE NOT coalesce(v.ambiguous_catalog, false) "
+                    "RETURN coalesce(v.catalog, '') AS catalog, v.database AS database, v.table AS table, "
                     "v.field AS field, collect(DISTINCT v.value) AS values",
                     {"generation": proj.generation},
                 )
-                by_db_tbl: dict[tuple[str, str], list[_PhysicalTable]] = {}
+                by_db_tbl: dict[tuple[str, str, str], list[_PhysicalTable]] = {}
                 for tbl in indexed_tables.values():
                     by_db_tbl.setdefault(
-                        (tbl.database.lower(), tbl.name.lower()), []
+                        (
+                            (tbl.catalog or "").lower(),
+                            tbl.database.lower(),
+                            tbl.name.lower(),
+                        ),
+                        [],
                     ).append(tbl)
                 for row in rows:
                     db_l = str(row.get("database") or "").lower()
+                    catalog_l = str(row.get("catalog") or "").lower()
                     tb_l = str(row.get("table") or "").lower()
                     fd_l = str(row.get("field") or "").lower()
                     raw_vals = row.get("values") or []
@@ -507,7 +514,7 @@ def _load_generation_dimension_values(
                     }
                     if len(cleaned) < 2:
                         continue
-                    for tbl in by_db_tbl.get((db_l, tb_l), ()):
+                    for tbl in by_db_tbl.get((catalog_l, db_l, tb_l), ()):
                         if (
                             fd_l in tbl.fields_by_lower
                             and fd_l not in tbl.partition_cols
@@ -521,22 +528,36 @@ def _load_generation_dimension_values(
                     exc_info=True,
                 )
 
-    def _fetch(db_name: str, tbl_name: str, fld_name: str) -> Sequence[str]:
+    def _fetch(
+        db_name: str, tbl_name: str, fld_name: str, catalog: str | None
+    ) -> Sequence[str]:
         if dimension_values_loader is not None:
             return dimension_values_loader(db_name, tbl_name, fld_name)
+        options = {"catalog": catalog} if catalog else {}
         if project_id in (None, project_context.DEFAULT_PROJECT_ID):
-            return knowledge.dimension_values(db_name, tbl_name, fld_name)
+            return knowledge.dimension_values(db_name, tbl_name, fld_name, **options)
         return knowledge.dimension_values(
-            db_name, tbl_name, fld_name, project_id=project_id
+            db_name, tbl_name, fld_name, project_id=project_id, **options
         )
 
     for tbl in indexed_tables.values():
+        if (
+            dimension_values_loader is not None
+            and sum(
+                other.database.lower() == tbl.database.lower()
+                and other.name.lower() == tbl.name.lower()
+                for other in indexed_tables.values()
+            )
+            > 1
+        ):
+            # Legacy injected loaders accept only a two-part identity.
+            continue
         for field_meta in tbl.fields:
             fname = str(field_meta["name"])
             if fname.lower() in tbl.partition_cols:
                 continue
             try:
-                raw_vals = _fetch(tbl.database, tbl.name, fname)
+                raw_vals = _fetch(tbl.database, tbl.name, fname, tbl.catalog)
             except Exception:
                 logger.debug(
                     "Skipping dimension values for %s.%s.%s",

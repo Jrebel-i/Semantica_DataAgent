@@ -275,10 +275,13 @@ def _knowledge_partitions(metadata, fields, project_id=None):
         if field.get("partition") is not True:
             continue
         arguments = (metadata["database"], metadata["name"], field["name"])
+        options = {"catalog": metadata["catalog"]} if metadata.get("catalog") else {}
         if project_id in (None, "default"):
-            values = knowledge.dimension_values(*arguments)
+            values = knowledge.dimension_values(*arguments, **options)
         else:
-            values = knowledge.dimension_values(*arguments, project_id=project_id)
+            values = knowledge.dimension_values(
+                *arguments, project_id=project_id, **options
+            )
         candidates = [
             value for value in values if isinstance(value, str) and value.strip()
         ]

@@ -131,19 +131,29 @@ def table_detail(
     context: Annotated[ProjectContext, Depends(project_scope)],
     database: str,
     table: str,
+    catalog: str | None = None,
 ):
     arguments = {"database": database, "names": [f"{database}.{table}"]}
     if context.project_id != DEFAULT_PROJECT_ID:
         arguments["project_id"] = context.project_id
     rows = knowledge.describe(**arguments)
-    match = next(
-        (
-            row
-            for row in rows
-            if row.get("database") == database and row.get("name") == table
-        ),
-        None,
-    )
+    matches = [
+        row
+        for row in rows
+        if row.get("database") == database
+        and row.get("name") == table
+        and (catalog is None or (row.get("catalog") or "") == catalog)
+    ]
+    if catalog is None and len(matches) > 1:
+        names = sorted(
+            ".".join(part for part in (row.get("catalog"), database, table) if part)
+            for row in matches
+        )
+        raise HTTPException(
+            status_code=422,
+            detail="Ambiguous table; specify catalog. Candidates: " + ", ".join(names),
+        )
+    match = next(iter(matches), None)
     if match is None:
         raise HTTPException(status_code=404, detail="Table not found")
     return match
