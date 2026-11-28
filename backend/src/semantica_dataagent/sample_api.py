@@ -75,6 +75,30 @@ def _table_metadata(table, project_id=None):
     else:
         matches = knowledge.describe(names=[qualified], project_id=project_id)
     metadata, reason = match_table(parsed, table_lookup(matches))
+    if parsed.db:
+        candidates = [
+            row
+            for row in matches
+            if isinstance(row, dict)
+            and str(row.get("database") or "").lower() == parsed.db.lower()
+            and str(row.get("name") or "").lower() == parsed.name.lower()
+        ]
+        defaults = [row for row in candidates if not row.get("catalog")]
+        if parsed.catalog and any(row.get("catalog") for row in candidates):
+            exact = [row for row in candidates if row.get("catalog") == parsed.catalog]
+            metadata = exact[0] if len(exact) == 1 else None
+            reason = (
+                None if metadata else ("ambiguous" if len(exact) > 1 else "catalog")
+            )
+        elif not parsed.catalog and len(candidates) == 1:
+            metadata, reason = candidates[0], None
+        elif not parsed.catalog and len(candidates) > 1 and len(defaults) == 1:
+            metadata, reason = defaults[0], None
+        elif not parsed.catalog and len(candidates) > 1:
+            names = sorted(_qualified(row) for row in candidates)
+            raise ToolInvalidInput(
+                f"表名 {table} 不唯一，请使用 catalog.database.table；候选: {', '.join(names)}"
+            )
     if metadata is None:
         for candidate in matches:
             if not isinstance(candidate, dict):
@@ -275,10 +299,13 @@ def _knowledge_partitions(metadata, fields, project_id=None):
         if field.get("partition") is not True:
             continue
         arguments = (metadata["database"], metadata["name"], field["name"])
+        options = {"catalog": metadata["catalog"]} if metadata.get("catalog") else {}
         if project_id in (None, "default"):
-            values = knowledge.dimension_values(*arguments)
+            values = knowledge.dimension_values(*arguments, **options)
         else:
-            values = knowledge.dimension_values(*arguments, project_id=project_id)
+            values = knowledge.dimension_values(
+                *arguments, project_id=project_id, **options
+            )
         candidates = [
             value for value in values if isinstance(value, str) and value.strip()
         ]
@@ -476,6 +503,10 @@ async def sample_table_data(
         raise ToolInvalidInput("项目不存在") from exc
     table = table.strip()
     metadata = _table_metadata(table, project_id=project_id)
+    if not exp.to_table(table, dialect="doris").catalog and metadata.get("catalog"):
+        raise ToolInvalidInput(
+            "表名需要包含目录的完整限定（catalog.database.table），省略目录可能落到默认目录"
+        )
     fields = _field_metadata(metadata)
     selected, truncated = _select_columns(metadata, fields, columns)
     runtime = None

@@ -297,6 +297,7 @@ const messages = {
     noLinkedDocuments: "暂无关联文档",
     loadingTable: "正在加载表详情…",
     tableDetailError: "表详情加载失败",
+    selectCatalog: "请选择表目录",
     retry: "重试",
     correctionPatchHint: "填写表说明的完整替换文本，审批通过后覆盖原说明。",
     correctionReasonHint: "说明为什么要修改，便于审批人核对依据。",
@@ -1539,6 +1540,7 @@ const messages = {
     noLinkedDocuments: "No linked documents",
     loadingTable: "Loading table details…",
     tableDetailError: "Failed to load table details",
+    selectCatalog: "Select a catalog",
     retry: "Retry",
     correctionPatchHint:
       "Enter the complete replacement for the table description. It replaces the current text after approval.",

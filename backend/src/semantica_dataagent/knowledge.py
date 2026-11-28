@@ -2253,8 +2253,25 @@ def dimension_values(database, table, field, project_id=None, catalog=None):
     """Return every indexed value for one field in the current generation."""
     values = _project_settings(project_id)
     project = project_context.from_values(values)
+    store = read_graph(values)
+    if catalog is None:
+        from .mcp_contract import ToolInvalidInput
+
+        candidates = execute(
+            store,
+            "MATCH (t:SDATable {generation:$generation, database:$database, name:$table}) "
+            "RETURN DISTINCT coalesce(t.catalog, '') AS catalog",
+            {"generation": project.generation, "database": database, "table": table},
+        )
+        catalogs = {row["catalog"] for row in candidates}
+        if len(catalogs) > 1 and "" not in catalogs:
+            names = sorted(f"{c}.{database}.{table}" for c in catalogs)
+            raise ToolInvalidInput(
+                "422: ambiguous table; candidates: " + ", ".join(names)
+            )
+        catalog = "" if "" in catalogs or not catalogs else next(iter(catalogs))
     rows = execute(
-        read_graph(values),
+        store,
         """MATCH (v:SDADimensionValue {generation:$generation})
            WHERE v.database = $database AND v.table = $table AND v.field = $field
              AND NOT coalesce(v.ambiguous_catalog, false)

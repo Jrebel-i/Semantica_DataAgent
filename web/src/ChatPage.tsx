@@ -199,6 +199,11 @@ export function ChatPage({
     onError: setError,
   });
 
+  const currentConversation = [...conversations, ...archivedConversations].find(
+    (conversation) => conversation.id === currentConversationId,
+  );
+  const citationProject = currentConversation?.project_id || projectId;
+
   const {
     catalogMode,
     catalogLoaded,
@@ -248,12 +253,18 @@ export function ChatPage({
     citationRef,
     citationDetail,
     citationError,
+    citationCandidates,
     citationLoading,
     resetCitation,
     openCitation,
     copySql,
     closeCitation,
-  } = useCitations({ token, messages: t, setError });
+  } = useCitations({
+    token,
+    project: citationProject === "default" ? undefined : citationProject,
+    messages: t,
+    setError,
+  });
 
   const selectedProject = projects.find((project) => project.id === projectId);
   const projectArchived = selectedProject?.status === "archived";
@@ -658,9 +669,6 @@ export function ChatPage({
     }
   }
 
-  const currentConversation = [...conversations, ...archivedConversations].find(
-    (conversation) => conversation.id === currentConversationId,
-  );
   const conversationSelectionChanged = Boolean(
     currentConversationId &&
     currentConversation &&
@@ -1025,7 +1033,14 @@ export function ChatPage({
               selectedTable={selectedTable}
               citationLoading={citationLoading}
               citationError={citationError}
+              citationCandidates={citationCandidates}
+              onChooseCandidate={(candidate) => {
+                void openCitation(citationRef, candidate.catalog);
+              }}
               token={token}
+              project={
+                citationProject === "default" ? undefined : citationProject
+              }
               onClose={closeCitation}
             />
           )}

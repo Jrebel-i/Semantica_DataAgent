@@ -1375,3 +1375,140 @@ test("支持在字段、表关联与派生文档上通过语义覆盖草案发�
     ).toBe(true),
   );
 });
+
+test("表详情歧义时显示候选并按所选 catalog 加载", async () => {
+  const row = table("shop", "orders");
+  installFetch([row]);
+  const fallback = vi.mocked(fetch).getMockImplementation()!;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/v1/tables/shop/orders")) {
+      const catalog = new URL(url, "http://localhost").searchParams.get(
+        "catalog",
+      );
+      if (catalog === null)
+        return Response.json(
+          {
+            detail:
+              "Ambiguous table; specify catalog. Candidates: hive.shop.orders, lake.shop.orders",
+            candidates: [
+              { catalog: "hive", database: "shop", name: "orders" },
+              { catalog: "lake", database: "shop", name: "orders" },
+            ],
+          },
+          { status: 422 },
+        );
+      return Response.json({ ...row, catalog, comment: `${catalog} chosen` });
+    }
+    return fallback(url, init);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "lake.shop.orders" }),
+  );
+  expect(await screen.findByText("lake chosen")).toBeTruthy();
+  await waitFor(() =>
+    expect(
+      fetcher.mock.calls.some(
+        ([url]) =>
+          String(url).includes("table-lineage?") &&
+          new URL(String(url), "http://localhost").searchParams.get("table") ===
+            "lake.shop.orders",
+      ),
+    ).toBe(true),
+  );
+});
+
+test("选择含逗号空格的目录时完整传递 catalog", async () => {
+  const row = table("shop", "orders");
+  installFetch([row]);
+  const fallback = vi.mocked(fetch).getMockImplementation()!;
+  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/v1/tables/shop/orders")) {
+      const catalog = new URL(url, "http://localhost").searchParams.get(
+        "catalog",
+      );
+      if (catalog === null)
+        return Response.json(
+          {
+            detail: "Ambiguous",
+            candidates: [
+              { catalog: "hive, lake", database: "shop", name: "orders" },
+              { catalog: "internal", database: "shop", name: "orders" },
+            ],
+          },
+          { status: 422 },
+        );
+      return Response.json({ ...row, catalog, comment: `${catalog} chosen` });
+    }
+    return fallback(url, init);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "hive, lake.shop.orders" }),
+  );
+  expect(await screen.findByText("hive, lake chosen")).toBeTruthy();
+  expect(
+    fetcher.mock.calls.some(
+      ([url]) =>
+        String(url).startsWith("/api/v1/tables/shop/orders?") &&
+        new URL(String(url), "http://localhost").searchParams.get("catalog") ===
+          "hive, lake",
+    ),
+  ).toBe(true);
+});
+
+test("外键跳转的重名候选使用各自原始库名", async () => {
+  const origin = {
+    ...table("src", "orders"),
+    relationships: [
+      {
+        name: "fk",
+        ref: "rel:fk",
+        from_table: "src.orders",
+        from_columns: ["id"],
+        to_table: "db.with.dot.orders",
+        to_columns: ["id"],
+      },
+    ],
+  };
+  const targets = ["hive", "lake"].map((catalog) => ({
+    ...table("db.with.dot", "orders"),
+    catalog,
+    comment: `${catalog} selected`,
+  }));
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === "/api/v1/projects") return Response.json(projects);
+    if (url.startsWith("/api/v1/categories")) return Response.json([]);
+    if (url.startsWith("/api/v1/tables?"))
+      return Response.json([origin, ...targets]);
+    if (url.startsWith("/api/v1/tables/src/orders?"))
+      return Response.json(origin);
+    if (url.startsWith("/api/v1/tables/db.with.dot/orders?")) {
+      const catalog = new URL(url, "http://localhost").searchParams.get(
+        "catalog",
+      );
+      return Response.json(targets.find((row) => row.catalog === catalog));
+    }
+    if (url.startsWith("/api/v1/table-lineage?"))
+      return Response.json({ upstream: [], downstream: [], tasks: [] });
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: "db.with.dot.orders" }),
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: "hive.db.with.dot.orders" }),
+  );
+  expect(await screen.findByText("hive selected")).toBeTruthy();
+  expect(
+    fetcher.mock.calls.some(
+      ([url]) =>
+        url.startsWith("/api/v1/tables/db.with.dot/orders?") &&
+        new URL(url, "http://localhost").searchParams.get("catalog") === "hive",
+    ),
+  ).toBe(true);
+});

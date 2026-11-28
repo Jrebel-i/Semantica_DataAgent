@@ -48,6 +48,10 @@ def lookup_dim_values(
             "catalog": catalog,
         },
     )
+    if len(parts) == 2 and catalog is None and len(candidates) > 1:
+        defaults = [row for row in candidates if not row["catalog"]]
+        if len(defaults) == 1:
+            candidates = defaults
     if len(candidates) > 1:
         names = sorted(
             ".".join(

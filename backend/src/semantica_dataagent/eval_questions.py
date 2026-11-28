@@ -216,7 +216,9 @@ def extract_tables_and_fields(
     for table in tree.find_all(exp.Table):
         if not table.name:
             continue
-        full = f"{table.db}.{table.name}".lower() if table.db else table.name.lower()
+        full = ".".join(
+            part for part in (table.catalog, table.db, table.name) if part
+        ).lower()
         if full in cte_names and not table.db:
             continue
         if full not in ordered_tables:
