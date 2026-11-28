@@ -1,6 +1,10 @@
 """Append task nodes and table-level lineage for the current build."""
 
+from dataclasses import replace
 from urllib.parse import quote
+
+import sqlglot
+from sqlglot import exp
 
 from .plugins import parse_task
 from .refs import bounded_ref
@@ -160,6 +164,77 @@ class _ParserSchema(dict):
         ]
 
 
+def _parse_with_schema(task, preliminary, schema):
+    """Disambiguate mixed qualified SQL names for sqlglot's schema lookup."""
+    if preliminary.status != "success":
+        return preliminary
+    names = set(preliminary.reads) | set(preliminary.writes)
+    task_schema = {name: columns for name, columns in schema.items() if name in names}
+    qualified_suffixes = {
+        name.split(".", 1)[1] for name in task_schema if name.count(".") == 2
+    }
+    if task.data.get("type") not in {
+        "sql",
+        "hive",
+        "spark",
+        "doris",
+    } or not qualified_suffixes.intersection(
+        name for name in task_schema if name.count(".") == 1
+    ):
+        return parse_task(task, schema=_ParserSchema(task_schema))
+    dialect = task.data.get("dialect", task.data.get("type", "hive"))
+    if dialect == "sql":
+        dialect = "hive"
+    prefix = "__sda_unqualified__"
+    while any(name.startswith(prefix + ".") for name in task_schema):
+        prefix += "_"
+    mapping = {name: f"{prefix}.{name}" for name in task_schema if name.count(".") == 1}
+    try:
+        statements = sqlglot.parse(
+            task.data["sql"], read=dialect, error_level=sqlglot.ErrorLevel.RAISE
+        )
+        for statement in statements:
+            if statement is None:
+                continue
+            for table in statement.find_all(exp.Table):
+                name = ".".join(
+                    part for part in (table.catalog, table.db, table.name) if part
+                )
+                if name in mapping:
+                    table.set("catalog", exp.to_identifier(prefix))
+            for column in statement.find_all(exp.Column):
+                name = ".".join(
+                    part for part in (column.catalog, column.db, column.table) if part
+                )
+                if name in mapping:
+                    column.set("catalog", exp.to_identifier(prefix))
+        normalized_sql = "; ".join(
+            statement.sql(dialect=dialect)
+            for statement in statements
+            if statement is not None
+        )
+    except (sqlglot.errors.SqlglotError, ValueError) as exc:
+        return replace(
+            preliminary, column_edges=[], column_status="failed", column_reason=str(exc)
+        )
+    normalized = replace(task, data={**task.data, "sql": normalized_sql})
+    normalized_schema = {
+        mapping.get(name, name): fields for name, fields in task_schema.items()
+    }
+    parsed = parse_task(normalized, schema=normalized_schema)
+    reverse = {value: key for key, value in mapping.items()}
+    columns = [
+        (reverse.get(up, up), source, reverse.get(down, down), target)
+        for up, source, down, target in (parsed.column_edges or [])
+    ]
+    return replace(
+        preliminary,
+        column_edges=columns,
+        column_status=parsed.column_status,
+        column_reason=parsed.column_reason,
+    )
+
+
 def write(records, generation, storage):
     all_records = storage.all_records if storage.all_records is not None else records
     all_tasks = [r for r in all_records if r.kind == "task"]
@@ -181,13 +256,7 @@ def write(records, generation, storage):
     parsed_tasks = {}
     for task in all_tasks:
         preliminary = parse_task(task, schema={})
-        used_names = set(preliminary.reads) | set(preliminary.writes)
-        task_schema = {
-            name: columns for name, columns in schema.items() if name in used_names
-        }
-        parsed_tasks[task.data["name"]] = parse_task(
-            task, schema=_ParserSchema(task_schema)
-        )
+        parsed_tasks[task.data["name"]] = _parse_with_schema(task, preliminary, schema)
     rebuild_all = (
         not storage.is_incremental
         or any(record.kind == "lineage" for record in records)
@@ -382,16 +451,23 @@ def write(records, generation, storage):
                 for r in rows
             ],
         )
+    selected_table_keys = {
+        (
+            record.data.get("catalog") or "",
+            record.data["database"],
+            record.data["table"],
+        )
+        for record in records
+        if record.kind == "field"
+    }
+    selected_table_keys.update(getattr(storage, "rebuilt_table_keys", set()))
     if (
         storage.is_incremental
         and not rebuild_all
-        and (
-            getattr(storage, "rebuilt_table_keys", None)
-            or getattr(storage, "_deleted_table_or_field", False)
-        )
+        and (selected_table_keys or getattr(storage, "_deleted_table_or_field", False))
     ):
         rebuilt_table_names: set[str] = set()
-        for cat, db, tbl in storage.rebuilt_table_keys:
+        for cat, db, tbl in selected_table_keys:
             rebuilt_table_names.add(f"{db}.{tbl}")
             if cat:
                 rebuilt_table_names.add(f"{cat}.{db}.{tbl}")
@@ -430,6 +506,27 @@ def write(records, generation, storage):
                         ),
                     }
                 )
+        known_tasks = {task.data["name"] for task in all_tasks}
+        orphan_edges = [
+            record.data
+            for record in all_declarations
+            if record.data.get("task_id") not in known_tasks
+            and (
+                getattr(storage, "_deleted_table_or_field", False)
+                or record.data["upstream"] in rebuilt_table_names
+                or record.data["downstream"] in rebuilt_table_names
+            )
+        ]
+        for orphan in orphan_edges:
+            resolve(orphan["upstream"])
+            resolve(orphan["downstream"])
+        storage.execute(
+            """UNWIND $rows AS row
+            MATCH (:SDATable {generation:$generation})-[r:DEPENDS_ON]->(:SDATable {generation:$generation})
+            WHERE r.task_id = coalesce(row.task_id, '') AND r.upstream = row.upstream AND r.downstream = row.downstream
+            DELETE r""",
+            {"generation": generation, "rows": orphan_edges},
+        )
         storage.execute(
             "MATCH (t:SDATask {generation:$generation})-[r:READS|PRODUCES]->(:SDATable {generation:$generation}) WHERE t.ref IN $refs DELETE r",
             {"generation": generation, "refs": [row["ref"] for row in relink_rows]},
@@ -463,6 +560,8 @@ def write_column_lineage(
     records, tasks, parsed_tasks, schema, generation, storage, resolve=None
 ):
     """Reconcile field edges against the complete source snapshot on every build."""
+    if resolve is None:
+        resolve, _ = _table_resolver(records)
     declared = {}
     for record in records:
         if record.kind != "column_lineage":
@@ -494,6 +593,8 @@ def write_column_lineage(
             )
         for edge in sorted(parsed | declared_for_task.keys()):
             upstream, source, downstream, target = edge
+            resolve(upstream)
+            resolve(downstream)
             if source not in schema.get(upstream, []) or target not in schema.get(
                 downstream, []
             ):
@@ -527,6 +628,8 @@ def write_column_lineage(
     for items in declared.values():
         for edge, record in items.items():
             upstream, source, downstream, target = edge
+            resolve(upstream)
+            resolve(downstream)
             if source in schema.get(upstream, []) and target in schema.get(
                 downstream, []
             ):
@@ -538,8 +641,6 @@ def write_column_lineage(
         {"generation": generation},
         detach=False,
     )
-    if resolve is None:
-        resolve, _ = _table_resolver(records)
     storage.execute(
         """UNWIND $rows AS row
         MATCH (a:SDAField {generation:$generation, database:row.source.database,

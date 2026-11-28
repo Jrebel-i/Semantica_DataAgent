@@ -54,6 +54,10 @@ def check_incremental_relink(ctx):
     original = path.read_bytes()
     fields_path = ctx.source_dir / "fields.json"
     original_fields = fields_path.read_bytes()
+    tasks_path = ctx.source_dir / "tasks.json"
+    original_tasks = tasks_path.read_bytes()
+    lineage_path = ctx.source_dir / "lineage.json"
+    original_lineage = lineage_path.read_bytes() if lineage_path.exists() else None
     driver = GraphDatabase.driver(
         ctx.config.neo4j_uri, auth=(ctx.config.neo4j_user, ctx.runtime.password)
     )
@@ -71,7 +75,7 @@ def check_incremental_relink(ctx):
                     and result["build_type"] == "incremental",
                     f"incremental failed: {result}",
                 )
-                return
+                return result
             time.sleep(1)
         raise AssertionError("incremental build timed out")
 
@@ -126,12 +130,73 @@ def check_incremental_relink(ctx):
             == [{"source": "internal", "target": "internal", "task": "i346_two"}],
             f"deleted qualified endpoints: {removed_qualified}",
         )
+        path.write_bytes(original)
+        fields_path.write_bytes(original_fields)
+        build()
+        path.write_text(
+            json.dumps([row for row in rows if row["catalog"] == "hive"]),
+            encoding="utf-8",
+        )
+        build()
+        table_only = edges()
+        ctx.require(
+            {edge["task"] for edge in table_only} == {"i346_three", "i346_two"},
+            f"table-only removal: {table_only}",
+        )
+        fields_path.write_text(
+            json.dumps([row for row in field_rows if row["catalog"] == "hive"]),
+            encoding="utf-8",
+        )
+        tasks_path.write_text("[]", encoding="utf-8")
+        lineage_path.write_text(
+            json.dumps(
+                [
+                    {
+                        "upstream": "i346shop.orders",
+                        "downstream": "i346shop.output",
+                        "evidence": "declared",
+                        "parse_status": "success",
+                    }
+                ]
+            ),
+            encoding="utf-8",
+        )
+        build()
+        ctx.require(
+            any(not edge["task"] for edge in edges()), "orphan declared lineage missing"
+        )
+        path.write_bytes(original)
+        fields_path.write_bytes(original_fields)
+        ambiguous_build = build()
+        orphan_after = edges()
+        for name in ("orders", "output"):
+            ctx.require(
+                any(
+                    entry.get("level") == "info"
+                    and entry.get("message", "").startswith("WARNING")
+                    and f"hive.i346shop.{name}" in entry["message"]
+                    and f"internal.i346shop.{name}" in entry["message"]
+                    for entry in ambiguous_build.get("logs", [])
+                ),
+                f"missing orphan ambiguity warning for {name}",
+            )
+        ctx.require(
+            all(edge["task"] for edge in orphan_after),
+            f"ambiguous orphan edge retained: {orphan_after}",
+        )
         return {
             "single": single,
             "ambiguous": ambiguous,
             "removed_qualified": removed_qualified,
+            "table_only": table_only,
+            "orphan_after": orphan_after,
         }
     finally:
         path.write_bytes(original)
         fields_path.write_bytes(original_fields)
+        tasks_path.write_bytes(original_tasks)
+        if original_lineage is None:
+            lineage_path.unlink(missing_ok=True)
+        else:
+            lineage_path.write_bytes(original_lineage)
         driver.close()
