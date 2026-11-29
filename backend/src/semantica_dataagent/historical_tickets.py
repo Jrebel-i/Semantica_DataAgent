@@ -750,6 +750,25 @@ def propose_ticket_from_feedback(
     }
 
 
+def _matches_discovery_template(
+    proposal: CorrectionProposal, fingerprint: str, candidate_sql: str
+) -> bool:
+    previous = proposal_suppression.trigger_evidence(proposal.gate_report)
+    if previous.get("fingerprint"):
+        return previous["fingerprint"] == fingerprint
+    clusters = previous.get("sql_clusters")
+    if not isinstance(clusters, list) or not any(
+        isinstance(cluster, dict) and cluster.get("fingerprint") == fingerprint
+        for cluster in clusters
+    ):
+        return False
+    # Generic synthesis persists multiple input templates. Only match one if
+    # its SQL was actually rendered into the historical ticket.
+    patch = proposal.original_patch or proposal.patch
+    match = _SQL_BLOCK_RE.search(patch)
+    return match is not None and match.group(1).strip() == candidate_sql.strip()
+
+
 def propose_ticket_from_discovery(
     project_id: str,
     *,
@@ -795,10 +814,9 @@ def propose_ticket_from_discovery(
             for row in proposals:
                 if not is_historical_ticket_target(row.target):
                     continue
-                previous = proposal_suppression.trigger_evidence(row.gate_report)
-                if previous.get(
-                    "fingerprint"
-                ) == fingerprint and proposal_suppression.blocks_retry(row, disc_ev):
+                if _matches_discovery_template(
+                    row, fingerprint, candidate_sql
+                ) and proposal_suppression.blocks_retry(row, disc_ev):
                     return ("deduplicated", row.id, "duplicate_historical_ticket", {})
 
     synthesized = synthesize_historical_ticket(

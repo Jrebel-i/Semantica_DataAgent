@@ -92,30 +92,62 @@ def _count(value: Any) -> int:
     return value if type(value) is int and value > 0 else 0
 
 
-def _has_new_evidence(previous: Mapping[str, Any], current: Mapping[str, Any]) -> bool:
+def _candidate_tables(patch: Mapping[str, Any]) -> set[str]:
+    """Mirror the candidate table scope used when discovery persists evidence."""
+    refs = set()
+    for section, pairs in (
+        ("tables", (("database", "name"),)),
+        ("fields", (("database", "table"),)),
+        (
+            "relationships",
+            (("from_database", "from_table"), ("to_database", "to_table")),
+        ),
+        ("metrics", ()),
+    ):
+        entries = patch.get(section)
+        if not isinstance(entries, Mapping):
+            continue
+        for key, entry in entries.items():
+            if section == "tables":
+                refs.add(str(key))
+            if not isinstance(entry, Mapping):
+                continue
+            for database, table in pairs:
+                if entry.get(database) and entry.get(table):
+                    refs.add(f"{entry[database]}.{entry[table]}")
+            if section == "metrics":
+                refs.update(_strings(entry.get("tables")))
+                if entry.get("table"):
+                    refs.add(str(entry["table"]))
+    return {name.lower() for name in refs}
+
+
+def _matches_candidate_table(table: str, refs: set[str]) -> bool:
+    short = ".".join(table.split(".")[-2:])
+    return (
+        table in refs or short in refs or any(ref.endswith(f".{short}") for ref in refs)
+    )
+
+
+def _has_new_evidence(
+    previous: Mapping[str, Any],
+    current: Mapping[str, Any],
+    structured_patch: Mapping[str, Any] | None,
+) -> bool:
     previous_clusters = _clusters(previous)
     current_clusters = _clusters(current)
-    previous_tables = _tables([previous, *previous_clusters])
     raw_cluster_batch = "query_history_frequency" not in current
-    if raw_cluster_batch and previous_tables:
-        # The synthesizer sees the whole batch. Compare clusters that touch
-        # tables in the previous decision, or whose template was cited directly.
-        old_fingerprints = {
-            item.get("fingerprint")
-            for item in previous_clusters
-            if isinstance(item.get("fingerprint"), str)
-        }
-        if isinstance(previous.get("fingerprint"), str):
-            old_fingerprints.add(previous["fingerprint"])
-        current_clusters = [
+    if raw_cluster_batch and current_clusters and structured_patch:
+        refs = _candidate_tables(structured_patch)
+        relevant = [
             cluster
             for cluster in current_clusters
-            if _tables([cluster]) & previous_tables
-            or (
-                isinstance(cluster.get("fingerprint"), str)
-                and cluster["fingerprint"] in old_fingerprints
+            if any(
+                _matches_candidate_table(table, refs) for table in _tables([cluster])
             )
         ]
+        if relevant:
+            current_clusters = relevant
 
     frequency_clusters = current_clusters
     if raw_cluster_batch and len(previous_clusters) == _PERSISTED_CLUSTER_LIMIT:
@@ -142,7 +174,13 @@ def _has_new_evidence(previous: Mapping[str, Any], current: Mapping[str, Any]) -
         return True
 
     previous_callers = _count(previous.get("distinct_callers"))
-    if previous_callers and _count(current.get("distinct_callers")) > previous_callers:
+    current_callers = _count(current.get("distinct_callers"))
+    if raw_cluster_batch:
+        current_callers = max(
+            (_count(cluster.get("distinct_callers")) for cluster in frequency_clusters),
+            default=current_callers,
+        )
+    if previous_callers and current_callers > previous_callers:
         return True
 
     old_frequency = _count(previous.get("query_history_frequency"))
@@ -159,8 +197,14 @@ def _has_new_evidence(previous: Mapping[str, Any], current: Mapping[str, Any]) -
     return new_frequency - old_frequency >= 5 and new_frequency * 2 >= old_frequency * 3
 
 
-def blocks_retry(proposal: CorrectionProposal, current: Mapping[str, Any]) -> bool:
+def blocks_retry(
+    proposal: CorrectionProposal,
+    current: Mapping[str, Any],
+    *,
+    structured_patch: Mapping[str, Any] | None = None,
+) -> bool:
     """Decide whether a matching row from duplicate_pool still blocks a candidate."""
     if proposal.status not in {"rejected", "reverted"}:
         return True
-    return not _has_new_evidence(trigger_evidence(proposal.gate_report), current)
+    previous = trigger_evidence(proposal.gate_report)
+    return not previous or not _has_new_evidence(previous, current, structured_patch)

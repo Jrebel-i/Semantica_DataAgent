@@ -1226,7 +1226,9 @@ def check_duplicate_candidate(
                 if (
                     isinstance(other_sp, Mapping)
                     and _overrides_overlap(structured_patch, other_sp, schema_index)
-                    and proposal_suppression.blocks_retry(prop, raw_evidence or {})
+                    and proposal_suppression.blocks_retry(
+                        prop, raw_evidence or {}, structured_patch=structured_patch
+                    )
                 ):
                     return DuplicateCheckResult(
                         True,

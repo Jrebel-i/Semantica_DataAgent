@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -90,11 +91,6 @@ def _retry(
     additional_clusters = [
         {**cluster, "fingerprint": source, "execution_count": 1} for source in sources
     ]
-    unrelated = {
-        "fingerprint": "order-template",
-        "tables": ["shop.orders"],
-        "execution_count": 100,
-    }
     with bind_mcp_context(requester), corrections.trusted_discovery_source():
         candidates = knowledge_synthesizer.synthesize_proposals(
             project_id=project,
@@ -102,7 +98,7 @@ def _retry(
             description=TITLE,
             raw_evidence={
                 "run_id": run_id,
-                "sql_clusters": [cluster, *additional_clusters, unrelated],
+                "sql_clusters": [cluster, *additional_clusters],
             },
             skip_duplicates=True,
             llm_fn=lambda _: {
@@ -261,3 +257,117 @@ def test_retry_with_new_evidence_still_obeys_ticket_leakage_gate(proposals):
         "eval_benchmark_leakage_guard",
     )
     assert _pending(project) == 0
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_override_retry_uses_candidate_tables_and_readable_evidence(proposals, damaged):
+    from semantica_dataagent.discovery_runner import _enrich_proposal_evidence
+
+    client, _, project, _ = proposals
+    structured = {
+        "version": 1,
+        "metrics": {
+            "refunds": {
+                "name": "refunds",
+                "expression": "SUM(amount)",
+                "tables": ["shop.refunds"],
+            }
+        },
+    }
+    candidate = SimpleNamespace(
+        target="metric:refunds",
+        target_kind="override",
+        structured_patch=structured,
+        reason="退款金额",
+        patch="",
+        resolved_path="overrides/semantic_overrides.yaml",
+    )
+    clusters = [
+        {
+            "fingerprint": fingerprint,
+            "tables": tables,
+            "execution_count": count,
+            "distinct_callers": 2,
+            "template_sql": SQL,
+            "dialect": "doris",
+        }
+        for fingerprint, tables, count in [
+            ("join", ["shop.refunds", "shop.payments"], 10),
+            ("payments", ["shop.payments"], 100),
+        ]
+    ]
+    evidence, _ = _enrich_proposal_evidence(
+        candidate,
+        run_id="first",
+        enable_fk_probing=False,
+        cluster_summaries=clusters,
+        passed_outcomes=[],
+    )
+    assert [cluster["fingerprint"] for cluster in evidence["sql_clusters"]] == ["join"]
+    with sessions().begin() as db:
+        row = CorrectionProposal(
+            project_id=project,
+            owner_id="fixture",
+            target=candidate.target,
+            target_kind="override",
+            patch="",
+            original="",
+            diff="",
+            reason=candidate.reason,
+            structured_patch=json.dumps(structured),
+            gate_report=json.dumps({"evidence": {"trigger_evidence": evidence}}),
+        )
+        db.add(row)
+        db.flush()
+        proposal_id = row.id
+    _review(client, project, proposal_id, "reject")
+
+    if damaged:
+        with sessions().begin() as db:
+            db.get(CorrectionProposal, proposal_id).gate_report = "{"
+
+    def duplicate():
+        return knowledge_synthesizer.check_duplicate_candidate(
+            project,
+            target=candidate.target,
+            target_kind="override",
+            resolved_path=candidate.resolved_path,
+            patch="",
+            structured_patch=structured,
+            reason=candidate.reason,
+            raw_evidence={"sql_clusters": clusters},
+        ).is_duplicate
+
+    assert duplicate()
+    clusters[0]["distinct_callers"] += 1
+    assert duplicate() is damaged
+
+
+def test_discovery_ticket_retry_matches_rejected_synthesis_sql(proposals):
+    client, requester, project, _ = proposals
+    with bind_mcp_context(requester), corrections.trusted_discovery_source():
+        created = corrections.propose_in_project(
+            project,
+            target="document:knowledge/historical-tickets/curated-refunds.md",
+            target_kind="document",
+            patch=historical_tickets.render_ticket_markdown(
+                title="汇总退款金额", caliber="只含已完成退款", reference_sql=SQL
+            ),
+            reason="核对退款汇总口径",
+            source="discovery",
+            evidence={
+                "query_history_frequency": 10,
+                "distinct_callers": 2,
+                "sql_clusters": [
+                    {
+                        "fingerprint": "refund-template",
+                        "tables": ["shop.refunds"],
+                        "execution_count": 10,
+                    }
+                ],
+            },
+        )
+    _review(client, project, created["proposal_id"], "reject")
+    _retry("ticket", project, requester)
+    assert _pending(project) == 0
+    assert _retry("ticket", project, requester, frequency=15)
