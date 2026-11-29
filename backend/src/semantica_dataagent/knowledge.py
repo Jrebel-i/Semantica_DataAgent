@@ -823,9 +823,9 @@ def build_storage(values, embedding_stats=None):
         try:
             if values.get("_build_id"):
                 with sessions().begin() as db:
-                    db.get(Build, values["_build_id"]).affected_files = json.dumps(
-                        {"full_started": True}
-                    )
+                    build = db.get(Build, values["_build_id"])
+                    if build.build_type != "incremental":
+                        build.affected_files = json.dumps({"full_started": True})
             delete_batches(
                 lambda query, params: execute(graph_store, query, params),
                 "MATCH (n:SDAEntity {generation:$generation})",
@@ -1273,6 +1273,7 @@ def run_build(build_id):
                 db.query(Build)
                 .filter(
                     Build.project_id == project.project_id,
+                    Build.generation == generation,
                     Build.id > (previous.id if previous else 0),
                     Build.id < build_id,
                     Build.status == "failed",
@@ -1437,7 +1438,7 @@ def run_build(build_id):
 
         values["_build_id"] = build_id
 
-        if build_type == "incremental":
+        def record_affected_files():
             # Inspect the published generation only to preserve affected-files accounting.
             with incremental_storage(values, stats) as storage:
                 if use_entity_diff:
@@ -1570,18 +1571,6 @@ def run_build(build_id):
                         params,
                     )
                     old_ids.update(row["ref"] for row in found if row["ref"])
-                    selected_ids = {id(record) for record in selected}
-                    rebuilt = [
-                        record
-                        for record in records
-                        if id(record) not in selected_ids
-                        and (ref := _entity_ref(record)) is not None
-                        and ref in old_ids
-                    ]
-                    if rebuilt:
-                        selected = [*selected, *rebuilt]
-                        for record in rebuilt:
-                            counts[record.kind] = counts.get(record.kind, 0) + 1
                     with sessions().begin() as db:
                         db.get(Build, build_id).affected_files = json.dumps(
                             {
@@ -1591,15 +1580,14 @@ def run_build(build_id):
                             }
                         )
 
+        def allocate_snapshot():
+            nonlocal generation, values, project, new_values
             generation = project.new_generation()
             values = project_context.with_generation(values, generation)
             project = project_context.from_values(values)
-            new_values = values.copy()
             with sessions().begin() as db:
                 db.get(Build, build_id).generation = generation
-
-        # A fresh generation always needs the entire snapshot, regardless of intent.
-        selected = records
+            new_values = values.copy()
 
         def write_snapshot():
             with build_storage(values, stats) as storage:
@@ -1610,7 +1598,7 @@ def run_build(build_id):
                     build_id,
                     generation,
                     storage,
-                    selected,
+                    records,
                     records,
                     counts,
                     failures,
@@ -1622,6 +1610,9 @@ def run_build(build_id):
             read_vectors(values)
 
         try:
+            if build_type == "incremental":
+                record_affected_files()
+                allocate_snapshot()
             write_snapshot()
         except Exception as exc:
             if build_type != "incremental":
@@ -1633,12 +1624,15 @@ def run_build(build_id):
                 f"Incremental build failed ({exc}); falling back to full build",
                 "warning",
             )
-            # Keep the same registered generation until cleanup succeeds: a crash at
-            # any point remains discoverable by startup recovery.
-            try:
-                delete_generation_data(new_values)
-            except Exception as cleanup_error:  # noqa: BLE001 - preserve the original failure
-                raise RuntimeError(f"{exc}; cleanup failed: {cleanup_error}") from exc
+            # Keep the failed attempt registered until both stores are clean.
+            if new_values is not None:
+                try:
+                    delete_generation_data(new_values)
+                except Exception as cleanup_error:  # noqa: BLE001 - preserve the original failure
+                    raise RuntimeError(
+                        f"{exc}; cleanup failed: {cleanup_error}"
+                    ) from exc
+                new_values = None
             build_type = "full"
             previous_hashes = {}
             previous_generated = set()
@@ -1650,6 +1644,7 @@ def run_build(build_id):
                 row.build_type = "full"
                 row.fallback_reason = "incremental_failed"
                 row.affected_files = None
+            allocate_snapshot()
             write_snapshot()
         _record_log(build_id, logs, "build", "Build succeeded")
         if new_values is not None:
