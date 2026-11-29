@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -511,12 +512,84 @@ def _normalize_eval_text(value: str) -> str:
 
 
 def _normalize_eval_sql_fingerprint(sql: str, dialect: str = "doris") -> str:
-    from .query_history_miner import scrub_and_fingerprint_sql
+    """Fingerprint SQL for evaluation deduplication, retaining literal values."""
+    from .query_history_miner import _parse_readonly_query
 
-    _, fp, _, _ = scrub_and_fingerprint_sql(sql, dialect=dialect)
-    if fp:
-        return fp
-    return _normalize_eval_text(sql)
+    tree, _ = _parse_readonly_query(sql, preferred_dialect=dialect)
+    if tree is None:
+        return ""
+    # Alias binding and clause removal are scoped to simple SELECTs.  Keep complex
+    # queries intact rather than guessing how correlated names are bound.
+    if isinstance(tree, exp.Select) and not any(
+        node is not tree and isinstance(node, (exp.Query, exp.Subquery, exp.With))
+        for node in tree.walk()
+    ):
+        limit = tree.args.get("limit")
+        scalar = (
+            not tree.args.get("group")
+            and not tree.args.get("having")
+            and not tree.args.get("qualify")
+            and not tree.args.get("offset")
+            and not any(isinstance(node, exp.Window) for node in tree.walk())
+            and all(
+                any(isinstance(node, exp.AggFunc) for node in item.walk())
+                for item in tree.expressions
+            )
+        )
+        if limit and scalar and isinstance(limit.expression, exp.Literal):
+            value = limit.expression
+            if not value.is_string and value.this.isdigit() and int(value.this) > 0:
+                tree.set("limit", None)
+        if scalar and not tree.args.get("limit") and not tree.args.get("offset"):
+            tree.set("order", None)
+
+        tables = list(tree.find_all(exp.Table))
+        names = [table.alias_or_name.lower() for table in tables]
+        if len(names) == len(set(names)):
+            aliases = {
+                name: f"__eval_table_{index}" for index, name in enumerate(names)
+            }
+            for column in tree.find_all(exp.Column):
+                if column.table.lower() in aliases:
+                    column.set(
+                        "table", exp.to_identifier(aliases[column.table.lower()])
+                    )
+            for index, table in enumerate(tables):
+                table.set(
+                    "alias",
+                    exp.TableAlias(this=exp.to_identifier(f"__eval_table_{index}")),
+                )
+
+        referenced = {
+            column.name.lower()
+            for column in tree.find_all(exp.Column)
+            if not column.table
+        }
+        tree.set(
+            "expressions",
+            [
+                item.this
+                if isinstance(item, exp.Alias) and item.alias.lower() not in referenced
+                else item
+                for item in tree.expressions
+            ],
+        )
+        where = tree.args.get("where")
+        if where:
+            parts: list[exp.Expression] = []
+
+            def collect(node: exp.Expression) -> None:
+                if isinstance(node, exp.And):
+                    collect(node.this)
+                    collect(node.expression)
+                else:
+                    parts.append(node)
+
+            collect(where.this)
+            parts.sort(key=lambda part: part.sql(dialect="doris", comments=False))
+            where.set("this", exp.and_(*parts, copy=False))
+    normalized = tree.sql(dialect="doris", comments=False)
+    return hashlib.sha256(normalized.encode("utf-8")).hexdigest()
 
 
 def find_duplicate_eval_question(
@@ -537,10 +610,8 @@ def find_duplicate_eval_question(
         return None
 
     target_q = _normalize_eval_text(question)
-    target_fp = template_fingerprint or _normalize_eval_sql_fingerprint(
-        reference_sql, dialect=dialect
-    )
-    target_sql_norm = _normalize_eval_text(reference_sql)
+    # Template fingerprints erase literal values and cannot establish eval equality.
+    target_fp = _normalize_eval_sql_fingerprint(reference_sql, dialect=dialect)
 
     for row in rows:
         existing_q = _normalize_eval_text(str(row.get("question") or ""))
@@ -548,14 +619,15 @@ def find_duplicate_eval_question(
             return row
         existing_sql = str(row.get("reference_sql") or "").strip()
         if existing_sql:
-            if (
-                target_sql_norm
-                and _normalize_eval_text(existing_sql) == target_sql_norm
-            ):
-                return row
             existing_fp = _normalize_eval_sql_fingerprint(
                 existing_sql, dialect=str(row.get("dialect") or dialect)
             )
+            if (
+                not target_fp
+                and not existing_fp
+                and reference_sql.strip() == existing_sql
+            ):
+                return row
             if target_fp and existing_fp == target_fp:
                 return row
     return None
