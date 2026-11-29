@@ -17,7 +17,13 @@ from typing import Any, Literal
 import httpx
 from cryptography.fernet import InvalidToken
 
-from . import knowledge, project_context, provider_probe, semantic_overrides
+from . import (
+    knowledge,
+    project_context,
+    proposal_suppression,
+    provider_probe,
+    semantic_overrides,
+)
 from .agent_profile_api import _catalog_set
 from .agent_types import ProviderConfig
 from .assistant_catalog import is_catalog_governed, resolve_system_default_llm
@@ -1095,8 +1101,9 @@ def check_duplicate_candidate(
     is_new_file: bool = False,
     existing_overrides: Mapping[str, Any] | None = None,
     existing_docs: Sequence[Mapping[str, Any]] = (),
+    raw_evidence: Mapping[str, Any] | None = None,
 ) -> DuplicateCheckResult:
-    """Detect whether a candidate proposal duplicates existing knowledge or a pending proposal."""
+    """Detect whether a candidate proposal duplicates existing knowledge or is blocked by proposal history."""
     schema_index: semantic_overrides._SchemaIndex | None = None
     if target_kind == "override" and structured_patch is not None:
         if existing_overrides is not None:
@@ -1191,16 +1198,17 @@ def check_duplicate_candidate(
         _normalize_text_for_dup(patch).encode("utf-8")
     ).hexdigest()
     with sessions()() as db:
-        open_props = (
-            db.query(CorrectionProposal)
-            .filter(
-                CorrectionProposal.project_id == project_id,
-                CorrectionProposal.status.in_(("pending", "applying")),
-            )
-            .order_by(CorrectionProposal.created_at.desc())
-            .all()
+        proposals = proposal_suppression.duplicate_pool(
+            db, project_id, ("pending", "applying", "reverting")
         )
-        for prop in open_props:
+        for prop in proposals.order_by(CorrectionProposal.created_at.desc()).all():
+            suppressed = prop.status in {"rejected", "reverted"}
+            label = "冷却中的" if suppressed else "待审批"
+            duplicate_of = (
+                f"suppressed_proposal:{prop.id}"
+                if suppressed
+                else f"pending_proposal:{prop.id}"
+            )
             prop_kind = prop.target_kind or "document"
             if (
                 target_kind == "override"
@@ -1215,13 +1223,15 @@ def check_duplicate_candidate(
                     )
                 except ValueError:
                     other_sp = None
-                if isinstance(other_sp, Mapping) and _overrides_overlap(
-                    structured_patch, other_sp, schema_index
+                if (
+                    isinstance(other_sp, Mapping)
+                    and _overrides_overlap(structured_patch, other_sp, schema_index)
+                    and proposal_suppression.blocks_retry(prop, raw_evidence or {})
                 ):
                     return DuplicateCheckResult(
                         True,
-                        duplicate_of=f"pending_proposal:{prop.id}",
-                        reason=f"与待审批提案 {prop.id} 的结构化覆盖重叠",
+                        duplicate_of=duplicate_of,
+                        reason=f"与{label}提案 {prop.id} 的结构化覆盖重叠",
                     )
             if target_kind == "document" and prop_kind == "document":
                 other_fp = hashlib.sha256(
@@ -1230,38 +1240,46 @@ def check_duplicate_candidate(
                 same_target = prop.target == target or (
                     prop.source_path and prop.source_path == resolved_path
                 )
-                if same_target and (
-                    other_fp == norm_patch_fp
-                    or (
-                        norm_reason
-                        and _jaccard_overlap(
-                            norm_reason, _normalize_text_for_dup(prop.reason)
+                if (
+                    same_target
+                    and (
+                        other_fp == norm_patch_fp
+                        or (
+                            norm_reason
+                            and _jaccard_overlap(
+                                norm_reason, _normalize_text_for_dup(prop.reason)
+                            )
+                            >= 0.8
                         )
-                        >= 0.8
+                        or SequenceMatcher(
+                            None,
+                            _normalize_text_for_dup(patch),
+                            _normalize_text_for_dup(prop.patch),
+                        ).ratio()
+                        >= 0.9
                     )
-                    or SequenceMatcher(
-                        None,
-                        _normalize_text_for_dup(patch),
-                        _normalize_text_for_dup(prop.patch),
-                    ).ratio()
-                    >= 0.9
+                    and proposal_suppression.blocks_retry(prop, raw_evidence or {})
                 ):
                     return DuplicateCheckResult(
                         True,
-                        duplicate_of=f"pending_proposal:{prop.id}",
-                        reason=f"与待审批文档提案 {prop.id} 内容或目标重复",
+                        duplicate_of=duplicate_of,
+                        reason=f"与{label}文档提案 {prop.id} 内容或目标重复",
                     )
-                if not same_target and (
-                    other_fp == norm_patch_fp
-                    or (
-                        _jaccard_overlap(patch, prop.patch) >= 0.85
-                        and _jaccard_overlap(reason, prop.reason) >= 0.8
+                if (
+                    not same_target
+                    and (
+                        other_fp == norm_patch_fp
+                        or (
+                            _jaccard_overlap(patch, prop.patch) >= 0.85
+                            and _jaccard_overlap(reason, prop.reason) >= 0.8
+                        )
                     )
+                    and proposal_suppression.blocks_retry(prop, raw_evidence or {})
                 ):
                     return DuplicateCheckResult(
                         True,
-                        duplicate_of=f"pending_proposal:{prop.id}",
-                        reason=f"与待审批文档提案 {prop.id} 语义高度重复",
+                        duplicate_of=duplicate_of,
+                        reason=f"与{label}文档提案 {prop.id} 语义高度重复",
                     )
     return DuplicateCheckResult(False)
 
@@ -1540,6 +1558,7 @@ def _build_single_candidate(
         is_new_file=is_new_file,
         existing_overrides=existing_overrides,
         existing_docs=all_docs,
+        raw_evidence=raw_evidence,
     )
     gate_dict.setdefault("checks", []).append(
         {

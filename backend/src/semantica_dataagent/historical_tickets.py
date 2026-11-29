@@ -18,6 +18,7 @@ from . import (
     eval_questions,
     knowledge_synthesizer,
     project_context,
+    proposal_suppression,
     source_directory,
 )
 from .api_time import UtcDatetime
@@ -600,21 +601,6 @@ def synthesize_historical_ticket(
     }
 
 
-def _parse_gate_trigger_evidence(gate_report_raw: str | None) -> dict[str, Any]:
-    if not gate_report_raw:
-        return {}
-    try:
-        gate = json.loads(gate_report_raw)
-    except (TypeError, ValueError):
-        return {}
-    if not isinstance(gate, dict):
-        return {}
-    ev = gate.get("evidence")
-    if isinstance(ev, dict) and isinstance(ev.get("trigger_evidence"), dict):
-        return dict(ev["trigger_evidence"])
-    return {}
-
-
 def find_feedback_proposal_by_turn(
     project_id: str, conversation_id: str, turn_id: int
 ) -> CorrectionProposal | None:
@@ -632,7 +618,7 @@ def find_feedback_proposal_by_turn(
             .all()
         )
         for row in rows:
-            trig = _parse_gate_trigger_evidence(row.gate_report)
+            trig = proposal_suppression.trigger_evidence(row.gate_report)
             if trig.get("turn_id") == turn_id:
                 return row
     return None
@@ -656,7 +642,7 @@ def list_feedback_proposals_by_turn(
         )
         mapping: dict[int, dict[str, Any]] = {}
         for row in rows:
-            trig = _parse_gate_trigger_evidence(row.gate_report)
+            trig = proposal_suppression.trigger_evidence(row.gate_report)
             tid = trig.get("turn_id")
             if isinstance(tid, int):
                 mapping[tid] = {
@@ -683,7 +669,7 @@ def propose_ticket_from_feedback(
     """Build a proposal from the already checked conversation snapshot."""
     existing = find_feedback_proposal_by_turn(project_id, conversation_id, turn_id)
     if existing is not None:
-        trig = _parse_gate_trigger_evidence(existing.gate_report)
+        trig = proposal_suppression.trigger_evidence(existing.gate_report)
         return {
             "proposal_id": existing.id,
             "proposal_status": existing.status,
@@ -788,23 +774,6 @@ def propose_ticket_from_discovery(
         )
 
     fingerprint = str(getattr(tpl, "fingerprint", "") or "")
-    with sessions()() as db:
-        pending_rows = (
-            db.query(CorrectionProposal)
-            .filter(
-                CorrectionProposal.project_id == project_id,
-                CorrectionProposal.source == "discovery",
-                CorrectionProposal.status.in_(("pending", "approved", "auto_applied")),
-            )
-            .all()
-        )
-        for row in pending_rows:
-            if not is_historical_ticket_target(row.target):
-                continue
-            trig = _parse_gate_trigger_evidence(row.gate_report)
-            if fingerprint and trig.get("fingerprint") == fingerprint:
-                return ("deduplicated", row.id, "duplicate_historical_ticket", {})
-
     disc_ev = {
         "run_id": run_id,
         "candidate_kind": "historical_ticket",
@@ -815,6 +784,22 @@ def propose_ticket_from_discovery(
         "distinct_callers": int(getattr(tpl, "distinct_callers", 0) or 0),
         "probing_status": "not_applicable",
     }
+
+    if fingerprint:
+        with sessions()() as db:
+            proposals = proposal_suppression.duplicate_pool(
+                db,
+                project_id,
+                ("pending", "applying", "approved", "auto_applied", "reverting"),
+            ).filter(CorrectionProposal.source == "discovery")
+            for row in proposals:
+                if not is_historical_ticket_target(row.target):
+                    continue
+                previous = proposal_suppression.trigger_evidence(row.gate_report)
+                if previous.get(
+                    "fingerprint"
+                ) == fingerprint and proposal_suppression.blocks_retry(row, disc_ev):
+                    return ("deduplicated", row.id, "duplicate_historical_ticket", {})
 
     synthesized = synthesize_historical_ticket(
         project_id,
