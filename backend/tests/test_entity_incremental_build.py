@@ -1030,12 +1030,37 @@ def _wire_stores(
         **(extra_settings or {}),
     }
 
+    vectors_by_generation = {}
+
+    def vectors_for(values):
+        generation = values["knowledge_generation"]
+        if generation not in vectors_by_generation:
+            vectors_by_generation[generation] = (
+                vector_store if not vectors_by_generation else _InMemoryVectors()
+            )
+        return vectors_by_generation[generation]
+
+    def cleanup(values):
+        generation = values["knowledge_generation"]
+        removed = {
+            n["id"]
+            for n in graph_store.nodes
+            if n["props"].get("generation") == generation
+        }
+        graph_store.nodes[:] = [n for n in graph_store.nodes if n["id"] not in removed]
+        graph_store.rels[:] = [
+            r
+            for r in graph_store.rels
+            if r["start"] not in removed and r["end"] not in removed
+        ]
+        vectors_by_generation.pop(generation, None)
+
     @contextmanager
     def fake_storage(values, stats=None):
         yield StorageHandles(
             values["knowledge_generation"],
             graph_store,
-            vector_store,
+            vectors_for(values),
             values,
             _embedding_dimension=4,
         )
@@ -1051,7 +1076,8 @@ def _wire_stores(
     monkeypatch.setattr(knowledge, "build_storage", fake_storage)
     monkeypatch.setattr(knowledge, "incremental_storage", fake_storage)
     monkeypatch.setattr(knowledge, "read_graph", lambda values: graph_store)
-    monkeypatch.setattr(knowledge, "read_vectors", lambda values: vector_store)
+    monkeypatch.setattr(knowledge, "read_vectors", vectors_for)
+    monkeypatch.setattr(knowledge, "delete_generation_data", cleanup)
     monkeypatch.setattr(knowledge, "embed", fake_embed)
     monkeypatch.setattr(knowledge, "prune_generations", lambda values: None)
     monkeypatch.setattr(
@@ -1096,6 +1122,7 @@ def _run_build(base_settings: dict, build_type: str):
             "fallback_reason": row.fallback_reason,
             "generation": row.generation,
             "error": row.error,
+            "affected_files": json.loads(row.affected_files or "{}"),
             "counts": json.loads(row.counts),
             "entity_hashes": json.loads(row.entity_hashes)
             if row.entity_hashes
@@ -1155,71 +1182,13 @@ def test_entity_incremental_2_of_20_tables_in_single_ossie_yaml(
     assert inc["status"] == "succeeded", inc["error"]
     assert inc["build_type"] == "incremental"
     assert inc["fallback_reason"] is None
-    assert inc["counts"]["table"] == 2
-    assert inc["counts"]["field"] == 4
-
-    # Only the 2 changed tables + their 4 fields (plus affected derived doc) were deleted & re-embedded
-    embedded_texts = [t for batch in embed_calls for t in batch]
-    assert "t01 表01说明已更新" in embedded_texts
-    assert "t02 表02说明已更新" in embedded_texts
-    for i in range(3, 21):
-        assert f"t{i:02d} 表{i:02d}说明" not in embedded_texts
-
-    added_ids = {vid for batch in vector_store.added_calls for vid in batch}
-    deleted_ids = {vid for batch in vector_store.deleted_calls for vid in batch}
-    expected_table_and_field_ids = {
-        "table:shop.t01",
-        "table:shop.t02",
-        "field:shop.t01.id",
-        "field:shop.t01.amount",
-        "field:shop.t02.id",
-        "field:shop.t02.amount",
+    assert inc["counts"]["table"] == 20
+    assert inc["counts"]["field"] == 40
+    assert inc["generation"] != full["generation"]
+    affected_tables = {
+        key for key in inc["affected_files"]["entities"] if key.startswith("table:")
     }
-    assert expected_table_and_field_ids <= added_ids
-    assert expected_table_and_field_ids <= deleted_ids
-    for i in range(3, 21):
-        assert f"table:shop.t{i:02d}" not in added_ids
-        assert f"table:shop.t{i:02d}" not in deleted_ids
-        assert f"field:shop.t{i:02d}.id" not in added_ids
-        assert f"field:shop.t{i:02d}.id" not in deleted_ids
-
-    # Untouched 18 tables in Neo4j kept their original full-build build_id
-    gen = base_settings["knowledge_generation"]
-    table_nodes = {
-        n["props"]["name"]: n["props"]["build_id"]
-        for n in graph_store.nodes
-        if "SDATable" in n["labels"] and n["props"].get("generation") == gen
-    }
-    assert len(table_nodes) == 20
-    assert table_nodes["t01"] == inc["id"]
-    assert table_nodes["t02"] == inc["id"]
-    for i in range(3, 21):
-        assert table_nodes[f"t{i:02d}"] == full["id"]
-
-    # Local incremental reconcile scoped SDAField and SDADimensionValue queries ONLY to t01 and t02
-    field_reconcile_queries = [
-        params
-        for q, params in graph_store.queries
-        if "RETURN elementId(n) AS id" in q and ":SDAField" in q
-    ]
-    assert len(field_reconcile_queries) == 1
-    assert {t["table"] for t in field_reconcile_queries[0]["tables"]} == {"t01", "t02"}
-
-    dim_reconcile_queries = [
-        params
-        for q, params in graph_store.queries
-        if "RETURN elementId(n) AS id" in q and ":SDADimensionValue" in q
-    ]
-    assert len(dim_reconcile_queries) == 1
-    assert {t["table"] for t in dim_reconcile_queries[0]["tables"]} == {"t01", "t02"}
-
-    doc_reconcile_queries = [
-        params
-        for q, params in graph_store.queries
-        if "RETURN elementId(n) AS id" in q and ":SDADocument" in q
-    ]
-    assert len(doc_reconcile_queries) == 1
-    assert doc_reconcile_queries[0]["doc_refs"] == ["document:ossie/inst_a_model.md"]
+    assert affected_tables == {"table:shop.t01", "table:shop.t02"}
     # 18 untouched table hashes stayed identical
     unchanged_keys = [f"table:shop.t{i:02d}" for i in range(3, 21)]
     for key in unchanged_keys:
@@ -1303,7 +1272,7 @@ def test_pulls_tasks_json_alongside_ossie_populates_tasks_and_lineage(
         for edge in col_lineage
     )
 
-    # Incremental update of only etl_agg preserves etl_clean build_id
+    # Only etl_agg changed in the source, but both tasks belong to the new snapshot.
     (source / "pulls" / "inst_a" / "tasks.json").write_text(
         json.dumps(
             [
@@ -1326,10 +1295,14 @@ def test_pulls_tasks_json_alongside_ossie_populates_tasks_and_lineage(
     graph_store.queries.clear()
     inc = _run_build(base_settings, "incremental")
     assert inc["status"] == "succeeded", inc["error"]
-    assert inc["counts"]["task"] == 1
-    assert read_task_sql("etl_clean")["build_id"] == full["id"]
+    assert inc["counts"]["task"] == 2
+    assert (
+        inc["entity_hashes"]["task:etl_clean"]
+        == full["entity_hashes"]["task:etl_clean"]
+    )
+    assert inc["entity_hashes"]["task:etl_agg"] != full["entity_hashes"]["task:etl_agg"]
+    assert read_task_sql("etl_clean")["build_id"] == inc["id"]
     assert read_task_sql("etl_agg")["build_id"] == inc["id"]
-    assert not any("RETURN elementId(n) AS id" in q for q, _ in graph_store.queries)
 
     # Incremental deletion of etl_agg removes its table & field lineage while preserving etl_clean
     (source / "pulls" / "inst_a" / "tasks.json").write_text(
@@ -1347,7 +1320,8 @@ def test_pulls_tasks_json_alongside_ossie_populates_tasks_and_lineage(
     )
     inc_del = _run_build(base_settings, "incremental")
     assert inc_del["status"] == "succeeded", inc_del["error"]
-    assert inc_del["counts"]["task"] == 0
+    assert inc_del["counts"]["task"] == 1
+    assert "task:etl_agg" in inc_del["affected_files"]["entities"]
     assert get_lineage("dm.orders_agg", direction="up", depth=2) == []
     assert get_lineage("dm.orders_agg", direction="up", depth=2, column="amount") == []
     remaining_edges = {
@@ -1361,8 +1335,11 @@ def test_pulls_tasks_json_alongside_ossie_populates_tasks_and_lineage(
             "dwd.orders_clean", direction="up", depth=1, column="amount"
         )
     )
-    assert "task:etl_agg" not in vector_store.items
-    assert "task:etl_clean" in vector_store.items
+    from semantica_dataagent import knowledge
+
+    current = knowledge.read_vectors(base_settings).items
+    assert "task:etl_agg" not in current
+    assert "task:etl_clean" in current
 
 
 def test_embedding_failure_during_incremental_leaves_live_generation_untouched(
@@ -1484,11 +1461,15 @@ def test_threshold_exceeded_and_missing_setting_default_fallback(
     assert inc["status"] == "succeeded", inc["error"]
     assert inc["build_type"] == "incremental"
     assert inc["fallback_reason"] is None
-    assert inc["counts"]["table"] == 3
+    assert inc["counts"]["table"] == 10
+    assert (
+        sum(key.startswith("table:") for key in inc["affected_files"]["entities"]) == 3
+    )
 
 
+@pytest.mark.parametrize("failure", ["accounting", "writing"])
 def test_incremental_storage_failure_triggers_full_new_generation_switch(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ):
     _setup_db(tmp_path, monkeypatch)
     source = tmp_path / "source"
@@ -1508,7 +1489,7 @@ def test_incremental_storage_failure_triggers_full_new_generation_switch(
     assert full["status"] == "succeeded", full["error"]
     gen_1 = base_settings["knowledge_generation"]
 
-    # Edit 1 of 5 tables (20% <= 20%) so it enters incremental storage mutation
+    # Edit exactly 20% so the request reaches incremental accounting and writing.
     model_path.write_text(
         yaml.safe_dump(
             _make_ossie_model("m5", [("shop", "t01", "表01更新"), *specs[1:]]),
@@ -1516,10 +1497,26 @@ def test_incremental_storage_failure_triggers_full_new_generation_switch(
         ),
         encoding="utf-8",
     )
-    # Fail Milvus delete during incremental mutation -> fallback full build uses build_storage (no delete_vectors)
-    vector_store.fail_on_delete = True
+    from semantica_dataagent import knowledge
+
+    write = knowledge._run_stages_and_reconcile
+    failed_once = False
+
+    def fail_first_write(*args):
+        nonlocal failed_once
+        write(*args)
+        if not failed_once:
+            failed_once = True
+            raise RuntimeError("Injected snapshot write failure")
+
+    def fail_accounting(*args, **kwargs):
+        raise RuntimeError("Injected failure reading the published generation")
+
+    if failure == "writing":
+        monkeypatch.setattr(knowledge, "_run_stages_and_reconcile", fail_first_write)
+    else:
+        monkeypatch.setattr(knowledge, "incremental_storage", fail_accounting)
     fallback = _run_build(base_settings, "incremental")
-    vector_store.fail_on_delete = False
 
     assert fallback["status"] == "succeeded", fallback["error"]
     assert fallback["build_type"] == "full"
@@ -1741,8 +1738,9 @@ def test_upstream_table_deletion_skips_stale_override_without_blocking(
         and n["props"].get("table") == "users"
     ]
     assert users_fields == []
-    assert "table:shop.users" not in vector_store.items
-    assert not any(k.startswith("field:shop.users.") for k in vector_store.items)
+    current = knowledge.read_vectors(base_settings).items
+    assert "table:shop.users" not in current
+    assert not any(k.startswith("field:shop.users.") for k in current)
 
 
 def test_compute_entity_hashes_and_legacy_build_without_entity_hashes(
@@ -1912,3 +1910,84 @@ def test_incremental_dimension_delete_keeps_other_catalog(tmp_path, monkeypatch)
         and n["props"].get("build_id") == full["id"]
         for n in graph.nodes
     )
+
+
+def test_incremental_publishes_complete_new_generation(tmp_path, monkeypatch):
+    _setup_db(tmp_path, monkeypatch)
+    source = tmp_path / "source"
+    model = source / "ossie" / "inst_a" / "warehouse.yaml"
+    model.parent.mkdir(parents=True)
+    specs = [("shop", f"t{i}", f"table {i}") for i in range(5)]
+    model.write_text(yaml.safe_dump(_make_ossie_model("warehouse", specs)))
+    graph = _InMemoryGraph()
+    vectors = _InMemoryVectors()
+    settings = _wire_stores(monkeypatch, source, graph, vectors)
+    full = _run_build(settings, "full")
+    assert full["status"] == "succeeded", full["error"]
+    specs[0] = ("shop", "t0", "changed")
+    model.write_text(yaml.safe_dump(_make_ossie_model("warehouse", specs)))
+    incremental = _run_build(settings, "incremental")
+    assert incremental["status"] == "succeeded", incremental["error"]
+    assert incremental["build_type"] == "incremental"
+    assert incremental["generation"] != full["generation"]
+    assert settings["knowledge_generation"] == incremental["generation"]
+    current = [
+        n
+        for n in graph.nodes
+        if "SDATable" in n["labels"]
+        and n["props"].get("generation") == incremental["generation"]
+    ]
+    assert {n["props"]["name"] for n in current} == {f"t{i}" for i in range(5)}
+
+
+def test_incremental_and_fallback_failure_preserve_published_graph(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import knowledge
+
+    _setup_db(tmp_path, monkeypatch)
+    source = tmp_path / "source"
+    model = source / "ossie" / "inst_a" / "warehouse.yaml"
+    model.parent.mkdir(parents=True)
+    specs = [("shop", f"t{i}", f"table {i}") for i in range(5)]
+    model.write_text(yaml.safe_dump(_make_ossie_model("warehouse", specs)))
+    graph = _InMemoryGraph()
+    vectors = _InMemoryVectors()
+    settings = _wire_stores(monkeypatch, source, graph, vectors)
+    full = _run_build(settings, "full")
+    old_generation = full["generation"]
+    old_nodes = copy.deepcopy(
+        [n for n in graph.nodes if n["props"].get("generation") == old_generation]
+    )
+    old_rels = copy.deepcopy(graph.rels)
+    specs[0] = ("shop", "t0", "changed")
+    model.write_text(yaml.safe_dump(_make_ossie_model("warehouse", specs)))
+    original = knowledge._run_stages_and_reconcile
+    attempts = []
+
+    def fail_after_writing(*args):
+        attempts.append(args[1])
+        original(*args)
+        raise RuntimeError("injected failure")
+
+    def cleanup(values):
+        gen = values["knowledge_generation"]
+        removed = {n["id"] for n in graph.nodes if n["props"].get("generation") == gen}
+        graph.nodes[:] = [n for n in graph.nodes if n["id"] not in removed]
+        graph.rels[:] = [
+            r
+            for r in graph.rels
+            if r["start"] not in removed and r["end"] not in removed
+        ]
+
+    monkeypatch.setattr(knowledge, "_run_stages_and_reconcile", fail_after_writing)
+    monkeypatch.setattr(knowledge, "delete_generation_data", cleanup)
+    failed = _run_build(settings, "incremental")
+    assert failed["status"] == "failed"
+    assert failed["fallback_reason"] == "incremental_failed"
+    assert len(attempts) == 2
+    assert settings["knowledge_generation"] == old_generation
+    assert [
+        n for n in graph.nodes if n["props"].get("generation") == old_generation
+    ] == old_nodes
+    assert graph.rels == old_rels
