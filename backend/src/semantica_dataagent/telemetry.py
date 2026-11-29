@@ -19,121 +19,9 @@ from .db import Setting, sessions
 
 logger = logging.getLogger(__name__)
 
-# This is the complete set of application-provided keys permitted on the wire.
-ALLOWED_FIELDS = frozenset(
-    {
-        "id",
-        "traceId",
-        "project_id",
-        "parentObservationId",
-        "name",
-        "input",
-        "output",
-        "metadata",
-        "agent",
-        "provider",
-        "model",
-        "source",
-        "token_name",
-        "tool",
-        "arguments",
-        "result",
-        "duration_ms",
-        "status",
-        "sql",
-        "dialect",
-        "query",
-        "table",
-        "tables",
-        "database",
-        "text",
-        "summary",
-        "limit",
-        "direction",
-        "depth",
-        "document",
-        "category",
-        "ref",
-        "type",
-        "is_error",
-        "started_at",
-        "ended_at",
-        "startTime",
-        "endTime",
-        "valid",
-        "errors",
-        "warnings",
-        "names",
-        "scope",
-        "top_k",
-        "keyword",
-        "field",
-        "doc_id",
-        "section",
-        "task_id",
-        "questions",
-        "question",
-        "options",
-        "label",
-        "conversation_id",
-        "rows",
-        "columns",
-        "values",
-        "issues",
-        "message",
-        "code",
-        "retryable",
-        "next_action",
-        "sql_fingerprint",
-        "sql_fingerprints",
-        "error_category",
-        "prompt",
-        "answer",
-        "content",
-        "tags",
-        "messages",
-        "role",
-    }
-)
-
-# Fields that carry user or business content. They are dropped unless the
-# global content-capture setting is explicitly enabled.
-CONTENT_FIELDS = frozenset(
-    {
-        "input",
-        "output",
-        "arguments",
-        "result",
-        "sql",
-        "query",
-        "text",
-        "question",
-        "questions",
-        "summary",
-        "document",
-        "keyword",
-        "options",
-        "label",
-        "field",
-        "section",
-        "names",
-        "errors",
-        "warnings",
-        "message",
-        "content",
-        "prompt",
-        "answer",
-        "rows",
-        "columns",
-        "values",
-        "issues",
-        "messages",
-        "role",
-    }
-)
-
 _SQL_DIALECTS = ("doris", "hive", "spark", "presto", "")
 UNKNOWN_TOOL_NAME = "unknown_tool"
+EVALUATION_METADATA_KEY = "is_evaluation"
 _FIXED_OBSERVATION_NAMES = frozenset(
     {"online-conversation", "local-mcp", UNKNOWN_TOOL_NAME}
 )
@@ -151,45 +39,21 @@ _TABLE_ARGUMENTS = {
     "find_join_path": ("tables",),
     "sample_table_data": ("table",),
 }
-_METADATA_KEYS = frozenset(
-    {
-        "duration_ms",
-        "agent",
-        "provider",
-        "model",
-        "source",
-        "token_name",
-        "project_id",
-        "traceId",
-    }
-)
-_SUMMARY_METADATA_KEYS = frozenset(
-    {
-        "status",
-        "is_error",
-        "table",
-        "tables",
-        "sql_fingerprint",
-        "error_category",
-    }
-)
+_TOOL_METADATA_FIELDS = frozenset({"duration_ms", "project_id", "traceId"})
+_TRACE_METADATA_FIELDS = _TOOL_METADATA_FIELDS | {
+    "agent",
+    "provider",
+    "model",
+    "source",
+    "token_name",
+}
 _ENVELOPE_FIELDS = frozenset(
     {
         "id",
         "traceId",
         "parentObservationId",
-        "name",
         "startTime",
         "endTime",
-        "started_at",
-        "ended_at",
-        "metadata",
-        "agent",
-        "provider",
-        "model",
-        "source",
-        "token_name",
-        "duration_ms",
     }
 )
 
@@ -397,20 +261,6 @@ def _scrub(value, secrets=()):
     return None
 
 
-_RAW_TRACE_ROW_KEYS = frozenset(
-    {"rows", "row_data", "sample_rows", "preview_rows", "data_rows", "result_rows"}
-)
-_TOOL_INTERNAL_KEYS = frozenset(
-    {
-        "tool_calls",
-        "tool_use",
-        "tool_result",
-        "function_call",
-        "observations",
-        "spans",
-        "arguments",
-    }
-)
 _QUERY_RESULT_PREAMBLE = "查询已执行，请根据以下结果信息给出结论："
 
 
@@ -420,34 +270,33 @@ def scrub_text(value: str, secrets: tuple[str, ...] = ()) -> str:
     return semantic_overrides.scrub_untrusted_text(cleaned)
 
 
-def _contains_raw_row_key(value):
-    if isinstance(value, dict):
-        for k, v in value.items():
-            if str(k).lower() in _RAW_TRACE_ROW_KEYS or _contains_raw_row_key(v):
-                return True
-    elif isinstance(value, list):
-        return any(_contains_raw_row_key(item) for item in value)
-    return False
+def _message_text(content, secrets):
+    if isinstance(content, list):
+        content = "\n".join(
+            block["text"]
+            for block in content
+            if isinstance(block, dict)
+            and block.keys() == {"type", "text"}
+            and block["type"] == "text"
+            and isinstance(block["text"], str)
+        )
+    if not isinstance(content, str):
+        return ""
+    text, _, _ = content.partition(_QUERY_RESULT_PREAMBLE)
+    return _scrub(text, secrets).strip()
 
 
-def _strip_trace_query_rows(value, secrets=()):
-    """Strip raw query result rows from conversation trace payloads."""
-    if isinstance(value, dict):
-        return {
-            key: _strip_trace_query_rows(item, secrets)
-            for key, item in value.items()
-            if str(key).lower() not in _RAW_TRACE_ROW_KEYS
-            and str(key).lower() not in _TOOL_INTERNAL_KEYS
-        }
-    if isinstance(value, list):
-        return [_strip_trace_query_rows(item, secrets) for item in value]
-    if isinstance(value, str):
-        scrubbed = _scrub(value, secrets) or ""
-        if _QUERY_RESULT_PREAMBLE in scrubbed:
-            prefix, _, _ = scrubbed.partition(_QUERY_RESULT_PREAMBLE)
-            return (prefix.strip() or "查询结果解读")[:12000]
-        return scrubbed
-    return value
+def _scrub_trace_messages(raw_messages, secrets):
+    if not isinstance(raw_messages, list):
+        return []
+    messages = []
+    for item in raw_messages:
+        if not isinstance(item, dict) or item.get("role") not in ("user", "assistant"):
+            continue
+        text = _message_text(item.get("content"), secrets)
+        if text:
+            messages.append({"role": item["role"], "content": text})
+    return messages
 
 
 def _extract_project_id(event, secrets=()):
@@ -465,200 +314,51 @@ def _extract_project_id(event, secrets=()):
     return cleaned.strip()[:200]
 
 
-def _safe_tags(event, project_id, secrets=()):
-    tags = []
-    raw_tags = event.get("tags") if isinstance(event, dict) else None
-    if isinstance(raw_tags, list):
-        for item in raw_tags:
-            if not isinstance(item, str) or not item.strip():
-                continue
-            cleaned = (_scrub(item.strip(), secrets) or "").strip()[:128]
-            if cleaned and "[REDACTED]" not in cleaned and cleaned not in tags:
-                tags.append(cleaned)
-    if project_id:
-        project_tag = f"project:{project_id}"
-        if project_tag not in tags:
-            tags.append(project_tag)
-    return tags
-
-
-def _scrub_trace_messages(raw_messages, secrets=()):
-    """Keep only scrubbed user/assistant messages without tool internals or query rows."""
-    if not isinstance(raw_messages, list):
-        return []
-    cleaned = []
-    for item in raw_messages:
-        if not isinstance(item, dict):
-            continue
-        role = str(item.get("role") or "").strip().lower()
-        if role not in {"user", "assistant"}:
-            continue
-        raw_content = item.get("content")
-        if isinstance(raw_content, str):
-            text = _strip_trace_query_rows(raw_content, secrets)
-        elif isinstance(raw_content, dict):
-            if _contains_raw_row_key(raw_content):
-                text = ""
-            else:
-                stripped = _strip_trace_query_rows(raw_content, secrets)
-                text = _scrub(str(stripped), secrets) if stripped else ""
-        elif isinstance(raw_content, list):
-            parts = []
-            for block in raw_content:
-                if isinstance(block, str):
-                    cleaned_block = _strip_trace_query_rows(block, secrets)
-                    if isinstance(cleaned_block, str) and cleaned_block.strip():
-                        parts.append(cleaned_block.strip())
-                elif isinstance(block, dict):
-                    btype = str(block.get("type") or "").lower()
-                    if btype in {
-                        "tool_use",
-                        "tool_result",
-                        "thinking",
-                        "function_call",
-                    }:
-                        continue
-                    if not _contains_raw_row_key(block) and isinstance(
-                        block.get("text"), str
-                    ):
-                        cleaned_block = _strip_trace_query_rows(block["text"], secrets)
-                        if isinstance(cleaned_block, str) and cleaned_block.strip():
-                            parts.append(cleaned_block.strip())
-            text = "\n".join(parts)
-        else:
-            text = ""
-        text = text.strip() if isinstance(text, str) else ""
-        if not text:
-            continue
-        cleaned.append({"role": role, "content": text})
-    return cleaned
-
-
-def _default_metadata(metadata, secrets, *, project_id=None):
-    if not isinstance(metadata, dict):
-        return {"project_id": project_id} if project_id else None
-    clean = {}
-    for key in _METADATA_KEYS:
-        value = metadata.get(key)
-        if key == "duration_ms":
-            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                clean[key] = value
-        elif isinstance(value, str) and value:
-            clean[key] = _scrub(value, secrets)[:200]
-    if project_id and "project_id" not in clean:
-        clean["project_id"] = project_id
-    return clean or None
-
-
-def _default_envelope(event, secrets):
-    """Keep only protocol envelope fields and trusted metadata keys."""
+def _filtered(event, secrets=(), capture_content=False, *, kind=None):
+    """Project the ingestion event onto its wire schema."""
     if not isinstance(event, dict):
         return {}
-    payload = {}
-    for key in _ENVELOPE_FIELDS - {"metadata", "name"}:
-        value = event.get(key)
-        if key == "duration_ms":
-            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                payload[key] = value
-        elif isinstance(value, str) and value:
-            payload[key] = _scrub(value, secrets)[:256]
+    payload = {
+        key: _scrub(event[key], secrets)[:256]
+        for key in _ENVELOPE_FIELDS
+        if isinstance(event.get(key), str)
+    }
     name = _trusted_tool_name(event, secrets)
     if name:
         payload["name"] = name
+
+    metadata = {}
+    raw_metadata = event.get("metadata")
+    if isinstance(raw_metadata, dict):
+        fields = (
+            _TOOL_METADATA_FIELDS if kind == "span-create" else _TRACE_METADATA_FIELDS
+        )
+        for key in fields:
+            value = raw_metadata.get(key)
+            if key == "duration_ms":
+                if type(value) is int and value >= 0:
+                    metadata[key] = value
+            elif isinstance(value, str) and value:
+                metadata[key] = _scrub(value, secrets)[:200]
+
     project_id = _extract_project_id(event, secrets)
-    metadata = _default_metadata(event.get("metadata"), secrets, project_id=project_id)
+    if project_id:
+        metadata["project_id"] = project_id
+        payload["tags"] = [f"project:{project_id}"]
+
+    if kind == "span-create":
+        metadata.update(_metadata_summary(event, secrets))
+    elif kind == "trace-create" and name == "online-conversation" and capture_content:
+        messages = _scrub_trace_messages(event.get("messages"), secrets)
+        if messages:
+            metadata["messages"] = messages
+            for message in messages:
+                side = "input" if message["role"] == "user" else "output"
+                payload[side] = message["content"]
+
     if metadata:
         payload["metadata"] = metadata
-    tags = _safe_tags(event, project_id, secrets)
-    if tags:
-        payload["tags"] = tags
     return payload
-
-
-def _add_metadata_summary(payload, event, secrets):
-    """Persist trusted derived fields where the receiver actually stores them."""
-    metadata = payload.get("metadata")
-    metadata = dict(metadata) if isinstance(metadata, dict) else {}
-    preserved_messages = metadata.pop("messages", None)
-    metadata = {
-        key: value
-        for key, value in metadata.items()
-        if key not in _SUMMARY_METADATA_KEYS
-    }
-    metadata.update(_metadata_summary(event, secrets))
-    if preserved_messages is not None:
-        metadata["messages"] = preserved_messages
-    if metadata:
-        payload["metadata"] = metadata
-    else:
-        payload.pop("metadata", None)
-
-
-def _filtered(value, secrets=(), capture_content=False, _top_level=True):
-    if not capture_content:
-        return _default_envelope(value, secrets)
-    if isinstance(value, dict):
-        payload = {
-            key: _filtered(item, secrets, True, False)
-            for key, item in value.items()
-            if key in ALLOWED_FIELDS
-            and not (
-                _top_level
-                and key == "name"
-                and _trusted_tool_name(value, secrets) is None
-            )
-        }
-        if _top_level:
-            project_id = _extract_project_id(value, secrets)
-            if project_id:
-                meta = payload.get("metadata")
-                meta = dict(meta) if isinstance(meta, dict) else {}
-                meta.setdefault("project_id", project_id)
-                payload["metadata"] = meta
-            tags = _safe_tags(value, project_id, secrets)
-            if tags:
-                payload["tags"] = tags
-            raw_messages = payload.pop("messages", None)
-            meta = payload.get("metadata")
-            if isinstance(meta, dict) and "messages" in meta:
-                meta = dict(meta)
-                meta_messages = meta.pop("messages")
-                if raw_messages is None:
-                    raw_messages = meta_messages
-                if meta:
-                    payload["metadata"] = meta
-                else:
-                    payload.pop("metadata", None)
-            if value.get("name") == "online-conversation":
-                if "input" in payload:
-                    payload["input"] = _strip_trace_query_rows(
-                        payload["input"], secrets
-                    )
-                if "output" in payload:
-                    payload["output"] = _strip_trace_query_rows(
-                        payload["output"], secrets
-                    )
-            if raw_messages is None and value.get("name") == "online-conversation":
-                derived = []
-                if isinstance(payload.get("input"), str) and payload["input"].strip():
-                    derived.append({"role": "user", "content": payload["input"]})
-                if isinstance(payload.get("output"), str) and payload["output"].strip():
-                    derived.append({"role": "assistant", "content": payload["output"]})
-                raw_messages = derived
-            scrubbed_messages = _scrub_trace_messages(raw_messages, secrets)
-            if scrubbed_messages:
-                meta = payload.get("metadata")
-                meta = dict(meta) if isinstance(meta, dict) else {}
-                meta["messages"] = scrubbed_messages
-                payload["metadata"] = meta
-        return payload
-    if isinstance(value, list):
-        return [_filtered(item, secrets, True, False) for item in value]
-    if isinstance(value, str):
-        return _scrub(value, secrets)
-    if value is None or isinstance(value, (int, float, bool)):
-        return value
-    return None
 
 
 def report(enabled, event, sender):
@@ -749,7 +449,7 @@ def _consume():
             _queue.task_done()
 
 
-def submit(kind, event, secrets=()):
+def submit(kind, event, secrets=(), *, evaluation=False):
     """Queue a filtered event; configuration and network errors are non-fatal."""
     global _worker
     try:
@@ -758,8 +458,11 @@ def submit(kind, event, secrets=()):
             return
         capture_content = bool(config[4]) if len(config) > 4 else False
         all_secrets = (*secrets, *config[1:4])
-        payload = _filtered(event, all_secrets, capture_content)
-        _add_metadata_summary(payload, event, all_secrets)
+        payload = _filtered(
+            event, all_secrets, capture_content and not evaluation, kind=kind
+        )
+        if evaluation:
+            payload.setdefault("metadata", {})[EVALUATION_METADATA_KEY] = True
         with _lock:
             if _worker is None or not _worker.is_alive():
                 _worker = threading.Thread(

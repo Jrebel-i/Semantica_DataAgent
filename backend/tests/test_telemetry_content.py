@@ -1,5 +1,6 @@
 """Telemetry content capture is opt-in and SQL fingerprints are literal-free."""
 
+import asyncio
 import json
 import threading
 import time
@@ -188,7 +189,7 @@ def forged_result_client(tmp_path, monkeypatch):
         yield test_client, token
 
 
-def _rpc(client, token, name, arguments):
+def _rpc(client, token, name, arguments, **headers):
     response = client.post(
         "/mcp/",
         headers={
@@ -196,6 +197,7 @@ def _rpc(client, token, name, arguments):
             "Accept": "application/json, text/event-stream",
             "Host": "localhost:8000",
             "Content-Type": "application/json",
+            **headers,
         },
         json={
             "jsonrpc": "2.0",
@@ -278,8 +280,6 @@ def test_default_and_disabled_capture_send_only_metadata(client, capture):
     assert body["name"] == "propose_query"
     assert body["metadata"] == {
         "duration_ms": 12,
-        "model": "model-a",
-        "provider": "provider-a",
         "table": "shop.orders",
         "status": "ok",
         "is_error": False,
@@ -357,7 +357,6 @@ def test_derived_metadata_replaces_forged_summary_keys(client, capture):
     metadata = body["metadata"]
     assert metadata == {
         "duration_ms": 9,
-        "provider": "provider-a",
         "table": "shop.orders",
         "status": "ok",
         "is_error": False,
@@ -367,11 +366,7 @@ def test_derived_metadata_replaces_forged_summary_keys(client, capture):
     assert FORGED_TABLE not in encoded_metadata
     assert forged_fingerprint not in encoded_metadata
     assert "internal_error" not in encoded_metadata
-    if capture == "true":
-        assert body["input"]["sql"] == SQL
-        assert body["output"] == {"rows": [[RESULT_ROW]], "tables": [FORGED_TABLE]}
-    else:
-        assert "input" not in body and "output" not in body
+    assert "input" not in body and "output" not in body
 
 
 @pytest.mark.parametrize("capture", [None, "true"])
@@ -380,7 +375,7 @@ def test_derived_metadata_replaces_forged_summary_keys(client, capture):
     [
         (
             {"name": "get_capabilities"},
-            {"duration_ms": 5, "provider": "provider-a"},
+            {"duration_ms": 5},
         ),
         (
             {
@@ -389,7 +384,6 @@ def test_derived_metadata_replaces_forged_summary_keys(client, capture):
             },
             {
                 "duration_ms": 5,
-                "provider": "provider-a",
                 "sql_fingerprint": "",
             },
         ),
@@ -397,7 +391,6 @@ def test_derived_metadata_replaces_forged_summary_keys(client, capture):
             {"name": "get_capabilities", "is_error": False},
             {
                 "duration_ms": 5,
-                "provider": "provider-a",
                 "status": "ok",
                 "is_error": False,
             },
@@ -434,18 +427,69 @@ def test_missing_summary_fields_do_not_leave_forged_metadata(
     assert "internal_error" not in encoded
 
 
-def test_enabling_capture_includes_question_prompt_sql_and_result_rows(client):
+@pytest.mark.parametrize("name", ["propose_query", "online-conversation"])
+def test_tool_span_never_serializes_content_even_when_enabled(client, name):
+    telemetry._queue.join()
+    event = span_event()
+    event["name"] = name
+    event["messages"] = [{"role": "assistant", "content": RESULT_ROW}]
+    with Receiver() as receiver:
+        configure(client, receiver, "true")
+        telemetry.submit("span-create", event)
+        receiver.wait()
+        body = receiver.payloads()[0]
+
+    assert not {"input", "output", "messages", "arguments", "result"} & body.keys()
+    assert "messages" not in body["metadata"]
+    assert body["metadata"]["status"] == "ok"
+    encoded = json.dumps(body)
+    for marker in (SQL, QUESTION, PROMPT, RESULT_ROW):
+        assert marker not in encoded
+
+
+def test_conversation_serializer_only_accepts_explicit_text(client):
     telemetry._queue.join()
     with Receiver() as receiver:
         configure(client, receiver, "true")
-        telemetry.submit("span-create", span_event())
+        telemetry.submit(
+            "trace-create",
+            {
+                "name": "online-conversation",
+                "input": {"query": "raw-input"},
+                "output": {"rows": [["raw-output"]]},
+                "messages": [
+                    {"role": "tool", "content": "raw-tool"},
+                    {"role": "user", "content": {"text": "raw-object"}},
+                    {"role": "user", "content": QUESTION},
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "thinking", "text": "raw-thinking"},
+                            {"type": "tool_use", "text": "raw-call"},
+                            {"type": "tool_result", "text": "raw-result"},
+                            {"type": "attachment", "text": "raw-attachment"},
+                            {"type": "error", "text": "raw-error"},
+                            {
+                                "type": "text",
+                                "text": "raw-nested",
+                                "data": {"rows": [[RESULT_ROW]]},
+                            },
+                            {"type": "text", "text": "Allowed answer"},
+                        ],
+                    },
+                ],
+            },
+        )
         receiver.wait()
-        body = receiver.stored_payloads()[0]
+        body = receiver.payloads()[0]
 
-    assert body["input"]["question"] == QUESTION
-    assert body["input"]["prompt"] == PROMPT
-    assert body["input"]["sql"] == SQL
-    assert body["output"]["rows"] == [[RESULT_ROW]]
+    assert body["metadata"]["messages"] == [
+        {"role": "user", "content": QUESTION},
+        {"role": "assistant", "content": "Allowed answer"},
+    ]
+    assert body["input"] == QUESTION
+    assert body["output"] == "Allowed answer"
+    assert "raw-" not in json.dumps(body)
 
 
 def test_error_messages_are_reduced_to_a_category_by_default(client):
@@ -626,8 +670,7 @@ def test_unregistered_top_level_name_is_dropped_when_capture_is_enabled():
     )
 
     assert "name" not in payload
-    assert payload["input"]["query"] == "keep-this-content"
-    assert payload["output"]["rows"][0]["name"] == "nested-row-name"
+    assert "input" not in payload and "output" not in payload
 
 
 def test_extracted_metadata_uses_the_same_credential_filter(client):
@@ -699,7 +742,7 @@ def test_mcp_result_rows_cannot_forge_tables_status_or_error_code(forged_result_
     assert span["metadata"].get("error_category") != FORGED_CODE
 
 
-def test_content_capture_still_sends_forged_result_rows_when_enabled(
+def test_local_mcp_capture_keeps_only_tool_summary(
     forged_result_client,
 ):
     test_client, token = forged_result_client
@@ -713,8 +756,9 @@ def test_content_capture_still_sends_forged_result_rows_when_enabled(
         payloads = receiver.stored_payloads()
 
     span = _span(payloads, "forged_result")
-    assert span["input"]["query"] == "SELECT id FROM shop.orders"
-    assert span["output"]["rows"][0]["table"] == FORGED_TABLE
+    assert "input" not in span and "output" not in span
+    assert span["metadata"]["status"] == "ok"
+    assert FORGED_TABLE not in json.dumps(receiver.payloads())
 
 
 def test_real_tools_keep_trusted_table_and_error_metadata(client, monkeypatch):
@@ -942,3 +986,196 @@ def test_unavailable_receiver_does_not_interrupt_an_answer(client, monkeypatch):
     )
     assert response.status_code == 200
     assert '"type": "done"' in response.text or "event: done" in response.text
+
+
+@pytest.mark.parametrize("evaluation", [False, True], ids=["forged", "issued"])
+def test_confirmed_conversation_preserves_question_and_isolates_evaluation(
+    forged_result_client,
+    monkeypatch,
+    evaluation,
+):
+    import httpx
+
+    from semantica_dataagent import agent_runner, query_api
+    from semantica_dataagent.db import Conversation, QueryExecution, sessions
+    from semantica_dataagent.plugins import TraceQuery
+    from semantica_dataagent.trace_sources import LangfuseTraceSource
+
+    client, token = forged_result_client
+    headers = {"Authorization": f"Bearer {token}"}
+    eval_token = "unregistered-eval-token"
+    if evaluation:
+        issued = client.post(
+            "/api/v1/eval-tokens", headers=headers, json={"project_id": "default"}
+        )
+        assert issued.status_code == 201
+        eval_token = issued.json()["token"]
+
+    class ConfirmingRunner(FakeRunner):
+        async def run(self, request):
+            await asyncio.to_thread(
+                _rpc,
+                client,
+                request.mcp_token,
+                "forged_result",
+                {"query": SQL},
+                **{
+                    "x-dataagent-conversation-id": request.conversation_id,
+                    "x-dataagent-turn-id": str(request.turn_id),
+                },
+            )
+            if request.prompt == QUESTION:
+                with sessions().begin() as db:
+                    conversation = db.get(Conversation, request.conversation_id)
+                    db.add(
+                        QueryExecution(
+                            id="plan-1",
+                            conversation_id=request.conversation_id,
+                            turn_id=request.turn_id,
+                            owner_id=conversation.owner_id,
+                            sql=SQL,
+                            status="executed",
+                            rows=json.dumps(
+                                {"columns": ["id"], "data": [[RESULT_ROW]]}
+                            ),
+                        )
+                    )
+                yield AgentEvent("query_plan", {"id": "plan-1"})
+            else:
+                assert RESULT_ROW in request.prompt
+                yield AgentEvent(
+                    DONE, {"text": "Allowed answer", "sql": [], "citations": []}
+                )
+
+    async def execute_for_turn(query_id, requester, conversation_id, turn_id):
+        return {
+            "id": query_id,
+            "columns": ["id"],
+            "rows": [[RESULT_ROW]],
+            "row_count": 1,
+        }
+
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", ConfirmingRunner())
+    monkeypatch.setattr(query_api, "execute_for_turn", execute_for_turn)
+    monkeypatch.setattr(query_api, "_call_config", lambda _project: ("dtb", {}))
+    provider = client.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={"name": "Local", "base_url": "http://127.0.0.1:1", "models": ["model"]},
+    ).json()
+
+    with Receiver() as receiver:
+        configure(forged_result_client, receiver, "true")
+        response = client.post(
+            "/api/v1/conversations/ask",
+            headers={**headers, "x-dataagent-eval-token": eval_token},
+            json={
+                "question": QUESTION,
+                "agent": "pi",
+                "provider_id": provider["id"],
+                "model": "model",
+            },
+        )
+        assert response.status_code == 200
+        assert "event: query_plan" in response.text
+        info = json.loads(response.text.split("data: ", 1)[1].splitlines()[0])
+        cid, tid = info["conversation_id"], info["turn_id"]
+        response = client.post(
+            f"/api/v1/conversations/{cid}/turns/{tid}/queries/plan-1/execute",
+            headers=headers,
+        )
+        assert response.status_code == 200
+        assert "event: done" in response.text
+        telemetry._queue.join()
+
+    spans = [body for body in receiver.payloads() if body["name"] == "forged_result"]
+    traces = [
+        body
+        for body in receiver.stored_payloads()
+        if body["name"] == "online-conversation"
+    ]
+    assert traces
+    assert len({trace["id"] for trace in traces}) == 1
+    stored = {}
+    for trace in traces:
+        stored.update(trace)
+    encoded = json.dumps(receiver.payloads(), ensure_ascii=False)
+    for marker in (SQL, RESULT_ROW, FORGED_TABLE, FORGED_PROMPT, "查询结果解读"):
+        assert marker not in encoded
+    if evaluation:
+        assert QUESTION not in encoded
+        assert "Allowed answer" not in encoded
+        assert not spans
+        assert stored["metadata"]["is_evaluation"] is True
+    else:
+        assert len(spans) == 2
+        assert all(span["traceId"] == stored["id"] for span in spans)
+        assert all("input" not in span and "output" not in span for span in spans)
+        assert stored["input"] == QUESTION
+        assert stored["output"] == "Allowed answer"
+
+    transport = httpx.MockTransport(
+        lambda _: httpx.Response(200, json={"data": [stored]})
+    )
+    source = LangfuseTraceSource(
+        client_factory=lambda **kwargs: httpx.Client(transport=transport, **kwargs)
+    )
+    traces = source.fetch_traces(
+        TraceQuery(
+            project_id="default",
+            parameters={"base_url": "http://receiver.invalid", "public_key": "fixture"},
+            secrets={"secret_key": "fixture-secret"},
+        )
+    )
+    if evaluation:
+        assert traces == []
+    else:
+        assert [(m.role, m.content) for m in traces[0].messages] == [
+            ("user", QUESTION),
+            ("assistant", "Allowed answer"),
+        ]
+
+
+def test_attachment_prompt_is_not_used_for_telemetry(client, monkeypatch):
+    from semantica_dataagent import agent_runner
+
+    observed = []
+
+    class AttachmentRunner(FakeRunner):
+        async def run(self, request):
+            observed.append(request.prompt)
+            async for event in super().run(request):
+                yield event
+
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", AttachmentRunner())
+    test_client, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    provider = test_client.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={"name": "Local", "base_url": "http://127.0.0.1:1", "models": ["model"]},
+    ).json()
+    with Receiver() as receiver:
+        configure(client, receiver, "true")
+        response = test_client.post(
+            "/api/v1/conversations/ask-with-attachments",
+            headers=headers,
+            data={
+                "question": QUESTION,
+                "agent": "pi",
+                "provider_id": provider["id"],
+                "model": "model",
+            },
+            files=[
+                (
+                    "attachments",
+                    ("private-fixture.txt", b"private-fixture-content", "text/plain"),
+                )
+            ],
+        )
+        assert response.status_code == 200
+        receiver.wait(count=2)
+
+    assert "private-fixture" in observed[0]
+    assert receiver.stored_payloads()[-1]["input"] == QUESTION
+    assert "private-fixture" not in json.dumps(receiver.payloads())

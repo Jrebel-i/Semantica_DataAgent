@@ -381,7 +381,7 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
     executions = []
     traces = []
     monkeypatch.setattr(
-        telemetry, "submit", lambda kind, payload, secrets: traces.append(payload)
+        telemetry, "submit", lambda kind, payload, secrets, **_: traces.append(payload)
     )
 
     class Executor:

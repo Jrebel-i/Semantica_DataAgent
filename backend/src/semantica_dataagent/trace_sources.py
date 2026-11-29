@@ -13,6 +13,7 @@ import httpx
 
 from . import semantic_overrides
 from .plugins import TraceConversation, TraceMessage, TraceQuery
+from .telemetry import EVALUATION_METADATA_KEY
 
 _REDACTED = "[REDACTED]"
 _HEADER_LINE_RE = re.compile(
@@ -470,9 +471,9 @@ class LangfuseTraceSource:
                     if not _matches_project(raw_trace, query.project_id):
                         continue
                     metadata = raw_trace.get("metadata")
-                    if (
-                        isinstance(metadata, Mapping)
-                        and metadata.get("source") == "eval"
+                    if isinstance(metadata, Mapping) and (
+                        metadata.get(EVALUATION_METADATA_KEY) is True
+                        or metadata.get("source") == "eval"
                     ):
                         continue
                     trace_ts = _parse_timestamp(

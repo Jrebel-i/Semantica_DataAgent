@@ -1140,36 +1140,26 @@ async def _stream(
         run_request.provider.api_key or "",
         *(v for v in (run_request.skill_secrets or {}).values() if v),
     )
-    trace_messages = (
-        [{"role": "user", "content": run_request.prompt}]
-        if include_conversation
-        else []
-    )
     with sessions()() as db:
         trace_turn = db.get(Turn, turn_id)
-        trace_source = (
-            trace_turn.source
-            if trace_turn and trace_turn.source == "eval"
-            else "online"
-        )
-    trace_metadata = {
-        "agent": runner.agent_id,
-        "provider": run_request.provider.name,
-        "model": run_request.model,
-        "source": trace_source,
-        "project_id": project_id,
-        "traceId": observation_id,
-    }
-    if run_request.skill is not None:
-        trace_metadata["skill_name"] = run_request.skill.name
+        question = trace_turn.question if trace_turn is not None else ""
+        evaluation = trace_turn is not None and trace_turn.source == "eval"
+    trace_messages = [{"role": "user", "content": question}] if question else []
     trace = {
         "id": observation_id,
         "name": "online-conversation",
-        "input": run_request.prompt if include_conversation else "查询结果解读",
         "messages": trace_messages,
-        "metadata": trace_metadata,
+        "metadata": {
+            "agent": runner.agent_id,
+            "provider": run_request.provider.name,
+            "model": run_request.model,
+            "source": "eval" if evaluation else "online",
+            "project_id": project_id,
+            "traceId": observation_id,
+        },
     }
-    submit("trace-create", trace, secrets)
+    if include_conversation:
+        submit("trace-create", trace, secrets, evaluation=evaluation)
     seq = start_seq
     terminal = False
     try:
@@ -1228,8 +1218,9 @@ async def _stream(
                 ]
                 submit(
                     "trace-create",
-                    {**trace, "output": answer_text, "messages": done_messages},
+                    {**trace, "messages": done_messages},
                     secrets,
+                    evaluation=evaluation,
                 )
                 _finish_turn(turn_id, "completed", event)
                 terminal = True
