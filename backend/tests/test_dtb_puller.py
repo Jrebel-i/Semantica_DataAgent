@@ -1,14 +1,19 @@
-"""Contract checks for the DTB dimensions puller."""
+"""Contract checks for DTB dimensions pulling through a fake AI Gov gateway."""
 
 import io
 import json
 import re
+from types import SimpleNamespace
 
 import httpx
 import pytest
 from openpyxl import Workbook
-
-from semantica_dataagent.plugins import discover
+from semantica_dataagent.dtb_ai_gateway import (
+    DtbAiGatewayFetcher,
+    DtbPullAuthenticationError,
+)
+from semantica_dataagent.dtb_ossie import DtbPluginPuller
+from semantica_dataagent.plugins import PullContext, discover
 
 METADATA_COLUMNS = [
     "table_id",
@@ -51,9 +56,7 @@ def partition_row(table_id, table_name, partition_name="", records="1", rk="1"):
 
 
 def puller():
-    from semantica_dataagent.dtb_puller import DtbPuller
-
-    return DtbPuller()
+    return DtbAiGatewayFetcher()
 
 
 def test_converged_dtb_puller_plugin_is_discovered():
@@ -114,7 +117,7 @@ def _table_workbook(rows):
     return output.getvalue()
 
 
-class FakeDtb:
+class FakeGateway:
     """Serve the SQL protocol used by the puller, truncating like real DTB."""
 
     def __init__(
@@ -125,6 +128,8 @@ class FakeDtb:
         table_rows=None,
         dimension_rows=None,
         auth_keys=(),
+        auth_status="503",
+        auth_stage="submit",
         task=None,
     ):
         self.metadata_rows = metadata_rows
@@ -132,6 +137,9 @@ class FakeDtb:
         self.table_rows = table_rows or self._default_table_rows(metadata_rows)
         self.dimension_rows = dimension_rows or {}
         self.auth_keys = set(auth_keys)
+        self.auth_status = auth_status
+        self.auth_stage = auth_stage
+        self.polls = {}
         self.task = (
             task
             or json.dumps(
@@ -176,42 +184,56 @@ class FakeDtb:
             return "dim_" + match.group(1)
         return "table"
 
+    def _auth_failure(self, key, stage):
+        if key in self.auth_keys and stage == self.auth_stage:
+            return httpx.Response(
+                200,
+                json={
+                    "data": {"status": self.auth_status, "message": "private upstream"}
+                },
+            )
+        return None
+
     def __call__(self, request):
+        assert request.headers["X-Agent-Key"] == "secret"
+        assert {"cookie", "token", "x-requested-with"}.isdisjoint(request.headers)
         self.paths.append((request.method, request.url.path))
-        if request.url.path == "/api/data-query/async-execute":
+        if request.method == "POST" and request.url.path == "/async-execute":
             body = json.loads(request.content)
             assert body["dataSource"] == "doris_ai"
+            assert body["env"] == 2
             key = self._key(body["sql"])
-            if key in self.auth_keys:
-                return httpx.Response(
-                    200,
-                    json={
-                        "status": "503",
-                        "message": "未登录或token过期",
-                        "data": None,
-                    },
-                )
+            if failure := self._auth_failure(key, "submit"):
+                return failure
             self.sqls.setdefault(key, []).append(body["sql"])
             self.limits.setdefault(key, []).append(body["defaultLimit"])
-            return httpx.Response(
-                200, json={"status": "200", "data": {"queryKey": key}}
-            )
-        if request.url.path.startswith("/api/data-query/result/"):
-            return httpx.Response(
-                200, json={"status": "200", "data": {"progress": 1.0}}
-            )
-        if request.url.path.startswith("/api/data-query/download/"):
-            key = request.url.path.rsplit("/", 1)[-1]
-            format = request.url.params.get("format")
+            return httpx.Response(200, json={"data": {"queryKey": key}})
+        key = request.url.path.rsplit("/", 1)[-1]
+        assert request.method == "GET"
+        if request.url.path == f"/result/{key}":
+            if failure := self._auth_failure(key, "poll"):
+                return failure
+            self.polls[key] = self.polls.get(key, 0) + 1
+            progress = 0.5 if self.polls[key] == 1 else 1.0
+            return poll_response(progress=progress)
+        if request.url.path == f"/download/{key}":
+            if failure := self._auth_failure(key, "download"):
+                return failure
+            assert self.polls[key] >= 2
+            format = request.url.params["format"]
             self.formats.append((key, format))
-            limit = self.limits[key][-1]
-            content, content_type = self._download(key, format, limit)
+            content, content_type = self._download(key, format, self.limits[key][-1])
             return httpx.Response(
                 200,
                 content=content,
-                headers={"content-type": content_type},
+                headers={
+                    "content-type": content_type,
+                    "content-disposition": f'attachment; filename="{key}.{format}"',
+                },
             )
-        raise AssertionError(f"Unexpected DTB request: {request.method} {request.url}")
+        raise AssertionError(
+            f"Unexpected gateway request: {request.method} {request.url}"
+        )
 
     def _download(self, key, format, limit):
         if key == "metadata":
@@ -269,13 +291,49 @@ class FakeDtb:
         )
 
 
+def submit_response():
+    return httpx.Response(200, json={"data": {"queryKey": "query-1"}})
+
+
+def poll_response(**result):
+    return httpx.Response(200, json={"data": {"status": "200", "data": result}})
+
+
+@pytest.fixture(autouse=True)
+def instant_poll(monkeypatch):
+    monkeypatch.setattr(
+        "semantica_dataagent.dtb_ai_gateway.time", SimpleNamespace(sleep=lambda _: None)
+    )
+
+
+@pytest.fixture
+def run_plugin(monkeypatch):
+    client = httpx.Client
+
+    def run(fake, parameters=None):
+        monkeypatch.setattr(
+            "semantica_dataagent.dtb_ossie.httpx.Client",
+            lambda **kwargs: client(transport=httpx.MockTransport(fake), **kwargs),
+        )
+        return DtbPluginPuller(fetcher=puller()).pull(
+            PullContext(
+                project_id="default",
+                instance_id="test",
+                parameters={"url": "https://gateway.test", **(parameters or {})},
+                secrets={"token": "secret"},
+            )
+        )
+
+    return run
+
+
 def run_fetch(fake, parameters=None):
     with httpx.Client(transport=httpx.MockTransport(fake)) as client:
-        return puller().fetch(client, "http://dtb", "secret", parameters)
+        return puller().fetch(client, "https://gateway.test", "secret", parameters)
 
 
 def test_dimensions_metadata_uses_one_unlimited_json_query():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_a", "id", 1, "string", "编号", "业务编号"),
             metadata_row(1, "dim_a", "day_num", 10001, "string"),
@@ -284,7 +342,9 @@ def test_dimensions_metadata_uses_one_unlimited_json_query():
     )
 
     with httpx.Client(transport=httpx.MockTransport(fake)) as client:
-        tables = puller().fetch_dimensions_metadata(client, "http://dtb", "secret")
+        tables = puller().fetch_dimensions_metadata(
+            client, "https://gateway.test", "secret"
+        )
 
     assert [table["tableName"] for table in tables] == ["dim_a", "dim_b"]
     assert [column["name"] for column in tables[0]["columns"]] == [
@@ -305,17 +365,19 @@ def test_dimensions_metadata_keeps_every_row_when_default_limit_is_zero():
         metadata_row(1, "dim_a", f"column_{index}", index, "string")
         for index in range(1, 131)
     ]
-    fake = FakeDtb(metadata_rows=rows)
+    fake = FakeGateway(metadata_rows=rows)
 
     with httpx.Client(transport=httpx.MockTransport(fake)) as client:
-        tables = puller().fetch_dimensions_metadata(client, "http://dtb", "secret")
+        tables = puller().fetch_dimensions_metadata(
+            client, "https://gateway.test", "secret"
+        )
 
     assert fake.limits["metadata"] == [0]
     assert len(tables[0]["columns"]) == 130
 
 
 def test_dimensions_metadata_marks_invalid_column_metadata_per_table():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_good", "id", 1, "string"),
             metadata_row(2, "dim_bad", "id", 1, ""),
@@ -323,14 +385,16 @@ def test_dimensions_metadata_marks_invalid_column_metadata_per_table():
     )
 
     with httpx.Client(transport=httpx.MockTransport(fake)) as client:
-        tables = puller().fetch_dimensions_metadata(client, "http://dtb", "secret")
+        tables = puller().fetch_dimensions_metadata(
+            client, "https://gateway.test", "secret"
+        )
 
     assert tables[0]["error"] is None
     assert tables[1]["error"] == "invalid_column_metadata"
 
 
 def test_max_tables_selects_first_tables_by_name_and_scopes_queries():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(3, "dim_c", "id", 1, "string"),
             metadata_row(1, "dim_a", "id", 1, "string"),
@@ -372,7 +436,7 @@ def test_max_tables_selects_first_tables_by_name_and_scopes_queries():
 
 
 def test_unpartitioned_table_reads_the_full_table_with_limit():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[metadata_row(1, "dim_a", "id", 1, "string")],
         stats=PARTITION_HEADER + "\n" + partition_row(1, "dim_a") + "\n",
         dimension_rows={"dim_a": [["id"], ["1"], ["2"]]},
@@ -390,7 +454,7 @@ def test_unpartitioned_table_reads_the_full_table_with_limit():
 
 
 def test_partitioned_table_reads_only_the_latest_partition():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_a", "id", 1, "string"),
             metadata_row(1, "dim_a", "day_num", 10001, "string"),
@@ -414,7 +478,7 @@ def test_partitioned_table_reads_only_the_latest_partition():
 
 
 def test_dimension_at_the_row_limit_is_marked_truncated():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_a", "id", 1, "string"),
             metadata_row(1, "dim_a", "day_num", 10001, "string"),
@@ -440,7 +504,7 @@ def test_dimension_at_the_row_limit_is_marked_truncated():
 
 
 def test_multiple_partition_fields_fail_only_that_table():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_bad", "day_num", 10001, "string"),
             metadata_row(1, "dim_bad", "hour_num", 10002, "string"),
@@ -467,7 +531,7 @@ def test_multiple_partition_fields_fail_only_that_table():
 
 
 def test_partition_stats_field_mismatch_fails_only_that_table():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_bad", "day_num", 10001, "string"),
             metadata_row(2, "dim_good", "day_num", 10001, "string"),
@@ -493,7 +557,7 @@ def test_partition_stats_field_mismatch_fails_only_that_table():
 
 
 def test_missing_partition_stats_fails_only_that_table():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_bad", "day_num", 10001, "string"),
             metadata_row(2, "dim_good", "day_num", 10001, "string"),
@@ -515,7 +579,7 @@ def test_missing_partition_stats_fails_only_that_table():
 
 
 def test_all_tables_failed_raises_and_publishes_nothing():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_a", "day_num", 10001, "string"),
             metadata_row(1, "dim_a", "hour_num", 10002, "string"),
@@ -536,55 +600,62 @@ def test_all_tables_failed_raises_and_publishes_nothing():
         run_fetch(fake)
 
 
-def test_authentication_failure_stops_the_whole_pull():
-    fake = FakeDtb(
+@pytest.mark.parametrize("status", ["401", "403", "503"])
+@pytest.mark.parametrize("stage", ["submit", "poll", "download"])
+def test_gateway_business_authentication_stops_the_whole_pull(
+    run_plugin, status, stage
+):
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_a", "id", 1, "string"),
             metadata_row(2, "dim_b", "id", 1, "string"),
         ],
-        stats=(
-            PARTITION_HEADER
-            + "\n"
-            + partition_row(1, "dim_a")
-            + "\n"
-            + partition_row(2, "dim_b")
-            + "\n"
-        ),
+        stats=PARTITION_HEADER + "\n",
         auth_keys={"dim_dim_a"},
+        auth_status=status,
+        auth_stage=stage,
     )
 
-    with pytest.raises(ValueError, match="authentication"):
-        run_fetch(fake)
+    with pytest.raises(DtbPullAuthenticationError, match="托管 SK") as error:
+        run_plugin(fake)
+    assert "private upstream" not in str(error.value)
+    assert "dim_dim_b" not in fake.sqls
+    assert not any(
+        path == "/download/dim_dim_a" for _, path in fake.paths if stage != "download"
+    )
 
 
 @pytest.mark.parametrize("auth_key", ["metadata", "task", "table", "stats"])
-def test_authentication_failure_at_metadata_stage_stops_immediately(auth_key):
-    fake = FakeDtb(
+def test_authentication_failure_at_metadata_stage_stops_immediately(
+    run_plugin, auth_key
+):
+    fake = FakeGateway(
         metadata_rows=[metadata_row(1, "dim_a", "id", 1, "string")],
+        stats=PARTITION_HEADER + "\n",
         auth_keys={auth_key},
     )
 
-    with pytest.raises(ValueError, match="authentication"):
-        run_fetch(fake)
+    with pytest.raises(DtbPullAuthenticationError, match="托管 SK"):
+        run_plugin(fake)
+    assert fake.paths[-1] == ("POST", "/async-execute")
+    assert auth_key not in dict(fake.formats)
 
 
-def test_query_download_rejects_nonzero_result_at_the_row_limit():
-    rows = [["1"], ["2"], ["3"]]
+@pytest.mark.parametrize("total_count", [{}, {"totalCount": 3}])
+def test_query_download_rejects_nonzero_result_at_the_row_limit(total_count):
+    downloads = []
 
     def reply(request):
-        if request.url.path.endswith("/async-execute"):
-            body = json.loads(request.content)
-            assert body["defaultLimit"] == 3
-            return httpx.Response(
-                200, json={"status": "200", "data": {"queryKey": "query-1"}}
-            )
-        if "/result/" in request.url.path:
-            return httpx.Response(
-                200, json={"status": "200", "data": {"progress": 1.0}}
-            )
+        if request.url.path == "/async-execute":
+            assert json.loads(request.content)["defaultLimit"] == 3
+            return submit_response()
+        if request.url.path == "/result/query-1":
+            return poll_response(progress=1.0, **total_count)
+        downloads.append(request.url.path)
         return httpx.Response(
             200,
-            content=json.dumps({"columns": [{"name": "id"}], "data": rows}).encode(),
+            json={"columns": [{"name": "id"}], "data": [["1"], ["2"], ["3"]]},
+            headers={"content-disposition": 'attachment; filename="query-1.json"'},
         )
 
     with (
@@ -592,86 +663,84 @@ def test_query_download_rejects_nonzero_result_at_the_row_limit():
         pytest.raises(ValueError, match="DTB result truncated"),
     ):
         puller().query_download(
-            client,
-            "http://dtb",
-            "secret",
-            "select 1",
-            "json",
-            poll_interval=0,
-            row_limit=3,
+            client, "https://gateway.test", "secret", "select 1", "json", row_limit=3
         )
+    assert downloads == ([] if total_count else ["/download/query-1"])
 
 
 def test_query_download_does_not_download_failed_query():
     def reply(request):
-        if request.url.path.endswith("async-execute"):
-            return httpx.Response(
-                200, json={"status": "200", "data": {"queryKey": "query-1"}}
-            )
-        assert "/download/" not in request.url.path
-        return httpx.Response(
-            200, json={"status": "200", "data": {"errorMessage": "failed"}}
-        )
+        if request.url.path == "/async-execute":
+            return submit_response()
+        assert request.url.path == "/result/query-1"
+        return poll_response(errorMessage="failed")
 
     with (
         httpx.Client(transport=httpx.MockTransport(reply)) as client,
-        pytest.raises(ValueError, match="query"),
+        pytest.raises(ValueError, match="DTB 查询执行失败"),
     ):
         puller().query_download(
-            client, "http://dtb", "secret", "select 1", "json", poll_interval=0
+            client, "https://gateway.test", "secret", "select 1", "json"
         )
 
 
-def test_dtb_request_allowlist_blocks_network_before_sending():
-    from semantica_dataagent.dtb_puller import checked_request
+@pytest.mark.parametrize(
+    ("sql", "limit"), [("DELETE FROM x", 10), ("SELECT 1", 500001)]
+)
+def test_gateway_puller_rejects_unsafe_sql_and_limit_before_request(sql, limit):
+    def unexpected(request):
+        pytest.fail(f"Unexpected gateway request: {request.url}")
 
-    calls = []
-
-    def respond(request):
-        calls.append(request)
-        return httpx.Response(200, json={})
-
-    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        for method, path, body in [
-            ("GET", "/api/data-map/table", None),
-            ("GET", "/api/data-map/detail/12", None),
-            ("GET", "/api/data-map/detail/12/column", None),
-            ("DELETE", "/api/data-map/table", None),
-            (
-                "POST",
-                "/api/data-query/async-execute",
-                {"sql": "DELETE FROM x", "dataSource": "doris_ai", "defaultLimit": 10},
-            ),
-            (
-                "POST",
-                "/api/data-query/async-execute",
-                {"sql": "SELECT 1", "dataSource": "other", "defaultLimit": 10},
-            ),
-            (
-                "POST",
-                "/api/data-query/async-execute",
-                {
-                    "sql": "SELECT 1",
-                    "dataSource": "doris_ai",
-                    "defaultLimit": 500001,
-                },
-            ),
-        ]:
-            with pytest.raises(ValueError):
-                checked_request(client, method, "http://dtb", "token", path, json=body)
-        checked_request(
-            client,
-            "POST",
-            "http://dtb",
-            "token",
-            "/api/data-query/async-execute",
-            json={"sql": "SELECT 1", "dataSource": "doris_ai", "defaultLimit": 0},
+    with (
+        httpx.Client(transport=httpx.MockTransport(unexpected)) as client,
+        pytest.raises(ValueError, match="not permitted|row limit"),
+    ):
+        puller().query_download(
+            client, "https://gateway.test", "secret", sql, "json", row_limit=limit
         )
-    assert len(calls) == 1
+
+
+def test_gateway_plugin_polls_and_downloads_empty_dimensions(run_plugin):
+    fake = FakeGateway(
+        metadata_rows=[metadata_row(1, "dim_empty", "id", 1, "string")],
+        stats=PARTITION_HEADER + "\n",
+        dimension_rows={"dim_empty": [["id"]]},
+    )
+
+    artifact = run_plugin(fake)
+
+    assert artifact.table_count == 1
+    assert artifact.task_count == 0
+    assert artifact.dimension_values == []
+    assert artifact.failures == []
+    assert fake.polls == dict.fromkeys(
+        ("metadata", "task", "table", "stats", "dim_dim_empty"), 2
+    )
+    assert fake.formats == [
+        ("metadata", "json"),
+        ("task", "json"),
+        ("table", "xlsx"),
+        ("stats", "csv"),
+        ("dim_dim_empty", "json"),
+    ]
+
+
+def test_gateway_plugin_handles_dimension_row_limit(run_plugin):
+    fake = FakeGateway(
+        metadata_rows=[metadata_row(1, "dim_a", "id", 1, "string")],
+        stats=PARTITION_HEADER + "\n",
+        dimension_rows={"dim_a": [["id"], ["1"], ["2"], ["3"]]},
+    )
+
+    artifact = run_plugin(fake, {"dimension_row_limit": 2, "low_cardinality_limit": 1})
+
+    assert artifact.failures == []
+    assert fake.limits["dim_dim_a"] == [2]
+    assert [value["value"] for value in artifact.dimension_values] == ["1", "2"]
 
 
 def test_fetch_validates_snapshot_before_returning():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[],
         table_rows=[["dimensions", "new_table", "id", "string"]],
     )
@@ -684,7 +753,7 @@ def test_fetch_validates_snapshot_before_returning():
     assert counts["failures"] == []
 
 
-@pytest.mark.parametrize("status_code", [401, 415, 503])
+@pytest.mark.parametrize("status_code", [401, 403, 503])
 def test_dtb_puller_recognizes_http_authentication_failure(status_code):
     def reply(request):
         return httpx.Response(status_code)
@@ -693,28 +762,8 @@ def test_dtb_puller_recognizes_http_authentication_failure(status_code):
         httpx.Client(transport=httpx.MockTransport(reply)) as client,
         pytest.raises(ValueError, match="authentication") as error,
     ):
-        puller().fetch_dimensions_metadata(client, "http://dtb", "secret")
+        puller().fetch_dimensions_metadata(client, "https://gateway.test", "secret")
     assert str(status_code) in str(error.value)
-
-
-@pytest.mark.parametrize("body_status", ["401", "415", "503"])
-def test_dtb_puller_recognizes_body_authentication_failure(body_status):
-    def reply(request):
-        return httpx.Response(
-            200,
-            json={
-                "status": body_status,
-                "message": "未登录或token过期",
-                "data": None,
-            },
-        )
-
-    with (
-        httpx.Client(transport=httpx.MockTransport(reply)) as client,
-        pytest.raises(ValueError, match="authentication") as error,
-    ):
-        puller().fetch_dimensions_metadata(client, "http://dtb", "secret")
-    assert body_status in str(error.value)
 
 
 def test_authentication_and_timeout_have_distinct_safe_errors():
@@ -729,7 +778,9 @@ def test_authentication_and_timeout_have_distinct_safe_errors():
             httpx.Client(transport=httpx.MockTransport(handler)) as client,
             pytest.raises(ValueError, match=expected) as error,
         ):
-            puller().fetch_dimensions_metadata(client, "http://dtb", "private-token")
+            puller().fetch_dimensions_metadata(
+                client, "https://gateway.test", "private-token"
+            )
         assert "private-token" not in str(error.value)
         assert "secret" not in str(error.value)
 
@@ -749,26 +800,26 @@ def test_authentication_and_timeout_have_distinct_safe_errors():
 )
 def test_fetch_rejects_malformed_dimensions_metadata(payload):
     def reply(request):
-        if request.url.path.endswith("/async-execute"):
-            return httpx.Response(
-                200, json={"status": "200", "data": {"queryKey": "query-1"}}
-            )
-        if "/result/" in request.url.path:
-            return httpx.Response(
-                200, json={"status": "200", "data": {"progress": 1.0}}
-            )
-        return httpx.Response(200, content=payload)
+        if request.url.path == "/async-execute":
+            return submit_response()
+        if request.url.path == "/result/query-1":
+            return poll_response(progress=1.0)
+        return httpx.Response(
+            200,
+            content=payload,
+            headers={"content-disposition": 'attachment; filename="metadata.json"'},
+        )
 
     with (
         httpx.Client(transport=httpx.MockTransport(reply)) as client,
         pytest.raises(ValueError),
     ):
-        puller().fetch_dimensions_metadata(client, "http://dtb", "secret")
+        puller().fetch_dimensions_metadata(client, "https://gateway.test", "secret")
 
 
 def test_dimension_json_preserves_special_values():
     values = ['say "hello",\nworld', "", None]
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[metadata_row(1, "dim_special", "value", 1, "string")],
         stats=PARTITION_HEADER + "\n",
         dimension_rows={"dim_special": [["value"], *[[v] for v in values]]},
@@ -783,7 +834,7 @@ def test_dimension_json_preserves_special_values():
 
 
 def test_missing_statistics_falls_back_to_latest_partition():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[metadata_row(1, "dim_a", "day_num", 10001, "string")],
         stats=PARTITION_HEADER + "\n",
         dimension_rows={"dim_a": [["day_num"], ["20261105"]]},
@@ -798,7 +849,7 @@ def test_missing_statistics_falls_back_to_latest_partition():
 
 
 def test_stale_partition_count_is_reported_without_failing():
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[metadata_row(1, "dim_a", "day_num", 10001, "string")],
         stats=PARTITION_HEADER
         + "\n"
@@ -825,7 +876,7 @@ def test_stale_partition_count_is_reported_without_failing():
     ],
 )
 def test_invalid_dimension_json_fails_the_table(bad):
-    fake = FakeDtb(
+    fake = FakeGateway(
         metadata_rows=[
             metadata_row(1, "dim_bad", "id", 1, "string"),
             metadata_row(2, "dim_good", "id", 1, "string"),

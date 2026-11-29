@@ -72,7 +72,7 @@ def _table_row(
 
 
 class _FakeDtb:
-    """Minimal fake DTB HTTP transport matching DtbPuller protocol."""
+    """Minimal fake DTB HTTP transport matching the gateway protocol."""
 
     def __init__(
         self,
@@ -114,22 +114,16 @@ class _FakeDtb:
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         path = request.url.path
-        if path in {"/api/data-query/async-execute", "/async-execute"}:
+        if path == "/async-execute":
             body = json.loads(request.content)
             key = self._key(body["sql"])
+            return httpx.Response(200, json={"data": {"queryKey": key}})
+        if path.startswith("/result/"):
             return httpx.Response(
-                200, json={"status": "200", "data": {"queryKey": key}}
+                200,
+                json={"data": {"status": "200", "data": {"progress": 1.0}}},
             )
-        if path.startswith(("/api/data-query/result/", "/result/")):
-            if path.startswith("/result/"):
-                return httpx.Response(
-                    200,
-                    json={"data": {"status": "200", "data": {"progress": 1.0}}},
-                )
-            return httpx.Response(
-                200, json={"status": "200", "data": {"progress": 1.0}}
-            )
-        if path.startswith(("/api/data-query/download/", "/download/")):
+        if path.startswith("/download/"):
             key = path.rsplit("/", 1)[-1]
             if key == "metadata":
                 payload = json.dumps(
@@ -860,7 +854,7 @@ def test_puller_plugin_pull_returns_validated_artifact_with_prefixes(monkeypatch
 
     import yaml
     from jsonschema import validate
-
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayFetcher
     from semantica_dataagent.dtb_ossie import DtbPluginPuller
     from semantica_dataagent.ossie_export import validate_ossie_document
     from semantica_dataagent.plugins import PullArtifact, PullContext
@@ -956,7 +950,7 @@ def test_puller_plugin_pull_returns_validated_artifact_with_prefixes(monkeypatch
         task_namespace="ns_a",
     )
 
-    plugin = DtbPluginPuller()
+    plugin = DtbPluginPuller(fetcher=DtbAiGatewayFetcher())
     artifact = plugin.pull(ctx)
     assert isinstance(artifact, PullArtifact)
     assert set(artifact.ossie_models) == {"city_model.yaml"}
@@ -990,12 +984,11 @@ def test_puller_plugin_pull_returns_validated_artifact_with_prefixes(monkeypatch
 
 def test_puller_plugin_validates_credentials_limits_and_partial_failures(monkeypatch):
     import pytest
-
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayFetcher
     from semantica_dataagent.dtb_ossie import DtbPluginPuller
-    from semantica_dataagent.dtb_puller import DtbPuller
     from semantica_dataagent.plugins import PullContext, PullItemFailure
 
-    plugin = DtbPluginPuller()
+    plugin = DtbPluginPuller(fetcher=DtbAiGatewayFetcher())
     with pytest.raises(ValueError, match="token"):
         plugin.pull(
             PullContext(
@@ -1050,7 +1043,7 @@ def test_puller_plugin_validates_credentials_limits_and_partial_failures(monkeyp
     )
 
     def capturing_transport(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/api/data-query/async-execute":
+        if request.url.path == "/async-execute":
             observed_sqls.append(json.loads(request.content)["sql"])
         return fake(request)
 
@@ -1064,7 +1057,7 @@ def test_puller_plugin_validates_credentials_limits_and_partial_failures(monkeyp
 
     # Configurable dimension_row_limit overrides legacy 100 cap even when max_tables is set
     with real_client(transport=httpx.MockTransport(capturing_transport)) as client:
-        _, dtb_counts = DtbPuller().fetch(
+        _, dtb_counts = DtbAiGatewayFetcher().fetch(
             client,
             "https://dtb.example",
             "tok",
@@ -1098,3 +1091,59 @@ def test_puller_plugin_validates_credentials_limits_and_partial_failures(monkeyp
     ]
     assert artifact.task_count == 1
     assert artifact.table_count == 2
+
+
+def test_convert_dtb_ossie_cli_reads_local_snapshot_without_network(
+    tmp_path, monkeypatch
+):
+    import socket
+    from pathlib import Path
+
+    import yaml
+    from semantica_dataagent.cli import main
+
+    def forbid_network(*args, **kwargs):
+        raise AssertionError("Offline snapshot conversion attempted network access")
+
+    monkeypatch.setattr(socket.socket, "connect", forbid_network)
+    monkeypatch.setattr(socket.socket, "connect_ex", forbid_network)
+    monkeypatch.setattr(socket, "getaddrinfo", forbid_network)
+    snapshot = Path(__file__).with_name("fixtures") / "dtb_source"
+    output = tmp_path / "converted"
+    assert (
+        main(
+            [
+                "convert-dtb-ossie",
+                "--source-dir",
+                str(snapshot),
+                "--output-dir",
+                str(output),
+                "--model-name",
+                "offline_snapshot",
+            ]
+        )
+        == 0
+    )
+    model = yaml.safe_load((output / "ossie/offline_snapshot.yaml").read_bytes())
+    assert model["name"] == "offline_snapshot"
+    assert model["datasets"]
+
+
+def test_dtb_plugin_requires_fetcher_before_creating_http_client(monkeypatch):
+    import pytest
+    from semantica_dataagent.dtb_ossie import DtbPluginPuller
+    from semantica_dataagent.plugins import PullContext
+
+    def forbid_client(**kwargs):
+        pytest.fail("A DTB plugin without an injected fetcher opened an HTTP client")
+
+    monkeypatch.setattr(httpx, "Client", forbid_client)
+    with pytest.raises(ValueError, match="DTB fetcher is required"):
+        DtbPluginPuller().pull(
+            PullContext(
+                project_id="default",
+                instance_id="test",
+                parameters={"url": "https://gateway.test"},
+                secrets={"token": "fake-key"},
+            )
+        )

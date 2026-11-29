@@ -1470,9 +1470,7 @@ class DtbPluginPuller:
 
         fetcher = self._fetcher
         if fetcher is None:
-            from .dtb_puller import DtbPuller
-
-            fetcher = DtbPuller()
+            raise ValueError("DTB fetcher is required")
 
         with httpx.Client(timeout=30, follow_redirects=False) as client:
             raw_files, dtb_counts = fetcher.fetch(client, url, token, dtb_scope)
