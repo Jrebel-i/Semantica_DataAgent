@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import uuid
+from pathlib import Path
 
 
 def _tool_value(result):
@@ -28,6 +29,23 @@ def _cleanup_project(ctx, project_id, name):
     ctx.rest.post(f"/api/v1/projects/{project_id}/delete", json={"name": name})
 
 
+def _server_encryption_key(ctx):
+    """Read the key the serve subprocess uses without hard-coding it."""
+    server = getattr(ctx.runtime, "server", None)
+    ctx.require(server is not None and server.pid, "serve process is not running")
+    path = Path(f"/proc/{server.pid}/environ")
+    ctx.require(path.is_file(), f"cannot read service environment: {path}")
+    values = {}
+    for item in path.read_bytes().split(b"\0"):
+        if b"=" not in item:
+            continue
+        key, value = item.split(b"=", 1)
+        values[key.decode("utf-8", "replace")] = value.decode("utf-8", "replace")
+    key = values.get("DATAAGENT_ENCRYPTION_KEY")
+    ctx.require(key, "service environment is missing DATAAGENT_ENCRYPTION_KEY")
+    return key
+
+
 def check_issue_355_eval_project_scopes_mcp(ctx):
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import ProjectMember, sessions
@@ -49,9 +67,11 @@ def check_issue_355_eval_project_scopes_mcp(ctx):
     ctx.require(disabled.status_code == 200, disabled.text)
 
     previous_db = os.environ.get("DATAAGENT_DB_PATH")
-    os.environ["DATAAGENT_DB_PATH"] = str(ctx.runtime.db_path)
+    previous_key = os.environ.get("DATAAGENT_ENCRYPTION_KEY")
     token = token_id = None
     try:
+        os.environ["DATAAGENT_DB_PATH"] = str(ctx.runtime.db_path)
+        os.environ["DATAAGENT_ENCRYPTION_KEY"] = _server_encryption_key(ctx)
         token, token_id = temporary_token(project)
         with sessions()() as db:
             member = db.get(ProjectMember, (project, token_id))
@@ -94,10 +114,13 @@ def check_issue_355_eval_project_scopes_mcp(ctx):
 
         failure = None
         try:
-            ctx.open_mcp(token, project="default")
+            denied = ctx.open_mcp(token, project="default")
+            result = denied.call_tool("get_capabilities", {}, timeout=60)
+            if not getattr(result, "isError", False):
+                failure = "MCP 会话不应接受默认项目覆盖"
         except RuntimeError as exc:
             failure = str(exc)
-        ctx.require(failure is not None, "MCP 会话不应接受默认项目覆盖")
+        ctx.require(failure is None, failure or "MCP 会话不应接受默认项目覆盖")
     finally:
         if token_id is not None:
             remove_token(token_id)
@@ -105,4 +128,8 @@ def check_issue_355_eval_project_scopes_mcp(ctx):
             os.environ.pop("DATAAGENT_DB_PATH", None)
         else:
             os.environ["DATAAGENT_DB_PATH"] = previous_db
+        if previous_key is None:
+            os.environ.pop("DATAAGENT_ENCRYPTION_KEY", None)
+        else:
+            os.environ["DATAAGENT_ENCRYPTION_KEY"] = previous_key
         _cleanup_project(ctx, project, name)
