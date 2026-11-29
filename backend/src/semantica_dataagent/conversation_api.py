@@ -1142,7 +1142,11 @@ async def _stream(
     )
     with sessions()() as db:
         trace_turn = db.get(Turn, turn_id)
-        question = trace_turn.question if trace_turn is not None else ""
+        question = (
+            trace_turn.question
+            if trace_turn is not None and include_conversation
+            else ""
+        )
         evaluation = trace_turn is not None and trace_turn.source == "eval"
     trace_messages = [{"role": "user", "content": question}] if question else []
     trace = {

@@ -1098,7 +1098,8 @@ def test_confirmed_conversation_preserves_question_and_isolates_evaluation(
     assert len({trace["id"] for trace in traces}) == 1
     stored = {}
     for trace in traces:
-        stored.update(trace)
+        metadata = {**stored.get("metadata", {}), **trace["metadata"]}
+        stored.update(trace, metadata=metadata)
     encoded = json.dumps(receiver.payloads(), ensure_ascii=False)
     for marker in (SQL, RESULT_ROW, FORGED_TABLE, FORGED_PROMPT, "查询结果解读"):
         assert marker not in encoded
@@ -1108,6 +1109,9 @@ def test_confirmed_conversation_preserves_question_and_isolates_evaluation(
         assert not spans
         assert stored["metadata"]["is_evaluation"] is True
     else:
+        assert len(traces) == 2
+        assert "input" not in traces[1]
+        assert traces[1]["output"] == "Allowed answer"
         assert len(spans) == 2
         assert all(span["traceId"] == stored["id"] for span in spans)
         assert all("input" not in span and "output" not in span for span in spans)

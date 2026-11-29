@@ -350,11 +350,12 @@ def _filtered(event, secrets=(), capture_content=False, *, kind=None):
         metadata.update(_metadata_summary(event, secrets))
     elif kind == "trace-create" and name == "online-conversation" and capture_content:
         messages = _scrub_trace_messages(event.get("messages"), secrets)
-        if messages:
+        for message in messages:
+            side = "input" if message["role"] == "user" else "output"
+            payload[side] = message["content"]
+        if "input" in payload:
+            # An answer-only update leaves the initial message history intact.
             metadata["messages"] = messages
-            for message in messages:
-                side = "input" if message["role"] == "user" else "output"
-                payload[side] = message["content"]
 
     if metadata:
         payload["metadata"] = metadata

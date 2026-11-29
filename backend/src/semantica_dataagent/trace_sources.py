@@ -273,6 +273,20 @@ def _extract_trace_messages(
     if isinstance(metadata, Mapping) and isinstance(metadata.get("messages"), list):
         extracted = _extract_messages_from_list(metadata["messages"], secrets)
         if extracted:
+            output = trace.get("output")
+            if (
+                trace.get("name") == "online-conversation"
+                and isinstance(output, str)
+                and all(message.role == "user" for message in extracted)
+            ):
+                extracted.extend(
+                    _extract_side_messages(
+                        output,
+                        default_role="assistant",
+                        secrets=secrets,
+                        timestamp=trace_ts,
+                    )
+                )
             return extracted
 
     messages: list[TraceMessage] = []

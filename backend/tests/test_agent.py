@@ -2096,7 +2096,7 @@ def test_online_turn_reports_one_trace_with_final_answer(client, monkeypatch):
     monkeypatch.setattr(
         telemetry,
         "submit",
-        lambda kind, event, secrets=(): events.append((kind, event)),
+        lambda kind, event, secrets=(), **_: events.append((kind, event)),
     )
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
@@ -2122,7 +2122,9 @@ def test_online_turn_reports_one_trace_with_final_answer(client, monkeypatch):
     assert _sse(response.text)[-1][0] == "done"
     assert [event[0] for event in events] == ["trace-create", "trace-create"]
     assert events[0][1]["id"] == events[1][1]["id"]
-    assert "shop.orders" in events[1][1]["output"]
+    messages = events[1][1]["messages"]
+    assert messages[-1]["role"] == "assistant"
+    assert "shop.orders" in messages[-1]["content"]
     assert events[0][1]["metadata"]["agent"] == "pi"
 
 
