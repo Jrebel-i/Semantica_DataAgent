@@ -3,6 +3,7 @@
 import io
 import json
 import re
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -300,7 +301,9 @@ def poll_response(**result):
 
 @pytest.fixture(autouse=True)
 def instant_poll(monkeypatch):
-    monkeypatch.setattr("semantica_dataagent.dtb_ai_gateway.time.sleep", lambda _: None)
+    monkeypatch.setattr(
+        "semantica_dataagent.dtb_ai_gateway.time", SimpleNamespace(sleep=lambda _: None)
+    )
 
 
 @pytest.fixture
