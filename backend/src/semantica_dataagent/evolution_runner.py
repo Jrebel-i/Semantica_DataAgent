@@ -325,7 +325,10 @@ def _processed_trace_ids(
     with sessions()() as db:
         summaries = db.scalars(
             select(EvolutionRun.signal_summary)
-            .where(EvolutionRun.project_id == project_id)
+            .where(
+                EvolutionRun.project_id == project_id,
+                EvolutionRun.signal_summary.contains('"processed_trace_ids"'),
+            )
             .execution_options(yield_per=100)
         )
         for raw_summary in summaries:
@@ -540,6 +543,9 @@ def _mark_run_failed(
             summary_data = {}
         if extra_summary:
             summary_data.update(extra_summary)
+            proposal_ids = extra_summary.get("proposal_ids")
+            if proposal_ids:
+                run.proposal_id = proposal_ids[0]
         summary_data.setdefault("summary", error)
         run.status = "failed"
         run.stop_reason = stop_reason
@@ -668,6 +674,26 @@ def execute_evolution_run(
 
     secrets: dict[str, str] = {}
     plugin_id: str | None = None
+    summary_payload: dict[str, Any] = {}
+    proposal_ids: list[str] = []
+    processed_ids: list[str] = []
+    proposals_generated = 0
+    duplicates_skipped = 0
+    l1_rejected = 0
+    model_returned = False
+
+    def proposal_progress(*, known: bool) -> dict[str, Any]:
+        progress = {
+            "proposals_generated": proposals_generated if known else None,
+            "proposals_created": len(proposal_ids),
+            "duplicates_skipped": duplicates_skipped if known else None,
+            "l1_rejected": l1_rejected if known else None,
+            "proposal_ids": proposal_ids,
+        }
+        if processed_ids:
+            progress["processed_trace_ids"] = processed_ids
+        return progress
+
     try:
         if trace_source is not None:
             plugin = trace_source
@@ -741,11 +767,6 @@ def execute_evolution_run(
             token="",
             project_id=project_id,
         )
-        proposal_ids: list[str] = []
-        processed_ids: list[str] = []
-        proposals_generated = 0
-        duplicates_skipped = 0
-        l1_rejected = 0
         chunk_size = max(1, int(batch_size))
 
         for start in range(0, traces_fetched, chunk_size):
@@ -783,20 +804,12 @@ def execute_evolution_run(
                         error=error,
                         extra_summary={
                             **summary_payload,
-                            "proposals_generated": proposals_generated
-                            if processed_ids
-                            else None,
-                            "proposals_created": len(proposal_ids),
-                            "duplicates_skipped": duplicates_skipped
-                            if processed_ids
-                            else None,
-                            "l1_rejected": l1_rejected if processed_ids else None,
-                            "proposal_ids": proposal_ids,
-                            "processed_trace_ids": processed_ids,
+                            **proposal_progress(known=model_returned),
                             "summary": "模型不可用，演化未完成。",
                         },
                     )
 
+            model_returned = True
             proposals_generated += len(synthesized)
             for cand in synthesized:
                 if cand.is_duplicate:
@@ -855,15 +868,7 @@ def execute_evolution_run(
             summary_msg += "追踪扫描未完成，仅处理已覆盖的连续时间窗。"
 
         finished = datetime.now(UTC)
-        summary_payload.update(
-            proposals_generated=proposals_generated,
-            proposals_created=len(proposal_ids),
-            duplicates_skipped=duplicates_skipped,
-            l1_rejected=l1_rejected,
-            proposal_ids=proposal_ids,
-            processed_trace_ids=processed_ids,
-            summary=summary_msg,
-        )
+        summary_payload.update(proposal_progress(known=True), summary=summary_msg)
         with sessions().begin() as db:
             run = db.get(EvolutionRun, run_id)
             if run is None:
@@ -900,6 +905,8 @@ def execute_evolution_run(
             stop_reason="config_error",
             error=_scrub_error(exc, secrets),
             extra_summary={
+                **summary_payload,
+                **proposal_progress(known=model_returned),
                 "trace_source_plugin": plugin_id,
                 "window_since": _iso_utc(window_since),
                 "window_until": _iso_utc(window_until),
@@ -916,6 +923,8 @@ def execute_evolution_run(
             stop_reason="error",
             error=_scrub_error(exc, secrets),
             extra_summary={
+                **summary_payload,
+                **proposal_progress(known=model_returned),
                 "trace_source_plugin": plugin_id,
                 "window_since": _iso_utc(window_since),
                 "window_until": _iso_utc(window_until),

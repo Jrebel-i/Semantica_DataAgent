@@ -718,7 +718,17 @@ def test_langfuse_stats_missing_pagination_cannot_confirm_empty_window():
     assert batch.trace_total is None
 
 
-def test_langfuse_stats_scans_dense_timestamp_beyond_soft_page_limit():
+@pytest.mark.parametrize(
+    ("pagination", "first_run"),
+    [
+        ("page", False),
+        ("cursor", False),
+        ("page", True),
+    ],
+)
+def test_langfuse_stats_scans_dense_timestamp_beyond_soft_page_limit(
+    pagination, first_run
+):
     from datetime import timedelta
 
     boundary = datetime(2026, 11, 24, 1, tzinfo=UTC)
@@ -729,9 +739,13 @@ def test_langfuse_stats_scans_dense_timestamp_beyond_soft_page_limit():
         nonlocal calls
         calls += 1
         params = request.url.params
-        lower = datetime.fromisoformat(params["fromTimestamp"])
+        lower = (
+            datetime.fromisoformat(params["fromTimestamp"])
+            if "fromTimestamp" in params
+            else None
+        )
         upper = datetime.fromisoformat(params["toTimestamp"])
-        page = int(params["page"])
+        page = int(params.get("cursor") or params["page"])
         rows = (
             [
                 {
@@ -742,9 +756,17 @@ def test_langfuse_stats_scans_dense_timestamp_beyond_soft_page_limit():
                 }
                 for trace_id in reversed(trace_ids)
             ]
-            if lower <= boundary < upper
+            if (lower is None or lower <= boundary) and boundary < upper
             else []
         )
+        if pagination == "cursor":
+            return httpx.Response(
+                200,
+                json={
+                    "data": rows[page - 1 : page],
+                    "meta": {"nextCursor": str(page + 1) if page < len(rows) else None},
+                },
+            )
         return httpx.Response(
             200,
             json={
@@ -767,8 +789,9 @@ def test_langfuse_stats_scans_dense_timestamp_beyond_soft_page_limit():
                 "page_size": 1,
             },
             secrets={"secret_key": "sk"},
-            since=boundary,
-            until=boundary + timedelta(hours=2),
+            since=None if first_run else boundary,
+            until=boundary
+            + (timedelta(milliseconds=500) if first_run else timedelta(hours=2)),
             limit=1,
         )
     )
@@ -776,3 +799,61 @@ def test_langfuse_stats_scans_dense_timestamp_beyond_soft_page_limit():
     assert batch.trace_total == len(trace_ids)
     assert [conversation.trace_id for conversation in batch.conversations] == trace_ids
     assert calls < 100
+
+
+def test_langfuse_can_advance_through_overloaded_subsecond_window():
+    from datetime import timedelta
+
+    since = datetime(2026, 11, 24, 1, tzinfo=UTC)
+    until = since + timedelta(milliseconds=500)
+    started = {
+        str(index): since + timedelta(milliseconds=index) for index in range(101)
+    }
+
+    def handler(request):
+        params = request.url.params
+        lower = datetime.fromisoformat(params["fromTimestamp"])
+        upper = datetime.fromisoformat(params["toTimestamp"])
+        page = int(params["page"])
+        available = [
+            trace_id for trace_id, start in started.items() if lower <= start < upper
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": trace_id,
+                        "timestamp": started[trace_id].isoformat(),
+                        "tags": ["project:default"],
+                        "input": "Text",
+                    }
+                    for trace_id in available[page - 1 : page]
+                ],
+                "meta": {
+                    "page": page,
+                    "totalPages": len(available),
+                    "totalItems": len(available),
+                },
+            },
+        )
+
+    batch = _make_source(handler).fetch_traces_with_stats(
+        TraceQuery(
+            project_id="default",
+            parameters={
+                "base_url": "https://langfuse.example.com",
+                "public_key": "pk",
+                "page_size": 1,
+            },
+            secrets={"secret_key": "sk"},
+            since=since,
+            until=until,
+        )
+    )
+    assert not batch.complete
+    assert batch.covered_until is not None
+    assert since < batch.covered_until < until
+    assert [conversation.trace_id for conversation in batch.conversations] == [
+        trace_id for trace_id, start in started.items() if start < batch.covered_until
+    ]

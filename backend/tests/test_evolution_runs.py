@@ -940,16 +940,48 @@ def test_delayed_update_cannot_skip_older_page_and_same_second_traces(
 def test_legacy_empty_result_preserves_unknown_statistics(
     tmp_path, monkeypatch, legacy_method
 ):
-    from semantica_dataagent import evolution_runner
+    from importlib.metadata import EntryPoint
+
+    from semantica_dataagent import evolution_runner, plugins
     from semantica_dataagent.db import ProjectEvolutionConfig, sessions
 
     _setup_env(tmp_path, monkeypatch)
     source = type(
         "LegacySource",
         (),
-        {legacy_method: lambda self, query: [], "fetch_traces_with_stats": False},
-    )()
-    result = evolution_runner.run_evolution("default", trace_source=source)
+        {
+            "id": "legacy",
+            "version": "1",
+            "display_name": "Legacy source",
+            "parameters_schema": {"type": "object"},
+            legacy_method: lambda self, query: [],
+        },
+    )
+    entry_point = EntryPoint(
+        "legacy", f"{__name__}:LegacySource", plugins.GROUPS["trace_source"]
+    )
+    monkeypatch.setattr(__import__(__name__), "LegacySource", source, raising=False)
+    entry_points = plugins.entry_points
+    monkeypatch.setattr(
+        plugins,
+        "entry_points",
+        lambda *, group: (
+            [entry_point]
+            if group == plugins.GROUPS["trace_source"]
+            else entry_points(group=group)
+        ),
+    )
+    now = datetime(2026, 11, 24, 1, tzinfo=UTC)
+    with sessions().begin() as db:
+        db.add(
+            ProjectEvolutionConfig(
+                project_id="default",
+                trace_source_plugin="legacy",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    result = evolution_runner.run_evolution("default", now=now)
     assert result["summary"] == "未返回可用对话，来源未提供统计"
     assert result.get("trace_total") is None
     assert result["stop_reason"] != "no_traces"
@@ -1064,3 +1096,58 @@ def test_cursor_loop_splits_windows_and_preserves_contiguous_coverage(
     evolution_runner.run_evolution("default", now=end + timedelta(minutes=1))
     assert intervals[4][0] == overlap_lower
     assert analyzed == ["a", "late", "b"]
+
+
+@pytest.mark.parametrize("has_stats", [False, True])
+def test_later_batch_failure_retains_earlier_batch_progress(
+    tmp_path, monkeypatch, has_stats
+):
+    from types import SimpleNamespace
+
+    from semantica_dataagent import evolution_runner, knowledge_synthesizer
+    from semantica_dataagent.plugins import TraceBatch, TraceConversation, TraceMessage
+
+    _setup_env(tmp_path, monkeypatch)
+    now = datetime(2026, 11, 24, 1, tzinfo=UTC)
+    conversations = [
+        TraceConversation(
+            trace_id=trace_id,
+            project_id="default",
+            started_at=now,
+            messages=[TraceMessage(role="user", content=trace_id)],
+        )
+        for trace_id in ["first", "second"]
+    ]
+    analyzed = []
+    fail = True
+
+    def synthesize(**kwargs):
+        [trace_id] = kwargs["raw_evidence"]["trace_ids"]
+        analyzed.append(trace_id)
+        if trace_id == "second" and fail:
+            if has_stats:
+                raise ValueError("batch failed")
+            raise knowledge_synthesizer.LLMUnavailableError("model unavailable")
+        return [SimpleNamespace(is_duplicate=True)]
+
+    source = SimpleNamespace(fetch_traces=lambda query: conversations)
+    if has_stats:
+        source.fetch_traces_with_stats = lambda query: TraceBatch(
+            conversations, complete=True, trace_total=2
+        )
+    monkeypatch.setattr(knowledge_synthesizer, "synthesize_proposals", synthesize)
+    created = evolution_runner.create_evolution_run("default")
+    result = evolution_runner.execute_evolution_run(
+        created["id"], trace_source=source, now=now, batch_size=1
+    )
+    assert result["status"] == "failed"
+    assert result["proposals_generated"] == 1
+    assert result["duplicates_skipped"] == 1
+    if has_stats:
+        fail = False
+        created = evolution_runner.create_evolution_run("default")
+        retried = evolution_runner.execute_evolution_run(
+            created["id"], trace_source=source, now=now, batch_size=1
+        )
+        assert retried["status"] == "succeeded"
+        assert analyzed == ["first", "second", "second"]

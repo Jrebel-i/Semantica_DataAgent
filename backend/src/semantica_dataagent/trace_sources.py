@@ -7,7 +7,7 @@ import re
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from time import monotonic
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -20,7 +20,7 @@ _MAX_WINDOW_PAGES = 20
 _MAX_SCAN_PAGES = 100
 _WINDOW_SECONDS = 5.0
 _SCAN_SECONDS = 30.0
-_MIN_WINDOW = timedelta(seconds=1)
+_MIN_WINDOW = timedelta(milliseconds=1)
 
 _REDACTED = "[REDACTED]"
 _HEADER_LINE_RE = re.compile(
@@ -357,6 +357,12 @@ def _validate_base_url(raw: Any) -> str:
     return url
 
 
+class _TraceWindow(NamedTuple):
+    conversations: dict[str, TraceConversation]
+    complete: bool
+    concentrated_at: datetime | None = None
+
+
 class LangfuseTraceSource:
     """Built-in TraceSource plugin reading scrubbed human-AI messages from Langfuse REST API."""
 
@@ -475,7 +481,7 @@ class LangfuseTraceSource:
             *,
             page_budget: int,
             deadline: float,
-        ) -> tuple[dict[str, TraceConversation], bool, datetime | None]:
+        ) -> _TraceWindow:
             nonlocal pages_left
             window: dict[str, TraceConversation] = {}
             seen_ids: set[str] = set()
@@ -483,6 +489,7 @@ class LangfuseTraceSource:
             raw_ids: set[str] = set()
             expected_total: int | None = None
             earliest = None
+            latest = None
             page = 1
             cursor = None
             params = base_params.copy()
@@ -550,10 +557,15 @@ class LangfuseTraceSource:
                         continue
 
                     seen_ids.add(tid)
-                    if trace_ts is not None and (
-                        earliest is None or trace_ts < earliest
-                    ):
-                        earliest = trace_ts
+                    if trace_ts is not None:
+                        earliest = (
+                            min(earliest, trace_ts)
+                            if earliest is not None
+                            else trace_ts
+                        )
+                        latest = (
+                            max(latest, trace_ts) if latest is not None else trace_ts
+                        )
                     tags = raw_trace.get("tags")
                     tagged = isinstance(tags, list) and base_params["tags"] in tags
                     metadata = raw_trace.get("metadata")
@@ -587,7 +599,7 @@ class LangfuseTraceSource:
                         metadata=_sanitize_metadata(metadata, secrets),
                     )
                     if not with_stats and len(window) >= limit:
-                        return window, False, earliest
+                        return _TraceWindow(window, False)
 
                 meta = body.get("meta")
                 if not isinstance(meta, Mapping):
@@ -607,7 +619,7 @@ class LangfuseTraceSource:
                 if cursor_key is not None:
                     next_cursor = meta[cursor_key]
                     if next_cursor is None or next_cursor == "":
-                        return window, accounted_for, earliest
+                        return _TraceWindow(window, accounted_for)
                     if not isinstance(next_cursor, str) or next_cursor in seen_cursors:
                         break
                     seen_cursors.add(next_cursor)
@@ -623,18 +635,24 @@ class LangfuseTraceSource:
                 ):
                     break
                 if page >= total_pages:
-                    return window, accounted_for, earliest
+                    return _TraceWindow(window, accounted_for)
                 if with_stats and total_pages > page_budget:
                     break
                 cursor = None
                 page += 1
-            return window, False, earliest
+            concentrated_at = (
+                earliest if earliest == latest and len(seen_ids) > 1 else None
+            )
+            return _TraceWindow(window, False, concentrated_at)
 
         def scan_prefix(
-            client: httpx.Client, since: datetime | None, until: datetime | None
+            client: httpx.Client,
+            since: datetime | None,
+            until: datetime | None,
+            open_lookback: timedelta = timedelta(days=1),
         ) -> tuple[bool, datetime | None]:
-            # Allow a dense one-second window to use the remaining global budget.
-            # Further time splits cannot separate traces with identical timestamps.
+            # Narrower than the upstream millisecond precision cannot separate
+            # tied starts. Let that window use the remaining global budget.
             narrow = (
                 since is not None and until is not None and until - since <= _MIN_WINDOW
             )
@@ -647,33 +665,47 @@ class LangfuseTraceSource:
                 if soft_limit
                 else scan_deadline
             )
-            window, complete, earliest = scan_window(
+            result = scan_window(
                 client, since, until, page_budget=page_budget, deadline=deadline
             )
-            if complete or not with_stats:
-                conversations.update(window)
-                return complete, until if complete else None
+            if result.complete or not with_stats:
+                conversations.update(result.conversations)
+                return result.complete, until if result.complete else None
 
-            if until is None:
-                return False, None
-            lower = since if since is not None else earliest
-            if lower is None:
-                # An unbounded first scan can time out before returning a row.
-                lower = until - min(
-                    timedelta(days=2), until - datetime.min.replace(tzinfo=UTC)
-                )
             if (
-                narrow
-                or until - lower <= _MIN_WINDOW
+                until is None
+                or narrow
                 or pages_left == 0
                 or monotonic() >= scan_deadline
             ):
                 return False, None
-            middle = lower + (until - lower) / 2
-            # Langfuse parses timestamps at millisecond precision. Send the
-            # same boundary to both windows, with the right window starting at it.
+            if since is None:
+                # The first page may contain only the newest rows. Search farther
+                # back to obtain a finite right window while still scanning all history to its left.
+                distance = min(open_lookback, until - datetime.min.replace(tzinfo=UTC))
+                if distance <= _MIN_WINDOW:
+                    return False, None
+                middle = until - distance
+            else:
+                middle = since + (until - since) / 2
+                if result.concentrated_at is not None:
+                    # Isolate an observed tie rather than downloading the same
+                    # cursor pages across every level. Both sides still need coverage.
+                    middle = min(result.concentrated_at, until - _MIN_WINDOW)
             middle = middle.replace(microsecond=middle.microsecond // 1000 * 1000)
-            left_complete, covered_until = scan_prefix(client, since, middle)
+            if since is not None and middle <= since:
+                middle = (
+                    since.replace(microsecond=since.microsecond // 1000 * 1000)
+                    + _MIN_WINDOW
+                )
+            if middle >= until:
+                return False, None
+            left_complete, covered_until = scan_prefix(
+                client,
+                since,
+                middle,
+                open_lookback * 2 if since is None else open_lookback,
+            )
             if not left_complete:
                 return False, covered_until
             right_complete, right_covered_until = scan_prefix(client, middle, until)
