@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import sqlglot
 import yaml
@@ -960,15 +961,33 @@ def provider_from_environment(model: str) -> ProviderConfig:
     )
 
 
-def temporary_token() -> tuple[str, str]:
+def _mcp_url_with_project(mcp_url: str, project: str | None) -> str:
+    """Attach the target project to an MCP URL."""
+    if project is None:
+        return mcp_url
+    parts = urlsplit(mcp_url)
+    query = [(key, value) for key, value in parse_qsl(parts.query) if key != "project"]
+    query.append(("project", project))
+    return urlunsplit(
+        (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
+    )
+
+
+def temporary_token(project_id: str | None = None) -> tuple[str, str]:
     """Create a short-lived user token so the agent can call this MCP server."""
     import secrets
 
-    from .db import Token, digest, sessions
+    from .db import Project, ProjectMember, Token, digest, sessions
     from .project_api import ensure_default_project_member
+    from .project_context import DEFAULT_PROJECT_ID
 
     plaintext = secrets.token_urlsafe(32)
     with sessions().begin() as db:
+        if (
+            project_id not in (None, DEFAULT_PROJECT_ID)
+            and db.get(Project, project_id) is None
+        ):
+            raise ValueError(f"project not found: {project_id}")
         row = Token(
             digest=digest(plaintext),
             name=f"eval-{uuid.uuid4().hex[:8]}",
@@ -976,14 +995,24 @@ def temporary_token() -> tuple[str, str]:
         )
         db.add(row)
         db.flush()
-        ensure_default_project_member(db, row)
+        if project_id in (None, DEFAULT_PROJECT_ID):
+            ensure_default_project_member(db, row)
+        else:
+            db.add(
+                ProjectMember(
+                    project_id=project_id,
+                    token_id=row.id,
+                    role="member",
+                )
+            )
         return plaintext, row.id
 
 
 def remove_token(token_id: str) -> None:
-    from .db import Token, sessions
+    from .db import ProjectMember, Token, sessions
 
     with sessions().begin() as db:
+        db.query(ProjectMember).filter_by(token_id=token_id).delete()
         row = db.get(Token, token_id)
         if row is not None:
             db.delete(row)

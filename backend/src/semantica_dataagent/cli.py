@@ -162,6 +162,11 @@ def _parser() -> argparse.ArgumentParser:
         "--top-k", type=int, default=5, help="number of retrieval hits to score"
     )
     evaluate.add_argument(
+        "--project",
+        help="project id for retrieval, SQL validation and agent MCP requests; "
+        "omitted keeps the existing default-project behaviour",
+    )
+    evaluate.add_argument(
         "--provider-id",
         help="provider id from the application database (agent mode)",
     )
@@ -392,6 +397,7 @@ def _provider(args, model: str):
 
 def _run_eval(args: argparse.Namespace) -> int:
     from .eval import (
+        _mcp_url_with_project,
         cleanup_workspace,
         collect_agent_answers,
         load_questions,
@@ -406,15 +412,17 @@ def _run_eval(args: argparse.Namespace) -> int:
         raise SystemExit("--top-k must be positive")
     if args.agent and not args.model:
         raise SystemExit("--model is required with --agent")
+    project = getattr(args, "project", None)
+    from .sql_validation import validate_sql
+    from .table_api import search_knowledge
 
     if not args.agent:
-        from .sql_validation import validate_sql
-        from .table_api import search_knowledge
-
         report = run_evaluation(
             questions,
-            retrieve=lambda text: search_knowledge(text, "tables", args.top_k, None),
-            validate=validate_sql,
+            retrieve=lambda text: search_knowledge(
+                text, "tables", args.top_k, None, project_id=project
+            ),
+            validate=lambda sql, dialect: validate_sql(sql, dialect, project),
             top_k=args.top_k,
             mode="retrieval",
             source=args.questions,
@@ -423,6 +431,7 @@ def _run_eval(args: argparse.Namespace) -> int:
         provider, mcp_url = _provider(args, args.model)
         if args.mcp_url:
             mcp_url = args.mcp_url
+        mcp_url = _mcp_url_with_project(mcp_url, project)
         token = os.environ.get("DATAAGENT_EVAL_MCP_TOKEN")
         token_id = None
         if not token:
@@ -430,7 +439,10 @@ def _run_eval(args: argparse.Namespace) -> int:
                 raise SystemExit(
                     "DATAAGENT_DB_PATH is required to create a temporary MCP token"
                 )
-            token, token_id = temporary_token()
+            try:
+                token, token_id = temporary_token(project)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from None
         created_workspace = args.workspace is None
         workspace = args.workspace or Path(
             tempfile.mkdtemp(prefix="dataagent-eval-", dir=os.environ.get("TMPDIR"))
@@ -451,9 +463,9 @@ def _run_eval(args: argparse.Namespace) -> int:
             report = run_evaluation(
                 questions,
                 retrieve=lambda text: search_knowledge(
-                    text, "tables", args.top_k, None
+                    text, "tables", args.top_k, None, project_id=project
                 ),
-                validate=validate_sql,
+                validate=lambda sql, dialect: validate_sql(sql, dialect, project),
                 top_k=args.top_k,
                 mode="agent",
                 answers=lambda question: answers.get(question.id, []),
