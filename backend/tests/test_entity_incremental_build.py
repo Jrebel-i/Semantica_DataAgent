@@ -1912,3 +1912,83 @@ def test_incremental_dimension_delete_keeps_other_catalog(tmp_path, monkeypatch)
         and n["props"].get("build_id") == full["id"]
         for n in graph.nodes
     )
+
+
+def test_incremental_publishes_complete_new_generation(tmp_path, monkeypatch):
+    _setup_db(tmp_path, monkeypatch)
+    source = tmp_path / "source"
+    model = source / "ossie" / "inst_a" / "warehouse.yaml"
+    model.parent.mkdir(parents=True)
+    specs = [("shop", f"t{i}", f"table {i}") for i in range(5)]
+    model.write_text(yaml.safe_dump(_make_ossie_model("warehouse", specs)))
+    graph = _InMemoryGraph()
+    vectors = _InMemoryVectors()
+    settings = _wire_stores(monkeypatch, source, graph, vectors)
+    full = _run_build(settings, "full")
+    assert full["status"] == "succeeded", full["error"]
+    specs[0] = ("shop", "t0", "changed")
+    model.write_text(yaml.safe_dump(_make_ossie_model("warehouse", specs)))
+    incremental = _run_build(settings, "incremental")
+    assert incremental["status"] == "succeeded", incremental["error"]
+    assert incremental["build_type"] == "incremental"
+    assert incremental["generation"] != full["generation"]
+    current = [
+        n
+        for n in graph.nodes
+        if "SDATable" in n["labels"]
+        and n["props"].get("generation") == incremental["generation"]
+    ]
+    assert {n["props"]["name"] for n in current} == {f"t{i}" for i in range(5)}
+
+
+def test_incremental_and_fallback_failure_preserve_published_graph(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import knowledge
+
+    _setup_db(tmp_path, monkeypatch)
+    source = tmp_path / "source"
+    model = source / "ossie" / "inst_a" / "warehouse.yaml"
+    model.parent.mkdir(parents=True)
+    specs = [("shop", f"t{i}", f"table {i}") for i in range(5)]
+    model.write_text(yaml.safe_dump(_make_ossie_model("warehouse", specs)))
+    graph = _InMemoryGraph()
+    vectors = _InMemoryVectors()
+    settings = _wire_stores(monkeypatch, source, graph, vectors)
+    full = _run_build(settings, "full")
+    old_generation = full["generation"]
+    old_nodes = copy.deepcopy(
+        [n for n in graph.nodes if n["props"].get("generation") == old_generation]
+    )
+    old_rels = copy.deepcopy(graph.rels)
+    specs[0] = ("shop", "t0", "changed")
+    model.write_text(yaml.safe_dump(_make_ossie_model("warehouse", specs)))
+    original = knowledge._run_stages_and_reconcile
+    attempts = []
+
+    def fail_after_writing(*args):
+        attempts.append(args[1])
+        original(*args)
+        raise RuntimeError("injected failure")
+
+    def cleanup(values):
+        gen = values["knowledge_generation"]
+        removed = {n["id"] for n in graph.nodes if n["props"].get("generation") == gen}
+        graph.nodes[:] = [n for n in graph.nodes if n["id"] not in removed]
+        graph.rels[:] = [
+            r
+            for r in graph.rels
+            if r["start"] not in removed and r["end"] not in removed
+        ]
+
+    monkeypatch.setattr(knowledge, "_run_stages_and_reconcile", fail_after_writing)
+    monkeypatch.setattr(knowledge, "delete_generation_data", cleanup)
+    failed = _run_build(settings, "incremental")
+    assert failed["status"] == "failed"
+    assert failed["fallback_reason"] == "incremental_failed"
+    assert len(attempts) == 2
+    assert settings["knowledge_generation"] == old_generation
+    assert [
+        n for n in graph.nodes if n["props"].get("generation") == old_generation
+    ] == old_nodes
+    assert graph.rels == old_rels

@@ -48,7 +48,7 @@ from .embedding_client import embed as embedding_embed
 from .filters import filter_records, get_filters
 from .plugins import configured
 from .refs import bounded_ref
-from .stage_contract import WRITE_BATCH_SIZE, delete_batches
+from .stage_contract import delete_batches
 from .storage_errors import StorageUnavailable
 
 
@@ -1273,7 +1273,6 @@ def run_build(build_id):
                 db.query(Build)
                 .filter(
                     Build.project_id == project.project_id,
-                    Build.generation == generation,
                     Build.id > (previous.id if previous else 0),
                     Build.id < build_id,
                     Build.status == "failed",
@@ -1439,287 +1438,170 @@ def run_build(build_id):
         values["_build_id"] = build_id
 
         if build_type == "incremental":
-            touched_lineage = any(
-                k.startswith(("lineage:", "column_lineage:")) for k in touched_entities
-            )
-            precompute_texts = _precompute_texts_for_selected(
-                selected, records, touched_lineage=touched_lineage
-            )
-            inc_failed_exc: Exception | None = None
+            # Inspect the published generation only to preserve affected-files accounting.
             with incremental_storage(values, stats) as storage:
-                storage.build_id = build_id
-                storage.all_records = records
-                storage.is_incremental = True
-                storage._dirty_tables = dirty_tables
-                storage._touched_lineage = touched_lineage
-                storage._deleted_table_or_field = use_entity_diff and any(
-                    key.startswith(("table:", "field:"))
-                    for key in entity_changes["deleted"]
-                )
-                # Pre-compute embeddings BEFORE mutating Neo4j/Milvus so embedding
-                # failures leave the live generation completely untouched.
-                storage.precompute_vectors(precompute_texts)
-                emb_after_pre = storage.embedding_counts()
-                counts["embedding_cache_hits"] += emb_after_pre["embedding_cache_hits"]
-                counts["embedding_cache_misses"] += emb_after_pre[
-                    "embedding_cache_misses"
-                ]
-                try:
-                    if use_entity_diff:
-                        from .markdown import doc_ref
+                if use_entity_diff:
+                    from .markdown import doc_ref
 
-                        touched_table_refs = sorted(
-                            k for k in touched_entities if k.startswith("table:")
-                        )
-                        touched_table_rows = []
-                        for r in selected:
-                            if r.kind == "table":
-                                touched_table_rows.append(
-                                    {
-                                        "catalog": r.data.get("catalog") or "",
-                                        "database": r.data["database"],
-                                        "table": r.data["name"],
-                                    }
-                                )
-                        touched_task_refs = [
-                            bounded_ref("task:" + quote(k[len("task:") :], safe=""))
-                            for k in sorted(touched_entities)
-                            if k.startswith("task:")
-                        ]
-                        touched_task_names = [
-                            k[len("task:") :]
-                            for k in sorted(touched_entities)
-                            if k.startswith("task:")
-                        ]
-                        touched_doc_refs = []
-                        for k in sorted(touched_entities):
-                            if k.startswith("document:"):
-                                cat, path = k[len("document:") :].split("/", 1)
-                                touched_doc_refs.append(doc_ref(cat, path))
-                        selected_refs = sorted(
-                            {
-                                *touched_table_refs,
-                                *(
-                                    ref
-                                    for r in selected
-                                    if (ref := _entity_ref(r)) is not None
-                                ),
-                                *touched_task_refs,
-                                *touched_doc_refs,
-                            }
-                        )
-                        if touched_table_refs:
-                            attached_fields = storage.execute(
-                                "MATCH (t:SDATable {generation:$generation})-[:HAS_FIELD]->(f:SDAField {generation:$generation}) "
-                                "WHERE t.ref IN $table_refs RETURN f.ref AS ref",
-                                {
-                                    "generation": generation,
-                                    "table_refs": touched_table_refs,
-                                },
-                            )
-                            selected_refs = sorted(
-                                {
-                                    *selected_refs,
-                                    *(
-                                        row["ref"]
-                                        for row in attached_fields
-                                        if row.get("ref")
-                                    ),
-                                }
-                            )
-                        if touched_table_rows:
-                            existing_fields = storage.execute(
-                                "MATCH (f:SDAField {generation:$generation}) "
-                                "WHERE any(t IN $tables WHERE t.database = f.database AND t.table = f.table AND coalesce(t.catalog, '') = coalesce(f.catalog, '')) "
-                                "RETURN f.ref AS ref",
-                                {
-                                    "generation": generation,
-                                    "tables": touched_table_rows,
-                                },
-                            )
-                            selected_refs = sorted(
-                                {
-                                    *selected_refs,
-                                    *(
-                                        row["ref"]
-                                        for row in existing_fields
-                                        if row.get("ref")
-                                    ),
-                                }
-                            )
-                        params = {
-                            "generation": generation,
-                            "files": [],
-                            "selected_refs": selected_refs,
-                            "touched_tables": touched_table_rows,
-                            "tables": [
-                                {"catalog": catalog, "database": db, "table": table}
-                                for catalog, db, table in sorted(dirty_tables)
-                            ],
-                        }
-                        found = storage.execute(
-                            "MATCH (n:SDAEntity {generation:$generation}) "
-                            "WHERE n.source_file IN $files OR n.source_key IN $files "
-                            "OR any(s IN coalesce(n.source_files, []) WHERE s IN $files) "
-                            "OR n.ref IN $selected_refs OR n.doc_id IN $selected_refs "
-                            "OR (n:SDAField AND any(t IN $touched_tables WHERE t.database = n.database AND t.table = n.table AND coalesce(t.catalog, '') = coalesce(n.catalog, ''))) "
-                            "OR (n:SDADimensionValue AND any(t IN $tables WHERE t.database = n.database AND t.table = n.table AND coalesce(t.catalog, '') = coalesce(n.catalog, ''))) "
-                            "RETURN n.ref AS ref",
-                            params,
-                        )
-                        old_ids.update(row["ref"] for row in found if row.get("ref"))
-                        old_ids.update(selected_refs)
-                        with sessions().begin() as db:
-                            db.get(Build, build_id).affected_files = json.dumps(
-                                {
-                                    "files": [],
-                                    "entities": sorted(touched_entities),
-                                    "vector_ids": sorted(old_ids),
-                                    "dimension_tables": sorted(dirty_tables),
-                                }
-                            )
-                        if touched_task_names:
-                            for edge_query in (
-                                "MATCH (:SDATable {generation:$generation})-[r:DEPENDS_ON]->(:SDATable {generation:$generation}) WHERE r.task_id IN $task_names",
-                                "MATCH (:SDALineageTable {generation:$generation})-[r:DEPENDS_ON]->(:SDALineageTable {generation:$generation}) WHERE r.task_id IN $task_names",
-                                "MATCH (:SDAField {generation:$generation})-[r:FIELD_DEPENDS_ON]->(:SDAField {generation:$generation}) WHERE r.task_id IN $task_names",
-                            ):
-                                delete_batches(
-                                    storage.execute,
-                                    edge_query,
-                                    "r",
-                                    {
-                                        "generation": generation,
-                                        "task_names": touched_task_names,
-                                    },
-                                )
-                        if selected_refs or dirty_tables or touched_table_rows:
-                            delete_batches(
-                                storage.execute,
-                                "MATCH (n:SDAEntity {generation:$generation}) "
-                                "WHERE n.source_file IN $files OR n.source_key IN $files "
-                                "OR any(s IN coalesce(n.source_files, []) WHERE s IN $files) "
-                                "OR n.ref IN $selected_refs OR n.doc_id IN $selected_refs "
-                                "OR (n:SDAField AND any(t IN $touched_tables WHERE t.database = n.database AND t.table = n.table AND coalesce(t.catalog, '') = coalesce(n.catalog, ''))) "
-                                "OR (n:SDADimensionValue AND any(t IN $tables WHERE t.database = n.database AND t.table = n.table AND coalesce(t.catalog, '') = coalesce(n.catalog, '')))",
-                                "n",
-                                params,
-                                detach=True,
-                            )
-                    else:
-                        selected_refs = sorted(
-                            {
-                                ref
-                                for record in selected
-                                if (ref := _entity_ref(record)) is not None
-                            }
-                        )
-                        params = {
-                            "generation": generation,
-                            "files": sorted(touched),
-                            "selected_refs": selected_refs,
-                            "tables": [
-                                {"catalog": catalog, "database": db, "table": table}
-                                for catalog, db, table in sorted(dirty_tables)
-                            ],
-                        }
-                        found = storage.execute(
-                            "MATCH (n:SDAEntity {generation:$generation}) WHERE n.source_file IN $files OR n.source_key IN $files OR any(s IN coalesce(n.source_files, []) WHERE s IN $files) OR n.ref IN $selected_refs OR n.doc_id IN $selected_refs OR (n:SDADimensionValue AND any(t IN $tables WHERE t.database = n.database AND t.table = n.table AND coalesce(t.catalog, '') = coalesce(n.catalog, ''))) RETURN n.ref AS ref",
-                            params,
-                        )
-                        old_ids.update(row["ref"] for row in found if row["ref"])
-                        selected_ids = {id(record) for record in selected}
-                        rebuilt = [
-                            record
-                            for record in records
-                            if id(record) not in selected_ids
-                            and (ref := _entity_ref(record)) is not None
-                            and ref in old_ids
-                        ]
-                        if rebuilt:
-                            selected = [*selected, *rebuilt]
-                            for record in rebuilt:
-                                counts[record.kind] = counts.get(record.kind, 0) + 1
-                        with sessions().begin() as db:
-                            db.get(Build, build_id).affected_files = json.dumps(
-                                {
-                                    "files": sorted(touched),
-                                    "vector_ids": sorted(old_ids),
-                                    "dimension_tables": sorted(dirty_tables),
-                                }
-                            )
-                        delete_batches(
-                            storage.execute,
-                            "MATCH (:SDATable {generation:$generation})-[r:DEPENDS_ON]->(:SDATable {generation:$generation}) WHERE r.source_file IN $files",
-                            "r",
-                            {"generation": generation, "files": sorted(touched)},
-                        )
-                        delete_batches(
-                            storage.execute,
-                            "MATCH (:SDATable {generation:$generation})-[r:RELATES_TO]->(:SDATable {generation:$generation}) WHERE r.source_file IN $files OR r.source_key IN $files OR any(s IN coalesce(r.source_files, []) WHERE s IN $files)",
-                            "r",
-                            {"generation": generation, "files": sorted(touched)},
-                        )
-                        delete_batches(
-                            storage.execute,
-                            "MATCH (n:SDAEntity {generation:$generation}) WHERE n.source_file IN $files OR n.source_key IN $files OR any(s IN coalesce(n.source_files, []) WHERE s IN $files) OR n.ref IN $selected_refs OR n.doc_id IN $selected_refs OR (n:SDADimensionValue AND any(t IN $tables WHERE t.database = n.database AND t.table = n.table AND coalesce(t.catalog, '') = coalesce(n.catalog, '')))",
-                            "n",
-                            params,
-                            detach=True,
-                        )
-                    vector_ids = sorted(old_ids)
-                    for offset in range(0, len(vector_ids), WRITE_BATCH_SIZE):
-                        storage._vectors.delete_vectors(
-                            vector_ids[offset : offset + WRITE_BATCH_SIZE]
-                        )
-                    if dirty_tables:
-                        storage.execute(
-                            "UNWIND $rows AS row MATCH (f:SDAField {generation:$generation, database:row.database, table:row.table}) WHERE coalesce(f.catalog, '') = coalesce(row.catalog, '') REMOVE f.dimension_count, f.dimension_too_many, f.dimension_samples",
-                            {"generation": generation, "rows": params["tables"]},
-                        )
-                    _run_stages_and_reconcile(
-                        build_id,
-                        generation,
-                        storage,
-                        selected,
-                        records,
-                        counts,
-                        failures,
-                        logs,
-                        STAGES,
-                        reconcile,
+                    touched_table_refs = sorted(
+                        k for k in touched_entities if k.startswith("table:")
                     )
-                except Exception as exc:  # noqa: BLE001 - fall back to full new-generation rebuild
-                    inc_failed_exc = exc
+                    touched_table_rows = []
+                    for r in selected:
+                        if r.kind == "table":
+                            touched_table_rows.append(
+                                {
+                                    "catalog": r.data.get("catalog") or "",
+                                    "database": r.data["database"],
+                                    "table": r.data["name"],
+                                }
+                            )
+                    touched_task_refs = [
+                        bounded_ref("task:" + quote(k[len("task:") :], safe=""))
+                        for k in sorted(touched_entities)
+                        if k.startswith("task:")
+                    ]
+                    touched_doc_refs = []
+                    for k in sorted(touched_entities):
+                        if k.startswith("document:"):
+                            cat, path = k[len("document:") :].split("/", 1)
+                            touched_doc_refs.append(doc_ref(cat, path))
+                    selected_refs = sorted(
+                        {
+                            *touched_table_refs,
+                            *(
+                                ref
+                                for r in selected
+                                if (ref := _entity_ref(r)) is not None
+                            ),
+                            *touched_task_refs,
+                            *touched_doc_refs,
+                        }
+                    )
+                    if touched_table_refs:
+                        attached_fields = storage.execute(
+                            "MATCH (t:SDATable {generation:$generation})-[:HAS_FIELD]->(f:SDAField {generation:$generation}) "
+                            "WHERE t.ref IN $table_refs RETURN f.ref AS ref",
+                            {
+                                "generation": generation,
+                                "table_refs": touched_table_refs,
+                            },
+                        )
+                        selected_refs = sorted(
+                            {
+                                *selected_refs,
+                                *(
+                                    row["ref"]
+                                    for row in attached_fields
+                                    if row.get("ref")
+                                ),
+                            }
+                        )
+                    if touched_table_rows:
+                        existing_fields = storage.execute(
+                            "MATCH (f:SDAField {generation:$generation}) "
+                            "WHERE any(t IN $tables WHERE t.database = f.database AND t.table = f.table AND coalesce(t.catalog, '') = coalesce(f.catalog, '')) "
+                            "RETURN f.ref AS ref",
+                            {
+                                "generation": generation,
+                                "tables": touched_table_rows,
+                            },
+                        )
+                        selected_refs = sorted(
+                            {
+                                *selected_refs,
+                                *(
+                                    row["ref"]
+                                    for row in existing_fields
+                                    if row.get("ref")
+                                ),
+                            }
+                        )
+                    params = {
+                        "generation": generation,
+                        "files": [],
+                        "selected_refs": selected_refs,
+                        "touched_tables": touched_table_rows,
+                        "tables": [
+                            {"catalog": catalog, "database": db, "table": table}
+                            for catalog, db, table in sorted(dirty_tables)
+                        ],
+                    }
+                    found = storage.execute(
+                        "MATCH (n:SDAEntity {generation:$generation}) "
+                        "WHERE n.source_file IN $files OR n.source_key IN $files "
+                        "OR any(s IN coalesce(n.source_files, []) WHERE s IN $files) "
+                        "OR n.ref IN $selected_refs OR n.doc_id IN $selected_refs "
+                        "OR (n:SDAField AND any(t IN $touched_tables WHERE t.database = n.database AND t.table = n.table AND coalesce(t.catalog, '') = coalesce(n.catalog, ''))) "
+                        "OR (n:SDADimensionValue AND any(t IN $tables WHERE t.database = n.database AND t.table = n.table AND coalesce(t.catalog, '') = coalesce(n.catalog, ''))) "
+                        "RETURN n.ref AS ref",
+                        params,
+                    )
+                    old_ids.update(row["ref"] for row in found if row.get("ref"))
+                    old_ids.update(selected_refs)
+                    with sessions().begin() as db:
+                        db.get(Build, build_id).affected_files = json.dumps(
+                            {
+                                "files": [],
+                                "entities": sorted(touched_entities),
+                                "vector_ids": sorted(old_ids),
+                                "dimension_tables": sorted(dirty_tables),
+                            }
+                        )
+                else:
+                    selected_refs = sorted(
+                        {
+                            ref
+                            for record in selected
+                            if (ref := _entity_ref(record)) is not None
+                        }
+                    )
+                    params = {
+                        "generation": generation,
+                        "files": sorted(touched),
+                        "selected_refs": selected_refs,
+                        "tables": [
+                            {"catalog": catalog, "database": db, "table": table}
+                            for catalog, db, table in sorted(dirty_tables)
+                        ],
+                    }
+                    found = storage.execute(
+                        "MATCH (n:SDAEntity {generation:$generation}) WHERE n.source_file IN $files OR n.source_key IN $files OR any(s IN coalesce(n.source_files, []) WHERE s IN $files) OR n.ref IN $selected_refs OR n.doc_id IN $selected_refs OR (n:SDADimensionValue AND any(t IN $tables WHERE t.database = n.database AND t.table = n.table AND coalesce(t.catalog, '') = coalesce(n.catalog, ''))) RETURN n.ref AS ref",
+                        params,
+                    )
+                    old_ids.update(row["ref"] for row in found if row["ref"])
+                    selected_ids = {id(record) for record in selected}
+                    rebuilt = [
+                        record
+                        for record in records
+                        if id(record) not in selected_ids
+                        and (ref := _entity_ref(record)) is not None
+                        and ref in old_ids
+                    ]
+                    if rebuilt:
+                        selected = [*selected, *rebuilt]
+                        for record in rebuilt:
+                            counts[record.kind] = counts.get(record.kind, 0) + 1
+                    with sessions().begin() as db:
+                        db.get(Build, build_id).affected_files = json.dumps(
+                            {
+                                "files": sorted(touched),
+                                "vector_ids": sorted(old_ids),
+                                "dimension_tables": sorted(dirty_tables),
+                            }
+                        )
 
-            if inc_failed_exc is not None:
-                _record_log(
-                    build_id,
-                    logs,
-                    "build",
-                    f"Incremental storage mutation failed ({inc_failed_exc}); falling back to full build",
-                    "warning",
-                )
-                build_type = "full"
-                fallback_reason = "incremental_failed"
-                generation = project.new_generation()
-                values = project_context.with_generation(values, generation)
-                project = project_context.from_values(values)
-                new_values = values.copy()
-                previous_hashes = {}
-                previous_generated = set()
-                counts, _ = _base_counts()
-                counts.update(Counter(r.kind for r in records))
-                failures = []
-                selected = records
-                with sessions().begin() as db:
-                    row = db.get(Build, build_id)
-                    row.build_type = "full"
-                    row.fallback_reason = "incremental_failed"
-                    row.generation = generation
-                    row.affected_files = None
+            generation = project.new_generation()
+            values = project_context.with_generation(values, generation)
+            project = project_context.from_values(values)
+            new_values = values.copy()
+            with sessions().begin() as db:
+                db.get(Build, build_id).generation = generation
 
-        if build_type == "full":
+        # A fresh generation always needs the entire snapshot, regardless of intent.
+        selected = records
+
+        def write_snapshot():
             with build_storage(values, stats) as storage:
                 storage.build_id = build_id
                 storage.all_records = records
@@ -1736,10 +1618,41 @@ def run_build(build_id):
                     STAGES,
                     reconcile,
                 )
-        read_graph(values)
-        read_vectors(values)
+            read_graph(values)
+            read_vectors(values)
+
+        try:
+            write_snapshot()
+        except Exception as exc:
+            if build_type != "incremental":
+                raise
+            _record_log(
+                build_id,
+                logs,
+                "build",
+                f"Incremental build failed ({exc}); falling back to full build",
+                "warning",
+            )
+            # Keep the same registered generation until cleanup succeeds: a crash at
+            # any point remains discoverable by startup recovery.
+            try:
+                delete_generation_data(new_values)
+            except Exception as cleanup_error:  # noqa: BLE001 - preserve the original failure
+                raise RuntimeError(f"{exc}; cleanup failed: {cleanup_error}") from exc
+            build_type = "full"
+            previous_hashes = {}
+            previous_generated = set()
+            counts, _ = _base_counts()
+            counts.update(Counter(r.kind for r in records))
+            failures = []
+            with sessions().begin() as db:
+                row = db.get(Build, build_id)
+                row.build_type = "full"
+                row.fallback_reason = "incremental_failed"
+                row.affected_files = None
+            write_snapshot()
         _record_log(build_id, logs, "build", "Build succeeded")
-        if build_type == "full":
+        if new_values is not None:
             with sessions().begin() as db:
                 db.add(
                     KnowledgeGeneration(
@@ -1770,7 +1683,7 @@ def run_build(build_id):
                 build.finished_at = datetime.now(UTC).isoformat()
             published = True
             new_values = None
-        if build_type == "full":
+        if published:
             try:
                 prune_generations(values)
             except Exception as exc:  # noqa: BLE001 - retain metadata for retry
@@ -1857,14 +1770,12 @@ def cleanup_interrupted_generations():
     """Retry cleanup until both stores have removed each unpublished generation."""
     import logging
 
-    interrupted = "Build interrupted by application shutdown"
     with sessions()() as db:
         candidates = [
             (row.id, row.generation, row.project_id or "default")
             for row in db.query(Build).filter(
                 Build.status == "failed",
-                Build.error == interrupted,
-                Build.build_type == "full",
+                ~Build.error.like("%; unpublished storage cleaned"),
                 Build.generation.is_not(None),
             )
             if db.get(KnowledgeGeneration, row.generation) is None
@@ -1880,8 +1791,8 @@ def cleanup_interrupted_generations():
             delete_generation_data(project_context.with_generation(values, generation))
             with sessions().begin() as db:
                 row = db.get(Build, build_id)
-                if row and row.error == interrupted:
-                    row.error = interrupted + "; unpublished storage cleaned"
+                if row and row.error:
+                    row.error += "; unpublished storage cleaned"
         except Exception:  # retry on next startup
             logging.getLogger(__name__).exception(
                 "Could not clean interrupted generation %s", generation
