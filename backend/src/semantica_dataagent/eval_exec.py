@@ -64,6 +64,58 @@ def missing_condition_columns(reference_sql, agent_sql, dialect="hive"):
     return sorted(reference - agent)
 
 
+def compare_sql_results(
+    agent,
+    reference,
+    reference_sql,
+    agent_sql,
+    dialect="hive",
+    *,
+    compare_column_names=False,
+):
+    """Compare results with reference ordering and evidence for empty results."""
+    try:
+        ref_tree = sqlglot.parse_one(reference_sql, read=dialect)
+        agent_tree = sqlglot.parse_one(agent_sql, read=dialect)
+    except (sqlglot.errors.SqlglotError, ValueError, TypeError):
+        return "uncomparable"
+    if ref_tree is None or agent_tree is None:
+        return "uncomparable"
+    if not agent["rows"] and not reference["rows"]:
+        if agent.get("truncated") or reference.get("truncated"):
+            return "uncomparable"
+        if len(agent["columns"]) != len(reference["columns"]):
+            return "different"
+        if not compare_column_names and agent["columns"] != reference["columns"]:
+            return "uncomparable"
+
+        def filter_columns(tree):
+            clauses = list(tree.find_all(exp.Where))
+            clauses += [
+                join.args["on"]
+                for join in tree.find_all(exp.Join)
+                if join.args.get("on")
+            ]
+            return {
+                col.name.lower()
+                for clause in clauses
+                for col in clause.find_all(exp.Column)
+                if col.name
+            }
+
+        return (
+            "equal"
+            if filter_columns(ref_tree) == filter_columns(agent_tree)
+            else "uncomparable"
+        )
+    return compare_results(
+        agent,
+        reference,
+        ordered=bool(ref_tree.args.get("order")),
+        compare_column_names=compare_column_names,
+    )
+
+
 def _failure(status):
     if status in (401, 403):
         return "鉴权失败"
@@ -1202,7 +1254,16 @@ def run_cli(args):
                     not collect_only
                     and agent["status"] == reference["status"] == "succeeded"
                 ):
-                    comparison = compare_results(agent["result"], reference["result"])
+                    comparison = compare_sql_results(
+                        agent["result"],
+                        reference["result"],
+                        question.reference_sql,
+                        sql,
+                        question.dialect,
+                        compare_column_names=getattr(
+                            args, "compare_column_names", False
+                        ),
+                    )
                 truncated = (
                     bool(agent.get("result", {}).get("truncated", False))
                     or reference_truncated
