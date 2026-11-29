@@ -3235,6 +3235,8 @@ export interface components {
         };
         /** EvolutionRunView */
         EvolutionRunView: {
+            /** Conversations After Filter */
+            conversations_after_filter?: number | null;
             /**
              * Created At
              * Format: date-time
@@ -3242,22 +3244,18 @@ export interface components {
             created_at: string;
             /** Created By */
             created_by?: string | null;
-            /**
-             * Duplicates Skipped
-             * @default 0
-             */
-            duplicates_skipped: number;
+            /** Duplicates Skipped */
+            duplicates_skipped?: number | null;
             /** Error */
             error?: string | null;
             /** Finished At */
             finished_at?: string | null;
             /** Id */
             id: string;
-            /**
-             * L1 Rejected
-             * @default 0
-             */
-            l1_rejected: number;
+            /** L1 Rejected */
+            l1_rejected?: number | null;
+            /** No Content Count */
+            no_content_count?: number | null;
             /** Project Id */
             project_id: string;
             /** Proposal Id */
@@ -3269,6 +3267,8 @@ export interface components {
              * @default 0
              */
             proposals_created: number;
+            /** Proposals Generated */
+            proposals_generated?: number | null;
             /**
              * Started At
              * Format: date-time
@@ -3279,6 +3279,8 @@ export interface components {
              * @enum {string}
              */
             status: "running" | "succeeded" | "failed" | "incomplete" | "accepted";
+            /** Stop Reason */
+            stop_reason?: string | null;
             /**
              * Summary
              * @default
@@ -3286,6 +3288,8 @@ export interface components {
             summary: string;
             /** Trace Source Plugin */
             trace_source_plugin?: string | null;
+            /** Trace Total */
+            trace_total?: number | null;
             /**
              * Traces Fetched
              * @default 0

@@ -4058,6 +4058,17 @@
       },
       "EvolutionRunView": {
         "properties": {
+          "conversations_after_filter": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conversations After Filter"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -4075,9 +4086,15 @@
             "title": "Created By"
           },
           "duplicates_skipped": {
-            "default": 0,
-            "title": "Duplicates Skipped",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duplicates Skipped"
           },
           "error": {
             "anyOf": [
@@ -4107,9 +4124,26 @@
             "type": "string"
           },
           "l1_rejected": {
-            "default": 0,
-            "title": "L1 Rejected",
-            "type": "integer"
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "L1 Rejected"
+          },
+          "no_content_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Content Count"
           },
           "project_id": {
             "title": "Project Id",
@@ -4138,6 +4172,17 @@
             "title": "Proposals Created",
             "type": "integer"
           },
+          "proposals_generated": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposals Generated"
+          },
           "started_at": {
             "format": "date-time",
             "title": "Started At",
@@ -4154,6 +4199,17 @@
             "title": "Status",
             "type": "string"
           },
+          "stop_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Reason"
+          },
           "summary": {
             "default": "",
             "title": "Summary",
@@ -4169,6 +4225,17 @@
               }
             ],
             "title": "Trace Source Plugin"
+          },
+          "trace_total": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trace Total"
           },
           "traces_fetched": {
             "default": 0,

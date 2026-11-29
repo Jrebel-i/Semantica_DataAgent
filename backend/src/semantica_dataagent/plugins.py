@@ -118,6 +118,29 @@ class TraceSourcePlugin(Protocol):
     def fetch_traces(self, query: TraceQuery) -> list[TraceConversation]: ...
 
 
+@dataclass(frozen=True)
+class TraceBatch:
+    """Result of a bounded scan. Counts describe unique traces observed across the scan.
+
+    Conversations belong to the covered prefix of the started_at window. A
+    complete scan returns all conversations in the window. An incomplete scan
+    can report the boundary of the prefix, or None if coverage is unknown.
+    The runner applies the processing limit after deduplicating trace IDs.
+    """
+
+    conversations: list[TraceConversation]
+    complete: bool
+    covered_until: datetime | None = None
+    trace_total: int | None = None
+    tagged_count: int | None = None
+    no_content_count: int | None = None
+    filtered_count: int | None = None
+
+
+class TraceSourceWithStats(Protocol):
+    def fetch_traces_with_stats(self, query: TraceQuery) -> TraceBatch: ...
+
+
 def secret_parameter_keys(schema: Mapping[str, Any]) -> set[str]:
     """Return top-level parameter names declared as password/secret credentials."""
     properties = schema.get("properties")

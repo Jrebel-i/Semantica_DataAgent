@@ -638,3 +638,141 @@ def test_langfuse_excludes_evaluation_before_reading_content():
         )
     )
     assert [trace.trace_id for trace in traces] == ["ordinary"]
+
+
+def test_langfuse_stats_retry_timed_out_window_from_its_start_boundary():
+    since = datetime.fromisoformat("2026-11-24T01:00:00.000800+00:00")
+    until = datetime.fromisoformat("2026-11-24T01:00:04.000800+00:00")
+    requests = []
+    rows = [
+        {
+            "id": trace_id,
+            "timestamp": timestamp,
+            "tags": ["project:default"],
+            "input": trace_id,
+        }
+        for trace_id, timestamp in [
+            ("before", "2026-11-24T01:00:01Z"),
+            ("boundary", "2026-11-24T01:00:02Z"),
+            ("after", "2026-11-24T01:00:03Z"),
+        ]
+    ]
+
+    def handler(request):
+        lower = datetime.fromisoformat(request.url.params["fromTimestamp"])
+        upper = datetime.fromisoformat(request.url.params["toTimestamp"])
+        requests.append((lower, upper))
+        if (lower, upper) == (since, until):
+            raise httpx.ReadTimeout("wide window timed out", request=request)
+        # Upstream parses Date bounds at millisecond precision, with an exclusive upper bound.
+        upper = upper.replace(microsecond=upper.microsecond // 1000 * 1000)
+        lower = lower.replace(microsecond=lower.microsecond // 1000 * 1000)
+        data = [
+            row
+            for row in rows
+            if lower <= datetime.fromisoformat(row["timestamp"]) < upper
+        ]
+        return httpx.Response(
+            200,
+            json={
+                "data": data,
+                "meta": {"page": 1, "totalPages": 1, "totalItems": len(data)},
+            },
+        )
+
+    batch = _make_source(handler).fetch_traces_with_stats(
+        TraceQuery(
+            project_id="default",
+            parameters={"base_url": "https://langfuse.example.com", "public_key": "pk"},
+            secrets={"secret_key": "sk"},
+            since=since,
+            until=until,
+        )
+    )
+    assert batch.complete
+    assert batch.covered_until == until
+    assert len(requests) == 3
+    assert batch.trace_total == batch.tagged_count == 3
+    assert batch.no_content_count == batch.filtered_count == 0
+    assert [conversation.trace_id for conversation in batch.conversations] == [
+        "before",
+        "boundary",
+        "after",
+    ]
+
+
+def test_langfuse_stats_missing_pagination_cannot_confirm_empty_window():
+    source = _make_source(lambda _request: httpx.Response(200, json={"data": []}))
+    boundary = datetime(2026, 11, 24, 1, tzinfo=UTC)
+    batch = source.fetch_traces_with_stats(
+        TraceQuery(
+            project_id="default",
+            parameters={"base_url": "https://langfuse.example.com", "public_key": "pk"},
+            secrets={"secret_key": "sk"},
+            since=boundary,
+            until=boundary,
+        )
+    )
+    assert not batch.complete
+    assert batch.covered_until is None
+    assert batch.trace_total is None
+
+
+def test_langfuse_stats_scans_dense_timestamp_beyond_soft_page_limit():
+    from datetime import timedelta
+
+    boundary = datetime(2026, 11, 24, 1, tzinfo=UTC)
+    trace_ids = [f"same-{index:02d}" for index in range(21)]
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        params = request.url.params
+        lower = datetime.fromisoformat(params["fromTimestamp"])
+        upper = datetime.fromisoformat(params["toTimestamp"])
+        page = int(params["page"])
+        rows = (
+            [
+                {
+                    "id": trace_id,
+                    "timestamp": boundary.isoformat(),
+                    "tags": ["project:default"],
+                    "input": "Text",
+                }
+                for trace_id in reversed(trace_ids)
+            ]
+            if lower <= boundary < upper
+            else []
+        )
+        return httpx.Response(
+            200,
+            json={
+                "data": rows[page - 1 : page],
+                "meta": {
+                    "page": page,
+                    "totalPages": len(rows),
+                    "totalItems": len(rows),
+                },
+            },
+        )
+
+    source = _make_source(handler)
+    batch = source.fetch_traces_with_stats(
+        TraceQuery(
+            project_id="default",
+            parameters={
+                "base_url": "https://langfuse.example.com",
+                "public_key": "pk",
+                "page_size": 1,
+            },
+            secrets={"secret_key": "sk"},
+            since=boundary,
+            until=boundary + timedelta(hours=2),
+            limit=1,
+        )
+    )
+    assert batch.complete
+    assert batch.trace_total == len(trace_ids)
+    assert [conversation.trace_id for conversation in batch.conversations] == trace_ids
+    assert calls < 100

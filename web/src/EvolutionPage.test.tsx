@@ -131,6 +131,11 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
       status: "succeeded" as const,
       trace_source_plugin: "langfuse",
       traces_fetched: 12,
+      trace_total: 20,
+      no_content_count: 5,
+      conversations_after_filter: 14,
+      proposals_generated: 3,
+      stop_reason: "completed",
       proposals_created: 1,
       duplicates_skipped: 2,
       l1_rejected: 0,
@@ -202,11 +207,18 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
           id: "run-2",
           status: "succeeded" as const,
           traces_fetched: 0,
+          trace_total: 2,
+          no_content_count: 2,
+          conversations_after_filter: 0,
+          proposals_generated: 0,
+          stop_reason: "no_content",
+
           proposals_created: 0,
           duplicates_skipped: 0,
           proposal_ids: [],
           proposal_id: null,
-          summary: "时间窗内未获取到新对话追踪记录，无需生成纠错提案。",
+          summary:
+            "追踪记录没有可用对话内容，可检查 langfuse_capture_content 设置。",
         };
         runs.unshift(created);
         return Response.json(created, { status: 202 });
@@ -226,6 +238,10 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
 
   expect(await screen.findByText(/已分析 12 条对话追踪记录/)).toBeTruthy();
   expect(screen.getByText(/拉取 Trace: 12/)).toBeTruthy();
+  expect(screen.getByText("Trace 总数: 20")).toBeTruthy();
+  expect(screen.getByText("无内容 Trace: 5")).toBeTruthy();
+  expect(screen.getByText("过滤后对话: 14")).toBeTruthy();
+  expect(screen.getByText("模型提案: 3")).toBeTruthy();
   expect(screen.getAllByText(/生成提案: 1/).length).toBeGreaterThan(0);
   expect(screen.getByText(/跳过重复: 2/)).toBeTruthy();
   expect(screen.getByText(/水位线时间:/)).toBeTruthy();
@@ -309,6 +325,8 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
     ).toBe(true),
   );
   expect(await screen.findByText("run-2")).toBeTruthy();
+  expect(await screen.findByText("Trace 无可用内容")).toBeTruthy();
+  expect(screen.getByText(/langfuse_capture_content/)).toBeTruthy();
 
   // Conflict 409 displays error alert
   failNextTrigger = true;

@@ -8,11 +8,11 @@ import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from cryptography.fernet import InvalidToken
-from sqlalchemy import text, update
+from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
 from . import (
@@ -34,12 +34,13 @@ from .db import (
     sessions,
 )
 from .mcp_context import bind_mcp_context
-from .plugins import TraceConversation, TraceMessage, TraceQuery
+from .plugins import TraceBatch, TraceConversation, TraceMessage, TraceQuery
 from .semantic_overrides import GateValidationError
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_BATCH_SIZE = 10
+_TRACE_OVERLAP = timedelta(minutes=1)
 _MAX_MESSAGE_CHARS = 1500
 _MAX_SUMMARY_EXCERPT_CHARS = 240
 _MAX_SUMMARY_MESSAGES = 6
@@ -115,8 +116,12 @@ def serialize_run(row: EvolutionRun) -> dict[str, Any]:
         "trace_source_plugin": summary_data.get("trace_source_plugin"),
         "traces_fetched": int(summary_data.get("traces_fetched", 0) or 0),
         "proposals_created": int(summary_data.get("proposals_created", 0) or 0),
-        "duplicates_skipped": int(summary_data.get("duplicates_skipped", 0) or 0),
-        "l1_rejected": int(summary_data.get("l1_rejected", 0) or 0),
+        "trace_total": summary_data.get("trace_total"),
+        "no_content_count": summary_data.get("no_content_count"),
+        "conversations_after_filter": summary_data.get("conversations_after_filter"),
+        "proposals_generated": summary_data.get("proposals_generated"),
+        "duplicates_skipped": summary_data.get("duplicates_skipped"),
+        "l1_rejected": summary_data.get("l1_rejected"),
         "proposal_ids": proposal_ids,
         "proposal_id": row.proposal_id,
         "window_since": _parse_utc(summary_data.get("window_since")),
@@ -300,57 +305,92 @@ def _filter_and_scrub_conversations(
 
 
 def _fetch_conversations(plugin: Any, query: TraceQuery) -> list[TraceConversation]:
-    fetch_fn = getattr(plugin, "fetch_traces", None) or getattr(
-        plugin, "fetch_conversations", None
-    )
+    fetch_fn = getattr(plugin, "fetch_traces", None)
+    if not callable(fetch_fn):
+        fetch_fn = getattr(plugin, "fetch_conversations", None)
     if not callable(fetch_fn):
         raise EvolutionConfigError(
             f"对话追踪源插件 {getattr(plugin, 'id', 'unknown')} 缺少 fetch_traces 方法"
         )
-    result = fetch_fn(query)
-    return list(result or ())
+    return list(fetch_fn(query) or ())
+
+
+def _processed_trace_ids(
+    project_id: str, plugin_id: str, candidate_ids: set[str]
+) -> set[str]:
+    """Look up completed batches for this source, including overlap and same-time ties."""
+    if not candidate_ids:
+        return set()
+    processed: set[str] = set()
+    with sessions()() as db:
+        summaries = db.scalars(
+            select(EvolutionRun.signal_summary)
+            .where(EvolutionRun.project_id == project_id)
+            .execution_options(yield_per=100)
+        )
+        for raw_summary in summaries:
+            summary = _loads_json(raw_summary, {})
+            if (
+                not isinstance(summary, dict)
+                or summary.get("trace_source_plugin") != plugin_id
+            ):
+                continue
+            ids = summary.get("processed_trace_ids")
+            if isinstance(ids, list):
+                processed.update(
+                    trace_id
+                    for trace_id in ids
+                    if isinstance(trace_id, str) and trace_id in candidate_ids
+                )
+            if processed == candidate_ids:
+                break
+    return processed
 
 
 def _compute_next_watermark(
     *,
     prev_watermark: datetime | None,
     window_since: datetime | None,
-    window_until: datetime,
-    conversations: Sequence[TraceConversation],
-    raw_conversations: Sequence[TraceConversation] = (),
-    limit: int,
+    covered_until: datetime | None,
 ) -> datetime | None:
-    """Compute safe watermark advancement without skipping gaps or truncated tail traces."""
-    hit_limit = len(raw_conversations) >= limit or len(conversations) >= limit
-    if hit_limit:
-        timestamps = [
-            ts
-            for ts in (c.ended_at or c.started_at for c in conversations)
-            if ts is not None
-        ]
-        if not timestamps:
-            timestamps = [
-                ts
-                for ts in (
-                    getattr(c, "ended_at", None) or getattr(c, "started_at", None)
-                    for c in raw_conversations
-                )
-                if ts is not None
-            ]
-        if not timestamps:
-            return None
-        candidate = max(timestamps)
-    else:
-        candidate = window_until
-
-    candidate_utc = _as_utc(candidate)
-    if prev_watermark is None:
-        return candidate_utc
-    prev_utc = _as_utc(prev_watermark)
-    if window_since is not None and _as_utc(window_since) > prev_utc:
-        # Manual future-window run leaves [prev_watermark, window_since] unscanned.
+    if covered_until is None:
         return None
-    return candidate_utc if candidate_utc > prev_utc else None
+    candidate = _as_utc(covered_until)
+    if prev_watermark is None:
+        return candidate
+    if window_since is not None and _as_utc(window_since) > prev_watermark:
+        # A manual future window leaves a gap before its start.
+        return None
+    return candidate if candidate > prev_watermark else None
+
+
+def _empty_run_outcome(
+    scan: TraceBatch, conversations_after_filter: int, *, has_stats: bool
+) -> tuple[str, str]:
+    if not has_stats:
+        return "no_conversations", "未返回可用对话，来源未提供统计"
+    if not scan.complete:
+        return "scan_incomplete", "追踪扫描未完成，暂无法确认窗口内是否有可用对话。"
+    if scan.trace_total == 0:
+        return "no_traces", "时间窗内没有对话追踪记录。"
+    if conversations_after_filter:
+        return "no_new_traces", "时间窗内的可用对话已分析。"
+    if scan.no_content_count:
+        return (
+            "no_content",
+            "追踪记录没有可用对话内容，可检查 langfuse_capture_content 设置。",
+        )
+    return "no_conversations", "时间窗内未返回符合条件的可用对话。"
+
+
+def _no_proposals_summary(generated: int, duplicates: int, rejected: int) -> str:
+    if not generated:
+        return "大模型未返回提案。"
+    if duplicates == generated:
+        return "模型返回的提案全部重复。"
+    if rejected == generated:
+        return "模型返回的提案全部未通过 L1 校验。"
+    return "模型返回的提案均因重复或 L1 校验未通过而跳过。"
 
 
 def _build_batch_inputs(
@@ -540,8 +580,6 @@ def create_evolution_run(
         "model": model.strip() if isinstance(model, str) and model.strip() else None,
         "traces_fetched": 0,
         "proposals_created": 0,
-        "duplicates_skipped": 0,
-        "l1_rejected": 0,
         "proposal_ids": [],
         "window_since": _iso_utc(since),
         "window_until": _iso_utc(until),
@@ -602,6 +640,8 @@ def execute_evolution_run(
         run_row = db.get(EvolutionRun, run_id)
         if run_row is None:
             raise LookupError(f"Evolution run {run_id} not found")
+        if run_row.status != "running":
+            return serialize_run(run_row)
         project_id = run_row.project_id
         created_by = run_row.created_by
         init_summary = _loads_json(run_row.signal_summary, {})
@@ -637,6 +677,12 @@ def execute_evolution_run(
         else:
             plugin, plugin_id, params, secrets = resolve_trace_source(project_id)
 
+        fetch_with_stats = getattr(plugin, "fetch_traces_with_stats", None)
+        has_stats = callable(fetch_with_stats)
+        if has_stats and explicit_since is None and prev_watermark is not None:
+            window_since = prev_watermark - min(
+                _TRACE_OVERLAP, prev_watermark - datetime.min.replace(tzinfo=UTC)
+            )
         query = TraceQuery(
             project_id=project_id,
             parameters=params,
@@ -645,61 +691,49 @@ def execute_evolution_run(
             until=window_until,
             limit=effective_limit,
         )
-        raw_conversations = _fetch_conversations(plugin, query)
-        conversations = _filter_and_scrub_conversations(
-            raw_conversations, project_id=project_id, secrets=secrets
+        scan = (
+            fetch_with_stats(query)
+            if has_stats
+            else TraceBatch(_fetch_conversations(plugin, query), complete=False)
         )
-        traces_fetched = len(conversations)
-
-        if traces_fetched == 0:
-            next_wm = _compute_next_watermark(
-                prev_watermark=prev_watermark,
-                window_since=window_since,
-                window_until=window_until,
-                conversations=(),
-                raw_conversations=raw_conversations,
-                limit=effective_limit,
+        conversations = _filter_and_scrub_conversations(
+            scan.conversations, project_id=project_id, secrets=secrets
+        )
+        conversations_after_filter = len(conversations)
+        covered_until = window_until if scan.complete else scan.covered_until
+        if covered_until is not None:
+            covered_until = min(window_until, _as_utc(covered_until))
+            if window_since is not None and covered_until < window_since:
+                covered_until = None
+        if has_stats:
+            processed = _processed_trace_ids(
+                project_id, plugin_id, {conv.trace_id for conv in conversations}
             )
-            finished = datetime.now(UTC)
-            summary_msg = "时间窗内未获取到新对话追踪记录，无需生成纠错提案。"
-            summary_payload = {
-                **init_summary,
-                "trace_source_plugin": plugin_id,
-                "traces_fetched": 0,
-                "proposals_created": 0,
-                "duplicates_skipped": 0,
-                "l1_rejected": 0,
-                "proposal_ids": [],
-                "window_since": _iso_utc(window_since),
-                "window_until": _iso_utc(window_until),
-                "summary": summary_msg,
-            }
-            with sessions().begin() as db:
-                run = db.get(EvolutionRun, run_id)
-                if run is None:
-                    raise LookupError(f"Evolution run {run_id} not found")
-                run.status = "succeeded"
-                run.stop_reason = "no_traces"
-                run.error = None
-                run.signal_summary = json.dumps(summary_payload, ensure_ascii=False)
-                run.finished_at = finished
-                if next_wm is not None:
-                    cfg_row = db.get(ProjectEvolutionConfig, project_id)
-                    if cfg_row is None:
-                        db.add(
-                            ProjectEvolutionConfig(
-                                project_id=project_id,
-                                enabled=False,
-                                last_trace_timestamp=next_wm,
-                                created_at=finished,
-                                updated_at=finished,
-                            )
-                        )
-                    else:
-                        cfg_row.last_trace_timestamp = next_wm
-                        cfg_row.updated_at = finished
-                db.flush()
-                return serialize_run(run)
+            conversations = [
+                conv for conv in conversations if conv.trace_id not in processed
+            ]
+            if len(conversations) > effective_limit:
+                conversations = conversations[:effective_limit]
+                last_started = conversations[-1].started_at
+                # Leave equal timestamps in the next window. IDs already processed
+                # at the boundary are discarded before applying the next run's cap.
+                covered_until = (
+                    min(covered_until, last_started)
+                    if covered_until is not None and last_started is not None
+                    else None
+                )
+
+        traces_fetched = len(conversations)
+        summary_payload = {
+            **init_summary,
+            "trace_source_plugin": plugin_id,
+            "trace_total": scan.trace_total,
+            "no_content_count": scan.no_content_count,
+            "conversations_after_filter": conversations_after_filter,
+            "traces_fetched": traces_fetched,
+            "window_since": _iso_utc(window_since),
+            "window_until": _iso_utc(window_until),
+        }
 
         actor = Requester(
             id=created_by or "evolution-scheduler",
@@ -708,6 +742,8 @@ def execute_evolution_run(
             project_id=project_id,
         )
         proposal_ids: list[str] = []
+        processed_ids: list[str] = []
+        proposals_generated = 0
         duplicates_skipped = 0
         l1_rejected = 0
         chunk_size = max(1, int(batch_size))
@@ -738,8 +774,30 @@ def execute_evolution_run(
                 if exc.message == _EMPTY_PROPOSALS_MSG:
                     synthesized = []
                 else:
-                    raise
+                    error = _scrub_error(exc.message, secrets)
+                    return _mark_run_failed(
+                        run_id,
+                        stop_reason="no_proposals"
+                        if not proposal_ids
+                        else "llm_unavailable",
+                        error=error,
+                        extra_summary={
+                            **summary_payload,
+                            "proposals_generated": proposals_generated
+                            if processed_ids
+                            else None,
+                            "proposals_created": len(proposal_ids),
+                            "duplicates_skipped": duplicates_skipped
+                            if processed_ids
+                            else None,
+                            "l1_rejected": l1_rejected if processed_ids else None,
+                            "proposal_ids": proposal_ids,
+                            "processed_trace_ids": processed_ids,
+                            "summary": "模型不可用，演化未完成。",
+                        },
+                    )
 
+            proposals_generated += len(synthesized)
             for cand in synthesized:
                 if cand.is_duplicate:
                     duplicates_skipped += 1
@@ -770,43 +828,50 @@ def execute_evolution_run(
                     else:
                         raise
 
+            if has_stats:
+                processed_ids.extend(trace_ids)
+
         next_wm = _compute_next_watermark(
             prev_watermark=prev_watermark,
             window_since=window_since,
-            window_until=window_until,
-            conversations=conversations,
-            raw_conversations=raw_conversations,
-            limit=effective_limit,
+            covered_until=covered_until,
         )
-        summary_parts = [
-            f"已分析 {traces_fetched} 条对话追踪记录",
-            f"生成 {len(proposal_ids)} 条待审批纠错提案",
-        ]
-        if duplicates_skipped:
-            summary_parts.append(f"跳过 {duplicates_skipped} 条重复提案")
-        if l1_rejected:
-            summary_parts.append(f"拦截 {l1_rejected} 条 L1 校验未通过提案")
-        summary_msg = "，".join(summary_parts) + "。"
+        if not traces_fetched:
+            stop_reason, summary_msg = _empty_run_outcome(
+                scan, conversations_after_filter, has_stats=has_stats
+            )
+        elif not proposal_ids:
+            stop_reason = "no_proposals"
+            summary_msg = _no_proposals_summary(
+                proposals_generated, duplicates_skipped, l1_rejected
+            )
+        else:
+            stop_reason = "completed"
+            summary_msg = (
+                f"已分析 {traces_fetched} 条对话追踪记录，"
+                f"生成 {len(proposal_ids)} 条待审批纠错提案。"
+            )
+        if has_stats and not scan.complete and stop_reason != "scan_incomplete":
+            summary_msg += "追踪扫描未完成，仅处理已覆盖的连续时间窗。"
 
         finished = datetime.now(UTC)
-        summary_payload = {
-            **init_summary,
-            "trace_source_plugin": plugin_id,
-            "traces_fetched": traces_fetched,
-            "proposals_created": len(proposal_ids),
-            "duplicates_skipped": duplicates_skipped,
-            "l1_rejected": l1_rejected,
-            "proposal_ids": proposal_ids,
-            "window_since": _iso_utc(window_since),
-            "window_until": _iso_utc(window_until),
-            "summary": summary_msg,
-        }
+        summary_payload.update(
+            proposals_generated=proposals_generated,
+            proposals_created=len(proposal_ids),
+            duplicates_skipped=duplicates_skipped,
+            l1_rejected=l1_rejected,
+            proposal_ids=proposal_ids,
+            processed_trace_ids=processed_ids,
+            summary=summary_msg,
+        )
         with sessions().begin() as db:
             run = db.get(EvolutionRun, run_id)
             if run is None:
                 raise LookupError(f"Evolution run {run_id} not found")
-            run.status = "succeeded"
-            run.stop_reason = "completed"
+            run.status = (
+                "incomplete" if has_stats and not scan.complete else "succeeded"
+            )
+            run.stop_reason = stop_reason
             run.error = None
             run.proposal_id = proposal_ids[0] if proposal_ids else None
             run.signal_summary = json.dumps(summary_payload, ensure_ascii=False)
@@ -834,17 +899,6 @@ def execute_evolution_run(
             run_id,
             stop_reason="config_error",
             error=_scrub_error(exc, secrets),
-            extra_summary={
-                "trace_source_plugin": plugin_id,
-                "window_since": _iso_utc(window_since),
-                "window_until": _iso_utc(window_until),
-            },
-        )
-    except knowledge_synthesizer.LLMUnavailableError as exc:
-        return _mark_run_failed(
-            run_id,
-            stop_reason="llm_unavailable",
-            error=_scrub_error(exc.message, secrets),
             extra_summary={
                 "trace_source_plugin": plugin_id,
                 "window_since": _iso_utc(window_since),
