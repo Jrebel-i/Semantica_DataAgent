@@ -106,10 +106,23 @@ def test_mine_retries_doris_values_as_presto_union():
         "SELECT * FROM hive.shop.orders; DELETE FROM hive.shop.orders",
         "INSERT INTO hive.shop.orders SELECT * FROM hive.shop.orders",
         "CREATE TABLE hive.shop.copy AS SELECT * FROM hive.shop.orders",
+        "ALTER TABLE hive.shop.orders ADD COLUMN extra VARCHAR(10)",
+        "DROP TABLE hive.shop.orders",
+        "TRUNCATE TABLE hive.shop.orders",
         "SELECT * FROM hive.shop.orders FOR UPDATE",
         "EXECUTE fixture_marker",
     ],
-    ids=["two-reads", "read-and-delete", "insert", "create", "lock", "opaque"],
+    ids=[
+        "two-reads",
+        "read-and-delete",
+        "insert",
+        "create",
+        "alter",
+        "drop",
+        "truncate",
+        "lock",
+        "opaque",
+    ],
 )
 def test_mine_rejects_unsafe_or_opaque_history(sql, caplog):
     result = mine_query_history(
@@ -120,6 +133,21 @@ def test_mine_rejects_unsafe_or_opaque_history(sql, caplog):
     )
     assert result.stats["skipped_unparseable"] == 1
     assert result.templates == []
+    assert "fixture_marker" not in caplog.text
+
+
+def test_mine_does_not_log_invalid_json_path(caplog):
+    result = mine_query_history(
+        [
+            QueryHistoryRecord(
+                sql="SELECT JSON_EXTRACT(channel, '$[fixture_marker') FROM hive.shop.orders"
+            )
+        ],
+        tables=_sample_tables(),
+        min_frequency=1,
+        enable_llm=False,
+    )
+    assert result.stats["retained_templates"] == 1
     assert "fixture_marker" not in caplog.text
 
 
@@ -143,7 +171,7 @@ def test_mine_gateway_history_distinguishes_newlines_and_literal_backslashes():
             return await executor.wait("fixture-query")
 
     response = asyncio.run(fetch())
-    real_newline, swallowed, ambiguous, literal, quoted, handshake = (
+    real_newline, swallowed, swallowed_filter, ambiguous, literal, quoted, handshake = (
         row[0] for row in response["data"]
     )
     assert "\nSELECT" in real_newline
@@ -165,7 +193,7 @@ def test_mine_gateway_history_distinguishes_newlines_and_literal_backslashes():
     assert "fixture" not in literal_template
 
     # Each rejected row is checked on its own so one skip cannot mask another.
-    for sql in (swallowed, ambiguous, handshake):
+    for sql in (swallowed, swallowed_filter, ambiguous, handshake):
         result = mine_query_history(
             [QueryHistoryRecord(sql=sql)],
             tables=_sample_tables(),
