@@ -4,16 +4,16 @@ from semantica_dataagent import eval as evaluation
 def test_execution_results_ignore_row_order_and_numeric_representation():
     compare = getattr(evaluation, "compare_results", lambda *args: None)
     left = {"columns": ["a"], "rows": [[1], [2]]}
-    right = {"columns": ["other"], "rows": [["2.0000001"], ["1"]]}
+    right = {"columns": ["a"], "rows": [["2.0000001"], ["1"]]}
     assert compare(left, right) == "equal"
 
 
 def test_compare_results_handles_truncation_nulls_and_duplicates():
     compare = evaluation.compare_results
     result = {"columns": ["x"], "rows": [[None], [1], [1]]}
-    assert compare(result, {"columns": ["y"], "rows": [[1], [None], [1]]}) == "equal"
+    assert compare(result, {"columns": ["x"], "rows": [[1], [None], [1]]}) == "equal"
     assert (
-        compare(result, {"columns": ["y"], "rows": [[1], [None], [2]]}) == "different"
+        compare(result, {"columns": ["x"], "rows": [[1], [None], [2]]}) == "different"
     )
     assert (
         compare(result, {"columns": ["y"], "rows": [], "truncated": True})
@@ -25,7 +25,7 @@ def test_compare_results_handles_truncation_nulls_and_duplicates():
     )
     assert (
         compare({"columns": ["x"], "rows": []}, {"columns": ["y"], "rows": []})
-        == "equal"
+        == "uncomparable"
     )
 
 
@@ -398,3 +398,69 @@ def test_fake_agent_direct_clarification_and_query_plan(monkeypatch, tmp_path):
         server.shutdown()
         server.server_close()
         thread.join()
+
+
+def test_strict_result_comparison():
+    def result(name, rows):
+        return {"columns": [name], "rows": [[x] for x in rows]}
+
+    assert (
+        evaluation.compare_results(result("a", ["001"]), result("a", [1]))
+        == "different"
+    )
+    assert (
+        evaluation.compare_results(result("a", ["123.45"]), result("a", [123.45]))
+        == "equal"
+    )
+    assert (
+        evaluation.compare_results(
+            result("a", [1, 2]), result("a", [2, 1]), ordered=True
+        )
+        == "different"
+    )
+    assert (
+        evaluation.compare_results(result("a", []), result("a", [])) == "uncomparable"
+    )
+
+
+def test_sql_result_comparison_handles_order_and_empty_filters():
+    from semantica_dataagent.eval_exec import compare_sql_results
+
+    empty = {"columns": ["n"], "rows": []}
+    ref = "SELECT count(*) n FROM a JOIN b ON a.id = b.id AND b.dt = 'x' WHERE a.status = 'ok'"
+    assert compare_sql_results(empty, empty, ref, ref) == "equal"
+    assert (
+        compare_sql_results(
+            empty,
+            empty,
+            "SELECT count(*) n FROM a JOIN b ON a.status = 1",
+            "SELECT count(*) n FROM a JOIN b ON b.status = 1",
+        )
+        == "uncomparable"
+    )
+    assert (
+        compare_sql_results(empty, empty, ref, ref + " AND a.extra = 1")
+        == "uncomparable"
+    )
+    assert (
+        compare_sql_results(empty, empty, ref + " AND a.extra = 1", ref)
+        == "uncomparable"
+    )
+    assert compare_sql_results(empty, empty, ref, "SELECT (") == "uncomparable"
+    a = {"columns": ["n"], "rows": [[1], [2]]}
+    b = {"columns": ["n"], "rows": [[2], [1]]}
+    assert (
+        compare_sql_results(a, b, "SELECT n FROM a ORDER BY n", "SELECT n FROM a")
+        == "different"
+    )
+    assert compare_sql_results(a, b, "SELECT n FROM a", "SELECT n FROM a") == "equal"
+    assert (
+        evaluation.compare_results(a, {"columns": ["other"], "rows": [[1], [2]]})
+        == "uncomparable"
+    )
+    assert (
+        evaluation.compare_results(
+            a, {"columns": ["other"], "rows": [[1], [2]]}, compare_column_names=True
+        )
+        == "equal"
+    )

@@ -276,3 +276,33 @@ def test_caliber_respects_explicit_column_owners():
     assert sql_satisfies_caliber(
         q, "SELECT shop.orders.id FROM hive.shop.orders JOIN hive.shop.other ON 1=1"
     )
+
+
+def test_caliber_binds_predicate_operator_value_and_clause():
+    from semantica_dataagent.eval import Question, sql_satisfies_caliber
+
+    q = Question(
+        "x",
+        "x",
+        ["shop.orders"],
+        ["id"],
+        "x",
+        "SELECT id FROM shop.orders WHERE status = 'PAID'",
+    )
+    for sql in (
+        "SELECT id FROM shop.orders WHERE status <> 'PAID'",
+        "SELECT id FROM shop.orders WHERE NOT (status = 'PAID' AND id > 0)",
+        "SELECT id, 'PAID' AS status FROM shop.orders WHERE status = 'OTHER'",
+        "SELECT id FROM shop.orders WHERE status = 'OTHER' -- PAID",
+    ):
+        assert not sql_satisfies_caliber(q, sql)
+    assert not sql_satisfies_caliber(
+        q, "SELECT id FROM shop.orders JOIN shop.users ON NOT (status = 'PAID')"
+    )
+    q.reference_sql = "SELECT id FROM shop.orders WHERE id > 1"
+    assert not sql_satisfies_caliber(q, "SELECT id FROM shop.orders WHERE 1 > id")
+    q.reference_sql = "SELECT id FROM shop.orders WHERE status = 'PAID'"
+    assert sql_satisfies_caliber(q, "SELECT id FROM shop.orders HAVING status = 'PAID'")
+    assert sql_satisfies_caliber(
+        q, "SELECT id FROM shop.orders JOIN shop.users ON status = 'PAID'"
+    )

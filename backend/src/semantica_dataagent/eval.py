@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import time
 import uuid
 from collections.abc import Callable
@@ -71,21 +72,36 @@ _FILTER_TYPES = (
 )
 
 
-def compare_results(left: dict, right: dict) -> str:
-    """Compare unordered result multisets, retaining column positions."""
+def compare_results(
+    left: dict,
+    right: dict,
+    *,
+    ordered: bool = False,
+    compare_column_names: bool = False,
+) -> str:
+    """Compare rows; compare_column_names opts into positional comparison."""
     if left.get("truncated") or right.get("truncated"):
         return "uncomparable"
     if len(left["columns"]) != len(right["columns"]):
         return "different"
+    if not compare_column_names and left["columns"] != right["columns"]:
+        return "uncomparable"
     left_rows, right_rows = left["rows"], right["rows"]
     if len(left_rows) != len(right_rows):
         return "different"
+
+    if not left_rows:
+        return "uncomparable"
 
     def equal_value(first, second):
         if first is None or second is None:
             return first is None and second is None
         if isinstance(first, bool) or isinstance(second, bool):
             return type(first) is type(second) and first == second
+        if isinstance(first, str) != isinstance(second, str):
+            string = first if isinstance(first, str) else second
+            if re.match(r"^[+-]?0\d", string):
+                return False
         try:
             number_a, number_b = Decimal(str(first)), Decimal(str(second))
             if number_a.is_finite() and number_b.is_finite():
@@ -106,6 +122,12 @@ def compare_results(left: dict, right: dict) -> str:
         ]
         for other in left_rows
     ]
+    if ordered:
+        return (
+            "equal"
+            if all(i in matches for i, matches in enumerate(candidates))
+            else "different"
+        )
     assigned: dict[int, int] = {}
     for source in range(len(left_rows)):
         queue = [source]
@@ -401,20 +423,61 @@ def _columns(tree, aliases: dict[str, str]) -> set[tuple[str | None, str]]:
     return found
 
 
-def _filter_requirements(tree) -> list[dict[str, Any]]:
-    requirements: list[dict[str, Any]] = []
-    for clause in list(tree.find_all(exp.Where)) + list(tree.find_all(exp.Having)):
+def _filter_requirements(tree) -> list[tuple]:
+    _, aliases = _table_aliases(tree)
+    clauses = list(tree.find_all(exp.Where)) + list(tree.find_all(exp.Having))
+    clauses += [
+        join.args["on"] for join in tree.find_all(exp.Join) if join.args.get("on")
+    ]
+    requirements = []
+    for clause in clauses:
         for node in clause.find_all(*_FILTER_TYPES):
-            column = next(iter(node.find_all(exp.Column)), None)
-            if column is None or not column.name:
+            columns = []
+            for col in node.find_all(exp.Column):
+                owner = ".".join(
+                    part.lower() for part in (col.catalog, col.db, col.table) if part
+                )
+                columns.append(
+                    (aliases.get(owner, owner) if owner else None, col.name.lower())
+                )
+            if not columns:
                 continue
-            values = []
-            for literal in node.find_all(exp.Literal):
-                value = str(literal.this).strip()
-                if value and value.lower() not in {item.lower() for item in values}:
-                    values.append(value)
-            requirements.append({"column": column.name.lower(), "values": values})
+            normalized = node.copy().transform(
+                lambda item: (
+                    exp.column(item.name.lower())
+                    if isinstance(item, exp.Column)
+                    else item
+                )
+            )
+            for item in normalized.walk():
+                item.comments = None
+            parent = node.parent
+            negated = False
+            while parent is not None:
+                if isinstance(parent, exp.Not):
+                    negated = not negated
+                if parent is clause:
+                    break
+                parent = parent.parent
+            requirements.append((normalized.sql().casefold(), negated, tuple(columns)))
     return requirements
+
+
+def _filter_matches(required, actual):
+    expression, negated, columns = required
+    other_expression, other_negated, other_columns = actual
+    return (
+        expression == other_expression
+        and negated == other_negated
+        and len(columns) == len(other_columns)
+        and all(
+            name == other_name
+            and (not owner or not other_owner or owner == other_owner)
+            for (owner, name), (other_owner, other_name) in zip(
+                columns, other_columns, strict=True
+            )
+        )
+    )
 
 
 def sql_satisfies_caliber(question: Question, sql: str) -> bool:
@@ -451,13 +514,10 @@ def sql_satisfies_caliber(question: Question, sql: str) -> bool:
         elif text.lower() not in column_names:
             return False
 
-    answer_text = sql.casefold()
+    actual_filters = _filter_requirements(tree)
     for requirement in filters:
-        if requirement["column"] not in column_names:
+        if not any(_filter_matches(requirement, actual) for actual in actual_filters):
             return False
-        for value in requirement["values"]:
-            if value.casefold() not in answer_text:
-                return False
     return True
 
 
