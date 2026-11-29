@@ -130,7 +130,6 @@ def test_turn_sources_and_feedback(client, monkeypatch):
 def test_evaluation_session_revokes_on_exception():
     import httpx
     import pytest
-
     from semantica_dataagent.eval_exec import _evaluation_session
 
     requests = []
@@ -197,7 +196,6 @@ def test_real_http_two_turns_and_revocation(client, monkeypatch):
 
     import httpx
     import uvicorn
-
     from semantica_dataagent import agent_runner, telemetry
     from semantica_dataagent.agent_runner import AgentEvent
     from semantica_dataagent.app import app
@@ -336,7 +334,6 @@ def test_eval_mcp_call_suppresses_telemetry(client, monkeypatch):
 
     from mcp.server.fastmcp import FastMCP
     from mcp.types import CallToolRequest, CallToolRequestParams
-
     from semantica_dataagent import telemetry
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.mcp_context import bind_mcp_context
@@ -404,7 +401,6 @@ def test_migration_preserves_existing_turns_and_can_downgrade(tmp_path):
 
 def test_langfuse_source_filters_eval_traces():
     import httpx
-
     from semantica_dataagent.plugins import TraceQuery
     from semantica_dataagent.trace_sources import LangfuseTraceSource
 
@@ -538,3 +534,43 @@ def test_feedback_uses_one_snapshot_when_eval_turn_arrives_during_validation(
     assert result.status_code == 201, result.text
     assert captured["context_turns"][0]["question"] == "i347_online"
     assert "i347_eval" not in json.dumps(captured, ensure_ascii=False)
+
+
+def test_eval_mcp_header_binds_only_its_project_and_generation(client, monkeypatch):
+    from semantica_dataagent import app as app_module
+    from semantica_dataagent import project_context
+    from semantica_dataagent.db import KnowledgeGeneration, sessions
+    from semantica_dataagent.mcp_context import current_suppress_trajectory
+    from starlette.responses import JSONResponse
+
+    c, admin = client
+    with sessions().begin() as db:
+        db.add(
+            KnowledgeGeneration(name="fixture_old", project_id="default", build_id=1)
+        )
+
+    async def probe(scope, receive, send):
+        value = {
+            "generation": project_context.current_project().generation,
+            "suppressed": current_suppress_trajectory(),
+        }
+        await JSONResponse(value)(scope, receive, send)
+
+    monkeypatch.setattr(app_module.app.state, "mcp_app", probe, raising=False)
+    issued = c.post(
+        "/api/v1/eval-tokens",
+        headers=_headers(admin),
+        json={"project_id": "default", "generation": "fixture_old"},
+    )
+    assert issued.status_code == 201
+    token = issued.json()["token"]
+    headers = {**_headers(admin), "X-Dataagent-Eval-Token": token}
+    result = c.get("/mcp/?project=default", headers=headers)
+    assert result.json() == {"generation": "fixture_old", "suppressed": True}
+    assert c.get("/mcp/?project=other", headers=headers).status_code == 404
+    assert (
+        c.get(
+            "/mcp/", headers={**headers, "X-Dataagent-Eval-Token": "forged"}
+        ).status_code
+        == 401
+    )

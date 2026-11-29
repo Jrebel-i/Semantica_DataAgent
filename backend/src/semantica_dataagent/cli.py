@@ -5,6 +5,7 @@ import secrets
 import sqlite3
 import sys
 import tempfile
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -165,6 +166,13 @@ def _parser() -> argparse.ArgumentParser:
         "--project",
         help="project id for retrieval, SQL validation and agent MCP requests; "
         "omitted keeps the existing default-project behaviour",
+    )
+    evaluate.add_argument("--generation", help="read a built knowledge generation")
+    campaign = evaluate.add_mutually_exclusive_group()
+    campaign.add_argument("--freeze-proposal", action="append", metavar="ID")
+    campaign.add_argument("--baseline", type=Path, help="frozen baseline directory")
+    evaluate.add_argument(
+        "--build-id", type=int, help="target successful build for --baseline"
     )
     evaluate.add_argument(
         "--provider-id",
@@ -396,23 +404,69 @@ def _provider(args, model: str):
 
 
 def _run_eval(args: argparse.Namespace) -> int:
+    from . import project_context
+    from .eval import load_questions, write_reports
+    from .eval_freeze import FreezeError, run_frozen_evaluation
+
+    if not 1 <= args.top_k <= 100:
+        raise SystemExit("--top-k must be between 1 and 100")
+    if args.agent and not args.model:
+        raise SystemExit("--model is required with --agent")
+    try:
+        if getattr(args, "freeze_proposal", None) or getattr(args, "baseline", None):
+            return run_frozen_evaluation(args, _evaluate_questions, _provider)
+        if getattr(args, "build_id", None) is not None:
+            raise FreezeError("--build-id requires --baseline")
+        generation = getattr(args, "generation", None)
+        project = args.project or project_context.DEFAULT_PROJECT_ID
+        if generation and not project_context.generation_is_built(project, generation):
+            raise FreezeError("generation is unavailable for this project")
+        questions = load_questions(args.questions)
+        report = _evaluate_questions(args, questions, generation)
+        markdown, payload = write_reports(report, args.report)
+    except FreezeError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    metrics = report["metrics"]
+    print(
+        "eval "
+        f"mode={report['mode']} questions={metrics['questions']} "
+        f"table_recall@5={metrics['table_recall_at_5']:.3f} "
+        f"validate_sql_pass_rate={metrics['validate_sql_pass_rate']:.3f}"
+    )
+    print(f"report markdown: {markdown}")
+    print(f"report json: {payload}")
+    return 0
+
+
+def _evaluate_questions(args, questions, generation=None, *, provider_and_url=None):
+    from .project_context import DEFAULT_PROJECT_ID, bind_generation, current_project
+
+    project = getattr(args, "project", None) or DEFAULT_PROJECT_ID
+    if (
+        args.agent
+        and not generation
+        and any(getattr(question, "split", None) == "holdout" for question in questions)
+    ):
+        generation = current_project(project).generation
+    binding = bind_generation(project, generation) if generation else nullcontext()
+    with binding:
+        return _score_questions(args, questions, generation, provider_and_url)
+
+
+def _score_questions(args, questions, generation, provider_and_url):
     from .eval import (
         _mcp_url_with_project,
         cleanup_workspace,
         collect_agent_answers,
-        load_questions,
+        generation_eval_token,
         remove_token,
         run_evaluation,
         temporary_token,
-        write_reports,
     )
 
-    questions = load_questions(args.questions)
-    if args.top_k < 1:
-        raise SystemExit("--top-k must be positive")
-    if args.agent and not args.model:
-        raise SystemExit("--model is required with --agent")
     project = getattr(args, "project", None)
+    from .project_context import DEFAULT_PROJECT_ID, project_type
     from .sql_validation import validate_sql
     from .table_api import search_knowledge
 
@@ -426,12 +480,21 @@ def _run_eval(args: argparse.Namespace) -> int:
             top_k=args.top_k,
             mode="retrieval",
             source=args.questions,
+            include_holdout_details=bool(
+                getattr(args, "freeze_proposal", None)
+                or getattr(args, "baseline", None)
+            ),
         )
     else:
-        provider, mcp_url = _provider(args, args.model)
+        provider, mcp_url = provider_and_url or _provider(args, args.model)
         if args.mcp_url:
             mcp_url = args.mcp_url
         mcp_url = _mcp_url_with_project(mcp_url, project)
+        marker = (
+            generation_eval_token(mcp_url, project or DEFAULT_PROJECT_ID, generation)
+            if generation
+            else nullcontext()
+        )
         token = os.environ.get("DATAAGENT_EVAL_MCP_TOKEN")
         token_id = None
         if not token:
@@ -443,23 +506,42 @@ def _run_eval(args: argparse.Namespace) -> int:
                 token, token_id = temporary_token(project)
             except ValueError as exc:
                 raise SystemExit(str(exc)) from None
-        created_workspace = args.workspace is None
-        workspace = args.workspace or Path(
-            tempfile.mkdtemp(prefix="dataagent-eval-", dir=os.environ.get("TMPDIR"))
+        created_workspace = args.workspace is None or any(
+            getattr(question, "split", None) == "holdout" for question in questions
         )
+        workspace = None
         try:
-            answers, texts, errors, clarifications = asyncio.run(
-                collect_agent_answers(
-                    questions,
-                    agent=args.agent,
-                    model=args.model,
-                    provider=provider,
-                    mcp_url=mcp_url,
-                    mcp_token=token,
-                    workspace=workspace,
-                    timeout=args.agent_timeout,
+            workspace = (
+                Path(
+                    tempfile.mkdtemp(
+                        prefix="dataagent-eval-", dir=os.environ.get("TMPDIR")
+                    )
                 )
+                if created_workspace
+                else args.workspace
             )
+            with marker as eval_token:
+                marker_kwargs = (
+                    {
+                        "mcp_eval_token": eval_token,
+                        "project_type": project_type(project),
+                    }
+                    if eval_token
+                    else {}
+                )
+                answers, texts, errors, clarifications = asyncio.run(
+                    collect_agent_answers(
+                        questions,
+                        agent=args.agent,
+                        model=args.model,
+                        provider=provider,
+                        mcp_url=mcp_url,
+                        mcp_token=token,
+                        workspace=workspace,
+                        timeout=args.agent_timeout,
+                        **marker_kwargs,
+                    )
+                )
             report = run_evaluation(
                 questions,
                 retrieve=lambda text: search_knowledge(
@@ -475,24 +557,18 @@ def _run_eval(args: argparse.Namespace) -> int:
                 ),
                 answer_errors=lambda question: errors.get(question.id),
                 source=args.questions,
+                include_holdout_details=bool(
+                    getattr(args, "freeze_proposal", None)
+                    or getattr(args, "baseline", None)
+                ),
             )
         finally:
             if token_id is not None:
                 remove_token(token_id)
-            if created_workspace:
+            if created_workspace and workspace is not None:
                 cleanup_workspace(workspace)
 
-    markdown, payload = write_reports(report, args.report)
-    metrics = report["metrics"]
-    print(
-        "eval "
-        f"mode={report['mode']} questions={metrics['questions']} "
-        f"table_recall@5={metrics['table_recall_at_5']:.3f} "
-        f"validate_sql_pass_rate={metrics['validate_sql_pass_rate']:.3f}"
-    )
-    print(f"report markdown: {markdown}")
-    print(f"report json: {payload}")
-    return 0
+    return report
 
 
 def main(argv: list[str] | None = None) -> int:

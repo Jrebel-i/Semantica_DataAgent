@@ -78,6 +78,7 @@ class AgentTurnRequest:
     skill: Any | None = None
     mounted_skills: tuple[Any, ...] = ()
     skill_secrets: dict[str, str] = field(default_factory=dict)
+    mcp_eval_token: str | None = field(default=None, repr=False)
 
 
 class AgentRunner(Protocol):

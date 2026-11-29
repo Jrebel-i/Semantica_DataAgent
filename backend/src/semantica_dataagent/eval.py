@@ -5,13 +5,14 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import random
 import re
 import time
 import uuid
 from collections.abc import Callable
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
@@ -19,6 +20,7 @@ from pathlib import Path
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+import httpx
 import sqlglot
 import yaml
 from sqlglot import exp
@@ -636,6 +638,7 @@ def run_evaluation(
     answer_texts: Callable[[Question], str] | None = None,
     answer_errors: Callable[[Question], str | None] | None = None,
     source: str | Path | None = None,
+    include_holdout_details: bool = False,
 ) -> dict[str, Any]:
     results: list[dict[str, Any]] = []
     for question in questions:
@@ -737,7 +740,11 @@ def run_evaluation(
             ),
         },
         "metrics": metrics,
-        "results": results,
+        "results": [
+            row
+            for question, row in zip(questions, results, strict=True)
+            if include_holdout_details or question.split != "holdout"
+        ],
     }
 
 
@@ -835,6 +842,40 @@ def render_markdown(report: dict[str, Any]) -> str:
             lines.append(
                 f"- {row['id']}：{'；'.join(row['failure_reasons']) or '未知'}"
             )
+    if campaign := report.get("campaign"):
+        lines += [
+            "",
+            "## 冻结评测",
+            "",
+            f"- 项目：{campaign['project_id']}",
+            f"- 提案：**{', '.join(campaign['proposal_ids'])}**",
+            f"- Generation：`{campaign['generation']}`",
+            f"- Build：{campaign['build_id']}",
+            (
+                f"- 总体指标和逐题结果取第 {campaign['displayed_trial']} 遍"
+                f"（共 {campaign['trials']} 遍）。"
+            ),
+        ]
+    if paired := report.get("paired"):
+        lines.extend(["", "## 配对比较", "", f"**{report['attribution']}**", ""])
+        if report["other_build_ids"]:
+            lines.append(f"时间窗内其他构建：{report['other_build_ids']}")
+        for metric, result in paired.items():
+            count = result["comparable"]
+            label = "（低样本参考）" if count < 5 else ""
+            if count:
+                lines.append(
+                    f"- {metric}{label}：{count} 题，"
+                    f"{result['before_mean']:.2%} → {result['after_mean']:.2%}，"
+                    f"改善 {result['improved']}，退步 {result['regressed']}，"
+                    f"持平 {result['unchanged']}，波动 {result['unstable']}"
+                )
+            else:
+                lines.append(f"- {metric}{label}：{result.get('status', '无可比较题')}")
+        if report["regressions"]:
+            lines.extend(["", "### 退步题目", ""])
+            for question, metrics in report["regressions"].items():
+                lines.append(f"- {question}：{', '.join(metrics)}")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -873,6 +914,8 @@ async def collect_agent_answers(
     mcp_token: str,
     workspace: str | Path,
     timeout: float = 600.0,
+    mcp_eval_token: str | None = None,
+    project_type: str = "warehouse",
 ) -> tuple[
     dict[str, list[str]], dict[str, str], dict[str, str | None], dict[str, bool]
 ]:
@@ -900,6 +943,8 @@ async def collect_agent_answers(
             model=model,
             mcp_url=mcp_url,
             mcp_token=mcp_token,
+            mcp_eval_token=mcp_eval_token,
+            project_type=project_type,
         )
         sql: list[str] = []
         text_parts: list[str] = []
@@ -971,6 +1016,51 @@ def _mcp_url_with_project(mcp_url: str, project: str | None) -> str:
     return urlunsplit(
         (parts.scheme, parts.netloc, parts.path, urlencode(query), parts.fragment)
     )
+
+
+@contextmanager
+def generation_eval_token(mcp_url: str, project_id: str, generation: str):
+    """Mint and revoke the server marker consumed by generation-pinned MCP."""
+    from .eval_freeze import FreezeError
+
+    admin_token = os.environ.get("DATAAGENT_EVAL_ADMIN_TOKEN")
+    if not admin_token:
+        raise FreezeError(
+            "DATAAGENT_EVAL_ADMIN_TOKEN is required for generation-pinned agent eval"
+        )
+    parts = urlsplit(mcp_url)
+    path = parts.path.rstrip("/")
+    if not path.endswith("/mcp"):
+        raise FreezeError("generation-pinned eval requires an MCP URL ending in /mcp")
+    base_url = urlunsplit((parts.scheme, parts.netloc, path[:-4] + "/", "", ""))
+    with httpx.Client(
+        base_url=base_url, headers={"Authorization": f"Bearer {admin_token}"}
+    ) as client:
+        try:
+            response = client.post(
+                "api/v1/eval-tokens",
+                json={"project_id": project_id, "generation": generation},
+            )
+            response.raise_for_status()
+            marker = response.json()["token"]
+        except (httpx.HTTPError, KeyError, ValueError):
+            raise FreezeError("无法签发代绑定评测标记") from None
+        failure = None
+        try:
+            yield marker
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
+            try:
+                response = client.post(
+                    "api/v1/eval-tokens/revoke", json={"token": marker}
+                )
+                response.raise_for_status()
+            except (httpx.HTTPError, ValueError):
+                logging.getLogger(__name__).warning("无法撤销代绑定评测标记")
+                if failure is None:
+                    raise FreezeError("无法撤销代绑定评测标记") from None
 
 
 def temporary_token(project_id: str | None = None) -> tuple[str, str]:
