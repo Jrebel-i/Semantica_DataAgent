@@ -116,6 +116,109 @@ def test_build_query_history_sql_single_status_and_three_part_table():
 
 
 @pytest.mark.parametrize(
+    ("preset", "expected_sql"),
+    [
+        (
+            "dtb_tracking_table",
+            (
+                "SELECT `query_sql` AS `sql_text`, `status` AS `exec_status`, "
+                "`create_time` AS `exec_time`, `database_name` AS `database_name`, "
+                "`user_name` AS `caller`, `engine_type` AS `dialect` "
+                "FROM `mysql`.`data_tool_box_emr`.`query_history` "
+                "WHERE `create_time` >= '2026-11-12 00:00:00' "
+                "AND `status` IN ('SUCCESS', 'SUCCEEDED', 'FINISHED') "
+                "ORDER BY `create_time` DESC LIMIT 5000"
+            ),
+        ),
+        (
+            "dtb_execute_query_audit",
+            (
+                "SELECT `sql` AS `sql_text`, `event_phase` AS `exec_status`, "
+                "`request_time` AS `exec_time`, `source_service` AS `caller` "
+                "FROM `hive`.`ods`.`ods_bd_dtb_execute_query` "
+                "WHERE (((`request_time` >= '2026-11-12 00:00:00' "
+                "AND `event_phase` = 'end') AND `day_num` >= '20261112' "
+                "AND `day_num` <= '20261119' AND (`error_message` IS NULL "
+                "OR CHAR_LENGTH(`error_message`) = 0)) AND `query_entry` = 'dtb-data-query') "
+                "AND (`source_service` IS NULL OR NOT `source_service` IN "
+                "('ai-gov', 'codex', 'codex-skill', 'probe', 'fx-alert-checker')) "
+                "ORDER BY `request_time` DESC LIMIT 5000"
+            ),
+        ),
+    ],
+)
+def test_dtb_presets_generate_original_sql(preset, expected_sql):
+    from semantica_dataagent import discovery_executor, project_context
+
+    config = project_context.discovery_presets()[preset]
+    assert (
+        discovery_executor.build_query_history_sql(
+            config, now=datetime(2026, 11, 19, tzinfo=UTC)
+        )
+        == expected_sql
+    )
+
+
+@pytest.mark.parametrize(
+    ("sql_column", "max_queries"),
+    [("stmt", 5000), ("query_text", 50)],
+    ids=["eligible-rows", "handshakes-before-limit"],
+)
+def test_doris_audit_query_filters_before_limit(sql_column, max_queries):
+    import sqlite3
+    from contextlib import closing
+
+    from semantica_dataagent import discovery_executor, project_context
+
+    config = {
+        **project_context.discovery_presets()["doris_audit_log"],
+        "source_table": "audit_log",
+        "sql_column": sql_column,
+        "max_queries": max_queries,
+    }
+    sql = discovery_executor.build_query_history_sql(
+        config, now=datetime(2026, 11, 19, tzinfo=UTC)
+    )
+    tree = sqlglot.parse_one(sql, read="doris")
+    analysis = [
+        "/* dashboard */ SELECT @@session.time_zone, COUNT(*) FROM orders",
+        "/* mysql-connector report */ SELECT SUM(amount) FROM orders",
+        "SELECT @@session.time_zone, SUM(amount) FROM orders",
+        *(f"SELECT COUNT(*) FROM orders WHERE day = {day}" for day in range(1, 48)),
+    ]
+    rows = [
+        (
+            f"/* mysql-connector-java */ SELECT @@session.autocommit AS value_{i}",
+            "EOF",
+            f"2026-11-18 12:01:{i:02}",
+            1,
+        )
+        for i in range(51)
+    ]
+    rows.extend(
+        (stmt, "OK", f"2026-11-18 12:00:{59 - i:02}", 1)
+        for i, stmt in enumerate(analysis)
+    )
+    rows.extend(
+        [
+            ("INSERT INTO orders VALUES (1)", "OK", "2026-11-18 12:02:00", 0),
+            (None, "EOF", "2026-11-18 12:02:01", 1),
+        ]
+    )
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(
+            f"CREATE TABLE audit_log ({sql_column}, state, time, is_query, db, user)"
+        )
+        db.executemany(
+            f"INSERT INTO audit_log ({sql_column}, state, time, is_query) VALUES (?, ?, ?, ?)",
+            rows,
+        )
+        selected = [row[0] for row in db.execute(tree.sql(dialect="sqlite"))]
+
+    assert selected == analysis
+
+
+@pytest.mark.parametrize(
     "bad_overrides",
     [
         {"source_table": "audit_log; DROP TABLE users"},

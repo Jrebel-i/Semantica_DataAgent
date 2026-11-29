@@ -71,6 +71,8 @@ def test_discovery_config_unset_returns_explicit_defaults(env):
     assert data["caller_column"] == "user"
     assert data["dialect_column"] is None
     assert data["success_statuses"] == ["EOF", "OK"]
+    assert data["extra_filters"] == [["is_query", "=", 1]]
+    assert data["presets"]["doris_audit_log"]["extra_filters"] == [["is_query", "=", 1]]
     assert data["lookback_days"] == 7
     assert data["max_queries"] == 5000
     assert data["min_frequency"] == 3
@@ -91,6 +93,30 @@ def test_discovery_config_unset_returns_explicit_defaults(env):
     ctx_cfg = project_context.discovery_config("default")
     for key, val in ctx_cfg.items():
         assert data[key] == val
+
+
+def test_discovery_config_legacy_project_uses_doris_filter_default(env):
+    from semantica_dataagent import project_context
+    from semantica_dataagent.db import sessions
+
+    client, admin_token = env
+    project = _create_project(client, admin_token, "legacy")
+    with sessions().begin() as db:
+        for key in (
+            project_context.DISCOVERY_PRESET_KEY,
+            project_context.DISCOVERY_PRESET_VERSION_KEY,
+        ):
+            project_context.write_discovery_setting(db, project, key, None)
+
+    config = project_context.discovery_config(project)
+    assert config["preset"] == "doris_audit_log"
+    assert config["extra_filters"] == [["is_query", "=", 1]]
+
+    with sessions().begin() as db:
+        project_context.write_discovery_setting(
+            db, project, project_context.DISCOVERY_EXTRA_FILTERS_KEY, "[]"
+        )
+    assert project_context.discovery_config(project)["extra_filters"] == []
 
 
 def test_discovery_config_preset_switch_custom_override_and_audit(env):
@@ -535,7 +561,8 @@ def test_discovery_filter_switch_round_trip_and_rejects_corrupt_settings(env):
     rolled_back = client.put(path, headers=headers, json={"preset": "doris_audit_log"})
     assert rolled_back.status_code == 200, rolled_back.text
     restored = client.get(path, headers=headers).json()
-    assert restored["extra_filters"] == restored["exclude_sources"] == []
+    assert restored["extra_filters"] == [["is_query", "=", 1]]
+    assert restored["exclude_sources"] == []
     assert discovery_executor.build_query_history_sql(restored, now=now) == original_sql
 
 

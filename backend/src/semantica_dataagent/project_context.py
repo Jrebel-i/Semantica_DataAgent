@@ -162,7 +162,7 @@ DISCOVERY_PRESETS: dict[str, dict[str, Any]] = {
         "caller_column": "user",
         "dialect_column": None,
         "success_statuses": ["EOF", "OK"],
-        "extra_filters": [],
+        "extra_filters": [["is_query", "=", 1]],
         "exclude_sources": [],
     },
     "dtb_tracking_table": {
