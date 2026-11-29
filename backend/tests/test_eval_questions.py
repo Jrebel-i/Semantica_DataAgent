@@ -1241,3 +1241,155 @@ def test_extract_tables_preserves_catalog_and_aliases():
         ["orders"],
         ["orders.id"],
     )
+
+
+import pytest
+
+
+@pytest.mark.parametrize(
+    ("sql", "duplicate"),
+    [
+        pytest.param(
+            "SELECT SUM(o.amount) FROM shop.orders o WHERE o.status = 'paid' AND o.region = 'east' ORDER BY SUM(o.amount)",
+            True,
+            id="order-by",
+        ),
+        pytest.param(
+            "SELECT SUM(o.amount) FROM shop.orders o WHERE o.status = 'paid' AND o.region = 'east' LIMIT 10",
+            True,
+            id="scalar-limit",
+        ),
+        pytest.param(
+            "SELECT SUM(t.amount) AS total FROM shop.orders t WHERE t.status = 'paid' AND t.region = 'east'",
+            True,
+            id="aliases",
+        ),
+        pytest.param(
+            "SELECT SUM(o.amount) FROM shop.orders o WHERE o.region = 'east' AND o.status = 'paid'",
+            True,
+            id="where-order",
+        ),
+        pytest.param(
+            "SELECT SUM(o.amount) FROM shop.orders o WHERE o.status = 'unpaid' AND o.region = 'east'",
+            False,
+            id="filter-value",
+        ),
+        pytest.param(
+            "SELECT AVG(o.amount) FROM shop.orders o WHERE o.status = 'paid' AND o.region = 'east'",
+            False,
+            id="aggregation",
+        ),
+        pytest.param(
+            "SELECT SUM(o.amount) FROM shop.refunds o WHERE o.status = 'paid' AND o.region = 'east'",
+            False,
+            id="table",
+        ),
+    ],
+)
+def test_duplicate_eval_sql_variants(tmp_path, monkeypatch, sql, duplicate):
+    import yaml
+
+    from semantica_dataagent import eval_questions, project_context
+
+    path = tmp_path / "questions.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "questions": [
+                    {
+                        "id": "sales",
+                        "question": "已支付订单金额",
+                        "reference_sql": "SELECT SUM(o.amount) FROM shop.orders AS o WHERE o.status = 'paid' AND o.region = 'east'",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(project_context, "eval_questions_path", lambda _: path)
+    match = eval_questions.find_duplicate_eval_question(
+        "default", question="其他问题", reference_sql=sql
+    )
+    assert (match is not None) is duplicate
+
+
+@pytest.mark.parametrize(
+    ("candidate", "duplicate"),
+    [
+        pytest.param(
+            "SELECT x.id FROM shop.orders x JOIN shop.orders y ON x.parent_id = y.id",
+            True,
+            id="renamed-self-join",
+        ),
+        pytest.param(
+            "SELECT x.id FROM shop.orders x JOIN shop.orders y ON y.parent_id = x.id",
+            False,
+            id="different-self-join",
+        ),
+        pytest.param(
+            "SELECT a.id FROM shop.orders a JOIN shop.orders b ON a.parent_id = b.id ORDER BY a.id",
+            False,
+            id="ordered-rows",
+        ),
+        pytest.param(
+            "SELECT a.id FROM shop.orders a JOIN shop.orders b ON a.parent_id = b.id LIMIT 5",
+            False,
+            id="limited-rows",
+        ),
+        pytest.param(
+            "SELECT a.id FROM shop.orders a JOIN shop.orders b ON a.parent_id = b.id ORDER BY a.amount LIMIT 5",
+            False,
+            id="top-n",
+        ),
+    ],
+)
+def test_duplicate_eval_sql_self_join_and_top_n(
+    tmp_path, monkeypatch, candidate, duplicate
+):
+    import yaml
+
+    from semantica_dataagent import eval_questions, project_context
+
+    path = tmp_path / "questions.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {
+                "questions": [
+                    {
+                        "question": "订单与父订单",
+                        "reference_sql": "SELECT a.id FROM shop.orders a JOIN shop.orders b ON a.parent_id = b.id",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(project_context, "eval_questions_path", lambda _: path)
+    match = eval_questions.find_duplicate_eval_question(
+        "default", question="其他问题", reference_sql=candidate
+    )
+    assert (match is not None) is duplicate
+
+
+def test_duplicate_eval_sql_exists_aggregate_does_not_hide_row_limit(
+    tmp_path, monkeypatch
+):
+    import yaml
+
+    from semantica_dataagent import eval_questions, project_context
+
+    sql = "SELECT EXISTS(SELECT COUNT(*) FROM shop.refunds r) FROM shop.orders o"
+    path = tmp_path / "questions.yaml"
+    path.write_text(
+        yaml.safe_dump(
+            {"questions": [{"question": "订单是否有退款", "reference_sql": sql}]}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(project_context, "eval_questions_path", lambda _: path)
+    assert (
+        eval_questions.find_duplicate_eval_question(
+            "default", question="前五条订单是否有退款", reference_sql=sql + " LIMIT 5"
+        )
+        is None
+    )
