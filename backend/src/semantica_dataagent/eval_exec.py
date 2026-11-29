@@ -725,9 +725,14 @@ def _recompute_summaries(report):
     classified = sum(bool(entry.get("failure_category")) for entry in scorable)
     metrics["classified"] = classified
     metrics["unclassified"] = len(scorable) - classified
+    metrics["confirmed_questions"] = len(scorable)
+    metrics["end_to_end_pass_rate"] = (
+        sum(entry.get("result") == "correct" for entry in scorable) / len(scorable)
+        if scorable
+        else None
+    )
     collect_only = [entry for entry in entries if _is_collect_only(entry)]
     if collect_only or report.get("collect_unconfirmed"):
-        metrics["confirmed_questions"] = len(scorable)
         metrics["collected_only_questions"] = len(collect_only)
         metrics["collected_only_runs"] = sum(
             entry.get("run_count", 0) for entry in collect_only
@@ -747,7 +752,34 @@ def render_report(report):
         "## 总体指标",
         "",
     ]
-    lines += [f"- {key}: {value}" for key, value in metrics.items()]
+    confirmed_total = metrics.get("confirmed_questions")
+    if confirmed_total is None:
+        confirmed_total = sum(1 for entry in entries if not _is_collect_only(entry))
+    correct = metrics.get("correct") or 0
+    for key, value in metrics.items():
+        if key == "consistency_rate":
+            if value is None:
+                lines.append(f"- {key}: 可比较题数为 0，一致率不可计算")
+            else:
+                lines.append(
+                    f"- {key}: {value:.2%}"
+                    f"（{metrics.get('equal', 0)}/{metrics.get('comparable', 0)}）"
+                )
+        elif key == "end_to_end_pass_rate":
+            if value is None:
+                lines.append(
+                    f"- {key}: 不可计算（已确认题总数为 {confirmed_total}，分母为 0）"
+                )
+            else:
+                lines.append(
+                    f"- {key}: {value:.2%}"
+                    f"（{correct}/{confirmed_total}；"
+                    f"分母：已确认题总数 {confirmed_total}）"
+                )
+        elif value is None:
+            lines.append(f"- {key}: 不可计算")
+        else:
+            lines.append(f"- {key}: {value}")
     lines += ["", "## 未确认答案（不参与评测）", ""]
     collected = report.get("collected_unconfirmed") or []
     excluded = report.get("excluded_unconfirmed") or []
@@ -1443,7 +1475,6 @@ def run_cli(args):
         "volatility_unknown": 0,
     }
     if collect_unconfirmed:
-        metrics["confirmed_questions"] = len(scored_entries)
         metrics["collected_only_questions"] = len(collect_only_entries)
         metrics["collected_only_runs"] = sum(
             entry["run_count"] for entry in collect_only_entries
