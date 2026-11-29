@@ -1,0 +1,283 @@
+"""守护所有发往 Neo4j 的 Cypher 查询都限定在单个 generation 内 (#357)。
+
+测试只做静态审计，不导入或执行运行时模块：从 ``backend/src/semantica_dataagent``
+的 AST 里提取每条 Cypher 文本，按 ``UNION`` 拆成分支，并对每个 ``OPTIONAL MATCH``
+和每个 ``CALL { ... }`` 子查询的分支单独断言 generation 条件。
+
+允许两类豁免：
+
+* ``WHITELIST``：确实与代无关的查询（索引 DDL、等待索引、按代参数删除等）。
+* ``KNOWN_GAPS``：当前代码里已经存在的缺口。本票只登记、不修复，由协调者另开
+  缺陷票。修复后对应条目会变成“过期”，测试会要求把它从列表里删掉。
+"""
+
+from __future__ import annotations
+
+import ast
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+SOURCE_ROOT = Path(__file__).resolve().parents[1] / "src" / "semantica_dataagent"
+
+# 只把真正的 Cypher 结构当成查询，避免把条件判断里的片段（例如
+# ``"UNWIND $rows AS row"``）或拼接片段（例如 ``"MATCH p="``）误判为查询。
+_CYPHER = re.compile(
+    r"(MATCH\s*\(|MERGE\s*\(|CREATE\s*(?:\(|INDEX|FULLTEXT)"
+    r"|CALL\s*(?:db\.|\{)|\$batch_size)",
+    re.IGNORECASE,
+)
+
+# 四种等价写法：节点/关系属性、WHERE 等值、STARTS WITH、IN。
+_GENERATION = (
+    re.compile(r"\{\s*generation\s*:", re.IGNORECASE),
+    re.compile(r"\b[\w`]+\.generation\s*=", re.IGNORECASE),
+    re.compile(r"\b[\w`]+\.generation\s+STARTS\s+WITH\b", re.IGNORECASE),
+    re.compile(r"\b[\w`]+\.generation\s+IN\b", re.IGNORECASE),
+)
+
+_CLAUSE = re.compile(
+    r"\b(WITH|RETURN|OPTIONAL\s+MATCH|MATCH|UNION|CALL|SET|DELETE|CREATE|MERGE)\b",
+    re.IGNORECASE,
+)
+
+
+@dataclass(frozen=True)
+class Violation:
+    """一条未被 generation 限定的查询分支。"""
+
+    query_id: str
+    kind: str
+    text: str
+
+    @property
+    def normalized(self) -> str:
+        return _normalize(self.text)
+
+
+@dataclass(frozen=True)
+class Exemption:
+    """白名单项：用稳定的 Cypher 片段标识查询，并写明豁免理由。"""
+
+    query: str
+    reason: str
+
+
+WHITELIST = (
+    Exemption(
+        query="CREATE INDEX",
+        reason=(
+            "索引 DDL：knowledge.ensure_build_indexes 创建按代查询用的范围索引，"
+            "不读取代数据，语句本身不需要 generation 参数。"
+        ),
+    ),
+    Exemption(
+        query="CREATE FULLTEXT INDEX",
+        reason=(
+            "全文索引 DDL：table_stage/dimension_stage 创建跨代共享的全文索引，"
+            "按固定索引名幂等执行，不读取代数据。"
+        ),
+    ),
+    Exemption(
+        query="CALL db.awaitIndex",
+        reason=(
+            "索引就绪等待：CALL db.awaitIndexes / db.awaitIndex 只等待索引建好，"
+            "不读取任何节点或关系。"
+        ),
+    ),
+    Exemption(
+        query="$batch_size",
+        reason=(
+            "delete_batches 模板：代条件由调用方传入的 match_query 提供；"
+            "knowledge/task_stage/relationships 的所有调用点都已被同一测试审计，"
+            "match_query 均带 generation 条件。"
+        ),
+    ),
+)
+
+KNOWN_GAPS = (
+    Exemption(
+        query="OPTIONAL MATCH (c)-[:HAS_DOCUMENT]->(d:SDADocument)",
+        reason=(
+            "document_api.list_categories 的可选匹配只按 c.generation 限定起点，"
+            "没有显式限定 d.generation。当前 HAS_DOCUMENT 边只在 relationships.py "
+            "的同一代内建立，暂未观测到跨代泄漏；但按 D2 规则（每个 OPTIONAL MATCH "
+            "都要显式带 generation）仍登记为已知缺口，等协调者另开缺陷票。"
+        ),
+    ),
+)
+
+
+def _normalize(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _has_generation(text: str) -> bool:
+    return any(pattern.search(text) for pattern in _GENERATION)
+
+
+def _render(node: ast.AST) -> str | None:
+    """尽力把字符串表达式还原成 Cypher 文本，动态部分用 ``{}`` 占位。"""
+
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.JoinedStr):
+        parts = []
+        for value in node.values:
+            if isinstance(value, ast.Constant):
+                parts.append(str(value.value))
+            else:
+                parts.append("{}")
+        return "".join(parts)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
+        left = _render(node.left)
+        right = _render(node.right)
+        if isinstance(node.op, ast.Mod):
+            template = left if left is not None else "{}"
+            return re.sub(r"%[sd]", "{}", template)
+        return (left if left is not None else "{}") + (
+            right if right is not None else "{}"
+        )
+    if (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "replace"
+    ):
+        return _render(node.func.value)
+    return None
+
+
+def _walk_queries(node: ast.AST, func: str = "<module>"):
+    """遍历 AST，产出 ``(函数名, 行号, Cypher 文本)``，不重复下探已提取的字符串。"""
+
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for child in ast.iter_child_nodes(node):
+            yield from _walk_queries(child, node.name)
+        return
+    if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)) or (
+        isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "replace"
+    ):
+        text = _render(node)
+        if text is not None and _CYPHER.search(text):
+            yield func, getattr(node, "lineno", 0), text
+            return
+    for child in ast.iter_child_nodes(node):
+        yield from _walk_queries(child, func)
+
+
+def _branches(text: str) -> list[str]:
+    return re.split(r"\bUNION(?:\s+ALL)?\b", text, flags=re.IGNORECASE)
+
+
+def _optional_matches(text: str) -> list[str]:
+    found = []
+    for match in re.finditer(r"\bOPTIONAL\s+MATCH\b", text, re.IGNORECASE):
+        tail = text[match.end() :]
+        boundary = _CLAUSE.search(tail)
+        end = match.end() + (boundary.start() if boundary else len(tail))
+        found.append(text[match.start() : end])
+    return found
+
+
+def _call_bodies(text: str) -> list[str]:
+    found = []
+    for match in re.finditer(r"\bCALL\s*\{", text):
+        index = match.end()
+        depth = 1
+        while index < len(text) and depth:
+            if text[index] == "{":
+                depth += 1
+            elif text[index] == "}":
+                depth -= 1
+            index += 1
+        found.append(text[match.end() : index - 1])
+    return found
+
+
+def _source_queries():
+    queries = []
+    for path in sorted(SOURCE_ROOT.rglob("*.py")):
+        if "migrations" in path.parts:
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+        for func, line, text in _walk_queries(tree):
+            queries.append((path.name, func, line, text))
+    return queries
+
+
+def _audit() -> list[Violation]:
+    violations = []
+    for name, func, line, text in _source_queries():
+        base = f"{name}:{func}:{line}"
+        for index, branch in enumerate(_branches(text)):
+            if not _has_generation(branch):
+                violations.append(Violation(base, f"branch{index}", branch))
+        for index, optional in enumerate(_optional_matches(text)):
+            if not _has_generation(optional):
+                violations.append(Violation(base, f"optional{index}", optional))
+        for index, body in enumerate(_call_bodies(text)):
+            for branch_index, branch in enumerate(_branches(body)):
+                if not _has_generation(branch):
+                    violations.append(
+                        Violation(
+                            base,
+                            f"call{index}:branch{branch_index}",
+                            branch,
+                        )
+                    )
+    return violations
+
+
+def _matching(violation: Violation, entries) -> list[Exemption]:
+    return [entry for entry in entries if entry.query in violation.normalized]
+
+
+def _format(violation: Violation) -> str:
+    return (
+        f"{violation.query_id} ({violation.kind}) 缺少 generation 条件:\n"
+        f"  {violation.normalized}"
+    )
+
+
+def test_every_cypher_branch_is_generation_scoped():
+    queries = _source_queries()
+    assert queries, "没有从源码里提取到任何 Cypher，提取器可能失效"
+    assert len(queries) >= 50, f"只提取到 {len(queries)} 条 Cypher，疑似提取器失效"
+
+    violations = _audit()
+    registered = WHITELIST + KNOWN_GAPS
+    unregistered = [v for v in violations if not _matching(v, registered)]
+    assert not unregistered, "发现未登记的 generation 缺口:\n" + "\n".join(
+        _format(v) for v in unregistered
+    )
+
+
+def test_whitelist_entries_are_live_and_reasoned():
+    violations = _audit()
+    for entry in WHITELIST:
+        assert entry.reason.strip(), f"白名单 {entry.query!r} 缺少理由"
+        matched = [v for v in violations if entry.query in v.normalized]
+        assert matched, f"白名单项已过期，没有任何查询命中: {entry.query!r}"
+
+
+def test_known_gaps_are_live_and_reasoned():
+    violations = _audit()
+    for entry in KNOWN_GAPS:
+        assert entry.reason.strip(), f"已知缺口 {entry.query!r} 缺少说明"
+        matched = [v for v in violations if entry.query in v.normalized]
+        assert matched, (
+            f"已知缺口已不再命中任何查询（可能已修复），请从 KNOWN_GAPS 删除: "
+            f"{entry.query!r}"
+        )
+
+
+def test_each_violation_has_at_most_one_exemption():
+    registered = WHITELIST + KNOWN_GAPS
+    for violation in _audit():
+        matches = _matching(violation, registered)
+        assert len(matches) <= 1, (
+            f"同一处缺口命中多条豁免，需收窄白名单: {violation.normalized}\n"
+            + "\n".join(entry.query for entry in matches)
+        )
