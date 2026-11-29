@@ -445,6 +445,10 @@ MCP 认证层对绑定项目已归档或删除中的 agent 凭据仍在工具分
   - `discovery_runs`（部分唯一索引强制每项目至多 1 个 `running`，并发触发返回 `409`）与 `discovery_candidates` 持久化运行状态、阶段计数、脱敏错误摘要与逐条候选决策；所有响应时间字段使用 `UtcDatetime`（`backend/tests/test_api_time.py` 守护）。
   - `discovery_dispatcher` 提供 `fork_child()` 并向 `os.register_at_fork` 注册（`backend/tests/test_fork_safety.py` 守护）；应用启动恢复器将残留 `running` 安全标为 `incomplete`，`project_deletion.py` 永久删除项目时同步清理发现运行、候选明细与项目级配置。
   - 挖掘出的指标、过滤约束与探活通过的**外键关系**经 L1 静态校验后通过受信任上下文生成 `source="discovery"` **纠错提案**，**一律强制进入 `pending` 待审批状态**（不受项目自动生效开关影响），携带 `gate_report.discovery_evidence`；管理员触发时显式勾选 `seed_eval_drafts`（默认关闭）才会将通过 `validate_sql` 的脱敏查询写入 `answer_confirmed=false` 的隔离**评测题集**草稿。
+- **项目级提案重提冷却（`proposal_suppression.py`、`project_context.py`）**：
+  - 系统管理员用 `GET/PUT /api/v1/settings` 查看或写入 `proposal_suppression_cooldown_days`。省略 `project` 时作用于默认项目。加 `?project=<id>` 时，此接口只读写指定项目的冷却键，归档或删除中的项目只可读。
+  - PUT 在 `values` 中接受表示 0–3650 天的 ASCII 数字字符串。空串或 `null` 清除设置，生效值回到 30 天。GET 和 PUT 返回生效值字符串。各项目单独计算，缺失或无效的旧值使用 30 天。
+  - `0` 表示人工解除该项目的冷却。同证据重提仍需经过既有查重、泄漏检查与审批。拒绝从 `reviewed_at` 起算，撤回从 `reverted_at` 起算。
 - **工作台接入与样式规范（`DiscoveryPanel.tsx`、`EvolutionPage.tsx`、`CorrectionsPage.tsx`）**：
   - `/evolution` 页面提供「自主演化」与「冷启动发现」切换视图，支持个人 DTB 令牌就绪检测与 `/personal-settings` 直达链接、预设切换与配置保存、`seed_eval_drafts` 默认未勾选、运行与候选明细及 `/corrections?proposal_id=<id>` 跳转，并带项目切换竞态保护。
   - `CorrectionsPage.tsx` 支持 `discovery`（「历史发现」）来源筛选、标签与结构化 `discovery_evidence` 核验证据卡片；新增桌面端 CSS 规则统一置于 `web/src/workbench.css` 的 `@media (max-width: 768px)` 之前，且不对 `workbench.css` 运行 Prettier。

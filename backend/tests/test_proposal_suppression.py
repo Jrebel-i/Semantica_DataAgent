@@ -8,6 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
+from test_historical_tickets import _configure
+from test_knowledge_synthesizer import _mock_warehouse_graph
+
 from semantica_dataagent import (
     corrections,
     eval_questions,
@@ -15,13 +18,12 @@ from semantica_dataagent import (
     knowledge,
     knowledge_synthesizer,
     project_context,
+    proposal_suppression,
 )
 from semantica_dataagent.auth import Requester
 from semantica_dataagent.db import CorrectionProposal, Token, digest, sessions
 from semantica_dataagent.mcp_context import bind_mcp_context
 from semantica_dataagent.project_api import create_project_record
-from test_historical_tickets import _configure
-from test_knowledge_synthesizer import _mock_warehouse_graph
 
 TITLE = "每日退款金额统计"
 SQL = "SELECT SUM(amount) FROM shop.refunds"
@@ -197,8 +199,12 @@ def test_project_can_release_suppression(proposals, path):
         proposal = _retry(path, project_id, requester)
         assert proposal
         _review(client, project_id, proposal, "reject")
-    with sessions().begin() as db:
-        project_context.write_project_setting_value(db, project, COOLDOWN_KEY, "0")
+    response = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: "0"}},
+    )
+    assert response.status_code == 200, response.text
     assert _retry(path, project, requester)
     assert _retry(path, other, requester) is None
     assert _pending(other) == 0
@@ -371,3 +377,149 @@ def test_discovery_ticket_retry_matches_rejected_synthesis_sql(proposals):
     _retry("ticket", project, requester)
     assert _pending(project) == 0
     assert _retry("ticket", project, requester, frequency=15)
+
+
+@pytest.mark.parametrize("explicit_project", [False, True])
+def test_cooldown_setting_round_trip_and_clear(proposals, explicit_project):
+    client, _, project, other = proposals
+    endpoint = "/api/v1/settings"
+    params = {"project": project} if explicit_project else {}
+    other_params = {"project": other}
+
+    initial = client.get(endpoint, params=params)
+    assert initial.status_code == 200
+    assert initial.json().get(COOLDOWN_KEY) == "30"
+
+    for value in ("0", "30", "3650", "", "0", None):
+        expected = value or "30"
+        saved = client.put(
+            endpoint, params=params, json={"values": {COOLDOWN_KEY: value}}
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()[COOLDOWN_KEY] == expected
+        assert client.get(endpoint, params=params).json()[COOLDOWN_KEY] == expected
+        assert client.get(endpoint, params=other_params).json()[COOLDOWN_KEY] == "30"
+        if explicit_project:
+            assert client.get(endpoint).json()[COOLDOWN_KEY] == "30"
+
+    stored_project = project if explicit_project else "default"
+    with sessions()() as db:
+        assert (
+            project_context.read_project_setting_value(db, stored_project, COOLDOWN_KEY)
+            is None
+        )
+
+
+@pytest.mark.parametrize("value", ["3651", "-1", "abc", " ", " 0 ", "０", "9" * 4301])
+def test_cooldown_setting_rejects_invalid_values(proposals, value):
+    client, _, _, _ = proposals
+    response = client.put("/api/v1/settings", json={"values": {COOLDOWN_KEY: value}})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Invalid proposal suppression cooldown"
+    assert client.get("/api/v1/settings").json()[COOLDOWN_KEY] == "30"
+
+
+@pytest.mark.parametrize("value", [None, "", " ", " 0 ", "abc", "-1", "3651", "０"])
+def test_duplicate_pool_defaults_to_thirty_days(proposals, value):
+    _, _, project, _ = proposals
+    now = datetime.now(UTC)
+    with sessions().begin() as db:
+        project_context.write_project_setting_value(db, project, COOLDOWN_KEY, value)
+        db.add_all(
+            CorrectionProposal(
+                id=proposal_id,
+                project_id=project,
+                owner_id="fixture",
+                target=TARGET,
+                patch=PATCH,
+                original="",
+                diff="",
+                reason=TITLE,
+                status="rejected",
+                reviewed_at=now - timedelta(days=age),
+            )
+            for proposal_id, age in (("recent", 29), ("expired", 31))
+        )
+    with sessions()() as db:
+        pool = proposal_suppression.duplicate_pool(db, project, ("pending",))
+        assert {row.id for row in pool} == {"recent"}
+
+
+@pytest.mark.parametrize("raww,days", [("007", 7), ("0030", 30)])
+def test_cooldown_leading_zeros_use_same_reading(proposals, raww, days):
+    client, _, project, _ = proposals
+    saved = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: raww}},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()[COOLDOWN_KEY] == str(days)
+    assert client.get("/api/v1/settings", params={"project": project}).json()[
+        COOLDOWN_KEY
+    ] == str(days)
+    now = datetime.now(UTC)
+    with sessions().begin() as db:
+        db.add_all(
+            CorrectionProposal(
+                id=proposal_id,
+                project_id=project,
+                owner_id="fixture",
+                target=TARGET,
+                patch=PATCH,
+                original="",
+                diff="",
+                reason=TITLE,
+                status="rejected",
+                reviewed_at=now - timedelta(days=age),
+            )
+            for proposal_id, age in (("inside", days - 1), ("outside", days + 1))
+        )
+    with sessions()() as db:
+        assert (
+            project_context.read_proposal_suppression_cooldown_days(db, project) == days
+        )
+        pool = proposal_suppression.duplicate_pool(db, project, ("pending",))
+        assert {row.id for row in pool} == {"inside"}
+
+
+@pytest.mark.parametrize("value", ["3651", "-1", "abc", " ", "1.5"])
+def test_cooldown_setting_rejects_invalid_values_in_project_scope(proposals, value):
+    client, _, project, _ = proposals
+    response = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: value}},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Invalid proposal suppression cooldown"
+    assert (
+        client.get("/api/v1/settings", params={"project": project}).json()[COOLDOWN_KEY]
+        == "30"
+    )
+
+
+def test_cooldown_archived_project_is_read_only(proposals):
+    client, _, project, _ = proposals
+    saved = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: "7"}},
+    )
+    assert saved.status_code == 200, saved.text
+    assert client.post(f"/api/v1/projects/{project}/archive").status_code == 200, (
+        "archive failed"
+    )
+    read = client.get("/api/v1/settings", params={"project": project})
+    assert read.status_code == 200
+    assert read.json()[COOLDOWN_KEY] == "7"
+    blocked = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: "0"}},
+    )
+    assert blocked.status_code == 409
+    assert (
+        client.get("/api/v1/settings", params={"project": project}).json()[COOLDOWN_KEY]
+        == "7"
+    )

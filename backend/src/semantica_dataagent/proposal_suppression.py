@@ -14,8 +14,6 @@ from sqlalchemy.sql import ColumnElement
 from . import project_context
 from .db import CorrectionProposal
 
-COOLDOWN_DAYS_KEY = "proposal_suppression_cooldown_days"
-DEFAULT_COOLDOWN_DAYS = 30
 # discovery_runner._enrich_proposal_evidence persists only the first ten clusters.
 _PERSISTED_CLUSTER_LIMIT = 10
 
@@ -24,14 +22,7 @@ def duplicate_pool(
     db: Session, project_id: str, active_statuses: tuple[str, ...]
 ) -> Query[CorrectionProposal]:
     """Select active proposals and negative decisions still inside the cooldown."""
-    raw = project_context.read_project_setting_value(db, project_id, COOLDOWN_DAYS_KEY)
-    try:
-        days = int(raw) if raw is not None else DEFAULT_COOLDOWN_DAYS
-    except ValueError:
-        days = DEFAULT_COOLDOWN_DAYS
-
-    if not 0 <= days <= 3650:
-        days = DEFAULT_COOLDOWN_DAYS
+    days = project_context.read_proposal_suppression_cooldown_days(db, project_id)
 
     row = CorrectionProposal
     active: ColumnElement[bool] = row.status.in_(active_statuses)

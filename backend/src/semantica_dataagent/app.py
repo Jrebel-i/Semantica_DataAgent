@@ -52,6 +52,7 @@ from .project_api import (
     admin_project_scope,
     ensure_default_project_member,
     project_scope,
+    resolve_project_scope,
 )
 from .project_context import ProjectContext
 from .scheduler import build_cron_scheduler, instance_pull_scheduler, scheduler
@@ -419,10 +420,28 @@ def assistant_defaults(
     return result
 
 
+def _scoped_cooldown_values(db, project_id: str) -> dict[str, str]:
+    return {
+        project_context.PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY: str(
+            project_context.read_proposal_suppression_cooldown_days(db, project_id)
+        )
+    }
+
+
 @app.get("/api/v1/settings")
-def get_settings(_: Annotated[str, Depends(admin)]) -> dict[str, str | None]:
+def get_settings(
+    request: Request, requester: Annotated[Requester, Depends(current_requester)]
+) -> dict[str, str | None]:
+    admin(requester.role)
+    project = request.query_params.get("project")
+    if project is not None:
+        scope = resolve_project_scope(project, requester, allow_frozen=True)
+        with sessions()() as db:
+            return dict(_scoped_cooldown_values(db, scope.project_id))
+
     with sessions()() as db:
         values = {row.key: row.value for row in db.query(Setting).all()}
+        values.update(_scoped_cooldown_values(db, project_context.DEFAULT_PROJECT_ID))
     if not values.get("neo4j_password") and project_context.neo4j_password(values):
         values["neo4j_password"] = "configured"
     return {
@@ -435,14 +454,36 @@ def get_settings(_: Annotated[str, Depends(admin)]) -> dict[str, str | None]:
 
 @app.put("/api/v1/settings")
 def put_settings(
-    body: SettingsUpdate, _: Annotated[str, Depends(admin)]
+    body: SettingsUpdate,
+    request: Request,
+    requester: Annotated[Requester, Depends(current_requester)],
 ) -> dict[str, str | None]:
-    if set(body.values) - KEYS:
+    admin(requester.role)
+    project = request.query_params.get("project")
+    cooldown_key = project_context.PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY
+    allowed_keys = KEYS if project is None else {cooldown_key}
+    if set(body.values) - allowed_keys:
         raise HTTPException(status_code=422, detail="Unknown setting")
     try:
         validate_settings(body.values)
+        project_context.parse_proposal_suppression_cooldown_days(
+            body.values.get(cooldown_key)
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    if project is not None:
+        scope = resolve_project_scope(project, requester)
+        with sessions().begin() as db:
+            if cooldown_key in body.values:
+                project_context.write_project_setting_value(
+                    db,
+                    scope.project_id,
+                    cooldown_key,
+                    body.values[cooldown_key] or None,
+                )
+                db.flush()
+            return dict(_scoped_cooldown_values(db, scope.project_id))
+
     profiles = body.values.get("assistant_agent_profiles")
     if profiles:
         try:
@@ -582,7 +623,7 @@ def put_settings(
                     db.add(Setting(key=key, value=stored))
     if project_context.SCHEDULE_INTERVAL_KEY in body.values:
         project_context.configure_schedule(int(interval) if interval else 0)
-    return get_settings("admin")
+    return get_settings(request, requester)
 
 
 async def check_neo4j(values: dict[str, str]):

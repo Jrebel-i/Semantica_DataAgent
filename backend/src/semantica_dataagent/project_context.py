@@ -60,6 +60,8 @@ SCHEDULE_TIMEZONE_KEY = "schedule_timezone"
 SCHEDULE_LAST_TRIGGERED_AT_KEY = "schedule_last_triggered_at"
 SCHEDULE_UPDATED_AT_KEY = "schedule_updated_at"
 DIMENSION_VALUE_LIMIT_KEY = "dimension_value_limit"
+PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY = "proposal_suppression_cooldown_days"
+DEFAULT_PROPOSAL_SUPPRESSION_COOLDOWN_DAYS = 30
 GENERATION_PREFIX_KEY = "generation_prefix"
 CORRECTION_REQUIRE_REVIEW_KEY = "correction_require_review"
 
@@ -513,6 +515,7 @@ PROJECT_SETTING_KEYS = frozenset(
         SCHEDULE_LAST_TRIGGERED_AT_KEY,
         SCHEDULE_UPDATED_AT_KEY,
         DIMENSION_VALUE_LIMIT_KEY,
+        PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY,
     }
 )
 
@@ -566,6 +569,7 @@ def _read_settings(db, project_id: str = DEFAULT_PROJECT_ID) -> dict[str, str]:
             SCHEDULE_TIMEZONE_KEY,
             SCHEDULE_LAST_TRIGGERED_AT_KEY,
             SCHEDULE_UPDATED_AT_KEY,
+            PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY,
         ):
             values.pop(key, None)
         values.update(
@@ -1117,6 +1121,27 @@ def wake_build_queue() -> None:
     build_queue.enqueue()
 
 
+def parse_proposal_suppression_cooldown_days(raw: str | None) -> int:
+    """Parse the API value, with missing and empty values restoring the default."""
+    if raw is None or raw == "":
+        return DEFAULT_PROPOSAL_SUPPRESSION_COOLDOWN_DAYS
+    if raw.isascii() and raw.isdigit():
+        digits = raw.lstrip("0") or "0"
+        if len(digits) <= 4 and (days := int(digits)) <= 3650:
+            return days
+    raise ValueError("Invalid proposal suppression cooldown")
+
+
+def read_proposal_suppression_cooldown_days(db, project_id: str) -> int:
+    raw = read_project_setting_value(
+        db, project_id, PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY
+    )
+    try:
+        return parse_proposal_suppression_cooldown_days(raw)
+    except ValueError:
+        return DEFAULT_PROPOSAL_SUPPRESSION_COOLDOWN_DAYS
+
+
 def read_project_setting_value(db, project_id: str, key: str) -> str | None:
     if project_id == DEFAULT_PROJECT_ID:
         row = db.get(Setting, key)
@@ -1260,9 +1285,7 @@ def save_build_schedule(
     return read_build_schedule(db, project_id, now_utc=now_norm)
 
 
-def mark_build_schedule_triggered(
-    db, project_id: str, triggered_at: datetime
-) -> None:
+def mark_build_schedule_triggered(db, project_id: str, triggered_at: datetime) -> None:
     write_project_setting_value(
         db,
         project_id,
@@ -1275,7 +1298,8 @@ def scheduled_cron_projects(
     db, *, now_utc: datetime | None = None
 ) -> list[BuildScheduleState]:
     project_ids = [
-        row.id for row in db.query(Project).filter(Project.status == ACTIVE_STATUS).all()
+        row.id
+        for row in db.query(Project).filter(Project.status == ACTIVE_STATUS).all()
     ]
     if DEFAULT_PROJECT_ID not in project_ids:
         default_row = db.get(Project, DEFAULT_PROJECT_ID)
