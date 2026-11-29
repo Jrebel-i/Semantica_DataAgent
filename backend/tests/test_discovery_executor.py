@@ -566,8 +566,12 @@ def test_history_sql_uses_literal_filters_and_empty_exclusions():
 def test_versioned_history_snapshot_rejects_lost_filters(missing_field):
     from semantica_dataagent import discovery_executor, project_context
 
-    cfg = project_context.discovery_presets()["doris_audit_log"]
-    cfg["preset_version"] = "1"
+    cfg = {
+        **project_context.discovery_presets()["doris_audit_log"],
+        "preset_version": "1",
+        "extra_filters": [],
+        "exclude_sources": [],
+    }
     del cfg[missing_field]
     with pytest.raises(
         discovery_executor.DiscoverySqlValidationError, match=missing_field
@@ -579,8 +583,12 @@ def test_versioned_history_snapshot_rejects_lost_filters(missing_field):
 def test_versioned_history_snapshot_rejects_invalid_preset(preset):
     from semantica_dataagent import discovery_executor, project_context
 
-    cfg = project_context.discovery_presets()["dtb_execute_query_audit"]
-    cfg["preset_version"] = "1"
+    cfg = {
+        **project_context.discovery_presets()["doris_audit_log"],
+        "preset_version": "1",
+        "extra_filters": [],
+        "exclude_sources": [],
+    }
     if preset is None:
         del cfg["preset"]
     else:
