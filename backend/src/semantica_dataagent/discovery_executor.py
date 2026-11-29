@@ -309,6 +309,20 @@ def _dtb_audit_predicates(
     )
 
 
+def _doris_audit_predicate(sql_column: str) -> exp.Expression:
+    statement = build_column_node(sql_column)
+    handshake = exp.And(
+        this=exp.Like(
+            this=statement, expression=exp.Literal.string("/* mysql-connector%")
+        ),
+        expression=exp.Like(
+            this=statement.copy(), expression=exp.Literal.string("%@@session.%")
+        ),
+    )
+    # A NULL statement makes the predicate UNKNOWN, so WHERE drops it.
+    return exp.Not(this=exp.Paren(this=handshake))
+
+
 def build_query_history_sql(
     config: Mapping[str, Any],
     *,
@@ -483,6 +497,8 @@ def build_query_history_sql(
 
     if config.get("preset") == DTB_AUDIT_DISCOVERY_PRESET:
         query = query.where(*_dtb_audit_predicates(cutoff, anchor))
+    elif preset == "doris_audit_log":
+        query = query.where(_doris_audit_predicate(sql_col))
     query = query.where(*(_filter_predicate(*item) for item in extra_filters))
     if exclude_sources and caller_col is not None:
         # Retain unknown callers and compare the supplied source names verbatim.
