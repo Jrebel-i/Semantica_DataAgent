@@ -1,0 +1,17 @@
+{
+  "data": {
+    "status": "200",
+    "data": {
+      "progress": 1,
+      "columns": [{"name": "sql_text", "type": "varchar"}],
+      "data": [
+        ["-- fixture line comment\nSELECT id FROM hive.shop.orders WHERE id IS NOT NULL LIMIT 1"],
+        ["-- fixture line comment\\nSELECT id FROM hive.shop.orders WHERE id IS NOT NULL LIMIT 1"],
+        ["SELECT id\\nFROM hive.shop.orders WHERE id IS NOT NULL LIMIT 1"],
+        ["SELECT CAST(id AS VARCHAR) FROM hive.shop.orders WHERE channel = 'fixture\\nvalue'"],
+        ["/* fixture block comment */ SELECT id FROM `hive`.`shop`.`orders` WHERE id = 7 LIMIT 1"],
+        ["SELECT @@version_comment LIMIT 1"]
+      ]
+    }
+  }
+}

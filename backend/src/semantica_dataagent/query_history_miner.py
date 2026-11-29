@@ -85,17 +85,25 @@ def _parse_readonly_query(
 
     for dialect in dialects:
         try:
-            statements = sqlglot.parse(sql, read=dialect or None)
+            # SQLGlot includes source text in unsupported-syntax warnings by default.
+            statements = sqlglot.parse(
+                sql, read=dialect or None, error_message_context=0
+            )
         except sqlglot.errors.SqlglotError:
             continue
         except ValueError:
             continue
-        if len(statements) != 1 or not isinstance(statements[0], exp.Query):
+        if len(statements) != 1:
             return None, dialect or "doris"
         tree = statements[0]
+        if tree is None or isinstance(tree, exp.Command):
+            # A top-level Command is an opaque parser fallback. Only a later
+            # dialect's structured read query can establish its shape.
+            continue
         if any(isinstance(node, _FORBIDDEN_QUERY_NODES) for node in tree.walk()):
             return None, dialect or "doris"
-        return tree, dialect or "doris"
+        if isinstance(tree, exp.Query):
+            return tree, dialect or "doris"
     return None, "doris"
 
 
