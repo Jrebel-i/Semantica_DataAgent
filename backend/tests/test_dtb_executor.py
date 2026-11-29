@@ -2,8 +2,8 @@ import asyncio
 
 import httpx
 import pytest
-from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
-from semantica_dataagent.dtb_executor import (
+from semantica_dataagent.dtb_ai_gateway import (
+    DtbAiGatewayExecutor,
     DtbAuthenticationError,
     DtbError,
     column_names,

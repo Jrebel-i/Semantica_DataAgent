@@ -8,16 +8,14 @@ import httpx
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-
 from semantica_dataagent.dtb_ai_gateway import (
     DEFAULT_AI_GOV_DTB_URL,
     DtbAiGatewayExecutor,
     DtbAiGatewayFetcher,
     DtbAiGatewayPuller,
-)
-from semantica_dataagent.dtb_executor import DtbAuthenticationError, DtbError
-from semantica_dataagent.dtb_puller import (
-    DtbAuthenticationError as DtbPullAuthenticationError,
+    DtbAuthenticationError,
+    DtbError,
+    DtbPullAuthenticationError,
 )
 from semantica_dataagent.plugins import PullContext, discover
 

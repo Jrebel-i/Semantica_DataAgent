@@ -7,9 +7,11 @@ import re
 import httpx
 import pytest
 from openpyxl import Workbook
-from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayFetcher
+from semantica_dataagent.dtb_ai_gateway import (
+    DtbAiGatewayFetcher,
+    DtbPullAuthenticationError,
+)
 from semantica_dataagent.dtb_ossie import DtbPluginPuller
-from semantica_dataagent.dtb_puller import DtbAuthenticationError
 from semantica_dataagent.plugins import PullContext, discover
 
 METADATA_COLUMNS = [
@@ -611,7 +613,7 @@ def test_gateway_business_authentication_stops_the_whole_pull(
         auth_stage=stage,
     )
 
-    with pytest.raises(DtbAuthenticationError, match="托管 SK") as error:
+    with pytest.raises(DtbPullAuthenticationError, match="托管 SK") as error:
         run_plugin(fake)
     assert "private upstream" not in str(error.value)
     assert "dim_dim_b" not in fake.sqls
@@ -630,7 +632,7 @@ def test_authentication_failure_at_metadata_stage_stops_immediately(
         auth_keys={auth_key},
     )
 
-    with pytest.raises(DtbAuthenticationError, match="托管 SK"):
+    with pytest.raises(DtbPullAuthenticationError, match="托管 SK"):
         run_plugin(fake)
     assert fake.paths[-1] == ("POST", "/async-execute")
     assert auth_key not in dict(fake.formats)

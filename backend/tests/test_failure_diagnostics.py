@@ -94,8 +94,7 @@ def _stored_query(query_id):
 
 
 def test_dtb_poll_error_is_fixed_and_does_not_echo_error_message():
-    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
-    from semantica_dataagent.dtb_executor import DtbError
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor, DtbError
 
     def handler(_request):
         return httpx.Response(
@@ -291,8 +290,7 @@ def test_failure_label_rejects_unknown_diagnostic_values():
 def test_dtb_retry_preserves_transport_category_without_raw_text(
     transport_error, category
 ):
-    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
-    from semantica_dataagent.dtb_executor import DtbError
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor, DtbError
 
     calls = []
 
@@ -328,7 +326,7 @@ def test_dtb_retry_preserves_transport_category_without_raw_text(
 def test_failed_query_keeps_stage_category_and_internal_key(
     client, monkeypatch, caplog, failure, status, stage, category
 ):
-    from semantica_dataagent.dtb_executor import DtbAuthenticationError, DtbError
+    from semantica_dataagent.dtb_ai_gateway import DtbAuthenticationError, DtbError
 
     errors = {
         "sql": DtbError("safe", stage="poll", category="sql"),
