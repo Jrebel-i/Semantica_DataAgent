@@ -2142,7 +2142,7 @@ def test_local_mcp_tool_reports_name_without_token(client, monkeypatch):
     monkeypatch.setattr(
         telemetry,
         "submit",
-        lambda kind, event, secrets=(): events.append((kind, event)),
+        lambda kind, event, secrets=(), **_: events.append((kind, event)),
     )
     response = c.post(
         "/mcp/",
@@ -2212,7 +2212,7 @@ def test_mcp_turn_header_selects_owned_turn_and_rejects_forgery(client, monkeypa
     monkeypatch.setattr(
         telemetry,
         "submit",
-        lambda kind, event, secrets=(): events.append((kind, event)),
+        lambda kind, event, secrets=(), **_: events.append((kind, event)),
     )
     for token, turn in [(admin, ids[0]), (admin, ids[1]), (other, ids[0])]:
         response = c.post(

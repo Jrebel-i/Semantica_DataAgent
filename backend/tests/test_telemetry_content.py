@@ -553,9 +553,10 @@ def test_table_names_survive_metadata_only_mode(client):
     assert ERROR_MESSAGE not in encoded
 
 
-def test_default_filter_keeps_only_trusted_metadata_fields():
+@pytest.mark.parametrize("kind", [None, "trace-creat"])
+def test_unknown_event_kind_uses_only_tool_metadata_fields(kind):
     event = {
-        "name": "validate_sql",
+        "name": "online-conversation",
         "table": FORGED_TABLE,
         "tables": [FORGED_TABLE],
         "code": FORGED_CODE,
@@ -564,6 +565,10 @@ def test_default_filter_keeps_only_trusted_metadata_fields():
         "metadata": {
             "duration_ms": 3,
             "provider": "provider-a",
+            "agent": "pi",
+            "model": "model-a",
+            "source": "online",
+            "token_name": "client",
             "table": FORGED_TABLE,
             "code": FORGED_CODE,
             "is_error": True,
@@ -571,9 +576,9 @@ def test_default_filter_keeps_only_trusted_metadata_fields():
         },
     }
 
-    assert telemetry._filtered(event) == {
-        "name": "validate_sql",
-        "metadata": {"duration_ms": 3, "provider": "provider-a"},
+    assert telemetry._filtered(event, capture_content=True, kind=kind) == {
+        "name": "online-conversation",
+        "metadata": {"duration_ms": 3},
     }
 
 
@@ -628,7 +633,7 @@ def test_mcp_boundary_replaces_unregistered_tool_name(client, monkeypatch):
     monkeypatch.setattr(
         telemetry,
         "submit",
-        lambda kind, event, secrets=(): events.append((kind, event)),
+        lambda kind, event, secrets=(), **_: events.append((kind, event)),
     )
 
     result = _rpc(test_client, token, UNREGISTERED_TOOL_NAME, {})
@@ -953,6 +958,63 @@ def test_conversation_trace_with_capture_sends_project_tag_and_scrubbed_messages
     encoded = json.dumps(receiver.payloads(), ensure_ascii=False)
     assert "leak-token-123" not in encoded
     assert "pw-secret" not in encoded
+
+
+def test_missing_turn_identity_never_sends_conversation_content(client, monkeypatch):
+    from sqlalchemy.orm import Session
+
+    from semantica_dataagent import agent_runner, conversation_api
+    from semantica_dataagent.db import Turn
+
+    issue_credential = conversation_api.issue_agent_credential
+    get_row = Session.get
+    missing_turn = None
+
+    def issue_then_hide_turn(owner_id, conversation_id, turn_id, **kwargs):
+        nonlocal missing_turn
+        token = issue_credential(owner_id, conversation_id, turn_id, **kwargs)
+        missing_turn = turn_id
+        return token
+
+    def get_with_missing_turn(db, entity, ident, **kwargs):
+        if entity is Turn and ident == missing_turn:
+            return None
+        return get_row(db, entity, ident, **kwargs)
+
+    monkeypatch.setattr(
+        conversation_api, "issue_agent_credential", issue_then_hide_turn
+    )
+    monkeypatch.setattr(Session, "get", get_with_missing_turn)
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", FakeRunner())
+    test_client, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    provider = test_client.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={"name": "Local", "base_url": "http://127.0.0.1:1", "models": ["model"]},
+    ).json()
+    with Receiver() as receiver:
+        configure(client, receiver, "true")
+        response = test_client.post(
+            "/api/v1/conversations/ask",
+            headers=headers,
+            json={
+                "question": QUESTION,
+                "agent": "pi",
+                "provider_id": provider["id"],
+                "model": "model",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert "event: done" in response.text
+        receiver.wait(count=2)
+
+    payloads = receiver.payloads()
+    assert all(not {"input", "output"} & payload.keys() for payload in payloads)
+    for payload in payloads:
+        assert "messages" not in payload["metadata"]
+        assert payload["metadata"].get("source") != "online"
+        assert payload["metadata"]["is_evaluation"] is True
 
 
 def test_unavailable_receiver_does_not_interrupt_an_answer(client, monkeypatch):

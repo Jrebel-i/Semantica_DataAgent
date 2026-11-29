@@ -1,4 +1,4 @@
-"""Fail-open, bounded Langfuse ingestion with an explicit field allowlist."""
+"""Fail-open, bounded Langfuse ingestion with a fixed per-event projection."""
 
 import hashlib
 import logging
@@ -331,7 +331,7 @@ def _filtered(event, secrets=(), capture_content=False, *, kind=None):
     raw_metadata = event.get("metadata")
     if isinstance(raw_metadata, dict):
         fields = (
-            _TOOL_METADATA_FIELDS if kind == "span-create" else _TRACE_METADATA_FIELDS
+            _TRACE_METADATA_FIELDS if kind == "trace-create" else _TOOL_METADATA_FIELDS
         )
         for key in fields:
             value = raw_metadata.get(key)

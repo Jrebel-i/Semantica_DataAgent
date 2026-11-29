@@ -1142,12 +1142,14 @@ async def _stream(
     )
     with sessions()() as db:
         trace_turn = db.get(Turn, turn_id)
+        # A missing Turn cannot be proven online, so fail closed: never send
+        # conversation text and never attach the online source marker.
+        evaluation = trace_turn is None or trace_turn.source == "eval"
         question = (
             trace_turn.question
             if trace_turn is not None and include_conversation
             else ""
         )
-        evaluation = trace_turn is not None and trace_turn.source == "eval"
     trace_messages = [{"role": "user", "content": question}] if question else []
     trace = {
         "id": observation_id,

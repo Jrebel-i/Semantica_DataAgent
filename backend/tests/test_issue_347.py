@@ -344,7 +344,7 @@ def test_eval_mcp_call_suppresses_telemetry(client, monkeypatch):
 
     _, admin = client
     emitted = []
-    monkeypatch.setattr(telemetry, "submit", lambda *args: emitted.append(args))
+    monkeypatch.setattr(telemetry, "submit", lambda *args, **_: emitted.append(args))
     server = FastMCP("i347")
 
     @server.tool()
