@@ -95,17 +95,7 @@ WHITELIST = (
     ),
 )
 
-KNOWN_GAPS = (
-    Exemption(
-        query="OPTIONAL MATCH (c)-[:HAS_DOCUMENT]->(d:SDADocument)",
-        reason=(
-            "document_api.list_categories 的可选匹配只按 c.generation 限定起点，"
-            "没有显式限定 d.generation。当前 HAS_DOCUMENT 边只在 relationships.py "
-            "的同一代内建立，暂未观测到跨代泄漏；但按 D2 规则（每个 OPTIONAL MATCH "
-            "都要显式带 generation）仍登记为已知缺口，等协调者另开缺陷票。"
-        ),
-    ),
-)
+KNOWN_GAPS = ()
 
 
 def _normalize(text: str) -> str:

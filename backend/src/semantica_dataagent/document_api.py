@@ -45,7 +45,7 @@ def list_categories(project_id=None) -> list[dict]:
     rows = knowledge.execute(
         knowledge.read_graph(values),
         """MATCH (c:SDACategory {generation:$generation})
-        OPTIONAL MATCH (c)-[:HAS_DOCUMENT]->(d:SDADocument)
+        OPTIONAL MATCH (c)-[:HAS_DOCUMENT]->(d:SDADocument {generation:$generation})
         RETURN c.name AS name, c.ref AS ref, collect(properties(d)) AS docs ORDER BY name""",
         {"generation": project.generation},
     )
