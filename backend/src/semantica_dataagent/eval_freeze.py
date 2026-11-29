@@ -91,8 +91,16 @@ def _snapshot(project_id, proposal_ids, since):
         ).all()
         if len(proposals) != len(proposal_ids):
             raise FreezeError("找不到指定项目的全部提案")
-        builds = db.scalars(
-            select(Build).where(Build.project_id == project_id).order_by(Build.id)
+        builds = db.execute(
+            select(
+                Build.id,
+                Build.status,
+                Build.started_at,
+                Build.finished_at,
+                Build.generation,
+            )
+            .where(Build.project_id == project_id)
+            .order_by(Build.id)
         ).all()
         overrides = db.execute(
             select(MetadataOverride.target, MetadataOverride.comment)
@@ -188,8 +196,19 @@ def _settings(args, project, questions_hash, provider_and_url, overrides):
     }
 
 
+def _retained_target(build: Build) -> bool:
+    with sessions()() as db:
+        row = db.get(KnowledgeGeneration, build.generation)
+        return bool(
+            row
+            and not row.deleting
+            and row.project_id == build.project_id
+            and row.build_id == build.id
+        )
+
+
 def _target_build(baseline, project, build_id, snapshot):
-    active, proposals, overlaps, _ = snapshot
+    _, proposals, overlaps, _ = snapshot
     with sessions()() as db:
         target = db.get(Build, build_id)
     if (
@@ -198,10 +217,17 @@ def _target_build(baseline, project, build_id, snapshot):
         or target.status != "succeeded"
     ):
         raise FreezeError("目标 Build 必须属于指定项目且已 succeeded")
-    if target.id != active.id or target.generation == baseline.generation:
-        raise FreezeError("目标 Build 必须是当前活跃的新 generation")
     if (
-        target.build_type != "incremental"
+        not target.generation
+        or target.generation == baseline.generation
+        or not _retained_target(target)
+    ):
+        raise FreezeError("不可单独归因：目标 Build 的新 generation 已不可读")
+    if (
+        not (
+            target.build_type == "incremental"
+            or (target.build_type == "full" and target.fallback_reason)
+        )
         or target.correction_proposal_id not in baseline.proposal_ids
         or not target.finished_at
         or _utc(target.started_at) < baseline.frozen_at
@@ -355,23 +381,21 @@ def _paired(before, after, questions):
 
 def _write_artifacts(output, report, scores=None, baseline=None):
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.mkdir(mode=0o700)
-    with tempfile.TemporaryDirectory(dir=output) as tmp:
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".eval-") as tmp:
         stage = Path(tmp)
         md, payload = write_reports(report, stage / "report")
-        paths = [md, payload]
         if baseline:
             score_path = stage / "scores.enc"
             score_path.write_text(encrypt(json.dumps(scores)), encoding="utf-8")
             score_path.chmod(0o600)
-            paths.append(score_path)
-            baseline.files = {path.name: _hash(path.read_bytes()) for path in paths}
-            manifest = stage / "baseline.json"
-            manifest.write_text(baseline.model_dump_json(indent=2), encoding="utf-8")
-            paths.append(manifest)
-        # The manifest is the commit marker. A partial baseline is unusable.
-        for path in paths:
-            path.rename(output / path.name)
+            baseline.files = {
+                path.name: _hash(path.read_bytes())
+                for path in (md, payload, score_path)
+            }
+            (stage / "baseline.json").write_text(
+                baseline.model_dump_json(indent=2), encoding="utf-8"
+            )
+        stage.rename(output)
 
 
 def run_frozen_evaluation(args, evaluate, resolve_provider):
@@ -419,16 +443,20 @@ def _run(args, evaluate, resolve_provider):
     settings = _settings(args, project, _hash(raw), provider, overrides)
     if baseline and baseline.settings != settings:
         raise FreezeError("题集、模型、提示、设置或评分器与冻结基线不同")
+    evaluated_build = target if baseline else active
     count = 3 if args.agent else 1
     reports = [
-        evaluate(args, questions, active.generation, provider_and_url=provider)
+        evaluate(args, questions, evaluated_build.generation, provider_and_url=provider)
         for _ in range(count)
     ]
     final = _snapshot(project_id, ids, since)
     finished = datetime.now(UTC)
     if (
-        final[0].id != active.id
-        or final[0].generation != active.generation
+        (
+            not baseline
+            and (final[0].id != active.id or final[0].generation != active.generation)
+        )
+        or (baseline and not _retained_target(target))
         or _proposal_hash(final[1]) != _proposal_hash(proposals)
         or [(p.status, p.reviewed_at, p.commit_sha) for p in final[1]]
         != [(p.status, p.reviewed_at, p.commit_sha) for p in proposals]
@@ -452,10 +480,11 @@ def _run(args, evaluate, resolve_provider):
     report["campaign"] = {
         "project_id": project_id,
         "proposal_ids": batch_ids if baseline else ids,
-        "generation": active.generation,
-        "build_id": active.id,
+        "generation": evaluated_build.generation,
+        "build_id": evaluated_build.id,
         "settings": settings,
         "trials": count,
+        "displayed_trial": 1,
     }
     if baseline:
         others = sorted(
@@ -469,6 +498,8 @@ def _run(args, evaluate, resolve_provider):
         report["attribution"] = (
             "不可单独归因"
             if others
+            or active.id != target.id
+            or final[0].id != target.id
             or not source_matches
             or (not baseline.config_hash or baseline.config_hash != target.config_hash)
             else ("批次对比" if len(batch_ids) > 1 else "提案对比")

@@ -506,11 +506,20 @@ def _score_questions(args, questions, generation, provider_and_url):
                 token, token_id = temporary_token(project)
             except ValueError as exc:
                 raise SystemExit(str(exc)) from None
-        created_workspace = args.workspace is None
-        workspace = args.workspace or Path(
-            tempfile.mkdtemp(prefix="dataagent-eval-", dir=os.environ.get("TMPDIR"))
+        created_workspace = args.workspace is None or any(
+            getattr(question, "split", None) == "holdout" for question in questions
         )
+        workspace = None
         try:
+            workspace = (
+                Path(
+                    tempfile.mkdtemp(
+                        prefix="dataagent-eval-", dir=os.environ.get("TMPDIR")
+                    )
+                )
+                if created_workspace
+                else args.workspace
+            )
             with marker as eval_token:
                 marker_kwargs = (
                     {
@@ -556,7 +565,7 @@ def _score_questions(args, questions, generation, provider_and_url):
         finally:
             if token_id is not None:
                 remove_token(token_id)
-            if created_workspace:
+            if created_workspace and workspace is not None:
                 cleanup_workspace(workspace)
 
     return report

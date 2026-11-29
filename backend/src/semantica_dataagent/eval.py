@@ -850,6 +850,10 @@ def render_markdown(report: dict[str, Any]) -> str:
             f"- 提案：**{', '.join(campaign['proposal_ids'])}**",
             f"- Generation：`{campaign['generation']}`",
             f"- Build：{campaign['build_id']}",
+            (
+                f"- 总体指标和逐题结果取第 {campaign['displayed_trial']} 遍"
+                f"（共 {campaign['trials']} 遍）。"
+            ),
         ]
     if paired := report.get("paired"):
         lines.extend(["", "## 配对比较", "", f"**{report['attribution']}**", ""])
@@ -1028,27 +1032,28 @@ def generation_eval_token(mcp_url: str, project_id: str, generation: str):
     if not path.endswith("/mcp"):
         raise FreezeError("generation-pinned eval requires an MCP URL ending in /mcp")
     base_url = urlunsplit((parts.scheme, parts.netloc, path[:-4] + "/", "", ""))
-    try:
-        with httpx.Client(
-            base_url=base_url, headers={"Authorization": f"Bearer {admin_token}"}
-        ) as client:
+    with httpx.Client(
+        base_url=base_url, headers={"Authorization": f"Bearer {admin_token}"}
+    ) as client:
+        try:
             response = client.post(
                 "api/v1/eval-tokens",
                 json={"project_id": project_id, "generation": generation},
             )
             response.raise_for_status()
             marker = response.json()["token"]
+        except (httpx.HTTPError, KeyError, ValueError):
+            raise FreezeError("无法签发代绑定评测标记") from None
+        try:
+            yield marker
+        finally:
             try:
-                yield marker
-            finally:
                 response = client.post(
                     "api/v1/eval-tokens/revoke", json={"token": marker}
                 )
                 response.raise_for_status()
-    except (httpx.HTTPError, KeyError, ValueError) as exc:
-        if isinstance(exc, FreezeError):
-            raise
-        raise FreezeError("无法签发或撤销代绑定评测标记") from None
+            except httpx.HTTPError:
+                raise FreezeError("无法撤销代绑定评测标记") from None
 
 
 def temporary_token(project_id: str | None = None) -> tuple[str, str]:

@@ -325,3 +325,36 @@ def test_agent_freeze_uses_trusted_marker_and_three_trials(campaign, monkeypatch
     assert Counter(exercised) == {"fixture-marker-old": 3, "fixture-marker-new": 3}
     assert result["paired"]["sql_caliber"]["regressed"] == 2
     assert result["regressions"] == {"public-one": ["sql_caliber"]}
+
+
+@pytest.mark.parametrize("superseded", [False, True])
+def test_pairs_with_successful_fallback_even_after_another_build(campaign, superseded):
+    run, activate, base, after, _, calls = campaign
+    assert run("--freeze-proposal", "p1") == 0
+    activate()
+    with sessions().begin() as db:
+        target = db.get(Build, 2)
+        target.build_type = "full"
+        target.fallback_reason = "incremental_failed"
+        if superseded:
+            now = datetime.now(UTC).isoformat()
+            db.add(
+                Build(
+                    id=3,
+                    status="succeeded",
+                    started_at=now,
+                    finished_at=now,
+                    counts="{}",
+                    generation="later",
+                    source_commit=target.source_commit,
+                )
+            )
+            db.add(KnowledgeGeneration(project_id="default", name="later", build_id=3))
+            db.query(GenerationPointer).filter_by(
+                project_id="default"
+            ).one().generation = "later"
+    assert run("--baseline", str(base), "--build-id", "2", report=after) == 0
+    result = json.loads((after / "report.json").read_text())
+    assert result["campaign"]["generation"] == "new"
+    assert result["attribution"] == ("不可单独归因" if superseded else "提案对比")
+    assert calls == ["old", "old", "new", "new"]
