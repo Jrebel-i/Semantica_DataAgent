@@ -29,6 +29,7 @@ from .failure_diagnostics import safe_dtb_category
 from .plugins import ExecutorAuthenticationError, ExecutorError
 from .project_context import (
     DISCOVERY_PRESET_VERSION,
+    DISCOVERY_PRESETS,
     DTB_AUDIT_DISCOVERY_PRESET,
     is_valid_sql_identifier,
     is_valid_status_literal,
@@ -342,9 +343,13 @@ def build_query_history_sql(
     )
 
     preset_version = config.get("preset_version")
-    if "preset_version" in config and preset_version != DISCOVERY_PRESET_VERSION:
-        raise DiscoverySqlValidationError("历史查询预设版本无效")
-    if preset_version is not None or config.get("preset") == DTB_AUDIT_DISCOVERY_PRESET:
+    preset = config.get("preset")
+    if "preset_version" in config:
+        if preset_version != DISCOVERY_PRESET_VERSION:
+            raise DiscoverySqlValidationError("历史查询预设版本无效")
+        if not isinstance(preset, str) or preset not in DISCOVERY_PRESETS:
+            raise DiscoverySqlValidationError("历史查询预设无效")
+    if preset_version is not None or preset == DTB_AUDIT_DISCOVERY_PRESET:
         for field in ("extra_filters", "exclude_sources"):
             if field not in config:
                 raise DiscoverySqlValidationError(f"历史查询配置缺少 {field}")
@@ -662,8 +667,6 @@ async def execute_readonly_dtb_query(
         raise DiscoveryTimeoutError() from None
     except ExecutorError as exc:
         category = safe_dtb_category(getattr(exc, "failure_category", "unknown"))
-        if category == "timeout":
-            raise DiscoveryTimeoutError() from None
         raise DiscoveryExecutionError(
             "DTB 查询执行失败", status_code=502, category=category
         ) from None
@@ -778,11 +781,15 @@ async def fetch_query_history(
 async def check_query_history_readable(
     *, owner_id: str, project_id: str, config: Mapping[str, Any]
 ) -> bool:
-    """Check the configured window with a single constant projection and a short budget."""
+    """Check the configured columns using null flags and a one-row budget."""
     tree = ensure_readonly_select_sql(
         build_query_history_sql(config), require_limit=True
     )
-    check = tree.select(exp.alias_(exp.Literal.number(1), "present"), append=False)
+    flags = [
+        exp.alias_(exp.Is(this=field.this.copy(), expression=exp.Null()), field.alias)
+        for field in tree.expressions
+    ]
+    check = tree.select(*flags, append=False)
     check.set("order", None)
     result = await execute_readonly_dtb_query(
         owner_id=owner_id,

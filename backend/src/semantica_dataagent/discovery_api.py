@@ -15,7 +15,6 @@ from .auth import Requester, current_requester
 from .db import (
     DiscoveryCandidate,
     DiscoveryRun,
-    ProjectSetting,
     Provider,
     sessions,
 )
@@ -41,9 +40,6 @@ from .project_context import (
     DISCOVERY_MIN_FREQUENCY_KEY,
     DISCOVERY_MIN_INCLUSION_RATIO_KEY,
     DISCOVERY_MODEL_KEY,
-    DISCOVERY_PRESET_KEY,
-    DISCOVERY_PRESET_VERSION,
-    DISCOVERY_PRESET_VERSION_KEY,
     DISCOVERY_PROBE_CONCURRENCY_KEY,
     DISCOVERY_PROBE_TIMEOUT_SECONDS_KEY,
     DISCOVERY_PROVIDER_ID_KEY,
@@ -262,18 +258,6 @@ def _validate_provider_model(db, provider_id: str | None, model: str | None) -> 
             )
 
 
-def _upsert_project_setting(db, project_id: str, key: str, value: str | None) -> None:
-    row = db.get(ProjectSetting, (project_id, key))
-    if value is None:
-        if row is not None:
-            db.delete(row)
-        return
-    if row is None:
-        db.add(ProjectSetting(project_id=project_id, key=key, value=value))
-    else:
-        row.value = value
-
-
 def _read_discovery_config(project_id: str, db=None) -> dict[str, Any]:
     try:
         return project_context.discovery_config(project_id, db)
@@ -332,15 +316,11 @@ def put_project_discovery_config(
         updates: list[tuple[str, str | None]] = []
         preset_changed = False
         if body.preset is not None:
-            row = db.get(ProjectSetting, (scope.project_id, DISCOVERY_PRESET_KEY))
-            current_preset = (
-                row.value
-                if row is not None
-                else project_context.DEFAULT_DISCOVERY_PRESET
+            current_preset = project_context.read_saved_discovery_preset(
+                db, scope.project_id
             )
             preset_changed = current_preset != body.preset
-            updates.append((DISCOVERY_PRESET_KEY, body.preset))
-            updates.append((DISCOVERY_PRESET_VERSION_KEY, DISCOVERY_PRESET_VERSION))
+            project_context.write_discovery_preset(db, scope.project_id, body.preset)
         if preset_changed:
             for field_name, setting_key in _TEMPLATE_FIELD_KEYS:
                 if field_name not in body.model_fields_set:
@@ -400,7 +380,9 @@ def put_project_discovery_config(
             updates.append((DISCOVERY_MODEL_KEY, body.model))
 
         for setting_key, val in updates:
-            _upsert_project_setting(db, scope.project_id, setting_key, val)
+            project_context.write_discovery_setting(
+                db, scope.project_id, setting_key, val
+            )
         db.flush()
 
         saved = _build_config_view(scope.project_id, db)

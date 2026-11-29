@@ -573,3 +573,17 @@ def test_versioned_history_snapshot_rejects_lost_filters(missing_field):
         discovery_executor.DiscoverySqlValidationError, match=missing_field
     ):
         discovery_executor.build_query_history_sql(cfg)
+
+
+@pytest.mark.parametrize("preset", [None, "unknown", ["dtb_execute_query_audit"]])
+def test_versioned_history_snapshot_rejects_invalid_preset(preset):
+    from semantica_dataagent import discovery_executor, project_context
+
+    cfg = project_context.discovery_presets()["dtb_execute_query_audit"]
+    cfg["preset_version"] = "1"
+    if preset is None:
+        del cfg["preset"]
+    else:
+        cfg["preset"] = preset
+    with pytest.raises(discovery_executor.DiscoverySqlValidationError, match="预设"):
+        discovery_executor.build_query_history_sql(cfg)

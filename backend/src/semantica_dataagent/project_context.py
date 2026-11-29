@@ -441,6 +441,31 @@ def resolve_discovery_preset(raw: str | None) -> str:
     )
 
 
+def read_saved_discovery_preset(db, project_id: str) -> str:
+    """Read the original value so a save can replace an invalid preset."""
+    row = db.get(ProjectSetting, (project_id, DISCOVERY_PRESET_KEY))
+    return row.value if row is not None else DEFAULT_DISCOVERY_PRESET
+
+
+def write_discovery_setting(db, project_id: str, key: str, value: str | None) -> None:
+    row = db.get(ProjectSetting, (project_id, key))
+    if value is None:
+        if row is not None:
+            db.delete(row)
+        return
+    if row is None:
+        db.add(ProjectSetting(project_id=project_id, key=key, value=value))
+    else:
+        row.value = value
+
+
+def write_discovery_preset(db, project_id: str, preset: str) -> None:
+    write_discovery_setting(db, project_id, DISCOVERY_PRESET_KEY, preset)
+    write_discovery_setting(
+        db, project_id, DISCOVERY_PRESET_VERSION_KEY, DISCOVERY_PRESET_VERSION
+    )
+
+
 def discovery_config(project_id: str, db=None) -> dict[str, Any]:
     """Return a project's query-history and data-probing config with safe defaults."""
     if db is None:

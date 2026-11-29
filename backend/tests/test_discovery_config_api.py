@@ -606,8 +606,11 @@ def test_dtb_audit_readability_is_bounded_and_never_falls_back(
         data = (
             {
                 "progress": 1,
-                "columns": [{"name": "present", "type": "int"}],
-                "data": [[1]] if failure == "readable" else [],
+                "columns": [
+                    {"name": name, "type": "boolean"}
+                    for name in ("sql_text", "exec_status", "exec_time", "caller")
+                ],
+                "data": [[False, False, False, False]] if failure == "readable" else [],
             }
             if failure in {"empty", "readable"}
             else {"errorMessage": failure}
@@ -644,7 +647,13 @@ def test_dtb_audit_readability_is_bounded_and_never_falls_back(
     tree = sqlglot.parse_one(submitted[0]["sql"], read="doris")
     assert tree.find(exp.Table).name == "ods_bd_dtb_execute_query"
     assert tree.args["limit"].expression.this == "1"
-    assert tree.expressions[0].alias == "present"
+    assert all(isinstance(node.this, exp.Is) for node in tree.expressions)
+    assert {node.this.this.name for node in tree.expressions} == {
+        "sql",
+        "event_phase",
+        "request_time",
+        "source_service",
+    }
     assert (
         client.get(path, headers=headers).json()["preset"] == "dtb_execute_query_audit"
     )
