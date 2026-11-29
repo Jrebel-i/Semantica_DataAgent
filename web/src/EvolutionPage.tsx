@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Input, Select, Space, Tag } from "antd";
 import type { components } from "./api";
 import { readErrorDetail } from "./httpErrors";
-import type { Messages } from "./i18n";
+import { getMessages, type Messages } from "./i18n";
 import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
 
 type TraceSourcePlugin = components["schemas"]["TraceSourcePluginView"];
@@ -41,6 +41,41 @@ const DEFAULT_CONFIG: EvolutionConfig = {
   next_run_at: null,
   global_langfuse_configured: false,
 };
+
+const runLabels = {
+  zh: {
+    traceTotal: "Trace 总数",
+    noContentCount: "无内容 Trace",
+    conversationsAfterFilter: "过滤后对话",
+    proposalsGenerated: "模型提案",
+    no_traces: "没有 Trace",
+    no_content: "Trace 无可用内容",
+    no_proposals: "没有可用提案",
+  },
+  en: {
+    traceTotal: "Total traces",
+    noContentCount: "Traces without content",
+    conversationsAfterFilter: "Conversations after filtering",
+    proposalsGenerated: "Model proposals",
+    no_traces: "No traces",
+    no_content: "No usable trace content",
+    no_proposals: "No usable proposals",
+  },
+};
+
+function runOutcomeLabel(
+  reason: EvolutionRun["stop_reason"],
+  labels: (typeof runLabels)["zh"],
+) {
+  if (
+    reason === "no_traces" ||
+    reason === "no_content" ||
+    reason === "no_proposals"
+  ) {
+    return labels[reason];
+  }
+  return null;
+}
 
 function formatDateTime(value: string | null | undefined): string {
   if (!value) return "-";
@@ -492,11 +527,13 @@ export function EvolutionPage({
     }
   }
 
+  const labels = t === getMessages("en") ? runLabels.en : runLabels.zh;
   const selectedRun = useMemo(
     () => runs.find((r) => r.id === selectedRunId) ?? runs[0] ?? null,
     [runs, selectedRunId],
   );
 
+  const outcomeLabel = runOutcomeLabel(selectedRun?.stop_reason, labels);
   const selectedProposalIds = useMemo(() => {
     if (!selectedRun) return [];
     const ids = selectedRun.proposal_ids ?? [];
@@ -911,7 +948,7 @@ export function EvolutionPage({
               <span className="gov-metric-label">
                 {t.evolutionDuplicatesSkipped}
               </span>
-              <strong>{selectedRun?.duplicates_skipped ?? 0}</strong>
+              <strong>{selectedRun?.duplicates_skipped ?? "—"}</strong>
             </div>
           </div>
         </section>
@@ -977,11 +1014,28 @@ export function EvolutionPage({
                   </Space>
                 </div>
 
+                {outcomeLabel && <Tag>{outcomeLabel}</Tag>}
+
                 {selectedRun.error && (
                   <Alert type="error" title={selectedRun.error} showIcon />
                 )}
 
                 <div className="discovery-metrics-grid">
+                  <Tag>
+                    {labels.traceTotal}: {selectedRun.trace_total ?? "—"}
+                  </Tag>
+                  <Tag>
+                    {labels.noContentCount}:{" "}
+                    {selectedRun.no_content_count ?? "—"}
+                  </Tag>
+                  <Tag>
+                    {labels.conversationsAfterFilter}:{" "}
+                    {selectedRun.conversations_after_filter ?? "—"}
+                  </Tag>
+                  <Tag>
+                    {labels.proposalsGenerated}:{" "}
+                    {selectedRun.proposals_generated ?? "—"}
+                  </Tag>
                   <Tag>
                     {t.evolutionTracesFetched}:{" "}
                     {selectedRun.traces_fetched ?? 0}
@@ -992,10 +1046,10 @@ export function EvolutionPage({
                   </Tag>
                   <Tag>
                     {t.evolutionDuplicatesSkipped}:{" "}
-                    {selectedRun.duplicates_skipped ?? 0}
+                    {selectedRun.duplicates_skipped ?? "—"}
                   </Tag>
                   <Tag color="orange">
-                    {t.evolutionL1Rejected}: {selectedRun.l1_rejected ?? 0}
+                    {t.evolutionL1Rejected}: {selectedRun.l1_rejected ?? "—"}
                   </Tag>
                 </div>
 

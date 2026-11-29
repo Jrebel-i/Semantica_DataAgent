@@ -6,7 +6,9 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
+import type { components } from "./api";
 import { EvolutionPage } from "./EvolutionPage";
 import { getMessages } from "./i18n";
 
@@ -35,6 +37,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const projects = [
@@ -131,6 +134,11 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
       status: "succeeded" as const,
       trace_source_plugin: "langfuse",
       traces_fetched: 12,
+      trace_total: 20,
+      no_content_count: 5,
+      conversations_after_filter: 14,
+      proposals_generated: 3,
+      stop_reason: "completed",
       proposals_created: 1,
       duplicates_skipped: 2,
       l1_rejected: 0,
@@ -202,11 +210,18 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
           id: "run-2",
           status: "succeeded" as const,
           traces_fetched: 0,
+          trace_total: 2,
+          no_content_count: 2,
+          conversations_after_filter: 0,
+          proposals_generated: 0,
+          stop_reason: "no_content",
+
           proposals_created: 0,
           duplicates_skipped: 0,
           proposal_ids: [],
           proposal_id: null,
-          summary: "时间窗内未获取到新对话追踪记录，无需生成纠错提案。",
+          summary:
+            "追踪记录没有可用对话内容，可检查 langfuse_capture_content 设置。",
         };
         runs.unshift(created);
         return Response.json(created, { status: 202 });
@@ -226,6 +241,10 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
 
   expect(await screen.findByText(/已分析 12 条对话追踪记录/)).toBeTruthy();
   expect(screen.getByText(/拉取 Trace: 12/)).toBeTruthy();
+  expect(screen.getByText("Trace 总数: 20")).toBeTruthy();
+  expect(screen.getByText("无内容 Trace: 5")).toBeTruthy();
+  expect(screen.getByText("过滤后对话: 14")).toBeTruthy();
+  expect(screen.getByText("模型提案: 3")).toBeTruthy();
   expect(screen.getAllByText(/生成提案: 1/).length).toBeGreaterThan(0);
   expect(screen.getByText(/跳过重复: 2/)).toBeTruthy();
   expect(screen.getByText(/水位线时间:/)).toBeTruthy();
@@ -309,6 +328,8 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
     ).toBe(true),
   );
   expect(await screen.findByText("run-2")).toBeTruthy();
+  expect(await screen.findByText("Trace 无可用内容")).toBeTruthy();
+  expect(screen.getByText(/langfuse_capture_content/)).toBeTruthy();
 
   // Conflict 409 displays error alert
   failNextTrigger = true;
@@ -320,6 +341,92 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
   );
   fireEvent.click(screen.getByRole("button", { name: /立即演化/ }));
   expect(await screen.findByText("该项目已有正在进行的演化运行")).toBeTruthy();
+});
+
+const historicalRun = {
+  id: "historical-run",
+  project_id: "default",
+  trigger_type: "manual",
+  status: "succeeded",
+  trace_source_plugin: "langfuse",
+  traces_fetched: 12,
+  proposals_created: 1,
+  summary: "已生成 1 条待审批纠错提案。",
+  created_at: "2026-06-01T02:01:00Z",
+  started_at: "2026-06-01T02:01:00Z",
+  finished_at: "2026-06-01T02:02:00Z",
+} satisfies components["schemas"]["EvolutionRunView"];
+
+function renderRunHistory(run: components["schemas"]["EvolutionRunView"]) {
+  const responses: Record<string, unknown> = {
+    "/api/v1/projects": projects,
+    "/api/v1/providers": [],
+    "/api/v1/trace-source-plugins": traceSourcePlugins,
+    "/api/v1/projects/default/evolution/config": { project_id: "default" },
+    "/api/v1/projects/default/evolution/runs": [run],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) => {
+      if (Object.hasOwn(responses, input))
+        return Response.json(responses[input]);
+      throw new Error(`Unexpected request: ${input}`);
+    }),
+  );
+  render(<EvolutionPage token="token" messages={getMessages("zh")} />);
+}
+
+test("displays a dash for each unknown historical run count", async () => {
+  renderRunHistory({
+    ...historicalRun,
+    trace_total: null,
+    no_content_count: null,
+    conversations_after_filter: null,
+    proposals_generated: null,
+    duplicates_skipped: null,
+    l1_rejected: null,
+  });
+
+  await screen.findByRole("heading", { name: "historical-run" });
+  for (const label of [
+    "Trace 总数",
+    "无内容 Trace",
+    "过滤后对话",
+    "模型提案",
+    "跳过重复",
+    "L1 拦截",
+  ]) {
+    expect.soft(screen.queryByText(`${label}: —`)).not.toBeNull();
+    expect.soft(screen.queryByText(`${label}: 0`)).toBeNull();
+  }
+});
+
+test("displays model unavailability as a failed run without an outcome label", async () => {
+  renderRunHistory({
+    ...historicalRun,
+    status: "failed",
+    stop_reason: "llm_unavailable",
+    error: "演化模型服务暂不可用",
+    summary: "模型不可用，演化未完成。",
+  });
+
+  const heading = await screen.findByRole("heading", {
+    name: "historical-run",
+  });
+  const details = within(heading.closest("section")!);
+  expect(details.getByText("失败")).toBeTruthy();
+  expect(details.getByRole("alert").textContent).toContain(
+    "演化模型服务暂不可用",
+  );
+  expect(details.getByText("模型不可用，演化未完成。")).toBeTruthy();
+  for (const label of [
+    "没有 Trace",
+    "Trace 无可用内容",
+    "没有可用提案",
+    "llm_unavailable",
+  ]) {
+    expect(details.queryByText(label)).toBeNull();
+  }
 });
 
 test("project switch discards stale delayed fetch response from previous project", async () => {

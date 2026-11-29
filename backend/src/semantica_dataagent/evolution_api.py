@@ -129,13 +129,18 @@ class EvolutionRunView(BaseModel):
     trace_source_plugin: str | None = None
     traces_fetched: int = 0
     proposals_created: int = 0
-    duplicates_skipped: int = 0
-    l1_rejected: int = 0
+    trace_total: int | None = None
+    no_content_count: int | None = None
+    conversations_after_filter: int | None = None
+    proposals_generated: int | None = None
+    duplicates_skipped: int | None = None
+    l1_rejected: int | None = None
     proposal_ids: list[str] = Field(default_factory=list)
     proposal_id: str | None = None
     window_since: UtcDatetime | None = None
     window_until: UtcDatetime | None = None
     summary: str = ""
+    stop_reason: str | None = None
     error: str | None = None
     created_by: str | None = None
     started_at: UtcDatetime

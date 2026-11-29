@@ -289,7 +289,11 @@ def test_manual_trigger_concurrent_409_and_time_window_validation(
                 assert row is not None
                 row.status = "succeeded"
                 row.stop_reason = "no_traces"
-                row.signal_summary = '{"traces_fetched": 0, "proposals_created": 0, "duplicates_skipped": 0, "summary": "done"}'
+                row.signal_summary = (
+                    '{"trace_total": 0, "no_content_count": 0, "conversations_after_filter": 0, '
+                    '"proposals_generated": 0, "traces_fetched": 0, "proposals_created": 0, '
+                    '"duplicates_skipped": 0, "summary": "done"}'
+                )
                 row.finished_at = datetime.now(UTC)
 
         monkeypatch.setattr(evolution_runner, "execute_evolution_run", fake_execute)
@@ -306,6 +310,9 @@ def test_manual_trigger_concurrent_409_and_time_window_validation(
         assert first.status_code == 202, first.text
         run_id = first.json()["id"]
         assert first.json()["status"] == "running"
+        assert first.json().get("trace_total", "missing") is None
+        assert first.json().get("proposals_generated", "missing") is None
+        assert first.json().get("l1_rejected", "missing") is None
         assert first.json()["window_since"] == "2026-11-24T01:00:00Z"
         assert first.json()["window_until"] == "2026-11-24T05:00:00Z"
         assert entered.wait(5)
@@ -328,13 +335,22 @@ def test_manual_trigger_concurrent_409_and_time_window_validation(
                 break
             time.sleep(0.05)
         assert detail.json()["status"] == "succeeded"
+        assert detail.json()["stop_reason"] == "no_traces"
+        for key in (
+            "trace_total",
+            "no_content_count",
+            "conversations_after_filter",
+            "proposals_generated",
+        ):
+            assert detail.json()[key] == 0
+        assert detail.json()["l1_rejected"] is None
 
         listed = c.get(
             f"/api/v1/projects/{pid}/evolution/runs",
             headers=headers,
         )
         assert listed.status_code == 200
-        assert [r["id"] for r in listed.json()] == [run_id]
+        assert listed.json() == [detail.json()]
 
 
 def test_wall_clock_cron_scheduler_timezone_dst_restart_no_drift_and_frozen(

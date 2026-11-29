@@ -179,6 +179,7 @@ def test_zero_trace_noop_advances_watermark_and_global_langfuse_fallback_works(
     _setup_env(tmp_path, monkeypatch)
     from semantica_dataagent import crypto, evolution_runner, plugins
     from semantica_dataagent.db import ProjectEvolutionConfig, Setting, sessions
+    from semantica_dataagent.plugins import TraceBatch
 
     seen_queries = []
 
@@ -197,8 +198,11 @@ def test_zero_trace_noop_advances_watermark_and_global_langfuse_fallback_works(
         }
 
         def fetch_traces(self, query):
+            pytest.fail("expected statistics capability")
+
+        def fetch_traces_with_stats(self, query):
             seen_queries.append(query)
-            return []
+            return TraceBatch([], complete=True, trace_total=0)
 
     base = dict(plugins.discover())
     base[("trace_source", "langfuse")] = _FakeLangfuse()
@@ -235,7 +239,7 @@ def test_zero_trace_noop_advances_watermark_and_global_langfuse_fallback_works(
         assert cfg.last_trace_timestamp.replace(tzinfo=UTC) == t_now
 
 
-def test_trace_evolution_synthesizes_pending_proposals_dedups_isolates_and_advances_watermark(
+def test_trace_evolution_synthesizes_pending_proposals_dedups_and_isolates_legacy_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     _setup_env(tmp_path, monkeypatch)
@@ -469,7 +473,7 @@ def test_trace_evolution_synthesizes_pending_proposals_dedups_isolates_and_advan
     with sessions()() as db:
         cfg = db.get(ProjectEvolutionConfig, "projalpha")
         assert cfg is not None
-        assert cfg.last_trace_timestamp.replace(tzinfo=UTC) == run_time
+        assert cfg.last_trace_timestamp.replace(tzinfo=UTC) == wm0
 
         props = [db.get(CorrectionProposal, pid) for pid in res["proposal_ids"]]
         assert all(p is not None for p in props)
@@ -507,11 +511,28 @@ def test_trace_evolution_synthesizes_pending_proposals_dedups_isolates_and_advan
     assert res_hist["status"] == "succeeded"
     assert res_hist["proposals_created"] == 0
     assert res_hist["duplicates_skipped"] == 4
+    assert res_hist["stop_reason"] == "no_proposals"
+    assert "重复或 L1 校验未通过" in res_hist["summary"]
     with sessions()() as db:
         cfg = db.get(ProjectEvolutionConfig, "projalpha")
-        assert cfg.last_trace_timestamp.replace(tzinfo=UTC) == run_time
+        assert cfg.last_trace_timestamp.replace(tzinfo=UTC) == wm0
 
-    # Third run: LLM fails -> run fails and watermark does NOT advance
+    for candidate_index, expected_message in [
+        (0, "模型返回的提案全部重复。"),
+        (4, "模型返回的提案全部未通过 L1 校验。"),
+    ]:
+
+        def single_proposal(ctx, index=candidate_index):
+            return {"proposals": [fake_llm(ctx)["proposals"][index]]}
+
+        outcome = evolution_runner.run_evolution(
+            "projalpha", llm_fn=single_proposal, now=run_time
+        )
+        assert outcome["stop_reason"] == "no_proposals"
+        assert outcome["proposals_generated"] == 1
+        assert outcome["summary"] == expected_message
+
+    # The model failure leaves the watermark unchanged.
     def failing_llm(_ctx: dict):
         raise knowledge_synthesizer.LLMUnavailableError("LLM timeout")
 
@@ -522,13 +543,15 @@ def test_trace_evolution_synthesizes_pending_proposals_dedups_isolates_and_advan
         now=run_time + timedelta(hours=1),
     )
     assert res_fail["status"] == "failed"
-    assert res_fail["stop_reason"] == "llm_unavailable"
+    assert res_fail["stop_reason"] == "no_proposals"
+    assert "模型不可用" in res_fail["summary"]
+    assert res_fail["proposals_generated"] is None
     with sessions()() as db:
         cfg = db.get(ProjectEvolutionConfig, "projalpha")
-        assert cfg.last_trace_timestamp.replace(tzinfo=UTC) == run_time
+        assert cfg.last_trace_timestamp.replace(tzinfo=UTC) == wm0
 
 
-def test_watermark_truncation_uses_raw_fetch_limit_and_atomic_scheduled_claim(
+def test_legacy_truncation_preserves_watermark_and_scheduled_claim_is_atomic(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     _setup_env(tmp_path, monkeypatch)
@@ -572,8 +595,8 @@ def test_watermark_truncation_uses_raw_fetch_limit_and_atomic_scheduled_claim(
             claim_scheduled_at=run_now + timedelta(minutes=1),
         )
 
-    # 2. Truncation: raw fetch hits max_traces=2 because one item belongs to another project;
-    # filtered conversations has len=1 (<2), yet watermark MUST stop at tr-1's timestamp (01:20), NOT run_now (05:00)!
+    # The capped legacy response provides no coverage proof, even when a
+    # trace from another project is filtered out before synthesis.
     t_conv1 = wm0 + timedelta(minutes=20)
     t_other = wm0 + timedelta(minutes=25)
 
@@ -634,13 +657,13 @@ def test_watermark_truncation_uses_raw_fetch_limit_and_atomic_scheduled_claim(
         wm1 = db.get(ProjectEvolutionConfig, "default").last_trace_timestamp.replace(
             tzinfo=UTC
         )
-        assert wm1 == t_conv1
+        assert wm1 == wm0
 
-    # Scenario 2: raw_conversations hits limit=2 with 0 surviving target conversations ->
-    # advances to max raw timestamp (t_other + 10m), NOT run_now (05:00)!
+    # The same applies when every returned trace is for a different project.
     res2 = evolution_runner.run_evolution(
         "default",
         trigger_type="manual",
+        since=wm0 + timedelta(minutes=1),
         max_traces=2,
         llm_fn=lambda _ctx: {"proposals": []},
         now=run_now,
@@ -651,5 +674,482 @@ def test_watermark_truncation_uses_raw_fetch_limit_and_atomic_scheduled_claim(
         wm2 = db.get(ProjectEvolutionConfig, "default").last_trace_timestamp.replace(
             tzinfo=UTC
         )
-        assert wm2 == t_other + timedelta(minutes=10)
-        assert wm2 < run_now
+        assert wm2 == wm0
+
+
+def _run_with_langfuse(monkeypatch, handler, *, page_size=1):
+    from test_trace_sources import _make_source
+
+    from semantica_dataagent import evolution_runner
+
+    source = _make_source(handler)
+    monkeypatch.setattr(
+        evolution_runner,
+        "resolve_trace_source",
+        lambda _project: (
+            source,
+            "langfuse",
+            {
+                "base_url": "https://lf.example",
+                "public_key": "pk",
+                "page_size": page_size,
+            },
+            {"secret_key": "sk"},
+        ),
+    )
+
+
+def _trace(trace_id, started, **fields):
+    return {
+        "id": trace_id,
+        "timestamp": started.isoformat(),
+        "tags": ["project:default"],
+        "metadata": {"project_id": "default"},
+        **fields,
+    }
+
+
+@pytest.mark.parametrize(
+    ("rows", "reason", "no_content"),
+    [(0, "no_traces", 0), (1, "no_content", 1), (2, "no_proposals", 1)],
+)
+def test_langfuse_run_reports_scan_terminal_state(
+    tmp_path, monkeypatch, rows, reason, no_content
+):
+    import httpx
+
+    from semantica_dataagent import evolution_runner, knowledge_synthesizer
+
+    _setup_env(tmp_path, monkeypatch)
+    now = datetime(2026, 11, 24, 5, tzinfo=UTC)
+    calls = []
+    model_inputs = []
+    started = now - timedelta(seconds=1)
+
+    def handler(request):
+        calls.append(request.url.params.get("cursor"))
+        if request.url.params.get("cursor"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        _trace(
+                            "visible",
+                            started,
+                            input=[
+                                {
+                                    "role": "user",
+                                    "content": [
+                                        {"type": "thinking", "thinking": "HIDDEN"},
+                                        {"type": "thinking", "text": "HIDDEN-THINKING"},
+                                        {"type": "text", "text": "Visible question"},
+                                    ],
+                                },
+                            ],
+                        ),
+                        _trace(
+                            "conflict",
+                            started,
+                            metadata={"project_id": "other"},
+                            input="CONFLICT",
+                        ),
+                        _trace(
+                            "foreign",
+                            started,
+                            tags=["project:other"],
+                            metadata={"project_id": "other"},
+                            input="FOREIGN",
+                        ),
+                        _trace(
+                            "unscoped",
+                            started,
+                            metadata=None,
+                            tags=[],
+                            input="UNSCOPED",
+                        ),
+                        _trace(
+                            "reverse-conflict",
+                            started,
+                            tags=["project:other"],
+                            input="REVERSE_CONFLICT",
+                        ),
+                        _trace(
+                            "ambiguous-tag",
+                            started,
+                            metadata=None,
+                            tags=["project:default", "project:other"],
+                            input="AMBIGUOUS_TAG",
+                        ),
+                        _trace("empty", started),
+                    ],
+                    "meta": {"nextCursor": None, "totalItems": 7},
+                },
+            )
+        return httpx.Response(
+            200,
+            json={
+                "data": [_trace("empty", started)] if rows else [],
+                "meta": {"nextCursor": "page-2" if rows == 2 else None},
+            },
+        )
+
+    def synthesize(**kwargs):
+        model_inputs.append(kwargs["raw_evidence"])
+        return []
+
+    _run_with_langfuse(monkeypatch, handler, page_size=7)
+    monkeypatch.setattr(knowledge_synthesizer, "synthesize_proposals", synthesize)
+    result = evolution_runner.run_evolution("default", now=now)
+    assert result["stop_reason"] == reason
+    assert result["trace_total"] == (7 if rows == 2 else rows)
+    assert result["no_content_count"] == no_content
+    assert result["conversations_after_filter"] == int(rows == 2)
+    assert result["proposals_generated"] == 0
+    assert calls == ([None, "page-2"] if rows == 2 else [None])
+    assert len(model_inputs) == int(rows == 2)
+    if model_inputs:
+        prompt = json.dumps(model_inputs)
+        assert "Visible question" in prompt
+        for forbidden in (
+            "HIDDEN-THINKING",
+            "HIDDEN",
+            "CONFLICT",
+            "FOREIGN",
+            "UNSCOPED",
+            "REVERSE_CONFLICT",
+            "AMBIGUOUS_TAG",
+        ):
+            assert forbidden not in prompt
+    if rows == 1:
+        assert "langfuse_capture_content" in result["summary"]
+
+
+def test_delayed_update_cannot_skip_older_page_and_same_second_traces(
+    tmp_path, monkeypatch
+):
+    import httpx
+
+    from semantica_dataagent import evolution_runner
+    from semantica_dataagent.db import (
+        CorrectionProposal,
+        ProjectEvolutionConfig,
+        sessions,
+    )
+
+    _setup_env(tmp_path, monkeypatch)
+    source_dir = tmp_path / "source"
+    _init_git_repo(source_dir, {"knowledge/metrics/overview.md": "# Overview\n"})
+    _seed_project("default", source_dir=source_dir)
+    _mock_graph(monkeypatch, [], [])
+    start = datetime(2026, 11, 24, 1, tzinfo=UTC)
+    shared = start + timedelta(minutes=10)
+    delayed = start + timedelta(minutes=15)
+    now = start + timedelta(minutes=20)
+    traces = [
+        _trace("delayed", delayed, updatedAt=now.isoformat(), input="late update"),
+        _trace("same-b", shared, input="second"),
+        _trace("same-a", shared, updatedAt=now.isoformat(), input="first"),
+    ]
+    analyzed = []
+    notes = {
+        "same-a": "# Inventory valuation\n\nExclude quarantined units.",
+        "same-b": "# Refund reconciliation\n\nJoin settled credits by reference.",
+        "arrived-late": "# Shipment promise\n\nRequire carrier handoff confirmation.",
+        "delayed": "# Payment exposure\n\nRetain authorized funds separately.",
+    }
+    with sessions().begin() as db:
+        db.add(
+            ProjectEvolutionConfig(
+                project_id="default",
+                last_trace_timestamp=start,
+                created_at=start,
+                updated_at=start,
+            )
+        )
+
+    def handler(request):
+        params = request.url.params
+        lower = datetime.fromisoformat(params["fromTimestamp"])
+        upper = datetime.fromisoformat(params["toTimestamp"])
+        available = [
+            trace
+            for trace in traces
+            if lower <= datetime.fromisoformat(trace["timestamp"]) < upper
+        ]
+        page = int(params.get("page", "1"))
+        return httpx.Response(
+            200,
+            json={
+                "data": available[page - 1 : page],
+                "meta": {"page": page, "totalPages": len(available)},
+            },
+        )
+
+    def fake_llm(context):
+        trace_ids = context["evidence"]["trace_ids"]
+        analyzed.extend(trace_ids)
+        return {
+            "proposals": [
+                {
+                    "route": "new_document",
+                    "new_doc_path": f"knowledge/rules/{trace_id.replace('-', '_')}.md",
+                    "reason": notes[trace_id].splitlines()[0][2:],
+                    "patch": notes[trace_id] + "\n",
+                }
+                for trace_id in trace_ids
+            ]
+        }
+
+    _run_with_langfuse(monkeypatch, handler)
+    first = evolution_runner.run_evolution(
+        "default", now=now, max_traces=1, llm_fn=fake_llm
+    )
+    assert first["status"] == "succeeded"
+    with sessions()() as db:
+        watermark = db.get(ProjectEvolutionConfig, "default").last_trace_timestamp
+    assert watermark.replace(tzinfo=UTC) == shared
+    assert analyzed == ["same-a"]
+    assert first["proposals_created"] == 1
+
+    traces.append(
+        _trace("arrived-late", shared - timedelta(seconds=30), input="late arrival")
+    )
+    second = evolution_runner.run_evolution(
+        "default", now=now + timedelta(minutes=1), max_traces=3, llm_fn=fake_llm
+    )
+    assert second["status"] == "succeeded"
+    assert analyzed == ["same-a", "arrived-late", "same-b", "delayed"]
+    assert second["proposals_created"] == 3
+    with sessions()() as db:
+        proposals = (
+            db.query(CorrectionProposal)
+            .filter_by(project_id="default", status="pending")
+            .all()
+        )
+        assert {row.id for row in proposals} == set(
+            first["proposal_ids"] + second["proposal_ids"]
+        )
+        assert len(proposals) == 4
+
+    replay = evolution_runner.execute_evolution_run(
+        first["id"], now=now, llm_fn=fake_llm
+    )
+    assert replay == first
+    assert analyzed == ["same-a", "arrived-late", "same-b", "delayed"]
+
+
+@pytest.mark.parametrize("legacy_method", ["fetch_traces", "fetch_conversations"])
+def test_legacy_empty_result_preserves_unknown_statistics(
+    tmp_path, monkeypatch, legacy_method
+):
+    from importlib.metadata import EntryPoint
+
+    from semantica_dataagent import evolution_runner, plugins
+    from semantica_dataagent.db import ProjectEvolutionConfig, sessions
+
+    _setup_env(tmp_path, monkeypatch)
+    source = type(
+        "LegacySource",
+        (),
+        {
+            "id": "legacy",
+            "version": "1",
+            "display_name": "Legacy source",
+            "parameters_schema": {"type": "object"},
+            legacy_method: lambda self, query: [],
+        },
+    )
+    entry_point = EntryPoint(
+        "legacy", f"{__name__}:LegacySource", plugins.GROUPS["trace_source"]
+    )
+    monkeypatch.setattr(__import__(__name__), "LegacySource", source, raising=False)
+    entry_points = plugins.entry_points
+    monkeypatch.setattr(
+        plugins,
+        "entry_points",
+        lambda *, group: (
+            [entry_point]
+            if group == plugins.GROUPS["trace_source"]
+            else entry_points(group=group)
+        ),
+    )
+    now = datetime(2026, 11, 24, 1, tzinfo=UTC)
+    with sessions().begin() as db:
+        db.add(
+            ProjectEvolutionConfig(
+                project_id="default",
+                trace_source_plugin="legacy",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+    result = evolution_runner.run_evolution("default", now=now)
+    assert result["summary"] == "未返回可用对话，来源未提供统计"
+    assert result.get("trace_total") is None
+    assert result["stop_reason"] != "no_traces"
+    with sessions()() as db:
+        cfg = db.get(ProjectEvolutionConfig, "default")
+        assert cfg is None or cfg.last_trace_timestamp is None
+
+
+def test_stats_fetch_failure_does_not_fall_back_or_report_zero(tmp_path, monkeypatch):
+    from semantica_dataagent import evolution_runner
+
+    _setup_env(tmp_path, monkeypatch)
+
+    class Source:
+        def fetch_traces(self, query):
+            pytest.fail("unexpected legacy fetch")
+
+        def fetch_traces_with_stats(self, query):
+            raise ValueError("gateway unavailable")
+
+    result = evolution_runner.run_evolution("default", trace_source=Source())
+    assert result["status"] == "failed"
+    assert result["trace_total"] is None
+    assert result["error"] == "gateway unavailable"
+
+
+def test_cursor_loop_splits_windows_and_preserves_contiguous_coverage(
+    tmp_path, monkeypatch
+):
+    import httpx
+
+    from semantica_dataagent import (
+        evolution_runner,
+        knowledge_synthesizer,
+        trace_sources,
+    )
+    from semantica_dataagent.db import ProjectEvolutionConfig, sessions
+
+    _setup_env(tmp_path, monkeypatch)
+    start = datetime(2026, 11, 24, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=8)
+    boundary = start + timedelta(minutes=3, seconds=30)
+    initial_lower = start - timedelta(minutes=1)
+    overlap_lower = boundary - timedelta(minutes=1)
+    traces = [
+        _trace("a", start + timedelta(minutes=3), input="A"),
+        _trace("b", start + timedelta(minutes=6), input="B"),
+    ]
+    analyzed = []
+    intervals = []
+    next_run = False
+    monkeypatch.setattr(trace_sources, "_MAX_SCAN_PAGES", 4)
+    with sessions().begin() as db:
+        db.add(
+            ProjectEvolutionConfig(
+                project_id="default",
+                last_trace_timestamp=start,
+                created_at=start,
+                updated_at=start,
+            )
+        )
+
+    def handler(request):
+        p = request.url.params
+        lower = datetime.fromisoformat(p["fromTimestamp"])
+        upper = datetime.fromisoformat(p["toTimestamp"])
+        intervals.append((lower, upper))
+        if not next_run and upper == end:
+            return httpx.Response(
+                200, json={"data": [traces[1]], "meta": {"nextCursor": "loop"}}
+            )
+        available = [
+            trace
+            for trace in traces
+            if lower <= datetime.fromisoformat(trace["timestamp"]) < upper
+        ]
+        page = int(p.get("page", "1"))
+        return httpx.Response(
+            200,
+            json={
+                "data": available[page - 1 : page],
+                "meta": {"page": page, "totalPages": len(available)},
+            },
+        )
+
+    def synthesize(**kwargs):
+        analyzed.extend(kwargs["raw_evidence"]["trace_ids"])
+        return []
+
+    _run_with_langfuse(monkeypatch, handler)
+    monkeypatch.setattr(knowledge_synthesizer, "synthesize_proposals", synthesize)
+    first = evolution_runner.run_evolution("default", now=end)
+    assert first["status"] == "incomplete"
+    assert first["traces_fetched"] == 1
+    assert first["trace_total"] == 2
+    with sessions()() as db:
+        assert (
+            db.get(ProjectEvolutionConfig, "default").last_trace_timestamp.replace(
+                tzinfo=UTC
+            )
+            == boundary
+        )
+    assert intervals[:3] == [
+        (initial_lower, end),
+        (initial_lower, end),
+        (initial_lower, boundary),
+    ]
+    assert analyzed == ["a"]
+
+    next_run = True
+    traces.append(_trace("late", boundary - timedelta(seconds=10), input="Late"))
+    evolution_runner.run_evolution("default", now=end + timedelta(minutes=1))
+    assert intervals[4][0] == overlap_lower
+    assert analyzed == ["a", "late", "b"]
+
+
+@pytest.mark.parametrize("has_stats", [False, True])
+def test_later_batch_failure_retains_earlier_batch_progress(
+    tmp_path, monkeypatch, has_stats
+):
+    from types import SimpleNamespace
+
+    from semantica_dataagent import evolution_runner, knowledge_synthesizer
+    from semantica_dataagent.plugins import TraceBatch, TraceConversation, TraceMessage
+
+    _setup_env(tmp_path, monkeypatch)
+    now = datetime(2026, 11, 24, 1, tzinfo=UTC)
+    conversations = [
+        TraceConversation(
+            trace_id=trace_id,
+            project_id="default",
+            started_at=now,
+            messages=[TraceMessage(role="user", content=trace_id)],
+        )
+        for trace_id in ["first", "second"]
+    ]
+    analyzed = []
+    fail = True
+
+    def synthesize(**kwargs):
+        [trace_id] = kwargs["raw_evidence"]["trace_ids"]
+        analyzed.append(trace_id)
+        if trace_id == "second" and fail:
+            if has_stats:
+                raise ValueError("batch failed")
+            raise knowledge_synthesizer.LLMUnavailableError("model unavailable")
+        return [SimpleNamespace(is_duplicate=True)]
+
+    source = SimpleNamespace(fetch_traces=lambda query: conversations)
+    if has_stats:
+        source.fetch_traces_with_stats = lambda query: TraceBatch(
+            conversations, complete=True, trace_total=2
+        )
+    monkeypatch.setattr(knowledge_synthesizer, "synthesize_proposals", synthesize)
+    created = evolution_runner.create_evolution_run("default")
+    result = evolution_runner.execute_evolution_run(
+        created["id"], trace_source=source, now=now, batch_size=1
+    )
+    assert result["status"] == "failed"
+    assert result["proposals_generated"] == 1
+    assert result["duplicates_skipped"] == 1
+    if has_stats:
+        fail = False
+        created = evolution_runner.create_evolution_run("default")
+        retried = evolution_runner.execute_evolution_run(
+            created["id"], trace_source=source, now=now, batch_size=1
+        )
+        assert retried["status"] == "succeeded"
+        assert analyzed == ["first", "second", "second"]

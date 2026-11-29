@@ -5,15 +5,22 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping, Sequence
-from datetime import UTC, datetime
-from typing import Any, ClassVar
+from datetime import UTC, datetime, timedelta
+from time import monotonic
+from typing import Any, ClassVar, NamedTuple
 from urllib.parse import urlsplit
 
 import httpx
 
 from . import semantic_overrides
-from .plugins import TraceConversation, TraceMessage, TraceQuery
+from .plugins import TraceBatch, TraceConversation, TraceMessage, TraceQuery
 from .telemetry import EVALUATION_METADATA_KEY
+
+_MAX_WINDOW_PAGES = 20
+_MAX_SCAN_PAGES = 100
+_WINDOW_SECONDS = 5.0
+_SCAN_SECONDS = 30.0
+_MIN_WINDOW = timedelta(milliseconds=1)
 
 _REDACTED = "[REDACTED]"
 _HEADER_LINE_RE = re.compile(
@@ -313,13 +320,16 @@ def _matches_project(trace: Mapping[str, Any], project_id: str) -> bool:
     """Enforce strict client-side project isolation on Langfuse trace metadata and tags."""
     metadata = trace.get("metadata")
     meta_project = metadata.get("project_id") if isinstance(metadata, Mapping) else None
-    if meta_project is not None:
-        return str(meta_project) == project_id
+    expected_tag = f"project:{project_id}"
     tags = trace.get("tags")
-    if isinstance(tags, list):
-        expected_tag = f"project:{project_id}"
-        return any(str(tag) == expected_tag for tag in tags)
-    return False
+    project_tags = (
+        {tag for tag in tags if isinstance(tag, str) and tag.startswith("project:")}
+        if isinstance(tags, list)
+        else set()
+    )
+    if meta_project is not None:
+        return str(meta_project) == project_id and not (project_tags - {expected_tag})
+    return project_tags == {expected_tag}
 
 
 def _sanitize_metadata(metadata: Any, secrets: tuple[str, ...]) -> dict[str, Any]:
@@ -345,6 +355,12 @@ def _validate_base_url(raw: Any) -> str:
             "Langfuse base_url must not contain credentials or query parameters"
         )
     return url
+
+
+class _TraceWindow(NamedTuple):
+    conversations: dict[str, TraceConversation]
+    complete: bool
+    concentrated_at: datetime | None = None
 
 
 class LangfuseTraceSource:
@@ -412,6 +428,12 @@ class LangfuseTraceSource:
         self._client_factory = client_factory or httpx.Client
 
     def fetch_traces(self, query: TraceQuery) -> list[TraceConversation]:
+        return self._fetch(query, with_stats=False).conversations
+
+    def fetch_traces_with_stats(self, query: TraceQuery) -> TraceBatch:
+        return self._fetch(query, with_stats=True)
+
+    def _fetch(self, query: TraceQuery, *, with_stats: bool) -> TraceBatch:
         if not query.project_id or not isinstance(query.project_id, str):
             raise ValueError("project_id is required")
 
@@ -438,119 +460,277 @@ class LangfuseTraceSource:
             v for v in (*(query.secrets or {}).values(), secret_key, public_key) if v
         )
 
-        conversations: list[TraceConversation] = []
-        seen_ids: set[str] = set()
-        seen_cursors: set[str] = set()
-        page = 1
-        cursor: str | None = None
+        base_params: dict[str, Any] = {
+            "limit": page_size,
+            "tags": f"project:{query.project_id}",
+        }
+        if trace_name:
+            base_params["name"] = trace_name
+        if environment:
+            base_params["environment"] = environment
 
-        with self._client_factory(
-            timeout=timeout, auth=(public_key, secret_key)
-        ) as client:
-            while len(conversations) < limit:
-                req_params: dict[str, Any] = {
-                    "limit": page_size,
-                    "tags": f"project:{query.project_id}",
-                }
-                if cursor is not None:
-                    req_params["cursor"] = cursor
-                else:
-                    req_params["page"] = page
-                if since_utc is not None:
-                    req_params["fromTimestamp"] = since_utc.isoformat()
-                if until_utc is not None:
-                    req_params["toTimestamp"] = until_utc.isoformat()
-                if trace_name:
-                    req_params["name"] = trace_name
-                if environment:
-                    req_params["environment"] = environment
+        observed: dict[str, tuple[bool, str]] = {}
+        scan_deadline = monotonic() + _SCAN_SECONDS
+        pages_left = _MAX_SCAN_PAGES
+        conversations: dict[str, TraceConversation] = {}
 
-                response = client.get(
-                    f"{base_url}/api/public/traces", params=req_params
+        def scan_window(
+            client: httpx.Client,
+            since: datetime | None,
+            until: datetime | None,
+            *,
+            page_budget: int,
+            deadline: float,
+        ) -> _TraceWindow:
+            nonlocal pages_left
+            window: dict[str, TraceConversation] = {}
+            seen_ids: set[str] = set()
+            seen_cursors: set[str] = set()
+            raw_ids: set[str] = set()
+            expected_total: int | None = None
+            earliest = None
+            latest = None
+            page = 1
+            cursor = None
+            params = base_params.copy()
+            if since is not None:
+                params["fromTimestamp"] = since.isoformat()
+            if until is not None:
+                params["toTimestamp"] = until.isoformat()
+
+            for _ in range(page_budget):
+                remaining = deadline - monotonic()
+                if remaining <= 0 or pages_left == 0:
+                    break
+                pagination = (
+                    {"cursor": cursor} if cursor is not None else {"page": page}
                 )
+                pages_left -= 1
+                try:
+                    response = client.get(
+                        f"{base_url}/api/public/traces",
+                        params={**params, **pagination},
+                        timeout=min(timeout, remaining),
+                    )
+                except httpx.TimeoutException:
+                    if not with_stats or timeout < remaining:
+                        raise
+                    break
                 response.raise_for_status()
                 body = response.json()
-                if not isinstance(body, Mapping):
+                items = body.get("data") if isinstance(body, Mapping) else None
+                if not isinstance(items, list):
+                    raise TypeError("Langfuse trace response is missing a data list")
+                if with_stats and monotonic() >= deadline:
                     break
-                items = body.get("data")
-                if not isinstance(items, list) or not items:
-                    break
+                if with_stats and len(items) > page_size:
+                    raise ValueError("Langfuse trace response exceeded its page size")
 
                 for raw_trace in items:
                     if not isinstance(raw_trace, Mapping):
+                        if with_stats:
+                            raise ValueError(
+                                "Langfuse trace response contains an invalid trace"
+                            )
                         continue
                     tid = str(raw_trace.get("id") or "").strip()
-                    if not tid or tid in seen_ids:
+                    if not tid:
+                        if with_stats:
+                            raise ValueError(
+                                "Langfuse trace response contains a trace without an ID"
+                            )
                         continue
-                    if not _matches_project(raw_trace, query.project_id):
+                    raw_ids.add(tid)
+                    if tid in seen_ids:
                         continue
+                    started = raw_trace.get("timestamp") or raw_trace.get("startedAt")
+                    if not with_stats:
+                        started = started or raw_trace.get("createdAt")
+                    trace_ts = _parse_timestamp(started)
+                    if with_stats and trace_ts is None:
+                        raise ValueError(
+                            "Langfuse trace response contains a trace without a start time"
+                        )
+                    if since is not None and (trace_ts is None or trace_ts < since):
+                        continue
+                    if until is not None and (trace_ts is None or trace_ts > until):
+                        continue
+
+                    seen_ids.add(tid)
+                    if trace_ts is not None:
+                        earliest = (
+                            min(earliest, trace_ts)
+                            if earliest is not None
+                            else trace_ts
+                        )
+                        latest = (
+                            max(latest, trace_ts) if latest is not None else trace_ts
+                        )
+                    tags = raw_trace.get("tags")
+                    tagged = isinstance(tags, list) and base_params["tags"] in tags
                     metadata = raw_trace.get("metadata")
-                    if isinstance(metadata, Mapping) and (
+                    is_evaluation = isinstance(metadata, Mapping) and (
                         metadata.get(EVALUATION_METADATA_KEY) is True
                         or metadata.get("source") == "eval"
-                    ):
-                        continue
-                    trace_ts = _parse_timestamp(
-                        raw_trace.get("timestamp")
-                        or raw_trace.get("createdAt")
-                        or raw_trace.get("startedAt")
                     )
-                    if since_utc is not None and (
-                        trace_ts is None or trace_ts < since_utc
+                    if is_evaluation or not _matches_project(
+                        raw_trace, query.project_id
                     ):
-                        continue
-                    if until_utc is not None and (
-                        trace_ts is None or trace_ts > until_utc
-                    ):
+                        observed[tid] = (tagged, "filtered")
                         continue
 
                     messages = _extract_trace_messages(
                         raw_trace, secrets=secrets, trace_ts=trace_ts
                     )
                     if not messages:
+                        observed[tid] = (tagged, "no_content")
                         continue
 
-                    seen_ids.add(tid)
-                    ended_at = _parse_timestamp(raw_trace.get("updatedAt")) or trace_ts
+                    observed[tid] = (tagged, "conversation")
                     session_id = raw_trace.get("sessionId")
-                    conversations.append(
-                        TraceConversation(
-                            trace_id=tid,
-                            project_id=query.project_id,
-                            messages=messages,
-                            started_at=trace_ts,
-                            ended_at=ended_at,
-                            session_id=str(session_id) if session_id else None,
-                            metadata=_sanitize_metadata(
-                                raw_trace.get("metadata"), secrets
-                            ),
-                        )
+                    window[tid] = TraceConversation(
+                        trace_id=tid,
+                        project_id=query.project_id,
+                        messages=messages,
+                        started_at=trace_ts,
+                        ended_at=_parse_timestamp(raw_trace.get("updatedAt"))
+                        or trace_ts,
+                        session_id=str(session_id) if session_id else None,
+                        metadata=_sanitize_metadata(metadata, secrets),
                     )
-                    if len(conversations) >= limit:
-                        break
+                    if not with_stats and len(window) >= limit:
+                        return _TraceWindow(window, False)
 
                 meta = body.get("meta")
                 if not isinstance(meta, Mapping):
                     break
-                next_cursor = meta.get("nextCursor") or meta.get("next_cursor")
-                if isinstance(next_cursor, str) and next_cursor:
-                    if next_cursor in seen_cursors:
+                total_items = meta.get("totalItems")
+                if with_stats and type(total_items) is int:
+                    if expected_total is not None and expected_total != total_items:
+                        break
+                    expected_total = total_items
+                    if total_items > page_budget * page_size:
+                        break
+                accounted_for = expected_total is None or len(raw_ids) == expected_total
+                cursor_key = next(
+                    (key for key in ("nextCursor", "next_cursor") if key in meta),
+                    None,
+                )
+                if cursor_key is not None:
+                    next_cursor = meta[cursor_key]
+                    if next_cursor is None or next_cursor == "":
+                        return _TraceWindow(window, accounted_for)
+                    if not isinstance(next_cursor, str) or next_cursor in seen_cursors:
                         break
                     seen_cursors.add(next_cursor)
                     cursor = next_cursor
                     continue
 
                 total_pages = meta.get("totalPages")
-                current_page = meta.get("page") or page
+                current_page = meta.get("page", page)
                 if (
-                    isinstance(total_pages, int)
-                    and isinstance(current_page, int)
-                    and current_page < total_pages
+                    type(total_pages) is not int
+                    or current_page != page
+                    or total_pages < 0
                 ):
-                    page = current_page + 1
-                    continue
-                break
+                    break
+                if page >= total_pages:
+                    return _TraceWindow(window, accounted_for)
+                if with_stats and total_pages > page_budget:
+                    break
+                cursor = None
+                page += 1
+            concentrated_at = (
+                earliest if earliest == latest and len(seen_ids) > 1 else None
+            )
+            return _TraceWindow(window, False, concentrated_at)
+
+        def scan_prefix(
+            client: httpx.Client,
+            since: datetime | None,
+            until: datetime | None,
+            open_lookback: timedelta = timedelta(days=1),
+        ) -> tuple[bool, datetime | None]:
+            # Narrower than the upstream millisecond precision cannot separate
+            # tied starts. Let that window use the remaining global budget.
+            narrow = (
+                since is not None and until is not None and until - since <= _MIN_WINDOW
+            )
+            soft_limit = with_stats and not narrow
+            page_budget = (
+                min(_MAX_WINDOW_PAGES, pages_left) if soft_limit else pages_left
+            )
+            deadline = (
+                min(scan_deadline, monotonic() + _WINDOW_SECONDS)
+                if soft_limit
+                else scan_deadline
+            )
+            result = scan_window(
+                client, since, until, page_budget=page_budget, deadline=deadline
+            )
+            if result.complete or not with_stats:
+                conversations.update(result.conversations)
+                return result.complete, until if result.complete else None
+
+            if (
+                until is None
+                or narrow
+                or pages_left == 0
+                or monotonic() >= scan_deadline
+            ):
+                return False, None
+            if since is None:
+                # The first page may contain only the newest rows. Search farther
+                # back to obtain a finite right window while still scanning all history to its left.
+                distance = min(open_lookback, until - datetime.min.replace(tzinfo=UTC))
+                if distance <= _MIN_WINDOW:
+                    return False, None
+                middle = until - distance
+            else:
+                middle = since + (until - since) / 2
+                if result.concentrated_at is not None:
+                    # Isolate an observed tie rather than downloading the same
+                    # cursor pages across every level. Both sides still need coverage.
+                    middle = min(result.concentrated_at, until - _MIN_WINDOW)
+            middle = middle.replace(microsecond=middle.microsecond // 1000 * 1000)
+            if since is not None and middle <= since:
+                middle = (
+                    since.replace(microsecond=since.microsecond // 1000 * 1000)
+                    + _MIN_WINDOW
+                )
+            if middle >= until:
+                return False, None
+            left_complete, covered_until = scan_prefix(
+                client,
+                since,
+                middle,
+                open_lookback * 2 if since is None else open_lookback,
+            )
+            if not left_complete:
+                return False, covered_until
+            right_complete, right_covered_until = scan_prefix(client, middle, until)
+            return right_complete, right_covered_until or middle
+
+        with self._client_factory(
+            timeout=timeout, auth=(public_key, secret_key)
+        ) as client:
+            complete, covered_until = scan_prefix(client, since_utc, until_utc)
 
         epoch_min = datetime.min.replace(tzinfo=UTC)
-        conversations.sort(key=lambda c: (c.started_at or epoch_min, c.trace_id))
-        return conversations
+        ordered = sorted(
+            conversations.values(),
+            key=lambda c: (c.started_at or epoch_min, c.trace_id),
+        )
+        if not complete and not observed:
+            return TraceBatch(ordered, complete=False, covered_until=covered_until)
+        return TraceBatch(
+            conversations=ordered,
+            complete=complete,
+            covered_until=covered_until,
+            trace_total=len(observed),
+            tagged_count=sum(tagged for tagged, _ in observed.values()),
+            no_content_count=sum(
+                state == "no_content" for _, state in observed.values()
+            ),
+            filtered_count=sum(state == "filtered" for _, state in observed.values()),
+        )
