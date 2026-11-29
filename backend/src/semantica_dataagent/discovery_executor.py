@@ -23,8 +23,8 @@ from .discovery_filters import (
     validate_discovery_filter,
     validate_exclude_sources_caller,
 )
+from .dtb_ai_gateway import column_names
 from .dtb_auth import authentication_failed
-from .dtb_executor import column_names
 from .failure_diagnostics import safe_dtb_category
 from .plugins import ExecutorAuthenticationError, ExecutorError
 from .project_context import (

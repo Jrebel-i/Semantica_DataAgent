@@ -38,7 +38,7 @@ from .db import (
     digest,
     sessions,
 )
-from .dtb_executor import column_names
+from .dtb_ai_gateway import column_names
 from .failure_diagnostics import safe_dtb_category, safe_query_stage
 from .plugins import ExecutorAuthenticationError, ExecutorError, configured
 from .project_api import require_query_project_access, resolve_project_scope

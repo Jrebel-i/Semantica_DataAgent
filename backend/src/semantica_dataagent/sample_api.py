@@ -17,7 +17,7 @@ from . import query_api as _query_api
 from .auth import Requester
 from .crypto import decrypt
 from .db import PersonalDtbToken, QueryAudit, sessions
-from .dtb_executor import column_names
+from .dtb_ai_gateway import column_names
 from .mcp_context import current_requester
 from .mcp_contract import ToolInvalidInput, ToolUnavailable
 from .plugins import ExecutorAuthenticationError, ExecutorError

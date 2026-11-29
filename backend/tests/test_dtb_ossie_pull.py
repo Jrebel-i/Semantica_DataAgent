@@ -1127,3 +1127,23 @@ def test_convert_dtb_ossie_cli_reads_local_snapshot_without_network(
     model = yaml.safe_load((output / "ossie/offline_snapshot.yaml").read_bytes())
     assert model["name"] == "offline_snapshot"
     assert model["datasets"]
+
+
+def test_dtb_plugin_requires_fetcher_before_creating_http_client(monkeypatch):
+    import pytest
+    from semantica_dataagent.dtb_ossie import DtbPluginPuller
+    from semantica_dataagent.plugins import PullContext
+
+    def forbid_client(**kwargs):
+        pytest.fail("A DTB plugin without an injected fetcher opened an HTTP client")
+
+    monkeypatch.setattr(httpx, "Client", forbid_client)
+    with pytest.raises(ValueError, match="DTB fetcher is required"):
+        DtbPluginPuller().pull(
+            PullContext(
+                project_id="default",
+                instance_id="test",
+                parameters={"url": "https://gateway.test"},
+                secrets={"token": "fake-key"},
+            )
+        )
