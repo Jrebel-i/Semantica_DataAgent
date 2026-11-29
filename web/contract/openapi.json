@@ -1717,6 +1717,12 @@
             ],
             "title": "Dialect Column"
           },
+          "exclude_sources": {
+            "$ref": "#/components/schemas/ExcludeSources"
+          },
+          "extra_filters": {
+            "$ref": "#/components/schemas/ExtraFilters"
+          },
           "lookback_days": {
             "anyOf": [
               {
@@ -1798,7 +1804,8 @@
               {
                 "enum": [
                   "doris_audit_log",
-                  "dtb_tracking_table"
+                  "dtb_tracking_table",
+                  "dtb_execute_query_audit"
                 ],
                 "type": "string"
               },
@@ -1956,6 +1963,12 @@
             ],
             "title": "Dialect Column"
           },
+          "exclude_sources": {
+            "$ref": "#/components/schemas/ExcludeSources"
+          },
+          "extra_filters": {
+            "$ref": "#/components/schemas/ExtraFilters"
+          },
           "lookback_days": {
             "title": "Lookback Days",
             "type": "integer"
@@ -1990,7 +2003,8 @@
           "preset": {
             "enum": [
               "doris_audit_log",
-              "dtb_tracking_table"
+              "dtb_tracking_table",
+              "dtb_execute_query_audit"
             ],
             "title": "Preset",
             "type": "string"
@@ -2056,6 +2070,8 @@
           "status_column",
           "time_column",
           "success_statuses",
+          "extra_filters",
+          "exclude_sources",
           "lookback_days",
           "max_queries",
           "min_frequency",
@@ -2066,6 +2082,33 @@
           "probe_concurrency"
         ],
         "title": "DiscoveryConfigView",
+        "type": "object"
+      },
+      "DiscoveryHistoryCheckView": {
+        "additionalProperties": false,
+        "properties": {
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "readable",
+              "empty",
+              "permission_denied",
+              "table_missing",
+              "timeout",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "detail"
+        ],
+        "title": "DiscoveryHistoryCheckView",
         "type": "object"
       },
       "DiscoveryPresetTemplate": {
@@ -2104,10 +2147,17 @@
             ],
             "title": "Dialect Column"
           },
+          "exclude_sources": {
+            "$ref": "#/components/schemas/ExcludeSources"
+          },
+          "extra_filters": {
+            "$ref": "#/components/schemas/ExtraFilters"
+          },
           "preset": {
             "enum": [
               "doris_audit_log",
-              "dtb_tracking_table"
+              "dtb_tracking_table",
+              "dtb_execute_query_audit"
             ],
             "title": "Preset",
             "type": "string"
@@ -2142,7 +2192,9 @@
           "sql_column",
           "status_column",
           "time_column",
-          "success_statuses"
+          "success_statuses",
+          "extra_filters",
+          "exclude_sources"
         ],
         "title": "DiscoveryPresetTemplate",
         "type": "object"
@@ -4113,6 +4165,14 @@
         "title": "EvolutionRunView",
         "type": "object"
       },
+      "ExcludeSources": {
+        "items": {
+          "maxLength": 256,
+          "type": "string"
+        },
+        "maxItems": 20,
+        "type": "array"
+      },
       "ExecuteInput": {
         "properties": {
           "limit": {
@@ -4130,6 +4190,79 @@
         },
         "title": "ExecuteInput",
         "type": "object"
+      },
+      "ExtraFilters": {
+        "items": {
+          "anyOf": [
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "=",
+                    "!="
+                  ],
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/components/schemas/FilterLiteral"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "const": "IN",
+                  "type": "string"
+                },
+                {
+                  "items": {
+                    "$ref": "#/components/schemas/FilterLiteral"
+                  },
+                  "maxItems": 20,
+                  "minItems": 1,
+                  "type": "array"
+                }
+              ],
+              "type": "array"
+            },
+            {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "maxLength": 128,
+                  "type": "string"
+                },
+                {
+                  "enum": [
+                    "IS NULL",
+                    "IS NOT NULL"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "type": "array"
+            }
+          ]
+        },
+        "maxItems": 20,
+        "type": "array"
       },
       "FieldView": {
         "properties": {
@@ -4219,6 +4352,19 @@
         ],
         "title": "FieldView",
         "type": "object"
+      },
+      "FilterLiteral": {
+        "anyOf": [
+          {
+            "maxLength": 256,
+            "type": "string"
+          },
+          {
+            "maximum": 9007199254740991.0,
+            "minimum": -9007199254740991.0,
+            "type": "integer"
+          }
+        ]
       },
       "FilterRules": {
         "properties": {
@@ -12119,6 +12265,50 @@
           }
         ],
         "summary": "Put Project Discovery Config"
+      }
+    },
+    "/api/v1/projects/{project_id}/discovery-config/check": {
+      "post": {
+        "operationId": "check_project_discovery_history_api_v1_projects__project_id__discovery_config_check_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryHistoryCheckView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Check Project Discovery History"
       }
     },
     "/api/v1/projects/{project_id}/discovery/runs": {

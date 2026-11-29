@@ -12,6 +12,7 @@ QUERY_STAGES = frozenset(
 DTB_CATEGORIES = frozenset(
     {
         "table_or_catalog",
+        "permission_denied",
         "sql",
         "authentication",
         "data_source",

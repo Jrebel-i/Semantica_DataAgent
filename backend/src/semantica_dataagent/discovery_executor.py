@@ -18,11 +18,18 @@ from sqlglot import exp
 from . import query_api as _query_api
 from .crypto import decrypt
 from .db import PersonalDtbToken, QueryAudit, sessions
+from .discovery_filters import (
+    DiscoveryFilterConfigError,
+    validate_discovery_filter,
+    validate_exclude_sources_caller,
+)
 from .dtb_auth import authentication_failed
 from .dtb_executor import column_names
 from .failure_diagnostics import safe_dtb_category
 from .plugins import ExecutorAuthenticationError, ExecutorError
 from .project_context import (
+    DISCOVERY_PRESET_VERSION,
+    DTB_AUDIT_DISCOVERY_PRESET,
     is_valid_sql_identifier,
     is_valid_status_literal,
     is_valid_table_identifier,
@@ -257,6 +264,50 @@ def ensure_readonly_select_sql(
     return tree
 
 
+_COMPARISON_PREDICATES = {"=": exp.EQ, "!=": exp.NEQ}
+
+
+def _filter_literal(value: str | int) -> exp.Literal:
+    if isinstance(value, str):
+        return exp.Literal.string(value)
+    return exp.Literal.number(value)
+
+
+def _filter_predicate(column: str, operator: str, value: Any) -> exp.Expression:
+    node = build_column_node(column)
+    if operator in _COMPARISON_PREDICATES:
+        return _COMPARISON_PREDICATES[operator](
+            this=node, expression=_filter_literal(value)
+        )
+    if operator == "IN":
+        return exp.In(this=node, expressions=[_filter_literal(item) for item in value])
+    is_null = exp.Is(this=node, expression=exp.Null())
+    return exp.Not(this=is_null) if operator == "IS NOT NULL" else is_null
+
+
+def _dtb_audit_predicates(
+    cutoff: datetime, anchor: datetime
+) -> tuple[exp.Expression, ...]:
+    # day_num is assumed to be a UTC YYYYMMDD string until the D3 verification.
+    error = build_column_node("error_message")
+    return (
+        exp.GTE(
+            this=build_column_node("day_num"),
+            expression=exp.Literal.string(cutoff.strftime("%Y%m%d")),
+        ),
+        exp.LTE(
+            this=build_column_node("day_num"),
+            expression=exp.Literal.string(anchor.strftime("%Y%m%d")),
+        ),
+        exp.or_(
+            exp.Is(this=error, expression=exp.Null()),
+            exp.EQ(
+                this=exp.Length(this=error.copy()), expression=exp.Literal.number(0)
+            ),
+        ),
+    )
+
+
 def build_query_history_sql(
     config: Mapping[str, Any],
     *,
@@ -289,6 +340,25 @@ def build_query_history_sql(
         if raw_dialect_col not in (None, "")
         else None
     )
+
+    preset_version = config.get("preset_version")
+    if "preset_version" in config and preset_version != DISCOVERY_PRESET_VERSION:
+        raise DiscoverySqlValidationError("历史查询预设版本无效")
+    if preset_version is not None or config.get("preset") == DTB_AUDIT_DISCOVERY_PRESET:
+        for field in ("extra_filters", "exclude_sources"):
+            if field not in config:
+                raise DiscoverySqlValidationError(f"历史查询配置缺少 {field}")
+
+    try:
+        extra_filters = validate_discovery_filter(
+            "extra_filters", config.get("extra_filters", [])
+        )
+        exclude_sources = validate_discovery_filter(
+            "exclude_sources", config.get("exclude_sources", [])
+        )
+        validate_exclude_sources_caller(exclude_sources, caller_col)
+    except DiscoveryFilterConfigError as exc:
+        raise DiscoverySqlValidationError(str(exc)) from None
 
     raw_statuses = config.get("success_statuses")
     if not isinstance(raw_statuses, Sequence) or isinstance(raw_statuses, (str, bytes)):
@@ -359,7 +429,8 @@ def build_query_history_sql(
         anchor = anchor.replace(tzinfo=UTC)
     else:
         anchor = anchor.astimezone(UTC)
-    cutoff_str = (anchor - timedelta(days=lookback_days)).strftime("%Y-%m-%d %H:%M:%S")
+    cutoff = anchor - timedelta(days=lookback_days)
+    cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S")
 
     query = exp.select(*projections).from_(table_node)
     query = query.where(
@@ -404,6 +475,20 @@ def build_query_history_sql(
                     expressions=[exp.Literal.string(d) for d in validated_dbs],
                 )
             )
+
+    if config.get("preset") == DTB_AUDIT_DISCOVERY_PRESET:
+        query = query.where(*_dtb_audit_predicates(cutoff, anchor))
+    query = query.where(*(_filter_predicate(*item) for item in extra_filters))
+    if exclude_sources and caller_col is not None:
+        # Retain unknown callers and compare the supplied source names verbatim.
+        caller = build_column_node(caller_col)
+        excluded = exp.In(
+            this=caller.copy(),
+            expressions=[exp.Literal.string(value) for value in exclude_sources],
+        )
+        query = query.where(
+            exp.or_(exp.Is(this=caller, expression=exp.Null()), exp.Not(this=excluded))
+        )
 
     query = query.order_by(exp.Ordered(this=build_column_node(time_col), desc=True))
     query = query.limit(max_queries)
@@ -577,6 +662,8 @@ async def execute_readonly_dtb_query(
         raise DiscoveryTimeoutError() from None
     except ExecutorError as exc:
         category = safe_dtb_category(getattr(exc, "failure_category", "unknown"))
+        if category == "timeout":
+            raise DiscoveryTimeoutError() from None
         raise DiscoveryExecutionError(
             "DTB 查询执行失败", status_code=502, category=category
         ) from None
@@ -686,3 +773,23 @@ async def fetch_query_history(
         raw_row_count=len(result.rows),
         elapsed_ms=result.elapsed_ms,
     )
+
+
+async def check_query_history_readable(
+    *, owner_id: str, project_id: str, config: Mapping[str, Any]
+) -> bool:
+    """Check the configured window with a single constant projection and a short budget."""
+    tree = ensure_readonly_select_sql(
+        build_query_history_sql(config), require_limit=True
+    )
+    check = tree.select(exp.alias_(exp.Literal.number(1), "present"), append=False)
+    check.set("order", None)
+    result = await execute_readonly_dtb_query(
+        owner_id=owner_id,
+        project_id=project_id,
+        sql=check.limit(1).sql(dialect="doris"),
+        limit=1,
+        kind="discovery_history_check",
+        timeout_seconds=5,
+    )
+    return bool(result.rows)

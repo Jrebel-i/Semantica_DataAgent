@@ -73,18 +73,22 @@ _MISSING_TABLE = re.compile(
 )
 
 
-def _poll_error_category(message):
-    """Map only the known, bounded DTB missing-table shape; everything else is unknown.
+_SELECT_DENIED = re.compile(
+    r"SELECT command denied to user '[A-Za-z0-9_.@#$%-]{1,128}'"
+    r"(?:@'[A-Za-z0-9_.:%-]{1,128}')? for table '[A-Za-z0-9_.-]{1,128}'"
+)
 
-    ``errorMessage`` is free-form platform text, so a keyword search would let
-    arbitrary SQL, literals or credentials be misclassified.  The one shape
-    observed in production is matched as a whole with identifier-only captures.
-    """
-    if not isinstance(message, str):
+
+def _poll_error_category(message):
+    """Classify complete, bounded error shapes without exposing upstream text."""
+    if not isinstance(message, str) or len(message) > 512:
         return "unknown"
-    return (
-        "table_or_catalog" if _MISSING_TABLE.fullmatch(message.strip()) else "unknown"
-    )
+    message = message.strip()
+    if _MISSING_TABLE.fullmatch(message):
+        return "table_or_catalog"
+    if _SELECT_DENIED.fullmatch(message):
+        return "permission_denied"
+    return "unknown"
 
 
 class DtbExecutor:

@@ -1073,6 +1073,16 @@ const messages = {
     discoveryPresetLabel: "查询历史预设模板",
     discoveryPresetDoris: "Doris 审计日志",
     discoveryPresetDtb: "DTB 埋点表",
+    discoveryPresetDtbAudit: "DTB 查询审计表",
+    discoveryExtraFilters: "额外过滤",
+    discoveryExtraFiltersHint:
+      'JSON 三元组列表，如 [["query_entry","=","dtb-data-query"]]。支持 =、!=、IN、IS NULL、IS NOT NULL。',
+    discoveryExcludeSources: "排除来源",
+    discoveryExcludeSourcesHint:
+      'JSON 字符串列表，如 ["codex"]。区分大小写和空白，保留来源为 NULL 的行。',
+    discoveryFilterFormatError:
+      "额外过滤和排除来源均须填写 JSON 列表。空列表写作 []。",
+    discoveryHistoryCheck: "检查已保存配置的可读性",
     discoverySourceTable: "源表名",
     discoverySqlColumn: "SQL 列",
     discoveryStatusColumn: "执行状态列",
@@ -2357,6 +2367,16 @@ const messages = {
     discoveryPresetLabel: "Query history preset",
     discoveryPresetDoris: "Doris Audit Log",
     discoveryPresetDtb: "DTB Tracking Table",
+    discoveryPresetDtbAudit: "DTB Query Audit Table",
+    discoveryExtraFilters: "Extra filters",
+    discoveryExtraFiltersHint:
+      'JSON triples such as [["query_entry","=","dtb-data-query"]]. Operators are =, !=, IN, IS NULL and IS NOT NULL.',
+    discoveryExcludeSources: "Excluded sources",
+    discoveryExcludeSourcesHint:
+      'JSON strings such as ["codex"]. Case and spaces are significant. NULL callers are retained.',
+    discoveryFilterFormatError:
+      "Enter a JSON array for both extra filters and excluded sources. Use [] for an empty list.",
+    discoveryHistoryCheck: "Check saved configuration",
     discoverySourceTable: "Source table",
     discoverySqlColumn: "SQL column",
     discoveryStatusColumn: "Status column",

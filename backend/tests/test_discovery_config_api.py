@@ -81,7 +81,11 @@ def test_discovery_config_unset_returns_explicit_defaults(env):
     assert data["probe_concurrency"] == 2
     assert data["provider_id"] is None
     assert data["model"] is None
-    assert set(data["presets"]) == {"doris_audit_log", "dtb_tracking_table"}
+    assert set(data["presets"]) == {
+        "doris_audit_log",
+        "dtb_tracking_table",
+        "dtb_execute_query_audit",
+    }
 
     # Verify direct project_context entry point matches REST output
     ctx_cfg = project_context.discovery_config("default")
@@ -461,3 +465,186 @@ def test_discovery_config_provider_model_used_by_project_discovery_run_trigger(
     assert r2.status_code == 202, r2.text
     assert r2.json()["config_snapshot"]["provider_id"] == "prov-cfg"
     assert r2.json()["config_snapshot"]["model"] == "gpt-4.1"
+
+
+def test_dtb_audit_preset_is_pinned_at_project_creation(env):
+    from semantica_dataagent.db import ProjectSetting, sessions
+
+    client, token = env
+    project = _create_project(client, token, "New audit project")
+    with sessions()() as db:
+        preset = db.get(ProjectSetting, (project, "discovery_preset"))
+        assert preset is not None and preset.value == "dtb_execute_query_audit"
+        assert (
+            db.get(ProjectSetting, (project, "discovery_preset_version")).value == "1"
+        )
+        assert db.get(ProjectSetting, ("default", "discovery_preset")) is None
+    response = client.get(
+        f"/api/v1/projects/{project}/discovery-config", headers=_headers(token)
+    )
+    assert response.json()["exclude_sources"] == [
+        "ai-gov",
+        "codex",
+        "codex-skill",
+        "probe",
+        "fx-alert-checker",
+    ]
+
+
+def test_discovery_filter_switch_round_trip_and_rejects_corrupt_settings(env):
+    from datetime import UTC, datetime
+
+    import sqlglot
+    from semantica_dataagent import discovery_executor, project_context
+    from semantica_dataagent.db import ProjectSetting, sessions
+    from sqlglot import exp
+
+    client, token = env
+    path = "/api/v1/projects/default/discovery-config"
+    headers = _headers(token)
+    original = client.get(path, headers=headers).json()
+    now = datetime(2026, 11, 19, tzinfo=UTC)
+    original_sql = discovery_executor.build_query_history_sql(original, now=now)
+    updated = client.put(
+        path,
+        headers=headers,
+        json={
+            "preset": "dtb_execute_query_audit",
+            "exclude_sources": [],
+            "extra_filters": [["query_entry", "=", "dtb-data-query"]],
+        },
+    )
+    assert updated.status_code == 200, updated.text
+    persisted = client.get(path, headers=headers).json()
+    assert persisted["extra_filters"] == [["query_entry", "=", "dtb-data-query"]]
+    assert persisted["exclude_sources"] == []
+    sql = discovery_executor.build_query_history_sql(persisted, now=now)
+    assert (
+        sqlglot.parse_one(sql, read="doris").find(exp.Table).name
+        == "ods_bd_dtb_execute_query"
+    )
+
+    with sessions().begin() as db:
+        db.get(
+            ProjectSetting, ("default", "discovery_extra_filters")
+        ).value = "[invalid"
+    assert client.get(path, headers=headers).status_code == 422
+    with pytest.raises(ValueError, match="extra_filters"):
+        project_context.discovery_config("default")
+
+    rolled_back = client.put(path, headers=headers, json={"preset": "doris_audit_log"})
+    assert rolled_back.status_code == 200, rolled_back.text
+    restored = client.get(path, headers=headers).json()
+    assert restored["extra_filters"] == restored["exclude_sources"] == []
+    assert discovery_executor.build_query_history_sql(restored, now=now) == original_sql
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"extra_filters": ["user = 'codex'"]},
+        {"extra_filters": [["user) OR 1=1", "=", "codex"]]},
+        {"extra_filters": [["user", "unknown", "codex"]]},
+        {"extra_filters": [["user", "IN", [False]]]},
+        {"extra_filters": None},
+        {"exclude_sources": None},
+        {"exclude_sources": [1]},
+        {"exclude_sources": [" "]},
+        {"exclude_sources": ["x"] * 21},
+        {"caller_column": None, "exclude_sources": ["codex"]},
+    ],
+)
+def test_discovery_config_rejects_invalid_filters_without_saving(env, payload):
+    client, token = env
+    path = "/api/v1/projects/default/discovery-config"
+    headers = _headers(token)
+    original = client.get(path, headers=headers).json()
+    response = client.put(path, headers=headers, json=payload)
+    assert response.status_code == 422, response.text
+    assert client.get(path, headers=headers).json() == original
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (
+            "SELECT command denied to user 'analyst' for table 'ods_bd_dtb_execute_query'",
+            "permission_denied",
+        ),
+        (
+            "Table[ods_bd_dtb_execute_query] does not exist in database[ods]",
+            "table_missing",
+        ),
+        ("timeout", "timeout"),
+        ("empty", "empty"),
+        ("readable", "readable"),
+    ],
+)
+def test_dtb_audit_readability_is_bounded_and_never_falls_back(
+    env, monkeypatch, failure, expected
+):
+    import json
+
+    import httpx
+    import sqlglot
+    from semantica_dataagent import discovery_executor
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
+    from sqlglot import exp
+
+    client, token = env
+    project = _create_project(client, token, "Readability audit project")
+    headers = _headers(token)
+    submitted = []
+
+    def handler(request):
+        if request.url.path == "/async-execute":
+            submitted.append(json.loads(request.content))
+            return httpx.Response(200, json={"data": {"queryKey": "fixture"}})
+        assert request.url.path == "/result/fixture"
+        if failure == "timeout":
+            raise httpx.ReadTimeout("private upstream details")
+        data = (
+            {
+                "progress": 1,
+                "columns": [{"name": "present", "type": "int"}],
+                "data": [[1]] if failure == "readable" else [],
+            }
+            if failure in {"empty", "readable"}
+            else {"errorMessage": failure}
+        )
+        return httpx.Response(200, json={"data": {"status": "200", "data": data}})
+
+    class FixturePlugin:
+        def bind(self, _config, _token):
+            return DtbAiGatewayExecutor(
+                "http://fixture.local",
+                "fixture-key",
+                client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+                retry_delays=(),
+                poll_interval=0,
+            )
+
+    monkeypatch.setattr(
+        discovery_executor,
+        "resolve_discovery_dtb_runtime",
+        lambda _owner_id, project_id: (
+            (FixturePlugin(), {}, "fixture-key")
+            if project_id == project
+            else pytest.fail("检查请求使用了错误的项目")
+        ),
+    )
+    path = f"/api/v1/projects/{project}/discovery-config"
+    response = client.post(f"{path}/check", headers=headers)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == expected
+    assert ("Doris" in result["detail"]) == (expected not in {"empty", "readable"})
+    assert "private upstream" not in response.text and "analyst" not in response.text
+    assert len(submitted) == 1
+    tree = sqlglot.parse_one(submitted[0]["sql"], read="doris")
+    assert tree.find(exp.Table).name == "ods_bd_dtb_execute_query"
+    assert tree.args["limit"].expression.this == "1"
+    assert tree.expressions[0].alias == "present"
+    assert (
+        client.get(path, headers=headers).json()["preset"] == "dtb_execute_query_audit"
+    )

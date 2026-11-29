@@ -32,6 +32,10 @@ from .project_audit import actor_name, record_project_audit
 from .project_context import (
     ARCHIVED_DETAIL,
     DEFAULT_PROJECT_ID,
+    DISCOVERY_PRESET_KEY,
+    DISCOVERY_PRESET_VERSION,
+    DISCOVERY_PRESET_VERSION_KEY,
+    DTB_AUDIT_DISCOVERY_PRESET,
     FROZEN_STATUSES,
     GENERATION_PREFIX_KEY,
     SCHEDULE_INTERVAL_KEY,
@@ -851,6 +855,16 @@ def create_project_record(
                         project_id=project_id,
                         key=GENERATION_PREFIX_KEY,
                         value=project_id + "_",
+                    ),
+                    ProjectSetting(
+                        project_id=project_id,
+                        key=DISCOVERY_PRESET_KEY,
+                        value=DTB_AUDIT_DISCOVERY_PRESET,
+                    ),
+                    ProjectSetting(
+                        project_id=project_id,
+                        key=DISCOVERY_PRESET_VERSION_KEY,
+                        value=DISCOVERY_PRESET_VERSION,
                     ),
                 ]
             )

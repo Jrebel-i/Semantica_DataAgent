@@ -416,3 +416,160 @@ def test_execute_enforces_timeout_and_audits_failure(db_env, monkeypatch):
         audits = db.query(QueryAudit).filter(QueryAudit.owner_id == owner_id).all()
         assert len(audits) == 1
         assert audits[0].status == "failed"
+
+
+def test_dtb_audit_query_selects_only_eligible_rows_across_partition_boundary():
+    import sqlite3
+    from contextlib import closing
+
+    from semantica_dataagent import discovery_executor, project_context
+
+    cfg = project_context.discovery_presets().get("dtb_execute_query_audit")
+    assert cfg is not None, "DTB 审计预设缺失"
+    tree = sqlglot.parse_one(
+        discovery_executor.build_query_history_sql(
+            {**cfg, "lookback_days": 1},
+            now=datetime(2026, 11, 19, 0, 1, tzinfo=UTC),
+        ),
+        read="doris",
+    )
+    table = tree.find(exp.Table)
+    assert (table.catalog, table.db, table.name) == (
+        "hive",
+        "ods",
+        "ods_bd_dtb_execute_query",
+    )
+    where = tree.args["where"]
+    assert any(
+        node.this.name == "day_num" and node.expression.this == "20261118"
+        for node in where.find_all(exp.GTE)
+    )
+    assert any(
+        node.this.name == "day_num" and node.expression.this == "20261119"
+        for node in where.find_all(exp.LTE)
+    )
+    assert any(
+        node.this.name == "event_phase" and node.expression.this == "end"
+        for node in where.find_all(exp.EQ)
+    )
+    assert any(node.this.name == "error_message" for node in where.find_all(exp.Is))
+    assert any(
+        isinstance(node.this, exp.In) and node.this.this.name == "source_service"
+        for node in where.find_all(exp.Not)
+    )
+
+    table.replace(exp.to_table("query_audit"))
+    valid = {
+        "event_phase": "end",
+        "request_time": "2026-11-18 00:01:00",
+        "source_service": "business",
+        "query_entry": "dtb-data-query",
+        "error_message": None,
+        "day_num": "20261118",
+    }
+    cases = [
+        ("null error", {}),
+        ("empty error", {"error_message": ""}),
+        ("whitespace error", {"error_message": " \t"}),
+        ("nonempty error", {"error_message": "failure"}),
+        ("wrong phase", {"event_phase": "start"}),
+        ("wrong entry", {"query_entry": "other"}),
+        ("automated", {"source_service": "codex"}),
+        ("null caller", {"source_service": None}),
+        ("case variation", {"source_service": "Codex"}),
+        ("space variation", {"source_service": "codex "}),
+        ("previous bucket", {"day_num": "20261117"}),
+        ("next bucket", {"day_num": "20261120"}),
+        ("current bucket", {"day_num": "20261119"}),
+        ("too early in cutoff bucket", {"request_time": "2026-11-18 00:00:59"}),
+    ]
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute(
+            "CREATE TABLE query_audit (sql, event_phase, request_time, "
+            "source_service, query_entry, error_message, day_num)"
+        )
+        db.executemany(
+            "INSERT INTO query_audit VALUES (?, ?, ?, ?, ?, ?, ?)",
+            [(label, *(valid | changes).values()) for label, changes in cases],
+        )
+        rows = db.execute(tree.sql(dialect="sqlite")).fetchall()
+
+    assert {row[0] for row in rows} == {
+        "null error",
+        "empty error",
+        "null caller",
+        "case variation",
+        "space variation",
+        "current bucket",
+    }
+
+
+@pytest.mark.parametrize(
+    "bad_filters",
+    [
+        ["region = 'east'"],
+        [["region) OR 1=1", "=", "east"]],
+        [["region", "LIKE", "east"]],
+        [["region", "=", {"sql": "1 OR 1=1"}]],
+        [["region", "=", True]],
+        [["region", "=", 2**63]],
+        [["region", "=", "a" * 257]],
+        [["region", "IN", []]],
+        [["region", "IN", list(range(21))]],
+        [["region", "IS NULL", "value"]],
+        [["region", "=", None]],
+        [["region", "=", "east"]] * 21,
+        None,
+    ],
+)
+def test_history_sql_rejects_invalid_extra_filters(bad_filters):
+    from semantica_dataagent import discovery_executor, project_context
+
+    cfg = {
+        **project_context.discovery_presets()["doris_audit_log"],
+        "extra_filters": bad_filters,
+    }
+    with pytest.raises(discovery_executor.DiscoverySqlValidationError):
+        discovery_executor.build_query_history_sql(cfg)
+
+
+def test_history_sql_uses_literal_filters_and_empty_exclusions():
+    from semantica_dataagent import discovery_executor, project_context
+
+    value = "quoted 'label' and \\path"
+    cfg = {
+        **project_context.discovery_presets()["doris_audit_log"],
+        "caller_column": None,
+        "extra_filters": [
+            ["region", "=", value],
+            ["latency", "!=", 0],
+            ["team", "IN", ["a", "b"]],
+            ["error", "IS NULL", None],
+            ["source", "IS NOT NULL", None],
+        ],
+        "exclude_sources": [],
+    }
+    tree = sqlglot.parse_one(
+        discovery_executor.build_query_history_sql(cfg), read="doris"
+    )
+    match = next((eq for eq in tree.find_all(exp.EQ) if eq.this.name == "region"), None)
+    assert match is not None, "额外过滤未进入 WHERE"
+    assert match.expression.is_string and match.expression.this == value
+    where = tree.args["where"]
+    assert any(node.this.name == "latency" for node in where.find_all(exp.NEQ))
+    assert any(node.this.name == "team" for node in where.find_all(exp.In))
+    assert any(node.this.name == "error" for node in where.find_all(exp.Is))
+    assert not any(isinstance(node.this, exp.In) for node in where.find_all(exp.Not))
+
+
+@pytest.mark.parametrize("missing_field", ["extra_filters", "exclude_sources"])
+def test_versioned_history_snapshot_rejects_lost_filters(missing_field):
+    from semantica_dataagent import discovery_executor, project_context
+
+    cfg = project_context.discovery_presets()["doris_audit_log"]
+    cfg["preset_version"] = "1"
+    del cfg[missing_field]
+    with pytest.raises(
+        discovery_executor.DiscoverySqlValidationError, match=missing_field
+    ):
+        discovery_executor.build_query_history_sql(cfg)

@@ -8,6 +8,7 @@ import type { Project } from "./ProjectSelector";
 type DiscoveryConfig = components["schemas"]["DiscoveryConfigView"];
 type DiscoveryConfigUpdate = components["schemas"]["DiscoveryConfigUpdate"];
 type DiscoveryPresetTemplate = components["schemas"]["DiscoveryPresetTemplate"];
+type DiscoveryHistoryCheck = components["schemas"]["DiscoveryHistoryCheckView"];
 type DiscoveryRun = components["schemas"]["DiscoveryRunView"];
 type DiscoveryRunDetail = components["schemas"]["DiscoveryRunDetailView"];
 type DiscoveryCandidate = components["schemas"]["DiscoveryCandidateView"];
@@ -29,6 +30,8 @@ export const FALLBACK_DISCOVERY_PRESETS: Record<
     caller_column: "user",
     dialect_column: null,
     success_statuses: ["EOF", "OK"],
+    extra_filters: [],
+    exclude_sources: [],
   },
   dtb_tracking_table: {
     preset: "dtb_tracking_table",
@@ -40,6 +43,25 @@ export const FALLBACK_DISCOVERY_PRESETS: Record<
     caller_column: "user_name",
     dialect_column: "engine_type",
     success_statuses: ["SUCCESS", "SUCCEEDED", "FINISHED"],
+    extra_filters: [],
+    exclude_sources: [],
+  },
+  dtb_execute_query_audit: {
+    preset: "dtb_execute_query_audit",
+    source_table: "hive.ods.ods_bd_dtb_execute_query",
+    sql_column: "sql",
+    status_column: "event_phase",
+    time_column: "request_time",
+    caller_column: "source_service",
+    success_statuses: ["end"],
+    extra_filters: [["query_entry", "=", "dtb-data-query"]],
+    exclude_sources: [
+      "ai-gov",
+      "codex",
+      "codex-skill",
+      "probe",
+      "fx-alert-checker",
+    ],
   },
 };
 
@@ -57,6 +79,13 @@ const DEFAULT_DISCOVERY_CONFIG: DiscoveryConfig = {
   model: null,
   presets: FALLBACK_DISCOVERY_PRESETS,
 };
+
+function discoveryFilterDraft(config: DiscoveryPresetTemplate) {
+  return {
+    extra_filters: JSON.stringify(config.extra_filters ?? []),
+    exclude_sources: JSON.stringify(config.exclude_sources ?? []),
+  };
+}
 
 function formatDateTime(value: string | null | undefined): string {
   if (!value) return "-";
@@ -335,6 +364,17 @@ export function DiscoveryPanel({
   const [successStatusesText, setSuccessStatusesText] = useState(
     DEFAULT_DISCOVERY_CONFIG.success_statuses.join(", "),
   );
+  const [filterDraft, setFilterDraft] = useState(() =>
+    discoveryFilterDraft(DEFAULT_DISCOVERY_CONFIG),
+  );
+  const [savedConfig, setSavedConfig] = useState<{
+    project: string;
+    preset: DiscoveryPreset;
+    supportsFilters: boolean;
+  } | null>(null);
+  const [historyCheck, setHistoryCheck] =
+    useState<DiscoveryHistoryCheck | null>(null);
+  const [checkingHistory, setCheckingHistory] = useState(false);
   const [runs, setRuns] = useState<DiscoveryRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState("");
   const [selectedDetail, setSelectedDetail] =
@@ -362,6 +402,8 @@ export function DiscoveryPanel({
   const [unsupportedByServer, setUnsupportedByServer] = useState(false);
   const [error, setError] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
+  const configLoaded = savedConfig?.project === project;
+  const supportsFilters = configLoaded && savedConfig.supportsFilters;
 
   const loadDtbTokenStatus = useCallback(
     async (signal?: AbortSignal) => {
@@ -403,7 +445,13 @@ export function DiscoveryPanel({
           signal,
         }),
       ]);
-      if (cfgRes.status === 422) {
+      const configError = cfgRes.ok
+        ? ""
+        : await readErrorDetail(cfgRes, t.error);
+      if (
+        cfgRes.status === 422 &&
+        configError === "文档型项目不支持知识发现配置"
+      ) {
         if (
           !signal?.aborted &&
           requestGenRef.current === gen &&
@@ -414,7 +462,7 @@ export function DiscoveryPanel({
         return;
       }
       if (!cfgRes.ok) {
-        throw new Error(await readErrorDetail(cfgRes, t.error));
+        throw new Error(configError);
       }
       if (!runsRes.ok) {
         throw new Error(await readErrorDetail(runsRes, t.error));
@@ -435,6 +483,13 @@ export function DiscoveryPanel({
         presets: nextConfig.presets ?? FALLBACK_DISCOVERY_PRESETS,
       });
       setSuccessStatusesText((nextConfig.success_statuses ?? []).join(", "));
+      setFilterDraft(discoveryFilterDraft(nextConfig));
+      setSavedConfig({
+        project: targetProject,
+        preset: nextConfig.preset,
+        supportsFilters: nextConfig.extra_filters !== undefined,
+      });
+      setHistoryCheck(null);
       const safeRuns = Array.isArray(nextRuns) ? nextRuns : [];
       setRuns(safeRuns);
       setSelectedRunId((prev) =>
@@ -457,6 +512,9 @@ export function DiscoveryPanel({
     setSelectedRunId("");
     setSelectedDetail(null);
     setConfig(DEFAULT_DISCOVERY_CONFIG);
+    setFilterDraft(discoveryFilterDraft(DEFAULT_DISCOVERY_CONFIG));
+    setSavedConfig(null);
+    setHistoryCheck(null);
     setSuccessStatusesText(
       DEFAULT_DISCOVERY_CONFIG.success_statuses.join(", "),
     );
@@ -588,12 +646,33 @@ export function DiscoveryPanel({
       success_statuses: [...template.success_statuses],
     }));
     setSuccessStatusesText(template.success_statuses.join(", "));
+    setFilterDraft(discoveryFilterDraft(template));
+    setHistoryCheck(null);
   }
 
   async function saveConfig() {
-    if (isArchivedProject || isDocumentProject) return;
+    if (isArchivedProject || isDocumentProject || !configLoaded) return;
     const targetProject = project;
+    const gen = requestGenRef.current;
     const parsedStatuses = parseStatusList(successStatusesText);
+    let filters: Pick<
+      DiscoveryConfigUpdate,
+      "extra_filters" | "exclude_sources"
+    > = {};
+    if (supportsFilters) {
+      try {
+        const extra: unknown = JSON.parse(filterDraft.extra_filters);
+        const excluded: unknown = JSON.parse(filterDraft.exclude_sources);
+        if (!Array.isArray(extra) || !Array.isArray(excluded)) {
+          throw new Error(t.discoveryFilterFormatError);
+        }
+        filters = { extra_filters: extra, exclude_sources: excluded };
+      } catch {
+        setSaveNotice("");
+        setError(t.discoveryFilterFormatError);
+        return;
+      }
+    }
     setSaving(true);
     setError("");
     setSaveNotice("");
@@ -607,6 +686,7 @@ export function DiscoveryPanel({
       caller_column: config.caller_column?.trim() || null,
       dialect_column: config.dialect_column?.trim() || null,
       success_statuses: parsedStatuses,
+      ...filters,
       lookback_days: config.lookback_days,
       max_queries: config.max_queries,
       min_frequency: config.min_frequency,
@@ -634,21 +714,69 @@ export function DiscoveryPanel({
         throw new Error(await readErrorDetail(response, t.error));
       }
       const updated = (await response.json()) as DiscoveryConfig;
-      if (projectRef.current === targetProject) {
+      if (
+        projectRef.current === targetProject &&
+        requestGenRef.current === gen
+      ) {
         setConfig({
           ...DEFAULT_DISCOVERY_CONFIG,
           ...updated,
           presets: updated.presets ?? FALLBACK_DISCOVERY_PRESETS,
         });
         setSuccessStatusesText((updated.success_statuses ?? []).join(", "));
+        setFilterDraft(discoveryFilterDraft(updated));
+        setSavedConfig({
+          project: targetProject,
+          preset: updated.preset,
+          supportsFilters: updated.extra_filters !== undefined,
+        });
+        setHistoryCheck(null);
         setSaveNotice(t.discoveryConfigSaved);
       }
     } catch (failure) {
-      if (projectRef.current === targetProject) {
+      if (
+        projectRef.current === targetProject &&
+        requestGenRef.current === gen
+      ) {
         setError(failure instanceof Error ? failure.message : t.error);
       }
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function checkHistory() {
+    if (!configLoaded || savedConfig.preset !== "dtb_execute_query_audit")
+      return;
+    const targetProject = project;
+    const gen = requestGenRef.current;
+    setCheckingHistory(true);
+    setHistoryCheck(null);
+    setError("");
+    try {
+      const response = await fetch(
+        `/api/v1/projects/${encodeURIComponent(targetProject)}/discovery-config/check`,
+        { method: "POST", headers: { Authorization: `Bearer ${token}` } },
+      );
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response, t.error));
+      }
+      const result = (await response.json()) as DiscoveryHistoryCheck;
+      if (
+        projectRef.current === targetProject &&
+        requestGenRef.current === gen
+      ) {
+        setHistoryCheck(result);
+      }
+    } catch (failure) {
+      if (
+        projectRef.current === targetProject &&
+        requestGenRef.current === gen
+      ) {
+        setError(failure instanceof Error ? failure.message : t.error);
+      }
+    } finally {
+      setCheckingHistory(false);
     }
   }
 
@@ -831,6 +959,11 @@ export function DiscoveryPanel({
             >
               <option value="doris_audit_log">{t.discoveryPresetDoris}</option>
               <option value="dtb_tracking_table">{t.discoveryPresetDtb}</option>
+              {supportsFilters && (
+                <option value="dtb_execute_query_audit">
+                  {t.discoveryPresetDtbAudit}
+                </option>
+              )}
             </select>
           </div>
 
@@ -949,6 +1082,53 @@ export function DiscoveryPanel({
               onChange={(e) => setSuccessStatusesText(e.target.value)}
             />
           </div>
+
+          {supportsFilters && (
+            <>
+              <div className="evolution-field">
+                <label htmlFor="disc-extra-filters">
+                  {t.discoveryExtraFilters}
+                </label>
+                <textarea
+                  id="disc-extra-filters"
+                  aria-describedby="disc-extra-filters-hint"
+                  rows={3}
+                  disabled={isArchivedProject}
+                  value={filterDraft.extra_filters}
+                  onChange={(e) =>
+                    setFilterDraft((prev) => ({
+                      ...prev,
+                      extra_filters: e.target.value,
+                    }))
+                  }
+                />
+                <small id="disc-extra-filters-hint">
+                  {t.discoveryExtraFiltersHint}
+                </small>
+              </div>
+              <div className="evolution-field">
+                <label htmlFor="disc-exclude-sources">
+                  {t.discoveryExcludeSources}
+                </label>
+                <textarea
+                  id="disc-exclude-sources"
+                  aria-describedby="disc-exclude-sources-hint"
+                  rows={3}
+                  disabled={isArchivedProject}
+                  value={filterDraft.exclude_sources}
+                  onChange={(e) =>
+                    setFilterDraft((prev) => ({
+                      ...prev,
+                      exclude_sources: e.target.value,
+                    }))
+                  }
+                />
+                <small id="disc-exclude-sources-hint">
+                  {t.discoveryExcludeSourcesHint}
+                </small>
+              </div>
+            </>
+          )}
 
           <div className="evolution-field">
             <label htmlFor="disc-lookback-days">
@@ -1159,12 +1339,33 @@ export function DiscoveryPanel({
           <Button
             type="primary"
             loading={saving}
-            disabled={isArchivedProject}
+            disabled={isArchivedProject || !configLoaded || checkingHistory}
             onClick={() => void saveConfig()}
           >
             {t.discoverySaveConfig}
           </Button>
+          {configLoaded && savedConfig.preset === "dtb_execute_query_audit" && (
+            <Button
+              loading={checkingHistory}
+              disabled={isArchivedProject || saving || dtbConfigured !== true}
+              onClick={() => void checkHistory()}
+            >
+              {t.discoveryHistoryCheck}
+            </Button>
+          )}
         </div>
+        {historyCheck && (
+          <Alert
+            type={
+              historyCheck.status === "readable" ||
+              historyCheck.status === "empty"
+                ? "success"
+                : "warning"
+            }
+            title={historyCheck.detail}
+            showIcon
+          />
+        )}
       </section>
 
       <section className="card section-card">
