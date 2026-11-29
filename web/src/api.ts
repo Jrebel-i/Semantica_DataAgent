@@ -876,6 +876,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/discovery-config/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Check Project Discovery History */
+        post: operations["check_project_discovery_history_api_v1_projects__project_id__discovery_config_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/discovery/runs": {
         parameters: {
             query?: never;
@@ -2338,6 +2355,8 @@ export interface components {
             database_column?: string | null;
             /** Dialect Column */
             dialect_column?: string | null;
+            exclude_sources?: components["schemas"]["ExcludeSources"];
+            extra_filters?: components["schemas"]["ExtraFilters"];
             /** Lookback Days */
             lookback_days?: number | null;
             /** Max Fk Candidates */
@@ -2351,7 +2370,7 @@ export interface components {
             /** Model */
             model?: string | null;
             /** Preset */
-            preset?: ("doris_audit_log" | "dtb_tracking_table") | null;
+            preset?: ("doris_audit_log" | "dtb_tracking_table" | "dtb_execute_query_audit") | null;
             /** Probe Concurrency */
             probe_concurrency?: number | null;
             /** Probe Timeout Seconds */
@@ -2379,6 +2398,8 @@ export interface components {
             database_column?: string | null;
             /** Dialect Column */
             dialect_column?: string | null;
+            exclude_sources: components["schemas"]["ExcludeSources"];
+            extra_filters: components["schemas"]["ExtraFilters"];
             /** Lookback Days */
             lookback_days: number;
             /** Max Fk Candidates */
@@ -2395,7 +2416,7 @@ export interface components {
              * Preset
              * @enum {string}
              */
-            preset: "doris_audit_log" | "dtb_tracking_table";
+            preset: "doris_audit_log" | "dtb_tracking_table" | "dtb_execute_query_audit";
             /** Presets */
             presets?: {
                 [key: string]: components["schemas"]["DiscoveryPresetTemplate"];
@@ -2419,6 +2440,16 @@ export interface components {
             /** Time Column */
             time_column: string;
         };
+        /** DiscoveryHistoryCheckView */
+        DiscoveryHistoryCheckView: {
+            /** Detail */
+            detail: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "readable" | "empty" | "permission_denied" | "table_missing" | "timeout" | "failed";
+        };
         /** DiscoveryPresetTemplate */
         DiscoveryPresetTemplate: {
             /** Caller Column */
@@ -2427,11 +2458,13 @@ export interface components {
             database_column?: string | null;
             /** Dialect Column */
             dialect_column?: string | null;
+            exclude_sources: components["schemas"]["ExcludeSources"];
+            extra_filters: components["schemas"]["ExtraFilters"];
             /**
              * Preset
              * @enum {string}
              */
-            preset: "doris_audit_log" | "dtb_tracking_table";
+            preset: "doris_audit_log" | "dtb_tracking_table" | "dtb_execute_query_audit";
             /** Source Table */
             source_table: string;
             /** Sql Column */
@@ -3214,11 +3247,25 @@ export interface components {
             /** Window Until */
             window_until?: string | null;
         };
+        ExcludeSources: string[];
         /** ExecuteInput */
         ExecuteInput: {
             /** Limit */
             limit?: number | null;
         };
+        ExtraFilters: ([
+            string,
+            "=" | "!=",
+            components["schemas"]["FilterLiteral"]
+        ] | [
+            string,
+            "IN",
+            components["schemas"]["FilterLiteral"][]
+        ] | [
+            string,
+            "IS NULL" | "IS NOT NULL",
+            null
+        ])[];
         /** FieldView */
         FieldView: {
             /** Comment */
@@ -3240,6 +3287,7 @@ export interface components {
             /** Type */
             type: string;
         };
+        FilterLiteral: string | number;
         /** FilterRules */
         FilterRules: {
             /**
@@ -6927,6 +6975,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DiscoveryConfigView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_project_discovery_history_api_v1_projects__project_id__discovery_config_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiscoveryHistoryCheckView"];
                 };
             };
             /** @description Validation Error */

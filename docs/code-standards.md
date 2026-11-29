@@ -333,7 +333,13 @@ provider 的 base_url 与 api_key 每轮按会话当前设置重新下发给 run
 
 ## 查询执行失败诊断与目录限定
 
-查询执行失败时只在既有 `plan_data` 中写入固定的 `execution_failure={stage, category}`，不新增迁移。`stage` 只允许 `validate_sql`、`table_catalog`、`submit`、`wait`、`result`、`unknown`；`category` 只允许 `table_or_catalog`、`sql`、`authentication`、`data_source`、`timeout`、`result`、`unknown`。DTB 轮询的 `errorMessage` 是自由文本：只有已核实的完整形态 `Table[<identifier>]does not exist in database[<identifier>]`（标识符字符集受限、整串匹配）归为 `poll/table_or_catalog`；其余形态，包括含关键字但结构不符或带敏感标记的文本，一律 `poll/unknown`。该协议没有可靠的 SQL 错误形态，因此不猜 SQL 类别；HTTP 401 才是 `authentication`，httpx 超时和传输错误分别归为 `timeout` 与 `data_source`。原始 `errorMessage` 永不进入异常文本、响应、日志、SSE 或遥测。失败前已经提交拿到 `query_key` 时必须保留该内部关联标识，但查询仍为 `failed`，不得因此获得结果读取、直接下载或下载链接权限。执行期 HTTP 反馈（含 SQL 重校验、元数据读取和分区/目录校验）只返回固定文案，不转发原异常 `detail`；原始 `errorMessage`、stderr、命令 input、SQL、字面值和结果行不得进入响应、日志、SSE 或遥测。对话轮次失败只持久化并发送 `Agent failed: <stage>/<category>`；没有可信诊断属性的异常固定降级为 `unknown/unknown`，不拼接异常类名或原文。
+查询执行失败时只在既有 `plan_data` 中写入固定的 `execution_failure={stage, category}`，不新增迁移。`stage` 只允许 `validate_sql`、`table_catalog`、`submit`、`wait`、`result`、`unknown`；`category` 只允许 `table_or_catalog`、`permission_denied`、`sql`、`authentication`、`data_source`、`timeout`、`result`、`unknown`。直连 DTB 与 AI Gov 网关共用轮询分类。只对原始长度不超过 512 字符的 `errorMessage` 去掉首尾空白后整串匹配以下形态：
+
+- `Table[<identifier>]does not exist in database[<identifier>]` 归为 `poll/table_or_catalog`。标识符限 1–128 个 ASCII 字母、数字或 `_.@#$-`，固定分隔处允许空白。
+- `SELECT command denied to user '<user>'@'<host>' for table '<table>'` 归为 `poll/permission_denied`。整串固定前缀为 `SELECT command denied to user '`，`@'<host>'` 整体可省略；用户、主机、表三段都必须非空，各限 1–128 个字符，且只允许列出的 ASCII 字母、数字与标点：用户为 `_.@#$%-`，主机为 `_.:%-`，表为 `_.-`。缺少 `@'<host>'` 之外的分隔、缺少 `for table '<table>'` 后缀、出现额外前后缀、字符集不符或超长都不匹配。权限类别只描述分类，原始 `errorMessage` 仍不外泄。真实网关权限错误形态待 #398 核实。
+- 其余形态（包含仅关键字、截断、额外后缀、字符集不符或超长）归为 `poll/unknown`。执行记录将轮询阶段映射为 `wait`。HTTP 或业务认证失败使用执行器已有的 `authentication` 判断，httpx 超时和传输错误分别归为 `timeout` 与 `data_source`。
+
+原始 `errorMessage` 永不进入异常文本、响应、日志、SSE 或遥测。失败前已经提交拿到 `query_key` 时必须保留该内部关联标识，但查询仍为 `failed`，不得因此获得结果读取、直接下载或下载链接权限。执行期 HTTP 反馈（含 SQL 重校验、元数据读取和分区/目录校验）只返回固定文案，不转发原异常 `detail`；原始 `errorMessage`、stderr、命令 input、SQL、字面值和结果行不得进入响应、日志、SSE 或遥测。对话轮次失败只持久化并发送 `Agent failed: <stage>/<category>`；没有可信诊断属性的异常固定降级为 `unknown/unknown`，不拼接异常类名或原文。
 
 物理表以 SQL AST 中的三段式 `catalog.database.table` 为准，任何校验、分区分析和取样 SQL 都必须保留已有 catalog。知识代带 catalog 时按 `catalog + database + name` 精确匹配；此时省略 catalog 的两段式表名一律拒绝并提示改用完整限定，因为计划表名带 catalog 而实际 SQL 不带时可能落到默认目录，不能由计划悄悄补全。旧知识代没有 catalog 时，仅当 `database.table` 在知识中唯一且请求的 catalog 是 `internal`、`hive`、`AwsDataCatalog` 之一时兼容，不删除也不改写已有 catalog；两段式旧用法继续可用。`describe_tables` 的 `names` 支持三段式并按存储的 catalog 精确过滤，知识无 catalog 时三段式请求返回空，不回退到其它目录的同名表。知识 `summary` 模式若原始表属性带 catalog 必须原样保留，不能因手工挑字段丢失。两段式表名跨多个 catalog 时返回 422，要求使用 `catalog.database.table`；未知 catalog 不带前缀猜测，也不批量给 SQL 补 catalog。`MAX` 最新分区子查询的内外表必须显式限定到同一 catalog；一端省略 catalog 时即使知识元数据唯一也不视为同一物理表，因为 Doris 的默认目录可能不同。分区问题的 `table` 字段只使用知识元数据中的可靠物理标识，元数据缺失时为 `<unknown>`（非物理表来源为 `<unsupported>`），不使用别名或 AST 原文。无法确定时返回固定安全类别和明确建议，不能悄悄改 SQL、删条件或把历史未复现的根因写成已确认结论。
 
@@ -432,9 +438,13 @@ MCP 认证层对绑定项目已归档或删除中的 agent 凭据仍在工具分
 
 ## 查询历史挖掘与受控数据探活冷启动发现
 
-- **项目级查询历史源配置与双预设（[ADR 0011](adr/0011-query-history-mining-and-data-probed-relationships.md)、`discovery_api.py`、`project_context.py`）**：
-  - 全部发现配置读写统一封装在 `project_context.py`（由 `tests/test_project_context_guard.py` 守护）。`GET/PUT /api/v1/projects/{project_id}/discovery-config` 仅面向系统管理员与项目管理员开放，内置 `doris_audit_log` 与 `dtb_tracking_table` 两套预设模板并支持自定义源表名、关键列映射、成功状态值、挖掘/探活预算及可选 `provider_id` / `model`。
+- **项目级查询历史源配置与预设（[ADR 0011](adr/0011-query-history-mining-and-data-probed-relationships.md)、`discovery_api.py`、`project_context.py`）**：
+  - 全部发现配置读写统一封装在 `project_context.py`（由 `tests/test_project_context_guard.py` 守护）。`GET/PUT /api/v1/projects/{project_id}/discovery-config` 仅面向系统管理员与项目管理员开放，内置 `doris_audit_log`、`dtb_tracking_table` 和 `dtb_execute_query_audit` 三套预设模板并支持自定义源表名、关键列映射、成功状态值、挖掘/探活预算及可选 `provider_id` / `model`。
   - 文档型项目返回 `422`；归档或删除中项目 `GET` 可只读查看，`PUT` 与触发运行统一返回 `409 项目已归档`。
+  - 新项目显式保存 `dtb_execute_query_audit` 和预设版本。缺省预设记录（含已有默认项目）按 `doris_audit_log` 解析。DTB 审计表为 `hive.ods.ods_bd_dtb_execute_query`，列映射为 `sql`、`request_time`、`source_service`、`event_phase`，成功值为 `end`。按回看窗口裁剪 `day_num`，错误字段仅接受 NULL 或空串。预设额外保留 `query_entry = 'dtb-data-query'`，默认排除 `ai-gov`、`codex`、`codex-skill`、`probe` 和 `fx-alert-checker`。
+  - `extra_filters` 是 AND 连接的「列、运算符、值」三元组列表，运算符限 `=`、`!=`、`IN`、`IS NULL`、`IS NOT NULL`。值按类型、长度及集合规模校验并转换为 AST 字面量，拒绝自由 SQL。API 保存（`PUT` 请求校验并通过 `_build_config_view` 重读）、持久化反序列化（`project_context.discovery_config` 读取项目设置）和执行前（`discovery_executor.build_query_history_sql` 与运行快照校验）三处都校验，损坏配置拒绝取数；`knowledge_synthesizer.resolve_llm_provider` 只为选择发现模型读取该配置，读取失败时按未配置发现专用 provider 处理、回落到系统默认，不吞掉取数侧拒绝。
+  - `exclude_sources` 是调用方列的字符串排除列表，生成 `NOT IN`。比较保留大小写和空白，保留 NULL 调用方。显式空列表不添加来源谓词。
+  - 管理员可 POST `/api/v1/projects/{project_id}/discovery-config/check` 检查已保存的 DTB 查询审计配置。查询同一回看窗口，仅投影各列空值标志，限一行、本地等待至多五秒。具体结果为 `readable`（可读有数据）、`empty`（可读空窗）、`permission_denied`（权限不足）、`table_missing`（表缺失）、`timeout`（超时），其它执行失败为 `failed`。缺凭据、认证失败、配置无效或执行器不可用分别保留 HTTP 400、401、422、503 和固定提示，且都附带“管理员可改选 Doris 审计日志预设”，不回传上游原文。检查失败时同样提示可改选 Doris 预设；检查本身不切换、不自动回退数据来源，数据来源只由管理员保存设置变更。
 - **AST 只读 SQL 构造与个人 DTB 令牌执行审计（`discovery_executor.py`、`query_history_miner.py`）**：
   - 查询历史拉取与数据探活 SQL 一律由 `sqlglot` AST 结合合法标识符与状态白名单拼装受控只读 `SELECT` 并强制 `LIMIT`，严禁用户手写任意自由 SQL 模板。
   - **知识发现运行**仅允许管理员按需手动触发，强制使用触发人保存在个人设置中的个人 DTB 令牌（`GET /api/v1/me/dtb-token`，未配置返回 `400`，绝不在后台定时任务静默借用他人凭据）；所有经 DTB 执行的查询均全量写入 `QueryAudit` 审计记录。拉回的 SQL 经 `sqlglot` 剥离字面量与敏感凭据并按结构指纹聚类，按频次与去重调用方筛选高频口径、非分区默认过滤约束与等值连接对。

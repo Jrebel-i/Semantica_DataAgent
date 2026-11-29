@@ -29,6 +29,7 @@ from .db import (
     Setting,
     sessions,
 )
+from .discovery_filters import DiscoveryFilterConfigError
 from .eval_questions import extract_tables_and_fields
 from .markdown import doc_ref
 from .semantic_overrides import (
@@ -179,9 +180,13 @@ def resolve_llm_provider(
                         "evolution_model"
                     )
             elif source_type == "discovery":
-                disc_cfg = project_context.discovery_config(project_id, db)
-                configured_pid = disc_cfg.get("provider_id")
-                configured_model = configured_model or disc_cfg.get("model")
+                try:
+                    disc_cfg = project_context.discovery_config(project_id, db)
+                except DiscoveryFilterConfigError:
+                    pass  # This lookup selects a model. History reads still reject the configuration.
+                else:
+                    configured_pid = disc_cfg.get("provider_id")
+                    configured_model = configured_model or disc_cfg.get("model")
 
         system_pid = _configured_system_setting(
             db, "assistant_provider_id", "DATAAGENT_ASK_PROVIDER_ID"

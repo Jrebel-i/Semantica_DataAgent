@@ -186,6 +186,48 @@ def test_gateway_executor_rejects_auth_errors_bad_downloads_and_missing_table():
     asyncio.run(run())
 
 
+@pytest.mark.parametrize(
+    ("message", "category"),
+    [
+        (
+            "SELECT command denied to user 'gw-user'@'10.0.0.1' for table 'shop.orders'",
+            "permission_denied",
+        ),
+        ("SELECT command denied to user 'gw-user'", "unknown"),
+        (
+            "SELECT command denied to user 'gw-user' for table 'orders'" + " " * 513,
+            "unknown",
+        ),
+    ],
+)
+def test_gateway_poll_permission_shape_is_bounded(message, category):
+    async def run():
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(
+                lambda _: httpx.Response(
+                    200,
+                    json={
+                        "data": {
+                            "status": "200",
+                            "data": {"progress": 1.0, "errorMessage": message},
+                        }
+                    },
+                )
+            )
+        ) as client:
+            ex = DtbAiGatewayExecutor(
+                DEFAULT_AI_GOV_DTB_URL, "dev-key", client=client, retry_delays=()
+            )
+            with pytest.raises(DtbError) as exc_info:
+                await ex.poll("q1")
+            return exc_info.value
+
+    error = asyncio.run(run())
+    assert error.failure_stage == "poll"
+    assert error.failure_category == category
+    assert message.strip() not in str(error)
+
+
 def test_gateway_puller_fetcher_and_plugin_pull(tmp_path, monkeypatch):
     submitted_payloads: list[dict] = []
 

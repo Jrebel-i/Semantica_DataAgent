@@ -23,6 +23,7 @@ import uuid
 from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +39,11 @@ from .db import (
     Setting,
     generation_pointer,
     sessions,
+)
+from .discovery_filters import (
+    DiscoveryFilterConfigError,
+    validate_discovery_filter,
+    validate_exclude_sources_caller,
 )
 
 DEFAULT_PROJECT_ID = "default"
@@ -84,6 +90,9 @@ DEFAULT_EVOLUTION_MAX_EVAL_CASES = 20
 DEFAULT_EVOLUTION_MAX_TRACES_PER_RUN = 200
 
 DISCOVERY_PRESET_KEY = "discovery_preset"
+DISCOVERY_PRESET_VERSION_KEY = "discovery_preset_version"
+DISCOVERY_EXTRA_FILTERS_KEY = "discovery_extra_filters"
+DISCOVERY_EXCLUDE_SOURCES_KEY = "discovery_exclude_sources"
 DISCOVERY_SOURCE_TABLE_KEY = "discovery_source_table"
 DISCOVERY_SQL_COLUMN_KEY = "discovery_sql_column"
 DISCOVERY_STATUS_COLUMN_KEY = "discovery_status_column"
@@ -105,6 +114,9 @@ DISCOVERY_MODEL_KEY = "discovery_model"
 
 DISCOVERY_SETTING_KEYS = (
     DISCOVERY_PRESET_KEY,
+    DISCOVERY_PRESET_VERSION_KEY,
+    DISCOVERY_EXTRA_FILTERS_KEY,
+    DISCOVERY_EXCLUDE_SOURCES_KEY,
     DISCOVERY_SOURCE_TABLE_KEY,
     DISCOVERY_SQL_COLUMN_KEY,
     DISCOVERY_STATUS_COLUMN_KEY,
@@ -126,6 +138,8 @@ DISCOVERY_SETTING_KEYS = (
 )
 
 DEFAULT_DISCOVERY_PRESET = "doris_audit_log"
+DTB_AUDIT_DISCOVERY_PRESET = "dtb_execute_query_audit"
+DISCOVERY_PRESET_VERSION = "1"
 DEFAULT_DISCOVERY_LOOKBACK_DAYS = 7
 DEFAULT_DISCOVERY_MAX_QUERIES = 5000
 DEFAULT_DISCOVERY_MIN_FREQUENCY = 3
@@ -146,6 +160,8 @@ DISCOVERY_PRESETS: dict[str, dict[str, Any]] = {
         "caller_column": "user",
         "dialect_column": None,
         "success_statuses": ["EOF", "OK"],
+        "extra_filters": [],
+        "exclude_sources": [],
     },
     "dtb_tracking_table": {
         "preset": "dtb_tracking_table",
@@ -157,6 +173,27 @@ DISCOVERY_PRESETS: dict[str, dict[str, Any]] = {
         "caller_column": "user_name",
         "dialect_column": "engine_type",
         "success_statuses": ["SUCCESS", "SUCCEEDED", "FINISHED"],
+        "extra_filters": [],
+        "exclude_sources": [],
+    },
+    DTB_AUDIT_DISCOVERY_PRESET: {
+        "preset": DTB_AUDIT_DISCOVERY_PRESET,
+        "source_table": "hive.ods.ods_bd_dtb_execute_query",
+        "sql_column": "sql",
+        "status_column": "event_phase",
+        "time_column": "request_time",
+        "database_column": None,
+        "caller_column": "source_service",
+        "dialect_column": None,
+        "success_statuses": ["end"],
+        "extra_filters": [["query_entry", "=", "dtb-data-query"]],
+        "exclude_sources": [
+            "ai-gov",
+            "codex",
+            "codex-skill",
+            "probe",
+            "fx-alert-checker",
+        ],
     },
 }
 
@@ -392,10 +429,41 @@ def _parse_discovery_success_statuses(
 
 def discovery_presets() -> dict[str, dict[str, Any]]:
     """Return deep copies of the built-in query-history preset templates."""
-    return {
-        name: {**tpl, "success_statuses": list(tpl["success_statuses"])}
-        for name, tpl in DISCOVERY_PRESETS.items()
-    }
+    return deepcopy(DISCOVERY_PRESETS)
+
+
+def resolve_discovery_preset(raw: str | None) -> str:
+    preset = _optional_str_setting(raw)
+    return (
+        preset
+        if preset is not None and preset in DISCOVERY_PRESETS
+        else DEFAULT_DISCOVERY_PRESET
+    )
+
+
+def read_saved_discovery_preset(db, project_id: str) -> str:
+    """Read the original value so a save can replace an invalid preset."""
+    row = db.get(ProjectSetting, (project_id, DISCOVERY_PRESET_KEY))
+    return row.value if row is not None else DEFAULT_DISCOVERY_PRESET
+
+
+def write_discovery_setting(db, project_id: str, key: str, value: str | None) -> None:
+    row = db.get(ProjectSetting, (project_id, key))
+    if value is None:
+        if row is not None:
+            db.delete(row)
+        return
+    if row is None:
+        db.add(ProjectSetting(project_id=project_id, key=key, value=value))
+    else:
+        row.value = value
+
+
+def write_discovery_preset(db, project_id: str, preset: str) -> None:
+    write_discovery_setting(db, project_id, DISCOVERY_PRESET_KEY, preset)
+    write_discovery_setting(
+        db, project_id, DISCOVERY_PRESET_VERSION_KEY, DISCOVERY_PRESET_VERSION
+    )
 
 
 def discovery_config(project_id: str, db=None) -> dict[str, Any]:
@@ -412,9 +480,30 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
         )
         .all()
     }
-    raw_preset = _optional_str_setting(rows.get(DISCOVERY_PRESET_KEY))
-    preset = raw_preset if raw_preset in DISCOVERY_PRESETS else DEFAULT_DISCOVERY_PRESET
+    preset = resolve_discovery_preset(rows.get(DISCOVERY_PRESET_KEY))
     template = DISCOVERY_PRESETS[preset]
+    if DISCOVERY_PRESET_VERSION_KEY in rows and (
+        rows[DISCOVERY_PRESET_VERSION_KEY] != DISCOVERY_PRESET_VERSION
+        or rows.get(DISCOVERY_PRESET_KEY) not in DISCOVERY_PRESETS
+    ):
+        raise DiscoveryFilterConfigError("历史查询预设或版本无效，请重新保存发现配置")
+    caller_column = _parse_optional_discovery_column(
+        rows, DISCOVERY_CALLER_COLUMN_KEY, template["caller_column"]
+    )
+    filters = {
+        field: validate_discovery_filter(field, rows[key], stored=True)
+        if key in rows
+        else deepcopy(template[field])
+        for field, key in (
+            ("extra_filters", DISCOVERY_EXTRA_FILTERS_KEY),
+            ("exclude_sources", DISCOVERY_EXCLUDE_SOURCES_KEY),
+        )
+    }
+    if filters["exclude_sources"] and DISCOVERY_CALLER_COLUMN_KEY in rows:
+        raw_caller = (rows[DISCOVERY_CALLER_COLUMN_KEY] or "").strip()
+        if raw_caller and not is_valid_sql_identifier(raw_caller):
+            raise DiscoveryFilterConfigError("exclude_sources 的调用方列不合法")
+    validate_exclude_sources_caller(filters["exclude_sources"], caller_column)
 
     return {
         "preset": preset,
@@ -438,9 +527,8 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
         "database_column": _parse_optional_discovery_column(
             rows, DISCOVERY_DATABASE_COLUMN_KEY, template["database_column"]
         ),
-        "caller_column": _parse_optional_discovery_column(
-            rows, DISCOVERY_CALLER_COLUMN_KEY, template["caller_column"]
-        ),
+        "caller_column": caller_column,
+        **filters,
         "dialect_column": _parse_optional_discovery_column(
             rows, DISCOVERY_DIALECT_COLUMN_KEY, template["dialect_column"]
         ),

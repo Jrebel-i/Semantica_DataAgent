@@ -324,6 +324,7 @@ def create_discovery_run(
             for key, val in overrides.items():
                 if val is not None and key in effective_cfg:
                     effective_cfg[key] = val
+        effective_cfg["preset_version"] = project_context.DISCOVERY_PRESET_VERSION
         effective_cfg["top_templates"] = eff_top_templates
         clean_pid = (
             provider_id.strip()

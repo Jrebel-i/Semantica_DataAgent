@@ -15,10 +15,10 @@ from .auth import Requester, current_requester
 from .db import (
     DiscoveryCandidate,
     DiscoveryRun,
-    ProjectSetting,
     Provider,
     sessions,
 )
+from .discovery_filters import DiscoveryFilterConfigError, ExcludeSources, ExtraFilters
 from .project_api import (
     _require_project_admin,
     actor_name,
@@ -32,13 +32,14 @@ from .project_context import (
     DISCOVERY_CALLER_COLUMN_KEY,
     DISCOVERY_DATABASE_COLUMN_KEY,
     DISCOVERY_DIALECT_COLUMN_KEY,
+    DISCOVERY_EXCLUDE_SOURCES_KEY,
+    DISCOVERY_EXTRA_FILTERS_KEY,
     DISCOVERY_LOOKBACK_DAYS_KEY,
     DISCOVERY_MAX_FK_CANDIDATES_KEY,
     DISCOVERY_MAX_QUERIES_KEY,
     DISCOVERY_MIN_FREQUENCY_KEY,
     DISCOVERY_MIN_INCLUSION_RATIO_KEY,
     DISCOVERY_MODEL_KEY,
-    DISCOVERY_PRESET_KEY,
     DISCOVERY_PROBE_CONCURRENCY_KEY,
     DISCOVERY_PROBE_TIMEOUT_SECONDS_KEY,
     DISCOVERY_PROVIDER_ID_KEY,
@@ -48,6 +49,7 @@ from .project_context import (
     DISCOVERY_STATUS_COLUMN_KEY,
     DISCOVERY_SUCCESS_STATUSES_KEY,
     DISCOVERY_TIME_COLUMN_KEY,
+    DTB_AUDIT_DISCOVERY_PRESET,
     FROZEN_STATUSES,
     ProjectContext,
     is_valid_sql_identifier,
@@ -57,7 +59,9 @@ from .project_context import (
 
 router = APIRouter()
 
-DiscoveryPreset = Literal["doris_audit_log", "dtb_tracking_table"]
+DiscoveryPreset = Literal[
+    "doris_audit_log", "dtb_tracking_table", "dtb_execute_query_audit"
+]
 DOCUMENT_DISCOVERY_DETAIL = "文档型项目不支持知识发现配置"
 
 _TEMPLATE_FIELD_KEYS: tuple[tuple[str, str], ...] = (
@@ -69,6 +73,8 @@ _TEMPLATE_FIELD_KEYS: tuple[tuple[str, str], ...] = (
     ("caller_column", DISCOVERY_CALLER_COLUMN_KEY),
     ("dialect_column", DISCOVERY_DIALECT_COLUMN_KEY),
     ("success_statuses", DISCOVERY_SUCCESS_STATUSES_KEY),
+    ("extra_filters", DISCOVERY_EXTRA_FILTERS_KEY),
+    ("exclude_sources", DISCOVERY_EXCLUDE_SOURCES_KEY),
 )
 
 
@@ -84,6 +90,8 @@ class DiscoveryPresetTemplate(BaseModel):
     caller_column: str | None = None
     dialect_column: str | None = None
     success_statuses: list[str]
+    extra_filters: ExtraFilters
+    exclude_sources: ExcludeSources
 
 
 class DiscoveryConfigView(BaseModel):
@@ -98,6 +106,8 @@ class DiscoveryConfigView(BaseModel):
     caller_column: str | None = None
     dialect_column: str | None = None
     success_statuses: list[str]
+    extra_filters: ExtraFilters
+    exclude_sources: ExcludeSources
     lookback_days: int
     max_queries: int
     min_frequency: int
@@ -123,6 +133,8 @@ class DiscoveryConfigUpdate(BaseModel):
     caller_column: str | None = None
     dialect_column: str | None = None
     success_statuses: list[str] | None = None
+    extra_filters: ExtraFilters = Field(default_factory=list)
+    exclude_sources: ExcludeSources = Field(default_factory=list)
     lookback_days: int | None = Field(default=None, ge=1, le=90)
     max_queries: int | None = Field(default=None, ge=50, le=20000)
     min_frequency: int | None = Field(default=None, ge=1, le=500)
@@ -246,20 +258,15 @@ def _validate_provider_model(db, provider_id: str | None, model: str | None) -> 
             )
 
 
-def _upsert_project_setting(db, project_id: str, key: str, value: str | None) -> None:
-    row = db.get(ProjectSetting, (project_id, key))
-    if value is None:
-        if row is not None:
-            db.delete(row)
-        return
-    if row is None:
-        db.add(ProjectSetting(project_id=project_id, key=key, value=value))
-    else:
-        row.value = value
+def _read_discovery_config(project_id: str, db=None) -> dict[str, Any]:
+    try:
+        return project_context.discovery_config(project_id, db)
+    except DiscoveryFilterConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
 
 
 def _build_config_view(project_id: str, db=None) -> DiscoveryConfigView:
-    cfg = project_context.discovery_config(project_id, db)
+    cfg = _read_discovery_config(project_id, db)
     presets = {
         name: DiscoveryPresetTemplate(**tpl)
         for name, tpl in project_context.discovery_presets().items()
@@ -306,32 +313,14 @@ def put_project_discovery_config(
             raise HTTPException(status_code=422, detail=f"{field_name} 不能为空")
 
     with sessions().begin() as db:
-        current = project_context.discovery_config(scope.project_id, db)
-
-        next_prov = (
-            body.provider_id
-            if "provider_id" in body.model_fields_set
-            else current["provider_id"]
-        )
-        next_model = (
-            body.model if "model" in body.model_fields_set else current["model"]
-        )
-        if (
-            "provider_id" in body.model_fields_set
-            and body.provider_id is None
-            and "model" not in body.model_fields_set
-        ):
-            next_model = None
-        _validate_provider_model(db, next_prov, next_model)
-
         updates: list[tuple[str, str | None]] = []
-        preset_changed = (
-            "preset" in body.model_fields_set
-            and body.preset is not None
-            and body.preset != current["preset"]
-        )
-        if "preset" in body.model_fields_set and body.preset is not None:
-            updates.append((DISCOVERY_PRESET_KEY, body.preset))
+        preset_changed = False
+        if body.preset is not None:
+            current_preset = project_context.read_saved_discovery_preset(
+                db, scope.project_id
+            )
+            preset_changed = current_preset != body.preset
+            project_context.write_discovery_preset(db, scope.project_id, body.preset)
         if preset_changed:
             for field_name, setting_key in _TEMPLATE_FIELD_KEYS:
                 if field_name not in body.model_fields_set:
@@ -356,13 +345,18 @@ def put_project_discovery_config(
                 # Persist empty string when explicitly cleared so preset defaults do not reappear.
                 updates.append((setting_key, "" if val is None else val))
 
-        if "success_statuses" in body.model_fields_set:
-            updates.append(
-                (
-                    DISCOVERY_SUCCESS_STATUSES_KEY,
-                    json.dumps(body.success_statuses, ensure_ascii=False),
+        for field_name, setting_key in (
+            ("success_statuses", DISCOVERY_SUCCESS_STATUSES_KEY),
+            ("extra_filters", DISCOVERY_EXTRA_FILTERS_KEY),
+            ("exclude_sources", DISCOVERY_EXCLUDE_SOURCES_KEY),
+        ):
+            if field_name in body.model_fields_set:
+                updates.append(
+                    (
+                        setting_key,
+                        json.dumps(getattr(body, field_name), ensure_ascii=False),
+                    )
                 )
-            )
 
         for field_name, setting_key in (
             ("lookback_days", DISCOVERY_LOOKBACK_DAYS_KEY),
@@ -379,24 +373,96 @@ def put_project_discovery_config(
                 updates.append((setting_key, None if val is None else str(val)))
 
         if "provider_id" in body.model_fields_set:
-            updates.append((DISCOVERY_PROVIDER_ID_KEY, next_prov))
-        if "model" in body.model_fields_set or "provider_id" in body.model_fields_set:
-            updates.append((DISCOVERY_MODEL_KEY, next_model))
+            updates.append((DISCOVERY_PROVIDER_ID_KEY, body.provider_id))
+        if "model" in body.model_fields_set or (
+            "provider_id" in body.model_fields_set and body.provider_id is None
+        ):
+            updates.append((DISCOVERY_MODEL_KEY, body.model))
 
         for setting_key, val in updates:
-            _upsert_project_setting(db, scope.project_id, setting_key, val)
+            project_context.write_discovery_setting(
+                db, scope.project_id, setting_key, val
+            )
         db.flush()
 
-        saved = project_context.discovery_config(scope.project_id, db)
+        saved = _build_config_view(scope.project_id, db)
+        _validate_provider_model(db, saved.provider_id, saved.model)
         record_project_audit(
             db,
             project_id=scope.project_id,
             actor_id=requester.id,
             actor_name=actor_name(db, requester),
             action="project.discovery_config",
-            detail=saved,
+            detail=saved.model_dump(mode="json", exclude={"presets"}),
         )
-        return _build_config_view(scope.project_id, db)
+        return saved
+
+
+class DiscoveryHistoryCheckView(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: Literal[
+        "readable", "empty", "permission_denied", "table_missing", "timeout", "failed"
+    ]
+    detail: str
+
+
+_READABILITY_FAILURES = {
+    "permission_denied": ("permission_denied", "当前身份没有读取 DTB 查询审计表的权限"),
+    "table_or_catalog": ("table_missing", "DTB 查询审计表不存在"),
+    "timeout": ("timeout", "DTB 查询审计表可读性检查超时"),
+}
+_READABILITY_HTTP_DETAILS = {
+    400: "请在个人设置中配置有效的 DTB / AI Gov Dev Key",
+    401: "DTB / AI Gov Dev Key 失效，请在个人设置中更新",
+    422: "发现查询配置无效，请重新保存发现配置",
+    503: "当前项目的查询执行器不可用，请检查执行器配置",
+}
+_DORIS_PRESET_HINT = "管理员可改选 Doris 审计日志预设。"
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/discovery-config/check",
+    response_model=DiscoveryHistoryCheckView,
+)
+async def check_project_discovery_history(
+    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    requester: Annotated[Requester, Depends(current_requester)],
+):
+    if scope.status in FROZEN_STATUSES:
+        raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
+    _require_warehouse_project(scope)
+    try:
+        config = project_context.discovery_config(scope.project_id)
+        if config["preset"] != DTB_AUDIT_DISCOVERY_PRESET:
+            raise HTTPException(
+                status_code=422,
+                detail=f"请先保存 DTB 查询审计表预设。{_DORIS_PRESET_HINT}",
+            )
+        has_rows = await discovery_executor.check_query_history_readable(
+            owner_id=requester.id, project_id=scope.project_id, config=config
+        )
+    except DiscoveryFilterConfigError as exc:
+        raise HTTPException(
+            status_code=422, detail=f"{exc}。{_DORIS_PRESET_HINT}"
+        ) from None
+    except discovery_executor.DiscoveryExecutionError as exc:
+        if exc.status_code in _READABILITY_HTTP_DETAILS:
+            detail = _READABILITY_HTTP_DETAILS[exc.status_code]
+            raise HTTPException(
+                status_code=exc.status_code, detail=f"{detail}。{_DORIS_PRESET_HINT}"
+            ) from None
+        status, detail = _READABILITY_FAILURES.get(
+            exc.category, ("failed", "DTB 查询审计表可读性检查失败")
+        )
+        return DiscoveryHistoryCheckView(
+            status=status, detail=f"{detail}。{_DORIS_PRESET_HINT}"
+        )
+    if not has_rows:
+        return DiscoveryHistoryCheckView(
+            status="empty", detail="审计表可读，当前回看窗口无符合条件的记录"
+        )
+    return DiscoveryHistoryCheckView(status="readable", detail="审计表可读")
 
 
 DiscoveryRunStatus = Literal["running", "completed", "partial", "failed", "incomplete"]
@@ -576,7 +642,7 @@ def _trigger_discovery_run_for_scope(
 
     if req.provider_id is not None or req.model is not None:
         with sessions()() as db:
-            current_cfg = project_context.discovery_config(scope.project_id, db)
+            current_cfg = _read_discovery_config(scope.project_id, db)
             eff_prov = (
                 req.provider_id
                 if req.provider_id is not None
@@ -606,6 +672,8 @@ def _trigger_discovery_run_for_scope(
             model=req.model,
             overrides=overrides,
         )
+    except DiscoveryFilterConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     except discovery_executor.DiscoveryTokenMissingError as exc:
         raise HTTPException(status_code=400, detail=exc.detail) from None
     except discovery_executor.DiscoveryExecutorUnavailableError as exc:

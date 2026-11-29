@@ -854,6 +854,9 @@ def create_project_record(
                     ),
                 ]
             )
+            project_context.write_discovery_preset(
+                db, project_id, project_context.DTB_AUDIT_DISCOVERY_PRESET
+            )
             generation = project_id + "_initial"
             db.add(KnowledgeGeneration(name=generation, project_id=project_id))
             db.add(GenerationPointer(project_id=project_id, generation=generation))

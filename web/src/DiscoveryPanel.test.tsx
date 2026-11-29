@@ -634,3 +634,118 @@ test("switching from Self-Evolution tab to Cold-Start Discovery tab loads discov
   expect(screen.getByText("个人 DTB 令牌已就绪")).toBeTruthy();
   expect(screen.getByText("查询记录")).toBeTruthy();
 });
+
+test("DTB audit filters round trip and checking the saved source reports denial", async () => {
+  const path = "/api/v1/projects/default/discovery-config";
+  const checked = vi.fn();
+  const saved = vi.fn();
+  let config = {
+    ...baseConfig,
+    extra_filters: [],
+    exclude_sources: [],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/projects") return Response.json(projects);
+      if (url === "/api/v1/me/dtb-token")
+        return Response.json({ configured: true });
+      if (url === path && init?.method === "PUT") {
+        const payload = JSON.parse(String(init.body));
+        saved(payload);
+        config = { ...config, ...payload };
+        return Response.json(config);
+      }
+      if (url === path) return Response.json(config);
+      if (url === path + "/check" && init?.method === "POST") {
+        checked();
+        return Response.json({
+          status: "permission_denied",
+          detail: "当前身份无权限。管理员可改选 Doris 审计日志预设。",
+        });
+      }
+      return Response.json([]);
+    }),
+  );
+
+  render(<DiscoveryPage token="token" messages={getMessages("zh")} />);
+  await screen.findByText("个人 DTB 令牌已就绪");
+  const preset = screen.getByLabelText("查询历史预设模板");
+  expect(screen.queryByRole("option", { name: "DTB 查询审计表" })).toBeTruthy();
+  fireEvent.change(preset, { target: { value: "dtb_execute_query_audit" } });
+  const filters = screen.getByLabelText("额外过滤") as HTMLTextAreaElement;
+  expect(JSON.parse(filters.value)).toEqual([
+    ["query_entry", "=", "dtb-data-query"],
+  ]);
+  fireEvent.change(screen.getByLabelText("排除来源"), {
+    target: { value: '["codex","custom"]' },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "保存发现配置" }));
+  await screen.findByText("冷启动发现配置已保存");
+  expect(saved).toHaveBeenCalledWith(
+    expect.objectContaining({
+      preset: "dtb_execute_query_audit",
+      extra_filters: [["query_entry", "=", "dtb-data-query"]],
+      exclude_sources: ["codex", "custom"],
+    }),
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: "检查已保存配置的可读性" }),
+  );
+  await screen.findByText("当前身份无权限。管理员可改选 Doris 审计日志预设。");
+  expect(checked).toHaveBeenCalledTimes(1);
+  expect((preset as HTMLSelectElement).value).toBe("dtb_execute_query_audit");
+});
+
+test("a corrupt discovery configuration can be explicitly overwritten from a preset", async () => {
+  const path = "/api/v1/projects/default/discovery-config";
+  const save = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/projects") return Response.json(projects);
+      if (url === "/api/v1/me/dtb-token")
+        return Response.json({ configured: true });
+      if (url === path && init?.method === "PUT") {
+        const payload = JSON.parse(String(init.body));
+        save(payload);
+        return Response.json({ ...baseConfig, ...payload });
+      }
+      if (url === path) {
+        return Response.json(
+          { detail: "extra_filters 配置无效，请重新保存发现配置" },
+          { status: 422 },
+        );
+      }
+      return Response.json([]);
+    }),
+  );
+
+  render(<DiscoveryPage token="token" messages={getMessages("zh")} />);
+  await screen.findByText("extra_filters 配置无效，请重新保存发现配置");
+  const preset = screen.getByLabelText("查询历史预设模板") as HTMLSelectElement;
+  const button = screen.getByRole("button", {
+    name: "保存发现配置",
+  }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  expect(preset.value).toBe("");
+  expect(screen.queryByRole("option", { name: "DTB 查询审计表" })).toBeTruthy();
+  fireEvent.change(preset, { target: { value: "dtb_execute_query_audit" } });
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await screen.findByText("冷启动发现配置已保存");
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      preset: "dtb_execute_query_audit",
+      source_table: "hive.ods.ods_bd_dtb_execute_query",
+      extra_filters: [["query_entry", "=", "dtb-data-query"]],
+      exclude_sources: [
+        "ai-gov",
+        "codex",
+        "codex-skill",
+        "probe",
+        "fx-alert-checker",
+      ],
+    }),
+  );
+});
