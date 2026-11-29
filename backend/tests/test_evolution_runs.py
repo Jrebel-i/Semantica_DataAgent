@@ -741,6 +741,7 @@ def test_langfuse_run_reports_scan_terminal_state(
                                     "role": "user",
                                     "content": [
                                         {"type": "thinking", "thinking": "HIDDEN"},
+                                        {"type": "thinking", "text": "HIDDEN-THINKING"},
                                         {"type": "text", "text": "Visible question"},
                                     ],
                                 },
@@ -810,6 +811,7 @@ def test_langfuse_run_reports_scan_terminal_state(
         prompt = json.dumps(model_inputs)
         assert "Visible question" in prompt
         for forbidden in (
+            "HIDDEN-THINKING",
             "HIDDEN",
             "CONFLICT",
             "FOREIGN",
