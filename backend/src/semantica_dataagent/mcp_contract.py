@@ -371,6 +371,8 @@ def install_contract(server):
                             .first()
                         )
                         if active_turn:
+                            if active_turn.source == "eval":
+                                return
                             active_turn = active_turn.id
             secrets = (requester.token, provider_secret)
             data = (

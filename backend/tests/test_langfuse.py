@@ -49,50 +49,38 @@ def test_reporting_failure_does_not_interrupt_caller():
     assert answer() == "answer"
 
 
-def test_filter_removes_nested_fields_and_known_secrets():
-    module = telemetry()
-    filtered = module._filtered(
+def _conversation_payload(module, text, secrets=()):
+    return module._filtered(
         {
-            "input": {
-                "query": "lookup private-credential",
-                "token": "private-credential",
-                "extra": {"sql": "hidden"},
-            },
-            "output": "private-credential",
+            "name": "online-conversation",
+            "messages": [{"role": "user", "content": text}],
+            "Authorization": "header-secret",
+            "Cookie": "cookie-secret",
+            "session_file": "contents",
         },
-        ("private-credential",),
+        secrets,
         capture_content=True,
+        kind="trace-create",
     )
-    assert filtered == {"input": {"query": "lookup [REDACTED]"}, "output": "[REDACTED]"}
 
 
 def test_application_secrets_and_common_credentials_are_redacted():
     module = telemetry()
     text = "Bearer opaque sk-abc123 password=hunter2 api_key=private token=hidden neo4j-secret ordinary"
-    result = module._filtered(
-        {
-            "text": text,
-            "Authorization": "header-secret",
-            "Cookie": "cookie-secret",
-            "session_file": "contents",
-        },
-        ("neo4j-secret",),
-        capture_content=True,
+    result = _conversation_payload(module, text, ("neo4j-secret",))
+    assert result["input"] == (
+        "Bearer [REDACTED] [REDACTED] password=[REDACTED] api_key=[REDACTED]"
+        " token=[REDACTED] [REDACTED] ordinary"
     )
-    assert result == {
-        "text": "Bearer [REDACTED] [REDACTED] password=[REDACTED] api_key=[REDACTED] token=[REDACTED] [REDACTED] ordinary"
-    }
+    assert not {"Authorization", "Cookie", "session_file"} & result.keys()
 
 
 def test_header_values_embedded_in_text_are_redacted():
-    module = telemetry()
-    result = module._filtered(
-        {
-            "text": "Authorization: Bearer header-secret\nCookie: session=private\nnormal"
-        },
-        capture_content=True,
+    result = _conversation_payload(
+        telemetry(),
+        "Authorization: Bearer header-secret\nCookie: session=private\nnormal",
     )
-    assert result["text"] == "Authorization: [REDACTED]\nCookie: [REDACTED]\nnormal"
+    assert result["input"] == "Authorization: [REDACTED]\nCookie: [REDACTED]\nnormal"
 
 
 def test_filter_drops_content_fields_unless_capture_is_explicitly_enabled():
@@ -136,7 +124,9 @@ def test_filter_always_attaches_project_tag_and_metadata_and_scrubs_messages():
     assert "messages" not in default_payload["metadata"]
     assert "input" not in default_payload and "output" not in default_payload
 
-    content_payload = module._filtered(event, ("secret-tok",), capture_content=True)
+    content_payload = module._filtered(
+        event, ("secret-tok",), capture_content=True, kind="trace-create"
+    )
     assert content_payload["tags"] == ["project:sales"]
     assert content_payload["metadata"]["project_id"] == "sales"
     assert content_payload["metadata"]["messages"] == [
@@ -150,7 +140,7 @@ def test_filter_always_attaches_project_tag_and_metadata_and_scrubs_messages():
     assert "hunter2" not in encoded
 
 
-def test_filter_scrubs_metadata_messages_on_non_conversation_events():
+def test_filter_drops_metadata_messages_on_non_conversation_events():
     module = telemetry()
     event = {
         "name": "validate_sql",
@@ -163,20 +153,7 @@ def test_filter_scrubs_metadata_messages_on_non_conversation_events():
             ],
         },
     }
-    payload = module._filtered(event, ("secret-tok",), capture_content=True)
-    assert payload["metadata"]["messages"] == [
-        {"role": "assistant", "content": "ok Bearer [REDACTED]"}
-    ]
-    assert "secret tool payload" not in str(payload)
-    assert "LEAK_ROW" not in str(payload)
-
-    # When all metadata.messages are disallowed/empty, metadata["messages"] is dropped completely
-    bad_only = {
-        "name": "validate_sql",
-        "metadata": {
-            "project_id": "sales",
-            "messages": [{"role": "tool", "content": "only-tool"}],
-        },
-    }
-    cleaned = module._filtered(bad_only, capture_content=True)
-    assert "messages" not in cleaned["metadata"]
+    payload = module._filtered(
+        event, ("secret-tok",), capture_content=True, kind="span-create"
+    )
+    assert payload["metadata"] == {"project_id": "sales"}

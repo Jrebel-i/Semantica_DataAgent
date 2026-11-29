@@ -249,7 +249,7 @@ def test_ask_with_uploaded_skill_stages_ephemerally_injects_secrets_and_redacts_
     monkeypatch.setattr(
         telemetry,
         "submit",
-        lambda kind, event, secrets=(): telemetry_events.append(
+        lambda kind, event, secrets=(), **_: telemetry_events.append(
             (kind, event, tuple(secrets))
         ),
     )
@@ -281,11 +281,11 @@ def test_ask_with_uploaded_skill_stages_ephemerally_injects_secrets_and_redacts_
     assert "JIRA_TOKEN" in record["prompt"]
     assert secret_value not in record["prompt"]
 
-    # Telemetry receives the skill secret for scrubbing and records only skill_name metadata.
+    # Telemetry receives the skill secret for scrubbing and excludes Skill metadata.
     assert telemetry_events
     for _, evt, secrets in telemetry_events:
         assert secret_value in secrets
-        assert evt["metadata"].get("skill_name") == "jira-helper"
+        assert "skill_name" not in evt["metadata"]
         assert secret_value not in json.dumps(evt)
 
     # Conversation detail exposes skill_name on the Turn and no leaked secret or staged files.

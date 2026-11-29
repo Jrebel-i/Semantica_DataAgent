@@ -605,3 +605,36 @@ def test_langfuse_validates_config_and_propagates_http_errors():
                 secrets={"secret_key": "sk"},
             )
         )
+
+
+def test_langfuse_excludes_evaluation_before_reading_content():
+    def handler(_request):
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {
+                        "id": trace_id,
+                        "metadata": {"project_id": "default", **metadata},
+                        "input": "Fixture question",
+                    }
+                    for trace_id, metadata in (
+                        ("issued", {"is_evaluation": True, "source": "online"}),
+                        ("legacy", {"source": "eval"}),
+                        ("ordinary", {"source": "online"}),
+                    )
+                ],
+            },
+        )
+
+    traces = _make_source(handler).fetch_traces(
+        TraceQuery(
+            project_id="default",
+            parameters={
+                "base_url": "http://receiver.invalid",
+                "public_key": "fixture",
+                "secret_key": "fixture-secret",
+            },
+        )
+    )
+    assert [trace.trace_id for trace in traces] == ["ordinary"]

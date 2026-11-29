@@ -9,78 +9,28 @@ import uuid
 
 import httpx
 
-# Independent contract: changing the implementation allowlist must not change this check.
-ALLOWED_FIELDS = frozenset(
-    {
-        "id",
-        "traceId",
-        "parentObservationId",
-        "name",
-        "input",
-        "output",
-        "metadata",
-        "agent",
-        "provider",
-        "model",
-        "source",
-        "token_name",
-        "tool",
-        "arguments",
-        "result",
-        "duration_ms",
-        "status",
-        "sql",
-        "dialect",
-        "query",
-        "table",
-        "tables",
-        "database",
-        "text",
-        "summary",
-        "limit",
-        "direction",
-        "depth",
-        "document",
-        "category",
-        "ref",
-        "type",
-        "is_error",
-        "started_at",
-        "ended_at",
-        "startTime",
-        "endTime",
-        "valid",
-        "errors",
-        "warnings",
-        "names",
-        "scope",
-        "top_k",
-        "keyword",
-        "field",
-        "doc_id",
-        "section",
-        "task_id",
-        "questions",
-        "question",
-        "options",
-        "label",
-        "conversation_id",
-        "rows",
-        "columns",
-        "values",
-        "issues",
-        "message",
-        "code",
-        "retryable",
-        "next_action",
-        "sql_fingerprint",
-        "sql_fingerprints",
-        "error_category",
-        "prompt",
-        "answer",
-        "content",
-    }
-)
+# Independent contract checked after Langfuse persists the ingestion events.
+TRACE_METADATA_FIELDS = {
+    "agent",
+    "provider",
+    "model",
+    "source",
+    "token_name",
+    "traceId",
+    "project_id",
+    "messages",
+}
+TOOL_METADATA_FIELDS = {
+    "duration_ms",
+    "traceId",
+    "project_id",
+    "status",
+    "is_error",
+    "table",
+    "tables",
+    "sql_fingerprint",
+    "error_category",
+}
 
 LANGFUSE = "http://172.16.242.124:31631"
 
@@ -252,61 +202,42 @@ def check_langfuse_observability(ctx):
                 o for o in trace["observations"] if o.get("name") == "validate_sql"
             )
             ctx.require(
-                validation.get("input", {}).get("sql"), "validation SQL missing"
+                validation.get("metadata", {}).get("sql_fingerprint"),
+                "validation SQL fingerprint missing",
             )
             ctx.require(
-                validation.get("output", {}).get("status"), "validation result missing"
+                validation.get("metadata", {}).get("status") == "ok",
+                "validation tool status missing",
             )
             ctx.require(
                 validation.get("metadata", {}).get("duration_ms") is not None,
                 "tool duration missing",
             )
 
-            def check_fields(value):
-                if isinstance(value, dict):
-                    ctx.require(
-                        set(value) <= ALLOWED_FIELDS,
-                        f"unexpected telemetry fields: {set(value) - ALLOWED_FIELDS}",
-                    )
-                    for child in value.values():
-                        check_fields(child)
-                elif isinstance(value, list):
-                    for child in value:
-                        check_fields(child)
-
             ctx.require(
                 "private-extra-field" not in json.dumps(local_trace),
                 "extra field leaked",
             )
             for item in (trace, local_trace):
-                for key in ("input", "output", "metadata"):
-                    check_fields(item.get(key))
+                ctx.require(
+                    set(item.get("metadata") or {}) <= TRACE_METADATA_FIELDS,
+                    "unexpected trace metadata field",
+                )
                 for observation in item.get("observations", []):
-                    for key in ("input", "output", "metadata"):
-                        check_fields(observation.get(key))
+                    ctx.require(
+                        observation.get("input") is None
+                        and observation.get("output") is None,
+                        "tool observation carried input or output",
+                    )
+                    ctx.require(
+                        set(observation.get("metadata") or {}) <= TOOL_METADATA_FIELDS,
+                        "unexpected tool metadata field",
+                    )
                 serialized = json.dumps(item, ensure_ascii=False)
                 for forbidden in (ctx.token, issued["token"], secret):
                     ctx.require(
                         forbidden not in serialized, "credential leaked into trace"
                     )
-                allowed = {
-                    "agent",
-                    "provider",
-                    "model",
-                    "source",
-                    "token_name",
-                    "duration_ms",
-                    "status",
-                    "is_error",
-                    "table",
-                    "tables",
-                    "sql_fingerprint",
-                    "error_category",
-                }
-                ctx.require(
-                    set(item.get("metadata") or {}) <= allowed,
-                    "unexpected metadata field",
-                )
             ctx.rest.put(
                 "/api/v1/settings", json={"values": {"langfuse_enabled": "false"}}
             )

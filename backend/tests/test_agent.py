@@ -381,7 +381,7 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
     executions = []
     traces = []
     monkeypatch.setattr(
-        telemetry, "submit", lambda kind, payload, secrets: traces.append(payload)
+        telemetry, "submit", lambda kind, payload, secrets, **_: traces.append(payload)
     )
 
     class Executor:
@@ -2096,7 +2096,7 @@ def test_online_turn_reports_one_trace_with_final_answer(client, monkeypatch):
     monkeypatch.setattr(
         telemetry,
         "submit",
-        lambda kind, event, secrets=(): events.append((kind, event)),
+        lambda kind, event, secrets=(), **_: events.append((kind, event)),
     )
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
@@ -2122,7 +2122,9 @@ def test_online_turn_reports_one_trace_with_final_answer(client, monkeypatch):
     assert _sse(response.text)[-1][0] == "done"
     assert [event[0] for event in events] == ["trace-create", "trace-create"]
     assert events[0][1]["id"] == events[1][1]["id"]
-    assert "shop.orders" in events[1][1]["output"]
+    messages = events[1][1]["messages"]
+    assert messages[-1]["role"] == "assistant"
+    assert "shop.orders" in messages[-1]["content"]
     assert events[0][1]["metadata"]["agent"] == "pi"
 
 
@@ -2140,7 +2142,7 @@ def test_local_mcp_tool_reports_name_without_token(client, monkeypatch):
     monkeypatch.setattr(
         telemetry,
         "submit",
-        lambda kind, event, secrets=(): events.append((kind, event)),
+        lambda kind, event, secrets=(), **_: events.append((kind, event)),
     )
     response = c.post(
         "/mcp/",
@@ -2210,7 +2212,7 @@ def test_mcp_turn_header_selects_owned_turn_and_rejects_forgery(client, monkeypa
     monkeypatch.setattr(
         telemetry,
         "submit",
-        lambda kind, event, secrets=(): events.append((kind, event)),
+        lambda kind, event, secrets=(), **_: events.append((kind, event)),
     )
     for token, turn in [(admin, ids[0]), (admin, ids[1]), (other, ids[0])]:
         response = c.post(

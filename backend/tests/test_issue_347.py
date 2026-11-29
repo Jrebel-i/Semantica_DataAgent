@@ -54,7 +54,9 @@ def test_turn_sources_and_feedback(client, monkeypatch):
     monkeypatch.setattr(
         telemetry,
         "submit",
-        lambda kind, data, secrets=(): traces.append((kind, data, secrets)),
+        lambda kind, data, secrets=(), *, evaluation=False: traces.append(
+            (kind, data, secrets, evaluation)
+        ),
     )
     token = c.post(
         "/api/v1/eval-tokens", headers=_headers(admin), json={"project_id": "default"}
@@ -88,6 +90,7 @@ def test_turn_sources_and_feedback(client, monkeypatch):
         item[1]["metadata"]["source"] for item in traces if item[0] == "trace-create"
     ] == ["eval"] * 4
     assert all(token in item[2] for item in traces if item[0] == "trace-create")
+    assert all(item[3] for item in traces if item[0] == "trace-create")
     feedback = c.post(
         f"/api/v1/conversations/{first_id['conversation_id']}/turns/{first_id['turn_id']}/feedback",
         headers=_headers(admin),
@@ -206,7 +209,9 @@ def test_real_http_two_turns_and_revocation(client, monkeypatch):
     provider = _provider(c, admin)
     traces = []
     monkeypatch.setattr(
-        telemetry, "submit", lambda kind, data, secrets=(): traces.append((kind, data))
+        telemetry,
+        "submit",
+        lambda kind, data, secrets=(), **_: traces.append((kind, data)),
     )
 
     class ClarifyingRunner(CapturingRunner):
@@ -339,7 +344,7 @@ def test_eval_mcp_call_suppresses_telemetry(client, monkeypatch):
 
     _, admin = client
     emitted = []
-    monkeypatch.setattr(telemetry, "submit", lambda *args: emitted.append(args))
+    monkeypatch.setattr(telemetry, "submit", lambda *args, **_: emitted.append(args))
     server = FastMCP("i347")
 
     @server.tool()
