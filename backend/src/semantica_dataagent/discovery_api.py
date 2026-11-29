@@ -412,6 +412,13 @@ _READABILITY_FAILURES = {
     "table_or_catalog": ("table_missing", "DTB 查询审计表不存在"),
     "timeout": ("timeout", "DTB 查询审计表可读性检查超时"),
 }
+_READABILITY_HTTP_DETAILS = {
+    400: "请在个人设置中配置有效的 DTB / AI Gov Dev Key",
+    401: "DTB / AI Gov Dev Key 失效，请在个人设置中更新",
+    422: "发现查询配置无效，请重新保存发现配置",
+    503: "当前项目的查询执行器不可用，请检查执行器配置",
+}
+_DORIS_PRESET_HINT = "管理员可改选 Doris 审计日志预设。"
 
 
 @router.post(
@@ -425,24 +432,31 @@ async def check_project_discovery_history(
     if scope.status in FROZEN_STATUSES:
         raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
     _require_warehouse_project(scope)
-    config = _read_discovery_config(scope.project_id)
-    if config["preset"] != DTB_AUDIT_DISCOVERY_PRESET:
-        raise HTTPException(status_code=422, detail="请先保存 DTB 查询审计表预设")
-
     try:
+        config = project_context.discovery_config(scope.project_id)
+        if config["preset"] != DTB_AUDIT_DISCOVERY_PRESET:
+            raise HTTPException(
+                status_code=422,
+                detail=f"请先保存 DTB 查询审计表预设。{_DORIS_PRESET_HINT}",
+            )
         has_rows = await discovery_executor.check_query_history_readable(
             owner_id=requester.id, project_id=scope.project_id, config=config
         )
+    except DiscoveryFilterConfigError as exc:
+        raise HTTPException(
+            status_code=422, detail=f"{exc}。{_DORIS_PRESET_HINT}"
+        ) from None
     except discovery_executor.DiscoveryExecutionError as exc:
-        if exc.status_code in {400, 401, 422, 503}:
+        if exc.status_code in _READABILITY_HTTP_DETAILS:
+            detail = _READABILITY_HTTP_DETAILS[exc.status_code]
             raise HTTPException(
-                status_code=exc.status_code, detail=exc.detail
+                status_code=exc.status_code, detail=f"{detail}。{_DORIS_PRESET_HINT}"
             ) from None
         status, detail = _READABILITY_FAILURES.get(
             exc.category, ("failed", "DTB 查询审计表可读性检查失败")
         )
         return DiscoveryHistoryCheckView(
-            status=status, detail=f"{detail}。管理员可改选 Doris 审计日志预设。"
+            status=status, detail=f"{detail}。{_DORIS_PRESET_HINT}"
         )
     if not has_rows:
         return DiscoveryHistoryCheckView(

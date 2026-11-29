@@ -372,6 +372,10 @@ export function DiscoveryPanel({
     preset: DiscoveryPreset;
     supportsFilters: boolean;
   } | null>(null);
+  const [repair, setRepair] = useState<{
+    project: string;
+    preset: DiscoveryPreset | "";
+  } | null>(null);
   const [historyCheck, setHistoryCheck] =
     useState<DiscoveryHistoryCheck | null>(null);
   const [checkingHistory, setCheckingHistory] = useState(false);
@@ -403,7 +407,10 @@ export function DiscoveryPanel({
   const [error, setError] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
   const configLoaded = savedConfig?.project === project;
-  const supportsFilters = configLoaded && savedConfig.supportsFilters;
+  const repairing = repair?.project === project;
+  const supportsFilters =
+    repairing || (configLoaded && savedConfig.supportsFilters);
+  const canSaveConfig = repairing ? repair.preset !== "" : configLoaded;
 
   const loadDtbTokenStatus = useCallback(
     async (signal?: AbortSignal) => {
@@ -461,13 +468,16 @@ export function DiscoveryPanel({
         }
         return;
       }
-      if (!cfgRes.ok) {
+      const needsRepair = cfgRes.status === 422;
+      if (!cfgRes.ok && !needsRepair) {
         throw new Error(configError);
       }
       if (!runsRes.ok) {
         throw new Error(await readErrorDetail(runsRes, t.error));
       }
-      const nextConfig = (await cfgRes.json()) as DiscoveryConfig;
+      const nextConfig = needsRepair
+        ? DEFAULT_DISCOVERY_CONFIG
+        : ((await cfgRes.json()) as DiscoveryConfig);
       const nextRuns = (await runsRes.json()) as DiscoveryRun[];
       if (
         signal?.aborted ||
@@ -484,11 +494,17 @@ export function DiscoveryPanel({
       });
       setSuccessStatusesText((nextConfig.success_statuses ?? []).join(", "));
       setFilterDraft(discoveryFilterDraft(nextConfig));
-      setSavedConfig({
-        project: targetProject,
-        preset: nextConfig.preset,
-        supportsFilters: nextConfig.extra_filters !== undefined,
-      });
+      setSavedConfig(
+        needsRepair
+          ? null
+          : {
+              project: targetProject,
+              preset: nextConfig.preset,
+              supportsFilters: nextConfig.extra_filters !== undefined,
+            },
+      );
+      setRepair(needsRepair ? { project: targetProject, preset: "" } : null);
+      setError(configError);
       setHistoryCheck(null);
       const safeRuns = Array.isArray(nextRuns) ? nextRuns : [];
       setRuns(safeRuns);
@@ -514,6 +530,7 @@ export function DiscoveryPanel({
     setConfig(DEFAULT_DISCOVERY_CONFIG);
     setFilterDraft(discoveryFilterDraft(DEFAULT_DISCOVERY_CONFIG));
     setSavedConfig(null);
+    setRepair(null);
     setHistoryCheck(null);
     setSuccessStatusesText(
       DEFAULT_DISCOVERY_CONFIG.success_statuses.join(", "),
@@ -648,10 +665,13 @@ export function DiscoveryPanel({
     setSuccessStatusesText(template.success_statuses.join(", "));
     setFilterDraft(discoveryFilterDraft(template));
     setHistoryCheck(null);
+    if (repairing) {
+      setRepair({ project, preset: nextPreset });
+    }
   }
 
   async function saveConfig() {
-    if (isArchivedProject || isDocumentProject || !configLoaded) return;
+    if (isArchivedProject || isDocumentProject || !canSaveConfig) return;
     const targetProject = project;
     const gen = requestGenRef.current;
     const parsedStatuses = parseStatusList(successStatusesText);
@@ -730,6 +750,7 @@ export function DiscoveryPanel({
           preset: updated.preset,
           supportsFilters: updated.extra_filters !== undefined,
         });
+        setRepair(null);
         setHistoryCheck(null);
         setSaveNotice(t.discoveryConfigSaved);
       }
@@ -781,7 +802,12 @@ export function DiscoveryPanel({
   }
 
   async function triggerRun() {
-    if (isArchivedProject || isDocumentProject || dtbConfigured !== true)
+    if (
+      isArchivedProject ||
+      isDocumentProject ||
+      repairing ||
+      dtbConfigured !== true
+    )
       return;
     const targetProject = project;
     setTriggering(true);
@@ -879,6 +905,7 @@ export function DiscoveryPanel({
   );
   const triggerDisabled =
     isArchivedProject ||
+    repairing ||
     dtbConfigured !== true ||
     hasRunning ||
     noScopeSelected;
@@ -951,12 +978,17 @@ export function DiscoveryPanel({
             <label htmlFor="disc-preset">{t.discoveryPresetLabel}</label>
             <select
               id="disc-preset"
-              value={config.preset}
+              value={repairing ? repair.preset : config.preset}
               disabled={isArchivedProject}
               onChange={(e) =>
                 handlePresetChange(e.target.value as DiscoveryPreset)
               }
             >
+              {repairing && (
+                <option value="" disabled>
+                  {t.discoveryRepairPreset}
+                </option>
+              )}
               <option value="doris_audit_log">{t.discoveryPresetDoris}</option>
               <option value="dtb_tracking_table">{t.discoveryPresetDtb}</option>
               {supportsFilters && (
@@ -1339,7 +1371,7 @@ export function DiscoveryPanel({
           <Button
             type="primary"
             loading={saving}
-            disabled={isArchivedProject || !configLoaded || checkingHistory}
+            disabled={isArchivedProject || !canSaveConfig || checkingHistory}
             onClick={() => void saveConfig()}
           >
             {t.discoverySaveConfig}

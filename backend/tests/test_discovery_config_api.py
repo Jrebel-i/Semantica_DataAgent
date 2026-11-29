@@ -657,3 +657,38 @@ def test_dtb_audit_readability_is_bounded_and_never_falls_back(
     assert (
         client.get(path, headers=headers).json()["preset"] == "dtb_execute_query_audit"
     )
+
+
+@pytest.mark.parametrize(
+    ("error_name", "status"),
+    [
+        ("DiscoveryTokenMissingError", 400),
+        ("DiscoveryAuthenticationError", 401),
+        ("DiscoverySqlValidationError", 422),
+        ("DiscoveryExecutorUnavailableError", 503),
+    ],
+)
+def test_readability_check_http_failures_suggest_doris(
+    env, monkeypatch, error_name, status
+):
+    from semantica_dataagent import discovery_executor
+
+    client, token = env
+    project = _create_project(client, token, "Readability failure")
+    path = f"/api/v1/projects/{project}/discovery-config"
+
+    async def reject(**kwargs):
+        assert kwargs["config"]["preset"] == "dtb_execute_query_audit"
+        raise getattr(discovery_executor, error_name)(
+            "synthetic-private-upstream-detail"
+        )
+
+    monkeypatch.setattr(discovery_executor, "check_query_history_readable", reject)
+    response = client.post(f"{path}/check", headers=_headers(token))
+    assert response.status_code == status
+    assert "管理员可改选 Doris 审计日志预设" in response.json()["detail"]
+    assert "synthetic-private-upstream-detail" not in response.text
+    assert (
+        client.get(path, headers=_headers(token)).json()["preset"]
+        == "dtb_execute_query_audit"
+    )

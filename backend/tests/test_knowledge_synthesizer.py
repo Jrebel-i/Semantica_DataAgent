@@ -717,3 +717,55 @@ def test_synthesizer_fallback_provider_ignores_mismatched_system_model(
     assert resolved is not None
     assert resolved["id"] == "p-openai"
     assert resolved["model"] == "gpt-4o"
+
+
+def test_corrupt_discovery_filters_only_block_query_history(tmp_path, monkeypatch):
+    from semantica_dataagent import (
+        discovery_executor,
+        knowledge_synthesizer,
+        project_context,
+    )
+    from semantica_dataagent.db import Provider, Setting, sessions
+    from semantica_dataagent.discovery_filters import DiscoveryFilterConfigError
+
+    _setup_env(tmp_path, monkeypatch)
+    _seed_project("filtercorrupt")
+    with sessions().begin() as db:
+        for provider_id in ("project-model", "system-model"):
+            db.add(
+                Provider(
+                    id=provider_id,
+                    name=provider_id,
+                    type="openai-completions",
+                    base_url="http://127.0.0.1:1",
+                    models=json.dumps([provider_id]),
+                )
+            )
+        db.add(Setting(key="assistant_provider_id", value="system-model"))
+        project_context.write_discovery_setting(
+            db, "filtercorrupt", "discovery_provider_id", "project-model"
+        )
+    config = project_context.discovery_config("filtercorrupt")
+    assert (
+        knowledge_synthesizer.resolve_llm_provider(
+            "filtercorrupt", source_type="discovery"
+        )["id"]
+        == "project-model"
+    )
+
+    with sessions().begin() as db:
+        project_context.write_discovery_setting(
+            db, "filtercorrupt", "discovery_extra_filters", "[invalid"
+        )
+    with pytest.raises(DiscoveryFilterConfigError):
+        project_context.discovery_config("filtercorrupt")
+    with pytest.raises(discovery_executor.DiscoverySqlValidationError):
+        discovery_executor.build_query_history_sql(
+            {**config, "extra_filters": "[invalid"}
+        )
+
+    resolved = knowledge_synthesizer.resolve_llm_provider(
+        "filtercorrupt", source_type="discovery"
+    )
+    assert resolved is not None
+    assert (resolved["id"], resolved["model"]) == ("system-model", "system-model")

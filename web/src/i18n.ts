@@ -1074,6 +1074,7 @@ const messages = {
     discoveryPresetDoris: "Doris 审计日志",
     discoveryPresetDtb: "DTB 埋点表",
     discoveryPresetDtbAudit: "DTB 查询审计表",
+    discoveryRepairPreset: "选择预设以覆盖损坏的配置",
     discoveryExtraFilters: "额外过滤",
     discoveryExtraFiltersHint:
       'JSON 三元组列表，如 [["query_entry","=","dtb-data-query"]]。支持 =、!=、IN、IS NULL、IS NOT NULL。',
@@ -2368,6 +2369,8 @@ const messages = {
     discoveryPresetDoris: "Doris Audit Log",
     discoveryPresetDtb: "DTB Tracking Table",
     discoveryPresetDtbAudit: "DTB Query Audit Table",
+    discoveryRepairPreset:
+      "Choose a preset to replace the invalid configuration",
     discoveryExtraFilters: "Extra filters",
     discoveryExtraFiltersHint:
       'JSON triples such as [["query_entry","=","dtb-data-query"]]. Operators are =, !=, IN, IS NULL and IS NOT NULL.',

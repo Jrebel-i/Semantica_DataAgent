@@ -146,6 +146,15 @@ def _dtb_plugin(handler):
         (f"Table[ {MARKER} ]does not exist in database[shop]", "unknown"),
         (f"SQL syntax error near {MARKER}", "unknown"),
         ("prefix Table[orders]does not exist in database[shop]", "unknown"),
+        (
+            f"SELECT command denied to user '{MARKER}'@'host.example' for table 'shop.orders'",
+            "permission_denied",
+        ),
+        (f"SELECT command denied to user '{MARKER}'", "unknown"),
+        (
+            f"SELECT command denied to user '{MARKER}' for table 'orders'" + " " * 513,
+            "unknown",
+        ),
     ],
 )
 def test_dtb_poll_protocol_shape_reaches_api_and_persistence(
@@ -183,6 +192,8 @@ def test_dtb_poll_protocol_shape_reaches_api_and_persistence(
     assert response.status_code == 502, response.text
     assert MARKER not in response.text
     assert MARKER not in caplog.text
+    assert message.strip() not in response.text
+    assert message.strip() not in caplog.text
     row, audit = _stored_query(query_id)
     assert row.status == "failed"
     assert row.query_key == "internal-query-key"

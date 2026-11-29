@@ -696,3 +696,56 @@ test("DTB audit filters round trip and checking the saved source reports denial"
   expect(checked).toHaveBeenCalledTimes(1);
   expect((preset as HTMLSelectElement).value).toBe("dtb_execute_query_audit");
 });
+
+test("a corrupt discovery configuration can be explicitly overwritten from a preset", async () => {
+  const path = "/api/v1/projects/default/discovery-config";
+  const save = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/projects") return Response.json(projects);
+      if (url === "/api/v1/me/dtb-token")
+        return Response.json({ configured: true });
+      if (url === path && init?.method === "PUT") {
+        const payload = JSON.parse(String(init.body));
+        save(payload);
+        return Response.json({ ...baseConfig, ...payload });
+      }
+      if (url === path) {
+        return Response.json(
+          { detail: "extra_filters 配置无效，请重新保存发现配置" },
+          { status: 422 },
+        );
+      }
+      return Response.json([]);
+    }),
+  );
+
+  render(<DiscoveryPage token="token" messages={getMessages("zh")} />);
+  await screen.findByText("extra_filters 配置无效，请重新保存发现配置");
+  const preset = screen.getByLabelText("查询历史预设模板") as HTMLSelectElement;
+  const button = screen.getByRole("button", {
+    name: "保存发现配置",
+  }) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  expect(preset.value).toBe("");
+  expect(screen.queryByRole("option", { name: "DTB 查询审计表" })).toBeTruthy();
+  fireEvent.change(preset, { target: { value: "dtb_execute_query_audit" } });
+  expect(button.disabled).toBe(false);
+  fireEvent.click(button);
+  await screen.findByText("冷启动发现配置已保存");
+  expect(save).toHaveBeenCalledWith(
+    expect.objectContaining({
+      preset: "dtb_execute_query_audit",
+      source_table: "hive.ods.ods_bd_dtb_execute_query",
+      extra_filters: [["query_entry", "=", "dtb-data-query"]],
+      exclude_sources: [
+        "ai-gov",
+        "codex",
+        "codex-skill",
+        "probe",
+        "fx-alert-checker",
+      ],
+    }),
+  );
+});
