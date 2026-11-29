@@ -16,7 +16,7 @@ def _search(ctx, query, *, scope="tables", top_k=5):
 
 
 def check_cross_project_fulltext(ctx):
-    ctx.require(ctx.generation.startswith("i353_"), "use --generation-prefix i353_")
+    ctx.require(ctx.generation.startswith("i353"), "use --generation-prefix i353_")
     run_id = uuid4().hex
     foreign = f"i353_b_{run_id}"
     term = f"i353term{run_id}"
@@ -113,7 +113,7 @@ def check_reserved_words(ctx):
 
 
 def check_dimension_reserved_words(ctx):
-    ctx.require(ctx.generation.startswith("i353_"), "use --generation-prefix i353_")
+    ctx.require(ctx.generation.startswith("i353"), "use --generation-prefix i353_")
     run_id = uuid4().hex
     term = f"i353dim{run_id}"
     field = "reserved_word"
