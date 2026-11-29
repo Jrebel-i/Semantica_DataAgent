@@ -81,38 +81,26 @@ def test_document_relations_include_quoted_sql_table_names():
     ]
 
 
-@pytest.mark.parametrize("include_vector_match", [True, False])
-def test_direct_table_matches_outrank_frequently_mentioned_table(
-    monkeypatch, include_vector_match
+@pytest.mark.parametrize("exact_match", [False, True])
+def test_inventory_turnover_uses_fused_scores_below_exact_match(
+    monkeypatch, exact_match
 ):
-    inventory = {"ref": "table:shop.inventory", "name": "inventory", "comment": "库存"}
-    hub = {"ref": "table:shop.orders", "name": "orders", "comment": "订单"}
-    documents = [
-        {"ref": f"document:metrics/{i}#chunk-1", "doc_id": f"document:metrics/{i}"}
-        for i in range(10)
-    ]
+    inventory = {"ref": "table:shop.inventory", "name": "inventory"}
+    hubs = [{"ref": f"table:shop.{name}"} for name in ("orders", "products")]
+    exact = {"ref": "table:shop.turnover", "name": "库存周转"}
+    document = {"ref": "document:metrics/inventory.md#chunk-1"}
 
     class Vectors:
         def search(self, **kwargs):
-            return [
-                [
-                    {"entity": {"metadata": item}}
-                    for item in [
-                        *documents,
-                        hub,
-                        *([inventory] if include_vector_match else []),
-                    ]
-                ]
-            ]
+            return [[{"entity": {"metadata": item}} for item in (document, inventory)]]
 
     def execute(_graph, cypher, params):
         if "db.index.fulltext.queryNodes" in cypher:
-            return [{"source": "fulltext", "item": inventory}]
-        if "seeds" in params:
-            return [
-                {"seed_ref": document["ref"], "item": hub} for document in documents
-            ]
-        return []
+            hits = [{"source": "fulltext", "item": hub} for hub in hubs]
+            if exact_match:
+                hits.append({"source": "exact", "item": exact})
+            return hits
+        return [{"seed_ref": document["ref"], "item": inventory}]
 
     monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "test"})
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])
@@ -121,28 +109,28 @@ def test_direct_table_matches_outrank_frequently_mentioned_table(
     monkeypatch.setattr(knowledge, "execute", execute)
 
     hits = knowledge.search("库存周转", "tables", 5)
-    assert hits[0]["ref"] == inventory["ref"], (
-        f"直接命中的库存表被文档提及的表压过：{hits}"
-    )
+    expected = [exact, inventory, *hubs] if exact_match else [inventory, *hubs]
+    assert [hit["ref"] for hit in hits] == [item["ref"] for item in expected]
+    target = next(hit for hit in hits if hit["ref"] == inventory["ref"])
+    assert set(target["sources"]) == {"vector", "graph"}
 
 
-def test_many_associated_tables_do_not_displace_direct_matches(monkeypatch):
-    direct = [{"ref": f"table:shop.direct_{i:03d}"} for i in range(50)]
-    vectors = [{"ref": f"table:shop.vector_{i:03d}"} for i in range(50)]
-    associated = [{"ref": f"table:shop.graph_{i:03d}"} for i in range(150)]
+def test_exact_match_is_not_displaced_by_many_fused_tables(monkeypatch):
+    exact = {"ref": "table:shop.turnover", "name": "库存周转"}
+    shared = [{"ref": f"table:shop.shared_{i:03d}"} for i in range(50)]
+    graph_only = [{"ref": f"table:shop.graph_{i:03d}"} for i in range(200)]
 
     class Vectors:
         def search(self, **kwargs):
-            return [[{"entity": {"metadata": item}} for item in vectors]]
+            return [[{"entity": {"metadata": item}} for item in shared]]
 
     def execute(_graph, cypher, params):
         if "db.index.fulltext.queryNodes" in cypher:
-            return [{"source": "fulltext", "item": item} for item in direct]
-        if "seeds" in params:
-            return [
-                {"seed_ref": vectors[0]["ref"], "item": item} for item in associated
-            ]
-        return []
+            return [{"source": "exact", "item": exact}]
+        return [
+            {"seed_ref": shared[0]["ref"], "item": item}
+            for item in (*shared, *graph_only)
+        ]
 
     monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "test"})
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])
@@ -150,8 +138,8 @@ def test_many_associated_tables_do_not_displace_direct_matches(monkeypatch):
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: Vectors())
     monkeypatch.setattr(knowledge, "execute", execute)
 
-    hits = knowledge.search("库存", "tables", 50)
-    assert {hit["ref"] for hit in hits} == {item["ref"] for item in direct}
+    hits = knowledge.search("库存周转", "tables", 5)
+    assert hits[0]["ref"] == exact["ref"]
 
 
 def test_document_and_field_relations_respect_three_part_catalog():

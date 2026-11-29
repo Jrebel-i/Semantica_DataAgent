@@ -1,7 +1,5 @@
 """Lookup indexed dimension values by value or a paired name."""
 
-import re
-
 from . import knowledge, project_context
 from .mcp_contract import ToolInvalidInput
 
@@ -70,7 +68,7 @@ def lookup_dim_values(
         "catalog": selected["catalog"],
         "field": field,
         "keyword": keyword,
-        "query": re.sub(r'([+\-&|!(){}\[\]^"~*?:\\/])', r"\\\1", keyword),
+        "query": knowledge.escape_lucene(keyword),
     }
     exact = knowledge.execute(
         store,

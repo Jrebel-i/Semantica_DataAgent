@@ -2195,7 +2195,7 @@ def dimension_values(database, table, field, project_id=None, catalog=None):
 
 
 # Ranking constants are versioned so clients can interpret scores consistently.
-RANKING_VERSION = "3"
+RANKING_VERSION = "4"
 RRF_K = 60
 SOURCE_WEIGHTS = {"exact": 2.0, "fulltext": 1.0, "vector": 1.0, "graph": 0.5}
 
@@ -2243,6 +2243,11 @@ def mark_ambiguity(results, query):
     return results
 
 
+def escape_lucene(text: str) -> str:
+    """Escape Lucene syntax, including upper-case boolean operators."""
+    return re.sub(r'[+\-&|!(){}\[\]^"~*?:\\/]|\b(?:AND|OR|NOT)\b', r"\\\g<0>", text)
+
+
 def search(query, scope, top_k, category=None, project_id=None):
     values = _project_settings(project_id)
     project = project_context.from_values(values)
@@ -2255,19 +2260,22 @@ def search(query, scope, top_k, category=None, project_id=None):
         return []
     vector = np.array(embed(values, [query])[0], dtype=np.float32)
     generation = project.generation
-    limit = max(50, top_k)
+    candidate_limit = top_k * 3
+    graph_limit = max(50, top_k)
     scopes = ["tables", "fields", "tasks", "docs"] if scope == "all" else [scope]
     search_scopes = ["tables", "docs"] if scope == "tables" else scopes
     params = {
         "generation": generation,
         "query": query,
-        "term": re.sub(r'([+\-&|!(){}\[\]^"~*?:\\/])', r"\\\1", query),
-        "limit": limit,
+        "term": escape_lucene(query),
+        "limit": candidate_limit,
         "scopes": search_scopes,
         "category": category,
     }
 
     def lexical():
+        # The fulltext index is shared. Apply the project generation filter
+        # before limiting the hits returned by Neo4j.
         lexical_query = """CALL {
           MATCH (n:SDAEntity {generation:$generation})
           WHERE ((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes))
@@ -2275,10 +2283,10 @@ def search(query, scope, top_k, category=None, project_id=None):
             AND $category IS NULL
           RETURN 'exact' AS source, properties(n) AS item LIMIT $limit
           UNION ALL
-          CALL db.index.fulltext.queryNodes('__KNOWLEDGE_INDEX__', $term, {limit:$limit}) YIELD node, score
+          CALL db.index.fulltext.queryNodes('__KNOWLEDGE_INDEX__', $term) YIELD node, score
           WHERE node.generation = $generation AND ((node:SDATable AND 'tables' IN $scopes) OR (node:SDAField AND 'fields' IN $scopes) OR (node:SDATask AND 'tasks' IN $scopes) OR (node:SDAChunk AND 'docs' IN $scopes))
             AND ($category IS NULL OR node.category = $category)
-          RETURN 'fulltext' AS source, properties(node) AS item ORDER BY score DESC
+          RETURN 'fulltext' AS source, properties(node) AS item ORDER BY score DESC LIMIT $limit
         } RETURN source, item"""
         return execute(
             read_graph(values),
@@ -2301,7 +2309,7 @@ def search(query, scope, top_k, category=None, project_id=None):
             hits = client.search(
                 collection_name=collection_name(values),
                 data=[vector.tolist()],
-                limit=limit,
+                limit=candidate_limit,
                 filter=predicate,
                 output_fields=["metadata"],
                 search_params={"metric_type": "COSINE"},
@@ -2343,7 +2351,7 @@ def search(query, scope, top_k, category=None, project_id=None):
         WITH seed, collect(n)[..$limit] AS neighbors
         UNWIND neighbors AS n
         RETURN seed.ref AS seed_ref, properties(n) AS item""",
-            {**params, "scopes": scopes, "seeds": seeds},
+            {**params, "limit": graph_limit, "scopes": scopes, "seeds": seeds},
         )
         seed_order = {ref: i for i, ref in enumerate(seeds)}
         rows.sort(
@@ -2364,16 +2372,16 @@ def search(query, scope, top_k, category=None, project_id=None):
                 item for item in sources[source] if item["ref"].startswith("table:")
             ]
     weights = {**SOURCE_WEIGHTS, "graph": 1.5} if scope == "tables" else SOURCE_WEIGHTS
-    candidate_limit = (
+    fusion_limit = (
         sum(len(items) for items in sources.values())
         if scope == "tables"
-        else limit * 4
+        else graph_limit * 4
     )
-    results = fuse(sources, candidate_limit, weights)
+    results = fuse(sources, fusion_limit, weights)
     if scope == "tables":
         results.sort(
             key=lambda item: (
-                not ({"exact", "fulltext"} & set(item["sources"])),
+                "exact" not in item["sources"],
                 -item["score"],
                 item["ref"],
             )
