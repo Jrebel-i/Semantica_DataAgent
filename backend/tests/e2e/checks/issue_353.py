@@ -110,3 +110,69 @@ def check_reserved_words(ctx):
         term: [hit["ref"] for hit in _search(ctx, term, scope="all")]
         for term in ("AND", "OR", "NOT", "库存 AND OR NOT")
     }
+
+
+def check_dimension_reserved_words(ctx):
+    ctx.require(ctx.generation.startswith("i353_"), "use --generation-prefix i353_")
+    run_id = uuid4().hex
+    term = f"i353dim{run_id}"
+    field = "reserved_word"
+    operators = ("AND", "OR", "NOT")
+    value = f"{term} AND OR NOT tail"
+    row = {
+        "value": value,
+        "normalized": value,
+        "ref": f"dimension_value:shop.orders.{field}.{run_id}",
+    }
+    config = ctx.config
+    with GraphDatabase.driver(
+        config.neo4j_uri, auth=(config.neo4j_user, ctx.runtime.password)
+    ) as driver:
+        try:
+            driver.execute_query(
+                """UNWIND $rows AS row
+                   CREATE (:SDAEntity:SDADimensionValue {
+                       generation:$generation, database:'shop', table:'orders',
+                       field:$field, value:row.value, normalized:row.normalized,
+                       aliases:[], ref:row.ref, i353_fixture:$run_id})""",
+                rows=[row],
+                generation=ctx.generation,
+                field=field,
+                run_id=run_id,
+            )
+            driver.execute_query(
+                "CALL db.index.fulltext.awaitEventuallyConsistentIndexRefresh()"
+            )
+            returned = {}
+            for operator in operators:
+                hits = ctx.mcp_call(
+                    "lookup_dim_values",
+                    {
+                        "table": "shop.orders",
+                        "field": field,
+                        "keyword": f"{term} {operator}",
+                    },
+                )
+                ctx.require(
+                    any(hit["value"] == value for hit in hits),
+                    f"{operator}: wrong dimension hits: {hits}",
+                )
+                ctx.require(
+                    any(hit["match"] == "fulltext" for hit in hits),
+                    f"{operator}: expected fulltext match: {hits}",
+                )
+                returned[operator] = [hit["value"] for hit in hits]
+        finally:
+            driver.execute_query(
+                """MATCH (n:SDADimensionValue {i353_fixture:$run_id})
+                   WHERE n.generation = $generation DETACH DELETE n""",
+                run_id=run_id,
+                generation=ctx.generation,
+            )
+            rows, _, _ = driver.execute_query(
+                "MATCH (n:SDADimensionValue {i353_fixture:$run_id}) "
+                "RETURN count(n) AS remaining",
+                run_id=run_id,
+            )
+            ctx.require(rows[0]["remaining"] == 0, "dimension fixture cleanup failed")
+    return returned

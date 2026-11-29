@@ -2243,6 +2243,11 @@ def mark_ambiguity(results, query):
     return results
 
 
+def escape_lucene(text: str) -> str:
+    """Escape Lucene syntax, including upper-case boolean operators."""
+    return re.sub(r'[+\-&|!(){}\[\]^"~*?:\\/]|\b(?:AND|OR|NOT)\b', r"\\\g<0>", text)
+
+
 def search(query, scope, top_k, category=None, project_id=None):
     values = _project_settings(project_id)
     project = project_context.from_values(values)
@@ -2262,9 +2267,7 @@ def search(query, scope, top_k, category=None, project_id=None):
     params = {
         "generation": generation,
         "query": query,
-        "term": re.sub(
-            r'[+\-&|!(){}\[\]^"~*?:\\/]|\b(?:AND|OR|NOT)\b', r"\\\g<0>", query
-        ),
+        "term": escape_lucene(query),
         "limit": candidate_limit,
         "scopes": search_scopes,
         "category": category,

@@ -115,6 +115,33 @@ def test_inventory_turnover_uses_fused_scores_below_exact_match(
     assert set(target["sources"]) == {"vector", "graph"}
 
 
+def test_exact_match_is_not_displaced_by_many_fused_tables(monkeypatch):
+    exact = {"ref": "table:shop.turnover", "name": "库存周转"}
+    shared = [{"ref": f"table:shop.shared_{i:03d}"} for i in range(50)]
+    graph_only = [{"ref": f"table:shop.graph_{i:03d}"} for i in range(200)]
+
+    class Vectors:
+        def search(self, **kwargs):
+            return [[{"entity": {"metadata": item}} for item in shared]]
+
+    def execute(_graph, cypher, params):
+        if "db.index.fulltext.queryNodes" in cypher:
+            return [{"source": "exact", "item": exact}]
+        return [
+            {"seed_ref": shared[0]["ref"], "item": item}
+            for item in (*shared, *graph_only)
+        ]
+
+    monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "test"})
+    monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
+    monkeypatch.setattr(knowledge, "read_vectors", lambda _: Vectors())
+    monkeypatch.setattr(knowledge, "execute", execute)
+
+    hits = knowledge.search("库存周转", "tables", 5)
+    assert hits[0]["ref"] == exact["ref"]
+
+
 def test_document_and_field_relations_respect_three_part_catalog():
     from semantica_dataagent.canonical import Record
     from semantica_dataagent.relationships import reconcile
