@@ -1,0 +1,525 @@
+"""Exercise automatic proposal retries against real correction review transactions."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+from fastapi.testclient import TestClient
+from test_historical_tickets import _configure
+from test_knowledge_synthesizer import _mock_warehouse_graph
+
+from semantica_dataagent import (
+    corrections,
+    eval_questions,
+    historical_tickets,
+    knowledge,
+    knowledge_synthesizer,
+    project_context,
+    proposal_suppression,
+)
+from semantica_dataagent.auth import Requester
+from semantica_dataagent.db import CorrectionProposal, Token, digest, sessions
+from semantica_dataagent.mcp_context import bind_mcp_context
+from semantica_dataagent.project_api import create_project_record
+
+TITLE = "每日退款金额统计"
+SQL = "SELECT SUM(amount) FROM shop.refunds"
+TARGET = "document:knowledge/rules/refund.md"
+PATCH = "# 退款口径\n\n统计净销售额时扣减已完成退款。\n"
+COOLDOWN_KEY = "proposal_suppression_cooldown_days"
+
+
+@pytest.fixture
+def proposals(tmp_path, monkeypatch):
+    from semantica_dataagent.app import app
+
+    token = _configure(tmp_path, monkeypatch)
+    monkeypatch.setattr(project_context, "wake_build_queue", lambda: None)
+    _mock_warehouse_graph(monkeypatch, [], [])
+    monkeypatch.setattr(knowledge, "existing_refs", lambda *args: set())
+    monkeypatch.setattr(
+        knowledge_synthesizer, "resolve_llm_provider", lambda *a, **k: None
+    )
+    project = create_project_record("Refund Review", "warehouse")
+    other = create_project_record("Other Review", "warehouse")
+    with sessions()() as db:
+        token_id = db.get(Token, digest(token)).id
+    return (
+        TestClient(app, headers={"Authorization": f"Bearer {token}"}),
+        Requester(id=token_id, role="admin", token=token),
+        project.id,
+        other.id,
+    )
+
+
+def _retry(
+    path,
+    project,
+    requester,
+    *,
+    run_id="initial",
+    frequency=10,
+    callers=2,
+    sources=(),
+    tables=("shop.refunds",),
+):
+    if path == "ticket":
+        decision, proposal_id, _, _ = historical_tickets.propose_ticket_from_discovery(
+            project,
+            run_id=run_id,
+            tpl=SimpleNamespace(
+                fingerprint="refund-template",
+                tables=tables,
+                execution_count=frequency,
+                distinct_callers=callers,
+            ),
+            candidate_sql=SQL,
+            eval_dialect="doris",
+            fallback_title=TITLE,
+            fallback_caliber="仅统计已完成退款。",
+            requester=requester,
+        )
+        return proposal_id if decision == "proposed" else None
+
+    # Match the runner's raw cluster input and its persisted, candidate-specific evidence.
+    cluster = {
+        "fingerprint": "refund-template",
+        "tables": list(tables),
+        "execution_count": frequency,
+    }
+    additional_clusters = [
+        {**cluster, "fingerprint": source, "execution_count": 1} for source in sources
+    ]
+    with bind_mcp_context(requester), corrections.trusted_discovery_source():
+        candidates = knowledge_synthesizer.synthesize_proposals(
+            project_id=project,
+            source_type="discovery",
+            description=TITLE,
+            raw_evidence={
+                "run_id": run_id,
+                "sql_clusters": [cluster, *additional_clusters],
+            },
+            skip_duplicates=True,
+            llm_fn=lambda _: {
+                "route": "new_document",
+                "target": TARGET,
+                "patch": PATCH,
+                "reason": "整理已完成退款的统计口径",
+            },
+        )
+        if not candidates:
+            return None
+        candidate = candidates[0]
+        result = corrections.propose_in_project(
+            project,
+            target=candidate.target,
+            patch=candidate.patch,
+            reason=candidate.reason,
+            target_kind=candidate.target_kind,
+            source="discovery",
+            evidence={
+                "run_id": run_id,
+                "query_history_frequency": frequency,
+                "sql_clusters": [cluster, *additional_clusters],
+            },
+        )
+    return result["proposal_id"]
+
+
+def _review(client, project, proposal_id, action):
+    response = client.post(
+        f"/api/v1/corrections/{proposal_id}/{action}", params={"project": project}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _pending(project):
+    with sessions()() as db:
+        return (
+            db.query(CorrectionProposal)
+            .filter_by(project_id=project, status="pending")
+            .count()
+        )
+
+
+@pytest.mark.parametrize("path", ["synthesis", "ticket"])
+@pytest.mark.parametrize("action", ["reject", "revert"])
+def test_same_evidence_adds_zero_pending_after_review(proposals, path, action):
+    client, requester, project, other = proposals
+    original = _retry(path, project, requester)
+    assert original
+    if action == "revert":
+        _review(client, project, original, "approve")
+    reviewed = _review(client, project, original, action)
+    assert reviewed["status"] == {"reject": "rejected", "revert": "reverted"}[action]
+    assert reviewed["evidence"]["trigger_evidence"]["query_history_frequency"] == 10
+    if action == "revert":
+        assert reviewed["revert_commit_sha"]
+        assert reviewed["reverted_at"]
+
+    _retry(path, project, requester, run_id="repeat")
+    assert _pending(project) == 0
+    assert _retry(path, other, requester, run_id="repeat")
+    assert _pending(other) == 1
+    with sessions()() as db:
+        row = db.get(CorrectionProposal, original)
+        assert row.status == reviewed["status"]
+        assert row.gate_report
+
+
+@pytest.mark.parametrize(
+    "path,increment",
+    [
+        ("ticket", {"frequency": 15}),
+        ("ticket", {"callers": 3}),
+        ("ticket", {"tables": ("shop.refunds", "shop.payments")}),
+        ("synthesis", {"frequency": 15}),
+        ("synthesis", {"tables": ("shop.refunds", "shop.payments")}),
+        ("synthesis", {"sources": ("reviewed-source",)}),
+    ],
+)
+def test_new_evidence_creates_pending_proposal(proposals, path, increment):
+    client, requester, project, _ = proposals
+    original = _retry(path, project, requester)
+    assert original
+    _review(client, project, original, "reject")
+    assert _retry(path, project, requester, run_id="small", frequency=14) is None
+    assert _retry(path, project, requester, run_id="new", **increment)
+    assert _pending(project) == 1
+
+
+@pytest.mark.parametrize("path", ["synthesis", "ticket"])
+def test_project_can_release_suppression(proposals, path):
+    client, requester, project, other = proposals
+    for project_id in (project, other):
+        proposal = _retry(path, project_id, requester)
+        assert proposal
+        _review(client, project_id, proposal, "reject")
+    response = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: "0"}},
+    )
+    assert response.status_code == 200, response.text
+    assert _retry(path, project, requester)
+    assert _retry(path, other, requester) is None
+    assert _pending(other) == 0
+
+
+def test_cooldown_starts_at_review_and_expires(proposals):
+    client, requester, project, _ = proposals
+    proposal = _retry("ticket", project, requester)
+    assert proposal
+    with sessions().begin() as db:
+        db.get(CorrectionProposal, proposal).created_at = datetime.now(UTC) - timedelta(
+            days=40
+        )
+        project_context.write_project_setting_value(db, project, COOLDOWN_KEY, "2")
+    _review(client, project, proposal, "reject")
+    assert _retry("ticket", project, requester) is None
+    with sessions().begin() as db:
+        db.get(CorrectionProposal, proposal).reviewed_at = datetime.now(
+            UTC
+        ) - timedelta(days=3)
+    assert _retry("ticket", project, requester)
+
+
+def test_retry_with_new_evidence_still_obeys_ticket_leakage_gate(proposals):
+    client, requester, project, _ = proposals
+    proposal = _retry("ticket", project, requester)
+    assert proposal
+    _review(client, project, proposal, "reject")
+    eval_questions.upsert_eval_question(
+        project,
+        question=TITLE,
+        caliber="仅统计已完成退款。",
+        reference_sql=SQL,
+        dialect="doris",
+        split="holdout",
+        answer_confirmed=True,
+    )
+
+    decision, proposal_id, reason, _ = historical_tickets.propose_ticket_from_discovery(
+        project,
+        run_id="more-executions",
+        tpl=SimpleNamespace(
+            fingerprint="refund-template",
+            tables=["shop.refunds"],
+            execution_count=100,
+        ),
+        candidate_sql=SQL,
+        eval_dialect="doris",
+        fallback_title=TITLE,
+        fallback_caliber="仅统计已完成退款。",
+        requester=requester,
+    )
+    assert (decision, proposal_id, reason) == (
+        "deduplicated",
+        None,
+        "eval_benchmark_leakage_guard",
+    )
+    assert _pending(project) == 0
+
+
+@pytest.mark.parametrize("damaged", [False, True])
+def test_override_retry_uses_candidate_tables_and_readable_evidence(proposals, damaged):
+    from semantica_dataagent.discovery_runner import _enrich_proposal_evidence
+
+    client, _, project, _ = proposals
+    structured = {
+        "version": 1,
+        "metrics": {
+            "refunds": {
+                "name": "refunds",
+                "expression": "SUM(amount)",
+                "tables": ["shop.refunds"],
+            }
+        },
+    }
+    candidate = SimpleNamespace(
+        target="metric:refunds",
+        target_kind="override",
+        structured_patch=structured,
+        reason="退款金额",
+        patch="",
+        resolved_path="overrides/semantic_overrides.yaml",
+    )
+    clusters = [
+        {
+            "fingerprint": fingerprint,
+            "tables": tables,
+            "execution_count": count,
+            "distinct_callers": 2,
+            "template_sql": SQL,
+            "dialect": "doris",
+        }
+        for fingerprint, tables, count in [
+            ("join", ["shop.refunds", "shop.payments"], 10),
+            ("payments", ["shop.payments"], 100),
+        ]
+    ]
+    evidence, _ = _enrich_proposal_evidence(
+        candidate,
+        run_id="first",
+        enable_fk_probing=False,
+        cluster_summaries=clusters,
+        passed_outcomes=[],
+    )
+    assert [cluster["fingerprint"] for cluster in evidence["sql_clusters"]] == ["join"]
+    with sessions().begin() as db:
+        row = CorrectionProposal(
+            project_id=project,
+            owner_id="fixture",
+            target=candidate.target,
+            target_kind="override",
+            patch="",
+            original="",
+            diff="",
+            reason=candidate.reason,
+            structured_patch=json.dumps(structured),
+            gate_report=json.dumps({"evidence": {"trigger_evidence": evidence}}),
+        )
+        db.add(row)
+        db.flush()
+        proposal_id = row.id
+    _review(client, project, proposal_id, "reject")
+
+    if damaged:
+        with sessions().begin() as db:
+            db.get(CorrectionProposal, proposal_id).gate_report = "{"
+
+    def duplicate():
+        return knowledge_synthesizer.check_duplicate_candidate(
+            project,
+            target=candidate.target,
+            target_kind="override",
+            resolved_path=candidate.resolved_path,
+            patch="",
+            structured_patch=structured,
+            reason=candidate.reason,
+            raw_evidence={"sql_clusters": clusters},
+        ).is_duplicate
+
+    assert duplicate()
+    clusters[0]["distinct_callers"] += 1
+    assert duplicate() is damaged
+
+
+def test_discovery_ticket_retry_matches_rejected_synthesis_sql(proposals):
+    client, requester, project, _ = proposals
+    with bind_mcp_context(requester), corrections.trusted_discovery_source():
+        created = corrections.propose_in_project(
+            project,
+            target="document:knowledge/historical-tickets/curated-refunds.md",
+            target_kind="document",
+            patch=historical_tickets.render_ticket_markdown(
+                title="汇总退款金额", caliber="只含已完成退款", reference_sql=SQL
+            ),
+            reason="核对退款汇总口径",
+            source="discovery",
+            evidence={
+                "query_history_frequency": 10,
+                "distinct_callers": 2,
+                "sql_clusters": [
+                    {
+                        "fingerprint": "refund-template",
+                        "tables": ["shop.refunds"],
+                        "execution_count": 10,
+                    }
+                ],
+            },
+        )
+    _review(client, project, created["proposal_id"], "reject")
+    _retry("ticket", project, requester)
+    assert _pending(project) == 0
+    assert _retry("ticket", project, requester, frequency=15)
+
+
+@pytest.mark.parametrize("explicit_project", [False, True])
+def test_cooldown_setting_round_trip_and_clear(proposals, explicit_project):
+    client, _, project, other = proposals
+    endpoint = "/api/v1/settings"
+    params = {"project": project} if explicit_project else {}
+    other_params = {"project": other}
+
+    initial = client.get(endpoint, params=params)
+    assert initial.status_code == 200
+    assert initial.json().get(COOLDOWN_KEY) == "30"
+
+    for value in ("0", "30", "3650", "", "0", None):
+        expected = value or "30"
+        saved = client.put(
+            endpoint, params=params, json={"values": {COOLDOWN_KEY: value}}
+        )
+        assert saved.status_code == 200, saved.text
+        assert saved.json()[COOLDOWN_KEY] == expected
+        assert client.get(endpoint, params=params).json()[COOLDOWN_KEY] == expected
+        assert client.get(endpoint, params=other_params).json()[COOLDOWN_KEY] == "30"
+        if explicit_project:
+            assert client.get(endpoint).json()[COOLDOWN_KEY] == "30"
+
+    stored_project = project if explicit_project else "default"
+    with sessions()() as db:
+        assert (
+            project_context.read_project_setting_value(db, stored_project, COOLDOWN_KEY)
+            is None
+        )
+
+
+@pytest.mark.parametrize("value", ["3651", "-1", "abc", " ", " 0 ", "０", "9" * 4301])
+def test_cooldown_setting_rejects_invalid_values(proposals, value):
+    client, _, _, _ = proposals
+    response = client.put("/api/v1/settings", json={"values": {COOLDOWN_KEY: value}})
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Invalid proposal suppression cooldown"
+    assert client.get("/api/v1/settings").json()[COOLDOWN_KEY] == "30"
+
+
+@pytest.mark.parametrize("value", [None, "", " ", " 0 ", "abc", "-1", "3651", "０"])
+def test_duplicate_pool_defaults_to_thirty_days(proposals, value):
+    _, _, project, _ = proposals
+    now = datetime.now(UTC)
+    with sessions().begin() as db:
+        project_context.write_project_setting_value(db, project, COOLDOWN_KEY, value)
+        db.add_all(
+            CorrectionProposal(
+                id=proposal_id,
+                project_id=project,
+                owner_id="fixture",
+                target=TARGET,
+                patch=PATCH,
+                original="",
+                diff="",
+                reason=TITLE,
+                status="rejected",
+                reviewed_at=now - timedelta(days=age),
+            )
+            for proposal_id, age in (("recent", 29), ("expired", 31))
+        )
+    with sessions()() as db:
+        pool = proposal_suppression.duplicate_pool(db, project, ("pending",))
+        assert {row.id for row in pool} == {"recent"}
+
+
+@pytest.mark.parametrize("raww,days", [("007", 7), ("0030", 30)])
+def test_cooldown_leading_zeros_use_same_reading(proposals, raww, days):
+    client, _, project, _ = proposals
+    saved = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: raww}},
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()[COOLDOWN_KEY] == str(days)
+    assert client.get("/api/v1/settings", params={"project": project}).json()[
+        COOLDOWN_KEY
+    ] == str(days)
+    now = datetime.now(UTC)
+    with sessions().begin() as db:
+        db.add_all(
+            CorrectionProposal(
+                id=proposal_id,
+                project_id=project,
+                owner_id="fixture",
+                target=TARGET,
+                patch=PATCH,
+                original="",
+                diff="",
+                reason=TITLE,
+                status="rejected",
+                reviewed_at=now - timedelta(days=age),
+            )
+            for proposal_id, age in (("inside", days - 1), ("outside", days + 1))
+        )
+    with sessions()() as db:
+        assert (
+            project_context.read_proposal_suppression_cooldown_days(db, project) == days
+        )
+        pool = proposal_suppression.duplicate_pool(db, project, ("pending",))
+        assert {row.id for row in pool} == {"inside"}
+
+
+@pytest.mark.parametrize("value", ["3651", "-1", "abc", " ", "1.5"])
+def test_cooldown_setting_rejects_invalid_values_in_project_scope(proposals, value):
+    client, _, project, _ = proposals
+    response = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: value}},
+    )
+    assert response.status_code == 422
+    assert response.json()["detail"] == "Invalid proposal suppression cooldown"
+    assert (
+        client.get("/api/v1/settings", params={"project": project}).json()[COOLDOWN_KEY]
+        == "30"
+    )
+
+
+def test_cooldown_archived_project_is_read_only(proposals):
+    client, _, project, _ = proposals
+    saved = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: "7"}},
+    )
+    assert saved.status_code == 200, saved.text
+    assert client.post(f"/api/v1/projects/{project}/archive").status_code == 200, (
+        "archive failed"
+    )
+    read = client.get("/api/v1/settings", params={"project": project})
+    assert read.status_code == 200
+    assert read.json()[COOLDOWN_KEY] == "7"
+    blocked = client.put(
+        "/api/v1/settings",
+        params={"project": project},
+        json={"values": {COOLDOWN_KEY: "0"}},
+    )
+    assert blocked.status_code == 409
+    assert (
+        client.get("/api/v1/settings", params={"project": project}).json()[COOLDOWN_KEY]
+        == "7"
+    )

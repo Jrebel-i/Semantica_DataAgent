@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any, Self
 
 import pytest
-
 from semantica_dataagent import knowledge_synthesizer, semantic_overrides
 
 
@@ -399,6 +398,9 @@ class _EmptyQuery:
 
 
 class _EmptySession:
+    def get(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
     def query(self, *args: Any, **kwargs: Any) -> _EmptyQuery:
         return _EmptyQuery()
 
