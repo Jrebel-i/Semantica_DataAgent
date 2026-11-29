@@ -223,3 +223,66 @@ def test_tools_list_fails_closed_when_the_project_cannot_be_resolved(client):
 
     with bind_mcp_context(requester, project_error="请指定项目"):
         assert _list_tools(server) == set()
+
+
+@pytest.mark.parametrize(
+    ("name", "is_async"),
+    [
+        ("report_knowledge_gap", False),
+        ("propose_correction", False),
+        ("ask_dataagent", True),
+        ("sample_table_data", True),
+        ("propose_query", True),
+        ("execute_query", True),
+    ],
+)
+def test_evaluation_marker_blocks_online_tools(client, monkeypatch, name, is_async):
+    from semantica_dataagent import app as app_module
+    from semantica_dataagent.db import KnowledgeGeneration, sessions
+    from semantica_dataagent.mcp_context import EVAL_HEADER
+
+    c, admin = client
+    with sessions().begin() as db:
+        db.add(KnowledgeGeneration(name="eval_fixture", project_id=DEFAULT, build_id=1))
+    auth = {"Authorization": f"Bearer {admin}"}
+    issued = c.post(
+        "/api/v1/eval-tokens",
+        headers=auth,
+        json={"project_id": DEFAULT, "generation": "eval_fixture"},
+    )
+    assert issued.status_code == 201
+
+    calls = []
+
+    def online_tool(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"fixture": "executed"}
+
+    async def async_online_tool(*args, **kwargs):
+        return online_tool(*args, **kwargs)
+
+    monkeypatch.setattr(
+        app_module, f"_{name}", async_online_tool if is_async else online_tool
+    )
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": name, "arguments": TOOL_ARGUMENTS[name]},
+    }
+    headers = {**auth, "Accept": "application/json, text/event-stream"}
+    result = c.post(
+        "/mcp/", json=request, headers={**headers, EVAL_HEADER: issued.json()["token"]}
+    )
+    assert result.status_code == 200, result.text
+    body = result.json()["result"]
+    assert body["isError"] is True
+    assert body["structuredContent"]["message"] == "该工具不适用于只读评测"
+    assert calls == []
+
+    result = c.post("/mcp/", json=request, headers=headers)
+    assert result.status_code == 200, result.text
+    body = result.json()["result"]
+    assert body.get("isError", False) is False
+    assert body["structuredContent"] == {"fixture": "executed"}
+    assert len(calls) == 1

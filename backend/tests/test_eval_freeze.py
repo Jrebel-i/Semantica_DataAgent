@@ -2,6 +2,7 @@
 
 import json
 from datetime import UTC, datetime
+from stat import S_IMODE
 
 import pytest
 from cryptography.fernet import Fernet
@@ -11,6 +12,7 @@ from semantica_dataagent.db import (
     CorrectionProposal,
     GenerationPointer,
     KnowledgeGeneration,
+    MetadataOverride,
     sessions,
 )
 from semantica_dataagent.source_directory import git
@@ -69,20 +71,21 @@ def campaign(tmp_path, monkeypatch):
 - id: private-one
   question: private question text
   split: holdout
-  expected_tables: [fixture.orders]
-  expected_fields: [id]
-  caliber: fixture
-  reference_sql: SELECT id FROM fixture.orders
+  expected_tables: [fixture.private_orders]
+  expected_fields: [private_answer_field]
+  caliber: private expected answer
+  reference_sql: SELECT private_answer_field FROM fixture.private_orders
 """,
         encoding="utf-8",
     )
     calls = []
 
-    def search(*_args, **_kwargs):
+    def search(query, *_args, **_kwargs):
         generation = project_context.current_project().generation
         calls.append(generation)
+        table = "orders" if query == "Fixture public" else "private_orders"
         return (
-            [{"type": "table", "ref": "table:fixture.orders"}]
+            [{"type": "table", "ref": f"table:fixture.{table}"}]
             if generation == "new"
             else []
         )
@@ -175,6 +178,71 @@ def test_unsuccessful_build_cannot_run_after_evaluation(campaign, capsys):
     activate("running")
     assert run("--baseline", str(base), "--build-id", "2", report=after) == 1
     assert "succeeded" in capsys.readouterr().err
+    assert calls == ["old", "old"]
+    assert not after.exists()
+
+
+def test_frozen_scores_are_private(campaign):
+    run, _, base, _, _, _ = campaign
+    assert run("--freeze-proposal", "p1") == 0
+    assert S_IMODE((base / "scores.enc").stat().st_mode) == 0o600
+
+
+def test_holdout_is_aggregated_in_both_reports(campaign):
+    run, activate, base, after, _, _ = campaign
+    assert run("--freeze-proposal", "p1") == 0
+    activate()
+    assert run("--baseline", str(base), "--build-id", "2", report=after) == 0
+
+    for directory in (base, after):
+        serialized = (directory / "report.json").read_text()
+        markdown = (directory / "report.md").read_text()
+        for artifact in (serialized, markdown):
+            for secret in (
+                "private-one",
+                "private question text",
+                "private expected answer",
+                "private_answer_field",
+                "fixture.private_orders",
+            ):
+                assert secret not in artifact
+            assert "public-one" in artifact
+
+        report = json.loads(serialized)
+        assert report["metrics"]["questions"] == 2
+        assert [row["id"] for row in report["results"]] == ["public-one"]
+        assert report["results"][0]["reference_sql"] == "SELECT id FROM fixture.orders"
+        assert report["results"][0]["table_recall_at_5"] == float(directory == after)
+    assert report["paired"]["table_recall"]["comparable"] == 2
+
+
+def test_legacy_override_approval_cannot_be_attributed(campaign, monkeypatch, capsys):
+    run, _, base, after, _, calls = campaign
+    monkeypatch.setattr(
+        project_context.ProjectContext,
+        "source_directory_value",
+        property(lambda _: None),
+    )
+    target = "table:fixture.orders"
+    with sessions().begin() as db:
+        proposal = db.get(CorrectionProposal, "p1")
+        proposal.target = target
+        proposal.target_kind = "override"
+    assert run("--freeze-proposal", "p1") == 0
+
+    # Model a historical DB-only approval, which records no source commit or Build.
+    with sessions().begin() as db:
+        proposal = db.get(CorrectionProposal, "p1")
+        proposal.status = "approved"
+        proposal.reviewed_at = datetime.now(UTC)
+        db.add(
+            MetadataOverride(
+                project_id="default", target=target, comment=proposal.patch
+            )
+        )
+
+    assert run("--baseline", str(base), "--build-id", "2", report=after) == 1
+    assert capsys.readouterr().err == "不可严格归因：已批准的旧式覆盖提案没有源提交\n"
     assert calls == ["old", "old"]
     assert not after.exists()
 
@@ -293,13 +361,17 @@ def test_agent_freeze_uses_trusted_marker_and_three_trials(campaign, monkeypatch
 
     async def collect(questions, *, mcp_eval_token, **kwargs):
         exercised.append(mcp_eval_token)
-        ids = [q.id for q in questions]
-        sql = (
-            "SELECT id FROM fixture.orders"
-            if mcp_eval_token.endswith("old")
-            else "SELECT 1"
+        return (
+            {
+                q.id: [
+                    q.reference_sql if mcp_eval_token.endswith("old") else "SELECT 1"
+                ]
+                for q in questions
+            },
+            {},
+            {},
+            {},
         )
-        return {q: [sql] for q in ids}, {}, {}, {}
 
     monkeypatch.setattr(evaluation, "generation_eval_token", marker)
     monkeypatch.setattr(evaluation, "collect_agent_answers", collect)

@@ -306,3 +306,47 @@ def test_caliber_binds_predicate_operator_value_and_clause():
     assert sql_satisfies_caliber(
         q, "SELECT id FROM shop.orders JOIN shop.users ON status = 'PAID'"
     )
+
+
+@pytest.mark.parametrize("body_fails", [False, True])
+def test_generation_marker_revocation_failure_preserves_body_error(
+    monkeypatch, caplog, body_fails
+):
+    import httpx
+
+    from semantica_dataagent import eval as evaluation
+    from semantica_dataagent.eval_freeze import FreezeError
+
+    calls = []
+
+    def api(request):
+        calls.append(request.url.path)
+        if request.url.path == "/api/v1/eval-tokens":
+            return httpx.Response(201, json={"token": "fake-marker"})
+        assert request.url.path == "/api/v1/eval-tokens/revoke"
+        assert json.loads(request.content) == {"token": "fake-marker"}
+        return httpx.Response(503)
+
+    client = httpx.Client
+    monkeypatch.setenv("DATAAGENT_EVAL_ADMIN_TOKEN", "fake-admin")
+    monkeypatch.setattr(
+        evaluation.httpx,
+        "Client",
+        lambda **kwargs: client(transport=httpx.MockTransport(api), **kwargs),
+    )
+    original = RuntimeError("evaluation failed")
+    with pytest.raises(RuntimeError if body_fails else FreezeError) as raised:
+        with evaluation.generation_eval_token(
+            "http://fixture/mcp/", "default", "new"
+        ) as marker:
+            assert marker == "fake-marker"
+            if body_fails:
+                raise original
+
+    if body_fails:
+        assert raised.value is original
+        assert "无法撤销代绑定评测标记" in caplog.text
+        assert "fake-marker" not in caplog.text
+    else:
+        assert str(raised.value) == "无法撤销代绑定评测标记"
+    assert calls == ["/api/v1/eval-tokens", "/api/v1/eval-tokens/revoke"]
