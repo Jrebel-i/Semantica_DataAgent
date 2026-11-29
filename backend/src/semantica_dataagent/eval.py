@@ -442,27 +442,33 @@ def _filter_requirements(tree) -> list[tuple]:
                 )
             if not columns:
                 continue
-            literals = tuple(
-                (lit.is_string, str(lit.this).casefold())
-                for lit in node.find_all(exp.Literal)
+            normalized = node.copy().transform(
+                lambda item: (
+                    exp.column(item.name.lower())
+                    if isinstance(item, exp.Column)
+                    else item
+                )
             )
+            for item in normalized.walk():
+                item.comments = None
             parent = node.parent
             negated = False
-            while parent is not None and parent is not clause:
+            while parent is not None:
                 if isinstance(parent, exp.Not):
                     negated = not negated
+                if parent is clause:
+                    break
                 parent = parent.parent
-            requirements.append((type(node), negated, tuple(columns), literals))
+            requirements.append((normalized.sql().casefold(), negated, tuple(columns)))
     return requirements
 
 
 def _filter_matches(required, actual):
-    kind, negated, columns, literals = required
-    other_kind, other_negated, other_columns, other_literals = actual
+    expression, negated, columns = required
+    other_expression, other_negated, other_columns = actual
     return (
-        kind is other_kind
+        expression == other_expression
         and negated == other_negated
-        and literals == other_literals
         and len(columns) == len(other_columns)
         and all(
             name == other_name

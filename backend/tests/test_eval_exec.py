@@ -430,6 +430,15 @@ def test_sql_result_comparison_handles_order_and_empty_filters():
     ref = "SELECT count(*) n FROM a JOIN b ON a.id = b.id AND b.dt = 'x' WHERE a.status = 'ok'"
     assert compare_sql_results(empty, empty, ref, ref) == "equal"
     assert (
+        compare_sql_results(
+            empty,
+            empty,
+            "SELECT count(*) n FROM a JOIN b ON a.status = 1",
+            "SELECT count(*) n FROM a JOIN b ON b.status = 1",
+        )
+        == "uncomparable"
+    )
+    assert (
         compare_sql_results(empty, empty, ref, ref + " AND a.extra = 1")
         == "uncomparable"
     )

@@ -296,6 +296,12 @@ def test_caliber_binds_predicate_operator_value_and_clause():
         "SELECT id FROM shop.orders WHERE status = 'OTHER' -- PAID",
     ):
         assert not sql_satisfies_caliber(q, sql)
+    assert not sql_satisfies_caliber(
+        q, "SELECT id FROM shop.orders JOIN shop.users ON NOT (status = 'PAID')"
+    )
+    q.reference_sql = "SELECT id FROM shop.orders WHERE id > 1"
+    assert not sql_satisfies_caliber(q, "SELECT id FROM shop.orders WHERE 1 > id")
+    q.reference_sql = "SELECT id FROM shop.orders WHERE status = 'PAID'"
     assert sql_satisfies_caliber(q, "SELECT id FROM shop.orders HAVING status = 'PAID'")
     assert sql_satisfies_caliber(
         q, "SELECT id FROM shop.orders JOIN shop.users ON status = 'PAID'"

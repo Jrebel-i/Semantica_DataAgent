@@ -17,7 +17,9 @@ from .eval import (
     DEFAULT_CATEGORY,
     FAILURE_CATEGORIES,
     _atomic_write,
+    _columns,
     _report_paths,
+    _table_aliases,
     compare_results,
     load_questions,
 )
@@ -96,12 +98,8 @@ def compare_sql_results(
                 for join in tree.find_all(exp.Join)
                 if join.args.get("on")
             ]
-            return {
-                col.name.lower()
-                for clause in clauses
-                for col in clause.find_all(exp.Column)
-                if col.name
-            }
+            _, aliases = _table_aliases(tree)
+            return set().union(*(_columns(clause, aliases) for clause in clauses))
 
         return (
             "equal"
