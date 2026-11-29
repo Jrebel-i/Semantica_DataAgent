@@ -15,6 +15,7 @@ from semantica_dataagent.db import (
     MetadataOverride,
     sessions,
 )
+from semantica_dataagent.eval import load_questions
 from semantica_dataagent.source_directory import git
 
 
@@ -182,6 +183,18 @@ def test_unsuccessful_build_cannot_run_after_evaluation(campaign, capsys):
     assert not after.exists()
 
 
+def _assert_no_holdout_details(artifact, holdout):
+    for secret in (
+        holdout.id,
+        holdout.question,
+        holdout.reference_sql,
+        holdout.expected_tables[0],
+        holdout.expected_fields[0],
+        holdout.caliber,
+    ):
+        assert secret not in artifact
+
+
 def test_frozen_scores_are_private(campaign):
     run, _, base, _, _, _ = campaign
     assert run("--freeze-proposal", "p1") == 0
@@ -189,23 +202,18 @@ def test_frozen_scores_are_private(campaign):
 
 
 def test_holdout_is_aggregated_in_both_reports(campaign):
-    run, activate, base, after, _, _ = campaign
+    run, activate, base, after, questions, _ = campaign
     assert run("--freeze-proposal", "p1") == 0
     activate()
     assert run("--baseline", str(base), "--build-id", "2", report=after) == 0
 
+    holdout = next(q for q in load_questions(questions) if q.split == "holdout")
+    assert holdout.question == "private question text"
     for directory in (base, after):
         serialized = (directory / "report.json").read_text()
         markdown = (directory / "report.md").read_text()
         for artifact in (serialized, markdown):
-            for secret in (
-                "private-one",
-                "private question text",
-                "private expected answer",
-                "private_answer_field",
-                "fixture.private_orders",
-            ):
-                assert secret not in artifact
+            _assert_no_holdout_details(artifact, holdout)
             assert "public-one" in artifact
 
         report = json.loads(serialized)
@@ -230,19 +238,37 @@ def test_legacy_override_approval_cannot_be_attributed(campaign, monkeypatch, ca
         proposal.target_kind = "override"
     assert run("--freeze-proposal", "p1") == 0
 
-    # Model a historical DB-only approval, which records no source commit or Build.
+    # Model a historical DB-only approval: it writes MetadataOverride directly,
+    # records no reviewed commit, and the build it triggered carries no source.
+    base_commit = None
     with sessions().begin() as db:
         proposal = db.get(CorrectionProposal, "p1")
         proposal.status = "approved"
         proposal.reviewed_at = datetime.now(UTC)
+        base_commit = db.get(Build, 1).source_commit
         db.add(
             MetadataOverride(
                 project_id="default", target=target, comment=proposal.patch
             )
         )
+        db.add(
+            Build(
+                id=2,
+                status="succeeded",
+                started_at=datetime.now(UTC).isoformat(),
+                finished_at=datetime.now(UTC).isoformat(),
+                counts="{}",
+                generation="new",
+                source_commit=base_commit,
+                config_hash="fixture",
+                build_type="incremental",
+                correction_proposal_id="p1",
+            )
+        )
+        db.add(KnowledgeGeneration(project_id="default", name="new", build_id=2))
 
     assert run("--baseline", str(base), "--build-id", "2", report=after) == 1
-    assert capsys.readouterr().err == "不可严格归因：已批准的旧式覆盖提案没有源提交\n"
+    assert capsys.readouterr().err == ("不可严格归因：已批准的旧式覆盖提案没有源提交\n")
     assert calls == ["old", "old"]
     assert not after.exists()
 

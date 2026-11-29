@@ -57,7 +57,8 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from semantica_dataagent.cli import initialize
 
     token = initialize()
-    with TestClient(app) as test_client:
+    # The MCP transport rejects the default "testserver" Host header.
+    with TestClient(app, base_url="http://127.0.0.1:8000") as test_client:
         yield test_client, token
 
 

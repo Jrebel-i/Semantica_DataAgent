@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import random
 import re
@@ -1044,16 +1045,22 @@ def generation_eval_token(mcp_url: str, project_id: str, generation: str):
             marker = response.json()["token"]
         except (httpx.HTTPError, KeyError, ValueError):
             raise FreezeError("无法签发代绑定评测标记") from None
+        failure = None
         try:
             yield marker
+        except BaseException as exc:
+            failure = exc
+            raise
         finally:
             try:
                 response = client.post(
                     "api/v1/eval-tokens/revoke", json={"token": marker}
                 )
                 response.raise_for_status()
-            except httpx.HTTPError:
-                raise FreezeError("无法撤销代绑定评测标记") from None
+            except (httpx.HTTPError, ValueError):
+                logging.getLogger(__name__).warning("无法撤销代绑定评测标记")
+                if failure is None:
+                    raise FreezeError("无法撤销代绑定评测标记") from None
 
 
 def temporary_token(project_id: str | None = None) -> tuple[str, str]:

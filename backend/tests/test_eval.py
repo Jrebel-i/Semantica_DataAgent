@@ -1,7 +1,6 @@
 import json
 
 import pytest
-
 from semantica_dataagent.eval import (
     caliber_hit,
     load_questions,
@@ -313,7 +312,6 @@ def test_generation_marker_revocation_failure_preserves_body_error(
     monkeypatch, caplog, body_fails
 ):
     import httpx
-
     from semantica_dataagent import eval as evaluation
     from semantica_dataagent.eval_freeze import FreezeError
 
@@ -335,13 +333,12 @@ def test_generation_marker_revocation_failure_preserves_body_error(
         lambda **kwargs: client(transport=httpx.MockTransport(api), **kwargs),
     )
     original = RuntimeError("evaluation failed")
-    with pytest.raises(RuntimeError if body_fails else FreezeError) as raised:
-        with evaluation.generation_eval_token(
-            "http://fixture/mcp/", "default", "new"
-        ) as marker:
-            assert marker == "fake-marker"
-            if body_fails:
-                raise original
+    raises = pytest.raises(RuntimeError if body_fails else FreezeError)
+    token = evaluation.generation_eval_token("http://fixture/mcp/", "default", "new")
+    with raises as raised, token as marker:
+        assert marker == "fake-marker"
+        if body_fails:
+            raise original
 
     if body_fails:
         assert raised.value is original

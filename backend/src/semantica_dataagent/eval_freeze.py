@@ -223,6 +223,8 @@ def _target_build(baseline, project, build_id, snapshot):
         or not _retained_target(target)
     ):
         raise FreezeError("不可单独归因：目标 Build 的新 generation 已不可读")
+    if any(row.status == "approved" and not row.commit_sha for row in proposals):
+        raise FreezeError("不可严格归因：已批准的旧式覆盖提案没有源提交")
     if (
         not (
             target.build_type == "incremental"
