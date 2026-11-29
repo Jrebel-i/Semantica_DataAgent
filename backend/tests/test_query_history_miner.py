@@ -2,12 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from pathlib import Path
 
 import httpx
+import pytest
+from sqlglot import exp
 
 from semantica_dataagent.agent_types import ProviderConfig
 from semantica_dataagent.discovery_executor import QueryHistoryRecord
+from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
 from semantica_dataagent.query_history_miner import (
     mine_query_history,
     scrub_and_fingerprint_sql,
@@ -47,6 +52,170 @@ def _sample_tables() -> list[dict]:
             ],
         },
     ]
+
+
+def test_mine_retries_doris_command_as_hive_query(caplog):
+    sql = (
+        "/* fixture diagnostic /* nested comment */\n"
+        "EXECUTE fixture_marker\n"
+        "*/\n"
+        "SELECT CAST(id AS VARCHAR) FROM hive.shop.orders WHERE id = 7"
+    )
+    result = mine_query_history(
+        [QueryHistoryRecord(sql=sql)],
+        tables=_sample_tables(),
+        min_frequency=1,
+        enable_llm=False,
+    )
+
+    assert result.stats["skipped_unparseable"] == 0
+    (template,) = result.templates
+    assert template.dialect == "hive"
+    assert template.tables == ["hive.shop.orders"]
+    assert "CAST(id AS STRING)" in template.template_sql
+    assert "fixture_marker" not in template.template_sql
+    assert "fixture_marker" not in caplog.text
+
+
+def test_mine_retries_doris_values_as_presto_union():
+    # Presto treats the backslash as data and the final quote as a comment.
+    # Doris instead reads the UNION as part of one VALUES string.
+    sql = (
+        r"VALUES '\' UNION ALL "
+        "SELECT CAST(id AS VARCHAR) FROM hive.shop.orders -- fixture quote '"
+    )
+    result = mine_query_history(
+        [QueryHistoryRecord(sql=sql)],
+        tables=_sample_tables(),
+        min_frequency=1,
+        enable_llm=False,
+    )
+
+    assert result.stats["skipped_unparseable"] == 0
+    (template,) = result.templates
+    assert template.dialect == "presto"
+    assert template.tables == ["hive.shop.orders"]
+    assert "UNION ALL SELECT CAST(id AS VARCHAR)" in template.template_sql
+    assert "fixture quote" not in template.template_sql
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM hive.shop.orders; SELECT * FROM hive.shop.orders",
+        "SELECT * FROM hive.shop.orders; DELETE FROM hive.shop.orders",
+        "INSERT INTO hive.shop.orders SELECT * FROM hive.shop.orders",
+        "CREATE TABLE hive.shop.copy AS SELECT * FROM hive.shop.orders",
+        "ALTER TABLE hive.shop.orders ADD COLUMN extra VARCHAR(10)",
+        "DROP TABLE hive.shop.orders",
+        "TRUNCATE TABLE hive.shop.orders",
+        "SELECT * FROM hive.shop.orders FOR UPDATE",
+        "EXECUTE fixture_marker",
+    ],
+    ids=[
+        "two-reads",
+        "read-and-delete",
+        "insert",
+        "create",
+        "alter",
+        "drop",
+        "truncate",
+        "lock",
+        "opaque",
+    ],
+)
+def test_mine_rejects_unsafe_or_opaque_history(sql, caplog):
+    result = mine_query_history(
+        [QueryHistoryRecord(sql=sql)],
+        tables=_sample_tables(),
+        min_frequency=1,
+        enable_llm=False,
+    )
+    assert result.stats["skipped_unparseable"] == 1
+    assert result.templates == []
+    assert "fixture_marker" not in caplog.text
+
+
+def test_mine_does_not_log_invalid_json_path(caplog):
+    result = mine_query_history(
+        [
+            QueryHistoryRecord(
+                sql="SELECT JSON_EXTRACT(channel, '$[fixture_marker') FROM hive.shop.orders"
+            )
+        ],
+        tables=_sample_tables(),
+        min_frequency=1,
+        enable_llm=False,
+    )
+    assert result.stats["retained_templates"] == 1
+    assert "fixture_marker" not in caplog.text
+
+
+def test_mine_gateway_history_distinguishes_newlines_and_literal_backslashes():
+    fixture = Path(__file__).with_name("fixtures") / "query_history_gateway.json"
+    payload = fixture.read_bytes()
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=payload)
+
+    async def fetch() -> dict:
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            executor = DtbAiGatewayExecutor(
+                "https://fixture.invalid",
+                "fixture-token",
+                env=2,
+                data_source="presto",
+                client=client,
+                retry_delays=(),
+            )
+            return await executor.wait("fixture-query")
+
+    response = asyncio.run(fetch())
+    real_newline, swallowed, swallowed_filter, ambiguous, literal, quoted, handshake = (
+        row[0] for row in response["data"]
+    )
+    assert "\nSELECT" in real_newline
+    assert r"\nSELECT" in swallowed
+    assert r"\nFROM" in ambiguous
+    _, newline_fingerprint, _, _ = scrub_and_fingerprint_sql(real_newline)
+    _, plain_fingerprint, _, _ = scrub_and_fingerprint_sql(
+        "SELECT id FROM hive.shop.orders WHERE id IS NOT NULL LIMIT 1"
+    )
+    assert newline_fingerprint == plain_fingerprint != ""
+
+    literal_template, _, tree, dialect = scrub_and_fingerprint_sql(
+        literal, dialect="presto"
+    )
+    assert tree is not None
+    value = tree.find(exp.Literal)
+    assert value is not None and value.this == r"fixture\nvalue"
+    assert dialect == "presto"
+    assert "fixture" not in literal_template
+
+    # Each rejected row is checked on its own so one skip cannot mask another.
+    for sql in (swallowed, swallowed_filter, ambiguous, handshake):
+        result = mine_query_history(
+            [QueryHistoryRecord(sql=sql)],
+            tables=_sample_tables(),
+            min_frequency=1,
+            enable_llm=False,
+        )
+        expected_stat = (
+            "skipped_non_project_tables" if sql == handshake else "skipped_unparseable"
+        )
+        assert result.stats[expected_stat] == 1
+        assert result.templates == []
+
+    for sql in (real_newline, literal, quoted):
+        result = mine_query_history(
+            [QueryHistoryRecord(sql=sql)],
+            tables=_sample_tables(),
+            min_frequency=1,
+            enable_llm=False,
+        )
+        (template,) = result.templates
+        assert template.tables == ["hive.shop.orders"]
+        assert "fixture" not in template.template_sql
 
 
 def test_scrub_strips_comments_literals_secrets_and_pii():

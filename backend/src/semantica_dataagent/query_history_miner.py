@@ -10,12 +10,14 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from itertools import chain
 from typing import Any
 
 import httpx
 import sqlglot
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
+from sqlglot.tokens import Token
 
 from . import evolution_gate, knowledge, provider_probe, table_catalog, telemetry
 from .db import Provider, sessions
@@ -31,6 +33,12 @@ _FORBIDDEN_QUERY_NODES = tuple(
     for node in (
         exp.DML,
         exp.DDL,
+        exp.Alter,
+        exp.Drop,
+        exp.Grant,
+        exp.LoadData,
+        exp.Revoke,
+        exp.TruncateTable,
         exp.Command,
         exp.Into,
         exp.Lock,
@@ -57,6 +65,7 @@ _TIME_COL_NAME_RE = re.compile(
 _DATE_TYPE_HINTS = ("date", "time", "timestamp")
 _RANGE_PREDICATES = (exp.GT, exp.GTE, exp.LT, exp.LTE, exp.Between)
 _SAFE_ALIAS_RE = re.compile(r"^[A-Za-z_\u4e00-\u9fff][A-Za-z0-9_\u4e00-\u9fff]{0,63}$")
+_COMMENT_MARKER_RE = re.compile(r"/\*|\*/|--|#|\\n|[\r\n]")
 
 
 def scrub_sensitive_text(value: str) -> str:
@@ -67,6 +76,37 @@ def scrub_sensitive_text(value: str) -> str:
     cleaned = _CN_PHONE_RE.sub("[REDACTED_PHONE]", cleaned)
     cleaned = _LONG_DIGITS_RE.sub("[REDACTED_NUMBER]", cleaned)
     return cleaned
+
+
+def _has_ambiguous_comment_newline(
+    sql: str, tokens: Sequence[Token], dialect: sqlglot.Dialect
+) -> bool:
+    """Check only gaps between tokens so quoted text stays opaque."""
+    tokenizer = dialect.tokenizer_class
+    start = 0
+    for token in chain(tokens, (None,)):
+        end = len(sql) if token is None else token.start
+        block_depth = 0
+        in_line_comment = False
+        for match in _COMMENT_MARKER_RE.finditer(sql, start, end):
+            marker = match[0]
+            if in_line_comment:
+                if marker == r"\n":
+                    return True
+                if marker in ("\r", "\n"):
+                    in_line_comment = False
+            elif marker == "/*" and (not block_depth or tokenizer.NESTED_COMMENTS):
+                block_depth += 1
+            elif marker == "*/" and block_depth:
+                block_depth -= 1
+            elif (
+                not block_depth
+                and marker in ("--", "#")
+                and marker in tokenizer.COMMENTS
+            ):
+                in_line_comment = True
+        start = end if token is None else token.end + 1
+    return False
 
 
 def _parse_readonly_query(
@@ -85,17 +125,33 @@ def _parse_readonly_query(
 
     for dialect in dialects:
         try:
-            statements = sqlglot.parse(sql, read=dialect or None)
+            parser_dialect = sqlglot.Dialect.get_or_raise(dialect)
+            # In SQLGlot this flag only controls logging of malformed paths.
+            parser_dialect.STRICT_JSON_PATH_SYNTAX = False
+            tokens = parser_dialect.tokenize(sql)
+            if r"\n" in sql and _has_ambiguous_comment_newline(
+                sql, tokens, parser_dialect
+            ):
+                return None, dialect or "doris"
+            # SQLGlot includes source text in unsupported-syntax warnings by default.
+            statements = parser_dialect.parser(error_message_context=0).parse(
+                tokens, sql
+            )
         except sqlglot.errors.SqlglotError:
             continue
         except ValueError:
             continue
-        if len(statements) != 1 or not isinstance(statements[0], exp.Query):
+        if len(statements) != 1:
             return None, dialect or "doris"
         tree = statements[0]
+        if tree is None or isinstance(tree, exp.Command):
+            # A top-level Command is an opaque parser fallback. Only a later
+            # dialect's structured read query can establish its shape.
+            continue
         if any(isinstance(node, _FORBIDDEN_QUERY_NODES) for node in tree.walk()):
             return None, dialect or "doris"
-        return tree, dialect or "doris"
+        if isinstance(tree, exp.Query):
+            return tree, dialect or "doris"
     return None, "doris"
 
 
