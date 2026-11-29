@@ -36,6 +36,7 @@ from .mcp_context import CONVERSATION_HEADER, TURN_HEADER
 from .session_runtime import LocalSessionRuntime, runtime_available, runtime_class
 
 TOKEN_ENV = "DATAAGENT_TOKEN"
+EVAL_TOKEN_ENV = "DATAAGENT_MCP_EVAL_TOKEN"
 KEY_ENV = "DATAAGENT_PROVIDER_KEY"
 MCP_SERVER = "dataagent"
 # Agent CLIs emit one JSON record per line; some records contain the whole
@@ -487,6 +488,7 @@ def request_secrets(request: AgentTurnRequest) -> tuple[str, ...]:
         secret
         for secret in (
             request.mcp_token,
+            request.mcp_eval_token,
             request.provider.api_key,
             *(request.skill_secrets or {}).values(),
         )
@@ -682,11 +684,16 @@ def default_sandbox_class():
 
 
 def mcp_headers(request: AgentTurnRequest) -> dict[str, str]:
-    return {
+    from .mcp_context import EVAL_HEADER
+
+    headers = {
         "Authorization": f"Bearer ${{{TOKEN_ENV}}}",
         CONVERSATION_HEADER: request.conversation_id,
         TURN_HEADER: str(request.turn_id or ""),
     }
+    if request.mcp_eval_token:
+        headers[EVAL_HEADER] = f"${{{EVAL_TOKEN_ENV}}}"
+    return headers
 
 
 def mcp_server_config(request: AgentTurnRequest) -> dict:

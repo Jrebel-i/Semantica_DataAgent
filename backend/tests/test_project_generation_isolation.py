@@ -172,6 +172,8 @@ class _EmptyStorage:
         self.build_id = 1
         self._settings = {"_project_type": project_type}
         self.vectors = []
+        self.rebuilt_table_keys = set()
+        self.rebuilt_field_tables = set()
 
     def execute(self, *_args, **_kwargs):
         return []
@@ -191,3 +193,86 @@ def test_document_projects_can_build_without_tables():
     warehouse = _EmptyStorage("warehouse")
     with pytest.raises(ValueError, match="Source has no tables"):
         table_stage.write([], "warehouse_initial", warehouse)
+
+
+def test_eval_reads_the_requested_generation_in_search_and_validation(
+    tmp_path, monkeypatch
+):
+    import json
+
+    from semantica_dataagent import cli, knowledge, project_context, sql_validation
+
+    _seed(tmp_path, monkeypatch)
+    _project("alpha", "Alpha", "alpha_new")
+    from semantica_dataagent.db import KnowledgeGeneration, sessions
+
+    with sessions().begin() as db:
+        db.add_all(
+            KnowledgeGeneration(name=name, project_id="alpha", build_id=index)
+            for index, name in enumerate(("alpha_old", "alpha_new"), 1)
+        )
+
+    def search(query, scope, top_k, category, project_id=None):
+        generation = project_context.current_project(project_id).generation
+        return [{"type": "table", "ref": f"table:fixture.{generation}"}]
+
+    def load_snapshot(project_id=None):
+        return project_context.current_project(project_id).generation
+
+    def check(sql, dialect, snapshot, **_kwargs):
+        return {
+            "status": "pass"
+            if "alpha_old" in sql and snapshot == "alpha_old"
+            else "fail"
+        }
+
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(knowledge, "search", search)
+    monkeypatch.setattr(
+        sql_validation,
+        "load_snapshot",
+        lambda project_id=None: SimpleNamespace(
+            tables=[], generation=load_snapshot(project_id)
+        ),
+    )
+    monkeypatch.setattr(
+        sql_validation,
+        "check_sql",
+        lambda sql, dialect, snapshot, **kwargs: check(
+            sql, dialect, snapshot.generation
+        ),
+    )
+    questions = tmp_path / "questions.yaml"
+    questions.write_text(
+        """
+- id: old-only
+  question: Old table
+  expected_tables: [fixture.alpha_old]
+  expected_fields: [id]
+  caliber: fixture
+  reference_sql: SELECT id FROM fixture.alpha_old
+""",
+        encoding="utf-8",
+    )
+    for generation, expected in (("alpha_new", 0.0), ("alpha_old", 1.0)):
+        report = tmp_path / generation
+        try:
+            cli.main(
+                [
+                    "eval",
+                    "--questions",
+                    str(questions),
+                    "--report",
+                    str(report),
+                    "--project",
+                    "alpha",
+                    "--generation",
+                    generation,
+                ]
+            )
+        except SystemExit as exc:
+            pytest.fail(f"eval did not accept generation: {exc}")
+        metrics = json.loads(report.with_suffix(".json").read_text())["metrics"]
+        assert metrics["table_recall_at_5"] == expected
+        assert metrics["validate_sql_pass_rate"] == expected

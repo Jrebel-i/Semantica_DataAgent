@@ -98,7 +98,6 @@ def test_fake_agent_direct_clarification_and_query_plan(monkeypatch, tmp_path):
     from threading import Thread
 
     import yaml
-
     from semantica_dataagent.eval_exec import run_cli
 
     requests = []
@@ -464,3 +463,30 @@ def test_sql_result_comparison_handles_order_and_empty_filters():
         )
         == "equal"
     )
+
+
+def test_execute_plans_in_requested_project():
+    import httpx
+    from semantica_dataagent.eval_exec import _execute
+
+    def gateway(request):
+        if request.url.path == "/api/v1/queries/plan":
+            if request.url.params.get("project") != "warehouse-b":
+                return httpx.Response(404, json={"detail": "project not found"})
+            return httpx.Response(200, json={"id": "q", "execution_limit": 10})
+        assert request.url.path == "/api/v1/queries/q/execute"
+        return httpx.Response(
+            200, json={"columns": ["id"], "rows": [[1]], "row_count": 1}
+        )
+
+    with httpx.Client(
+        base_url="http://fixture", transport=httpx.MockTransport(gateway)
+    ) as client:
+        assert (
+            _execute(client, "SELECT id FROM fixture.orders", "warehouse-b")["status"]
+            == "succeeded"
+        )
+        assert (
+            _execute(client, "SELECT id FROM fixture.orders", "wrong")["status"]
+            == "failed"
+        )

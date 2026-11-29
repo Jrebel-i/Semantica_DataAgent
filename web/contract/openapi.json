@@ -3577,6 +3577,56 @@
         "title": "EvalQuestionView",
         "type": "object"
       },
+      "EvalTokenCreate": {
+        "properties": {
+          "generation": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "project_id": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Project Id",
+            "type": "string"
+          },
+          "ttl_seconds": {
+            "default": 86400,
+            "maximum": 86400.0,
+            "minimum": 1.0,
+            "title": "Ttl Seconds",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "title": "EvalTokenCreate",
+        "type": "object"
+      },
+      "EvalTokenRevoke": {
+        "properties": {
+          "token": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token"
+        ],
+        "title": "EvalTokenRevoke",
+        "type": "object"
+      },
       "EventView": {
         "properties": {
           "data": {
@@ -10682,6 +10732,83 @@
         "summary": "Update Eval Question"
       }
     },
+    "/api/v1/eval-tokens": {
+      "post": {
+        "operationId": "issue_eval_token_api_v1_eval_tokens_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvalTokenCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Issue Eval Token"
+      }
+    },
+    "/api/v1/eval-tokens/revoke": {
+      "post": {
+        "operationId": "revoke_eval_token_api_v1_eval_tokens_revoke_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EvalTokenRevoke"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke Eval Token"
+      }
+    },
     "/api/v1/filters": {
       "get": {
         "operationId": "read_filters_api_v1_filters_get",
@@ -15422,6 +15549,22 @@
             "schema": {
               "title": "Table",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "catalog",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Catalog"
             }
           },
           {

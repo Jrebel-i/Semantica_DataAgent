@@ -293,6 +293,7 @@ def token_view(db, row: Token) -> TokenInfo:
 class EvalTokenCreate(BaseModel):
     project_id: str = Field(min_length=1, max_length=200)
     ttl_seconds: int = Field(default=86400, ge=1, le=86400)
+    generation: str | None = Field(default=None, min_length=1, max_length=64)
 
 
 class EvalTokenRevoke(BaseModel):
@@ -303,8 +304,14 @@ class EvalTokenRevoke(BaseModel):
 def issue_eval_token(body: EvalTokenCreate, _: Annotated[str, Depends(admin)]):
     from .mcp_context import register_eval_token
 
+    if body.generation and not project_context.generation_is_built(
+        body.project_id, body.generation
+    ):
+        raise HTTPException(404, "Generation not found")
     token = secrets.token_urlsafe(32)
-    register_eval_token(token, body.project_id, ttl_seconds=body.ttl_seconds)
+    register_eval_token(
+        token, body.project_id, body.generation, ttl_seconds=body.ttl_seconds
+    )
     return {"token": token}
 
 
@@ -1073,6 +1080,7 @@ def request_clarification(questions: Questions) -> dict:
 
 def report_knowledge_gap(question: GapText, missing: GapText) -> dict:
     """Record missing knowledge in the caller's project."""
+    _require_online_mcp()
     return _report_knowledge_gap(question, missing, project_id=_mcp_project_id())
 
 
@@ -1084,6 +1092,7 @@ def propose_correction(
     target_kind: Literal["document", "override", "ossie"] | None = None,
 ) -> dict:
     """Propose a correction or structured semantic override in the caller's project."""
+    _require_online_mcp()
     return _propose_correction(
         target,
         patch,
@@ -1096,6 +1105,7 @@ def propose_correction(
 
 async def ask_dataagent(question: str, conversation_id: str | None = None) -> dict:
     """Ask the configured online agent inside the resolved project."""
+    _require_online_mcp()
     return await _ask_dataagent(question, conversation_id, project_id=_mcp_project_id())
 
 
@@ -1107,6 +1117,7 @@ async def sample_table_data(
     ] = _SAMPLE_DEFAULT_LIMIT,
 ) -> dict:
     """Return a few real rows from one table in the caller's project."""
+    _require_online_mcp()
     return await _sample_table_data(
         table, columns, limit, project_id=_mcp_project_arg()
     )
@@ -1114,6 +1125,7 @@ async def sample_table_data(
 
 async def propose_query(sql: str) -> dict:
     """Propose a validated Doris SQL query for the questioner to confirm."""
+    _require_online_mcp()
     return await _propose_query(sql, project_id=_mcp_project_arg())
 
 
@@ -1121,7 +1133,16 @@ async def execute_query(
     sql: str | None = None, confirmation_id: str | None = None
 ) -> dict:
     """Plan SQL, then execute only after the user explicitly confirms the plan."""
+    _require_online_mcp()
     return await _execute_query(sql, confirmation_id, project_id=_mcp_project_arg())
+
+
+def _require_online_mcp() -> None:
+    from .mcp_context import evaluation_read_only
+    from .mcp_contract import ToolInvalidInput
+
+    if evaluation_read_only():
+        raise ToolInvalidInput("该工具不适用于只读评测")
 
 
 def create_mcp():
@@ -1287,6 +1308,7 @@ class MCPAuthentication:
                 return
             from .mcp_context import (
                 CONVERSATION_HEADER,
+                EVAL_HEADER,
                 PROJECT_HEADER,
                 PROJECT_QUERY,
                 TURN_HEADER,
@@ -1344,6 +1366,38 @@ class MCPAuthentication:
                 except ToolInvalidInput as exc:
                     project_id, project_error = None, str(exc)
                     project_error_status = getattr(exc, "status_code", None)
+
+            marker = request.headers.get(EVAL_HEADER)
+            if marker is not None:
+                binding = resolve_eval_binding(marker)
+                if binding is None or binding[1] is None:
+                    await JSONResponse(
+                        {"detail": "Invalid evaluation token"}, status_code=401
+                    )(scope, receive, send)
+                    return
+                bound_project, generation = binding
+                if (
+                    project_error
+                    or project_id != bound_project
+                    or not await asyncio.to_thread(
+                        project_context.generation_is_built, bound_project, generation
+                    )
+                ):
+                    await JSONResponse(
+                        {"detail": "Generation not found"}, status_code=404
+                    )(scope, receive, send)
+                    return
+                with (
+                    bind_mcp_context(
+                        requester,
+                        project_id=bound_project,
+                        suppress_trajectory=True,
+                        evaluation_read_only=True,
+                    ),
+                    project_context.bind_generation(bound_project, generation),
+                ):
+                    await self.inner.state.mcp_app(scope, receive, send)
+                return
 
             with bind_mcp_context(
                 requester,

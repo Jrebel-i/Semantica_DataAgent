@@ -163,3 +163,21 @@ semantica-dataagent eval-report \
 命令会更新 JSON 里的每题分类，重算 `failure_categories`、`observed_failure_categories`、`coverage` 和 `metrics.classified/unclassified`，并重写 Markdown。未知题号、不在枚举里的分类和非法 `evidence` 类型会直接拒绝。已确认题写入 `failure_category`；`collect_only=true` 的未确认题写入 `observed_failure_category`，有 `evidence` 时同时写入 `observed_failure_evidence`，`failure_category` 保持为空。Markdown 把后者单列为“仅采集题人工观察（答案未验证）”，明确它不是参考 SQL 验证出的结果判定，不进入正确率、结果一致率、可比较题或已确认题分母。修正分类时重复执行同一命令即可，后一次给出的值覆盖旧值；把某题写成空值可清空该题分类及观察证据。
 
 检查点时按 `coverage` 和 `failure_categories` 查看已确认题“每类错误占几题”，`observed_failure_categories` 只用于仅采集题的独立观察，二者不能相加，也不能把观察分类当成已验证错误数。这是人工归因流程，不依赖 Langfuse 里的内容，也不在 CI 中自动运行。
+
+## 批准前冻结评测
+
+在待验提案仍待批时，从评测所用项目的应用数据库读取当前活跃代。冻结和配对的 `--report` 都指定一个新目录。
+
+```sh
+semantica-dataagent eval --project warehouse-a --questions data/eval/questions.yaml \
+  --freeze-proposal PROPOSAL_ID --report data/eval/campaign-before
+
+semantica-dataagent eval --project warehouse-a --questions data/eval/questions.yaml \
+  --baseline data/eval/campaign-before --build-id BUILD_ID \
+  --report data/eval/campaign-after
+```
+
+- 同一批次可重复指定 `--freeze-proposal`。等目标 Build 成功并切为活跃代后再配对。冻结目录的 `baseline.json` 记录代、提案、版本和产物哈希。`scores.enc` 由应用密钥加密，配对时使用同一应用密钥读取。留出集只在共享报告中显示汇总。
+- 显式 `--generation` 可用于单次 `eval`，读取该项目保留的已构建知识代。冻结和配对命令从项目与 Build 记录推导代。
+- 两次运行使用同一份题集和设置。加 `--agent pi --model MODEL` 时，每题三遍，并使用 `DATAAGENT_EVAL_ADMIN_TOKEN` 取得服务端代绑定标记。Agent MCP 的常规身份仍由 `DATAAGENT_EVAL_MCP_TOKEN` 或项目临时令牌提供。冻结评测的 MCP 使用知识读取和临时澄清，结果准确率一栏标注是否完成独立数据验证。
+- 配对表按两端都有可比较结果的题计算变化。源提交含多个批准提案时使用批次归因。出现其他同项目构建、来源无法核实或构建配置变化时，报告保守标注「不可单独归因」。

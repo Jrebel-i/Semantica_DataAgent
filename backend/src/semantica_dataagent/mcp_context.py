@@ -25,6 +25,7 @@ CONVERSATION_HEADER = "x-dataagent-conversation-id"
 TURN_HEADER = "x-dataagent-turn-id"
 PROJECT_HEADER = "x-dataagent-project"
 PROJECT_QUERY = "project"
+EVAL_HEADER = "x-dataagent-eval-token"
 
 _requester: ContextVar[Requester | None] = ContextVar("mcp_requester", default=None)
 _conversation_id: ContextVar[str | None] = ContextVar(
@@ -43,6 +44,15 @@ _suppress_trajectory: ContextVar[bool] = ContextVar(
 )
 
 
+_evaluation_read_only: ContextVar[bool] = ContextVar(
+    "mcp_evaluation_read_only", default=False
+)
+
+
+def evaluation_read_only() -> bool:
+    return _evaluation_read_only.get()
+
+
 @contextmanager
 def bind_mcp_context(
     requester: Requester,
@@ -53,6 +63,7 @@ def bind_mcp_context(
     project_error: str | None = None,
     project_error_status: int | None = None,
     suppress_trajectory: bool = False,
+    evaluation_read_only: bool = False,
 ):
     requester_token = _requester.set(requester)
     conversation_token = _conversation_id.set(conversation_id or None)
@@ -61,9 +72,11 @@ def bind_mcp_context(
     project_error_token = _project_error.set(project_error or None)
     project_error_status_token = _project_error_status.set(project_error_status)
     suppress_token = _suppress_trajectory.set(suppress_trajectory)
+    read_only_token = _evaluation_read_only.set(evaluation_read_only)
     try:
         yield
     finally:
+        _evaluation_read_only.reset(read_only_token)
         _suppress_trajectory.reset(suppress_token)
         _project_error_status.reset(project_error_status_token)
         _project_error.reset(project_error_token)

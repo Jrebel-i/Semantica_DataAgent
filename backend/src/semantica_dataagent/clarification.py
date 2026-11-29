@@ -8,7 +8,11 @@ from pydantic import BaseModel, Field, WithJsonSchema
 
 from . import knowledge
 from .db import Clarification, Conversation, sessions
-from .mcp_context import current_conversation_id, current_requester
+from .mcp_context import (
+    current_conversation_id,
+    current_requester,
+    evaluation_read_only,
+)
 
 
 class ClarificationOption(BaseModel):
@@ -113,15 +117,16 @@ def request_clarification(questions: Questions, project_id: str | None = None) -
         )
 
     clarification_id = uuid.uuid4().hex
-    row = Clarification(
-        id=clarification_id,
-        owner_id=requester.id,
-        conversation_id=conversation_id,
-        questions=json.dumps(rendered, ensure_ascii=False),
-        status="pending",
-    )
-    with sessions().begin() as db:
-        db.add(row)
+    if not evaluation_read_only():
+        row = Clarification(
+            id=clarification_id,
+            owner_id=requester.id,
+            conversation_id=conversation_id,
+            questions=json.dumps(rendered, ensure_ascii=False),
+            status="pending",
+        )
+        with sessions().begin() as db:
+            db.add(row)
     return {
         "clarification_id": clarification_id,
         "conversation_id": conversation_id,

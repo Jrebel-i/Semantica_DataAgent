@@ -526,6 +526,40 @@ export interface paths {
         patch: operations["update_eval_question_api_v1_eval_questions__question_id__patch"];
         trace?: never;
     };
+    "/api/v1/eval-tokens": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Issue Eval Token */
+        post: operations["issue_eval_token_api_v1_eval_tokens_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/eval-tokens/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Revoke Eval Token */
+        post: operations["revoke_eval_token_api_v1_eval_tokens_revoke_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/filters": {
         parameters: {
             query?: never;
@@ -3038,6 +3072,23 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** EvalTokenCreate */
+        EvalTokenCreate: {
+            /** Generation */
+            generation?: string | null;
+            /** Project Id */
+            project_id: string;
+            /**
+             * Ttl Seconds
+             * @default 86400
+             */
+            ttl_seconds: number;
+        };
+        /** EvalTokenRevoke */
+        EvalTokenRevoke: {
+            /** Token */
+            token: string;
         };
         /** EventView */
         EventView: {
@@ -6010,6 +6061,70 @@ export interface operations {
             };
         };
     };
+    issue_eval_token_api_v1_eval_tokens_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalTokenCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_eval_token_api_v1_eval_tokens_revoke_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvalTokenRevoke"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     read_filters_api_v1_filters_get: {
         parameters: {
             query?: never;
@@ -8933,6 +9048,7 @@ export interface operations {
     table_detail_api_v1_tables__database___table__get: {
         parameters: {
             query?: {
+                catalog?: string | null;
                 project?: string | null;
             };
             header?: never;

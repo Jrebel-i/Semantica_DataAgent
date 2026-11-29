@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .agent_plugin import (
+    EVAL_TOKEN_ENV,
     KEY_ENV,
     MCP_SERVER,
     TOKEN_ENV,
@@ -277,6 +278,7 @@ class PiRunner:
                         "PI_CODING_AGENT_SESSION_DIR",
                         "PI_OFFLINE",
                         TOKEN_ENV,
+                        EVAL_TOKEN_ENV,
                         KEY_ENV,
                         "HOME",
                     ),
@@ -369,6 +371,8 @@ class PiRunner:
                 TOKEN_ENV: request.mcp_token,
             }
         )
+        if request.mcp_eval_token:
+            env[EVAL_TOKEN_ENV] = request.mcp_eval_token
         if request.provider.api_key:
             env[KEY_ENV] = request.provider.api_key
         return env
