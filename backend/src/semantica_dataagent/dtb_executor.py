@@ -7,46 +7,17 @@ from urllib.parse import quote
 
 import httpx
 
-from .dtb_auth import authentication_failed
-from .failure_diagnostics import (
-    safe_dtb_category,
-    safe_dtb_stage,
+from .dtb_ai_gateway import (
+    DtbAuthenticationError,
+    DtbError,
+    _borrow,
+    _exception_category,
+    _poll_error_category,
+    column_names,
 )
-from .plugins import ExecutorAuthenticationError, ExecutorError
+from .dtb_auth import authentication_failed
 
-
-def column_names(columns):
-    """Return result column names, or None when the structure is invalid.
-
-    The DTB result endpoint returns ``{"name": ..., "type": ...}`` objects;
-    plain strings are accepted for compatibility with other executors and
-    older fixtures.
-    """
-    if not isinstance(columns, list):
-        return None
-    names = []
-    for column in columns:
-        if isinstance(column, str):
-            names.append(column)
-        elif isinstance(column, dict) and isinstance(column.get("name"), str):
-            names.append(column["name"])
-        else:
-            return None
-    return names
-
-
-class DtbError(ExecutorError):
-    """An executor failure whose public message never includes raw platform text."""
-
-    def __init__(self, message, *, stage="unknown", category="unknown"):
-        super().__init__(message)
-        self.failure_stage = safe_dtb_stage(stage)
-        self.failure_category = safe_dtb_category(category)
-
-
-class DtbAuthenticationError(DtbError, ExecutorAuthenticationError):
-    def __init__(self, message, *, stage="unknown"):
-        super().__init__(message, stage=stage, category="authentication")
+__all__ = ["DtbAuthenticationError", "DtbError", "DtbExecutor", "column_names"]
 
 
 def _request_stage(path):
@@ -56,38 +27,6 @@ def _request_stage(path):
         return "poll"
     if path.startswith("/api/data-query/download"):
         return "download"
-    return "unknown"
-
-
-def _exception_category(exc):
-    if isinstance(exc, httpx.TimeoutException):
-        return "timeout"
-    if isinstance(exc, httpx.TransportError):
-        return "data_source"
-    return "unknown"
-
-
-_MISSING_TABLE = re.compile(
-    r"Table\[([A-Za-z0-9_.@#$\-]{1,128})\]"
-    r"\s*does not exist\s*in\s*database\[([A-Za-z0-9_.@#$\-]{1,128})\]"
-)
-
-
-_SELECT_DENIED = re.compile(
-    r"SELECT command denied to user '[A-Za-z0-9_.@#$%-]{1,128}'"
-    r"(?:@'[A-Za-z0-9_.:%-]{1,128}')? for table '[A-Za-z0-9_.-]{1,128}'"
-)
-
-
-def _poll_error_category(message):
-    """Classify complete, bounded error shapes without exposing upstream text."""
-    if not isinstance(message, str) or len(message) > 512:
-        return "unknown"
-    message = message.strip()
-    if _MISSING_TABLE.fullmatch(message):
-        return "table_or_catalog"
-    if _SELECT_DENIED.fullmatch(message):
-        return "permission_denied"
     return "unknown"
 
 
@@ -261,14 +200,3 @@ class DtbExecutor:
 
     async def estimate(self, sql):
         return {"partitions": None, "rows": None}
-
-
-class _borrow:
-    def __init__(self, client):
-        self.client = client
-
-    async def __aenter__(self):
-        return self.client
-
-    async def __aexit__(self, *args):
-        pass

@@ -94,20 +94,23 @@ def _stored_query(query_id):
 
 
 def test_dtb_poll_error_is_fixed_and_does_not_echo_error_message():
-    from semantica_dataagent.dtb_executor import DtbError, DtbExecutor
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
+    from semantica_dataagent.dtb_executor import DtbError
 
     def handler(_request):
         return httpx.Response(
             200,
             json={
-                "status": 200,
-                "data": {"progress": 1, "errorMessage": f"Table missing: {MARKER}"},
+                "data": {
+                    "status": 200,
+                    "data": {"progress": 1, "errorMessage": f"Table missing: {MARKER}"},
+                },
             },
         )
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            executor = DtbExecutor(
+            executor = DtbAiGatewayExecutor(
                 "http://dtb.test", "token", client=client, retry_delays=()
             )
             with pytest.raises(DtbError) as error:
@@ -122,14 +125,14 @@ def test_dtb_poll_error_is_fixed_and_does_not_echo_error_message():
 
 
 def _dtb_plugin(handler):
-    from semantica_dataagent.dtb_executor import DtbExecutor
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
 
     class Plugin:
         async def estimate(self, sql):
             return {"partitions": None, "rows": None}
 
         def bind(self, config, token):
-            return DtbExecutor(
+            return DtbAiGatewayExecutor(
                 "http://dtb.test",
                 token,
                 client=httpx.AsyncClient(transport=httpx.MockTransport(handler)),
@@ -137,6 +140,67 @@ def _dtb_plugin(handler):
             )
 
     return Plugin()
+
+
+@pytest.mark.parametrize(
+    ("gateway_rows", "expected_status"),
+    [([], 200), ([[1], [2], [3]], 200), ([[1]] * 101, 502)],
+    ids=["empty", "preview-limit", "over-download-limit"],
+)
+def test_query_api_executes_and_downloads_gateway_results(
+    client, monkeypatch, gateway_rows, expected_status
+):
+    calls = []
+    csv_data = b"n\n" + b"".join(f"{row[0]}\n".encode() for row in gateway_rows)
+
+    def handler(request):
+        calls.append((request.method, request.url.path))
+        assert request.headers["X-Agent-Key"] == "fake-token"
+        if request.url.path == "/async-execute":
+            assert json.loads(request.content)["defaultLimit"] == 100
+            return httpx.Response(200, json={"data": {"queryKey": "q1"}})
+        if request.url.path == "/result/q1":
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "status": "200",
+                        "data": {
+                            "progress": 1.0,
+                            "columns": [{"name": "n"}],
+                            "data": gateway_rows,
+                        },
+                    }
+                },
+            )
+        assert request.url.path == "/download/q1"
+        assert request.url.params["format"] == "csv"
+        return httpx.Response(
+            200,
+            content=csv_data,
+            headers={"Content-Disposition": 'attachment; filename="q1.csv"'},
+        )
+
+    c, headers = _configure(client, monkeypatch, _dtb_plugin(handler))
+    query_id = _plan(c, headers, "SELECT 1 AS n")
+    url = f"/api/v1/queries/{query_id}"
+    response = c.post(f"{url}/execute", headers=headers, json={"limit": 2})
+
+    assert response.status_code == expected_status, response.text
+    assert calls == [("POST", "/async-execute"), ("GET", "/result/q1")]
+    download = c.get(f"{url}/download", headers=headers)
+    if expected_status == 502:
+        assert download.status_code == 404
+        assert len(calls) == 2
+    else:
+        result = response.json()
+        assert result["columns"] == ["n"]
+        assert result["rows"] == gateway_rows[:2]
+        assert result["row_count"] == len(gateway_rows)
+        assert result["possibly_truncated"] is bool(gateway_rows)
+        assert download.status_code == 200
+        assert download.content == csv_data
+        assert calls[-1] == ("GET", "/download/q1")
 
 
 @pytest.mark.parametrize(
@@ -171,13 +235,15 @@ def test_dtb_poll_protocol_shape_reaches_api_and_persistence(
     def handler(request):
         if request.method == "POST":
             return httpx.Response(
-                200, json={"status": 200, "data": {"queryKey": "internal-query-key"}}
+                200, json={"data": {"queryKey": "internal-query-key"}}
             )
         return httpx.Response(
             200,
             json={
-                "status": 200,
-                "data": {"progress": 1.0, "errorMessage": message},
+                "data": {
+                    "status": 200,
+                    "data": {"progress": 1.0, "errorMessage": message},
+                },
             },
         )
 
@@ -225,7 +291,8 @@ def test_failure_label_rejects_unknown_diagnostic_values():
 def test_dtb_retry_preserves_transport_category_without_raw_text(
     transport_error, category
 ):
-    from semantica_dataagent.dtb_executor import DtbError, DtbExecutor
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
+    from semantica_dataagent.dtb_executor import DtbError
 
     calls = []
 
@@ -235,7 +302,7 @@ def test_dtb_retry_preserves_transport_category_without_raw_text(
 
     async def run():
         async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            executor = DtbExecutor(
+            executor = DtbAiGatewayExecutor(
                 "http://dtb.test", "token", client=client, retry_delays=(0, 0)
             )
             with pytest.raises(DtbError) as error:
