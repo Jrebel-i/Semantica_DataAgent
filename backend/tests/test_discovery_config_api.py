@@ -238,7 +238,6 @@ def test_discovery_config_preset_switch_custom_override_and_audit(env):
         {"probe_timeout_seconds": 121},
         {"fetch_timeout_seconds": 4},
         {"fetch_timeout_seconds": 301},
-        {"fetch_timeout_seconds": True},
         {"probe_concurrency": 0},
         {"probe_concurrency": 3},
     ],
@@ -253,6 +252,21 @@ def test_discovery_config_rejects_injection_bounds_and_extra_fields(env, payload
     assert resp.status_code == 422, (
         f"Expected 422 for {payload!r}, got {resp.status_code}: {resp.text}"
     )
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_discovery_config_rejects_boolean_fetch_timeout(env, timeout):
+    client, admin_token = env
+    response = client.put(
+        "/api/v1/projects/default/discovery-config",
+        headers=_headers(admin_token),
+        json={"fetch_timeout_seconds": timeout},
+    )
+
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "fetch_timeout_seconds"]
+    assert "整数参数不接受布尔值" in error["msg"]
 
 
 def test_discovery_config_provider_model_validation(env):

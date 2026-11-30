@@ -2419,7 +2419,6 @@ def test_project_path_discovery_runs_guards_and_trigger_validation(env, monkeypa
         {"top_templates": True},
         {"fetch_timeout_seconds": 4},
         {"fetch_timeout_seconds": 301},
-        {"fetch_timeout_seconds": True},
         {"provider_id": "missing-prov"},
         {"provider_id": "prov-val", "model": "unknown-model"},
         {"model": "gpt-val"},
@@ -2449,6 +2448,21 @@ def test_project_path_discovery_runs_guards_and_trigger_validation(env, monkeypa
         ).status_code
         == 409
     )
+
+
+@pytest.mark.parametrize("timeout", [True, False])
+def test_run_request_rejects_boolean_fetch_timeout(env, timeout):
+    client, admin_token, _, _, _ = env
+    response = client.post(
+        "/api/v1/projects/default/discovery/runs",
+        headers=_headers(admin_token),
+        json={"fetch_timeout_seconds": timeout},
+    )
+
+    assert response.status_code == 422, response.text
+    (error,) = response.json()["detail"]
+    assert error["loc"] == ["body", "fetch_timeout_seconds"]
+    assert "整数参数不接受布尔值" in error["msg"]
 
 
 def test_verified_fk_not_dropped_when_llm_bundles_with_duplicate_override(
@@ -2707,11 +2721,16 @@ def test_run_stops_before_fetch_without_built_tables(
 
     monkeypatch.setattr(knowledge, "describe", describe)
     monkeypatch.setattr(discovery_executor, "fetch_query_history", fetch_history)
-    response = client.post("/api/v1/discovery/runs", headers=_headers(admin_token))
+    response = client.post(
+        "/api/v1/discovery/runs",
+        headers=_headers(admin_token),
+        json={"enable_fk_probing": False},
+    )
     assert response.status_code == 202, response.text
     run = _wait_run_terminal(client, admin_token, response.json()["id"])
 
     assert run["status"] == "failed"
+    assert run["enable_fk_probing"] is False
     assert run["error"] == run["summary"] == reason
     assert fetches == []
 
@@ -2742,28 +2761,60 @@ _OTHER_HISTORY_SQL = "SELECT SUM(amount) FROM external.orders"
 
 
 @pytest.mark.parametrize(
-    ("rows", "summary"),
+    ("rows", "overrides", "summary"),
     [
-        ([], "取回 0 行"),
+        ([], {}, "取回 0 行"),
         (
             [[_PROJECT_HISTORY_SQL, None]],
+            {},
             "状态过滤后 0 条（取回 1 行，成功状态为 EOF、OK）",
         ),
-        ([["", "EOF"], ["SELECT (", "OK"]], "可解析 SQL 为 0 条（不可解析 2/2 条）"),
-        ([[_OTHER_HISTORY_SQL, "EOF"]], "非项目表 100%（1/1 条）"),
-        ([[_PROJECT_HISTORY_SQL, "EOF"]], "过频次门槛后 0 个模板（最小频次 3）"),
+        (
+            [["", "EOF"], ["SELECT (", "OK"]],
+            {},
+            "可解析 SQL 为 0 条（不可解析 2/2 条）",
+        ),
+        ([[_OTHER_HISTORY_SQL, "EOF"]], {}, "非项目表 100%（1/1 条）"),
+        ([[_PROJECT_HISTORY_SQL, "EOF"]], {}, "过频次门槛后 0 个模板（最小频次 3）"),
+        (
+            [[_PROJECT_HISTORY_SQL, "EOF"]],
+            {"min_frequency": 5},
+            "过频次门槛后 0 个模板（最小频次 5）",
+        ),
+        (
+            [[_PROJECT_HISTORY_SQL, "EOF"]],
+            {"min_frequency": 2},
+            "过频次门槛后 0 个模板（最小频次 2）",
+        ),
     ],
-    ids=["fetch", "status", "parse", "project", "frequency"],
+    ids=[
+        "fetch",
+        "status",
+        "parse",
+        "project",
+        "frequency",
+        "frequency-5",
+        "frequency-2",
+    ],
 )
-def test_run_summary_names_zero_history_stage(env, monkeypatch, rows, summary):
+def test_run_summary_names_zero_history_stage(
+    env, monkeypatch, rows, overrides, summary
+):
     client, admin_token, _ = _stub_discovery_history(env, monkeypatch, rows)
-    response = client.post("/api/v1/discovery/runs", headers=_headers(admin_token))
+    response = client.post(
+        "/api/v1/discovery/runs", headers=_headers(admin_token), json=overrides
+    )
     assert response.status_code == 202, response.text
     run = _wait_run_terminal(client, admin_token, response.json()["id"])
+
     assert run["status"] == "completed"
-    assert run["error"] is None
     assert summary in run["summary"]
-    assert "探活" not in run["summary"]
+    if not rows:
+        assert "状态过滤后" not in run["summary"]
+    assert run["enable_fk_probing"] is False
+    for word in ("探活", "召回", "外键"):
+        assert word not in run["summary"]
+    assert run["error"] is None
 
 
 def test_run_persists_history_stage_counts_with_denominators(env, monkeypatch):
@@ -2784,7 +2835,8 @@ def test_run_persists_history_stage_counts_with_denominators(env, monkeypatch):
     assert response.status_code == 202, response.text
     run = _wait_run_terminal(client, admin_token, response.json()["id"])
     assert run["status"] == "completed"
-    assert run.get("stage_counts") == {
+    assert run["templates_synthesized"] == 1
+    assert run["stage_counts"] == {
         "rows_before_database_filter": {"count": "未知", "of": "未知"},
         "rows_after_database_filter": {"count": "未知", "of": "未知"},
         "rows_fetched": {"count": 7, "of": "未知"},
@@ -2795,6 +2847,33 @@ def test_run_persists_history_stage_counts_with_denominators(env, monkeypatch):
         "non_project_rows": {"count": 1, "of": 5},
         "templates_after_frequency_filter": {"count": 1, "of": 2},
     }
+
+
+def test_run_detail_defaults_to_empty_stage_counts_for_legacy_snapshot(env):
+    from semantica_dataagent.db import DiscoveryRun, sessions
+
+    client, admin_token, owner_id, _, _ = env
+    with sessions().begin() as db:
+        db.add(
+            DiscoveryRun(
+                id="legacy-discovery-run",
+                project_id="default",
+                created_by=owner_id,
+                status="completed",
+                config_snapshot='{"_run_stats":{"templates_synthesized":2}}',
+            )
+        )
+
+    response = client.get(
+        "/api/v1/projects/default/discovery/runs/legacy-discovery-run",
+        headers=_headers(admin_token),
+    )
+
+    assert response.status_code == 200, response.text
+    run = response.json()
+    assert run["status"] == "completed"
+    assert run["templates_synthesized"] == 2
+    assert run["stage_counts"] == {}
 
 
 @pytest.mark.parametrize("columns", [("exec_status",), ("sql_text",)])
@@ -2883,22 +2962,66 @@ def test_run_stops_on_gateway_history_preflight_error(env, monkeypatch, result, 
     assert probes == []
 
 
-def test_run_summary_names_zero_candidates_when_probing_enabled(env, monkeypatch):
+@pytest.mark.parametrize(
+    ("recalled_count", "summary"),
+    [
+        (0, "召回 0 对外键候选"),
+        (1, "验证通过 0 对外键关系（召回 1 对候选）"),
+    ],
+    ids=["no-recall", "none-verified"],
+)
+def test_run_summary_names_zero_candidates_when_probing_enabled(
+    env, monkeypatch, recalled_count, summary
+):
     from semantica_dataagent import fk_probing
 
     client, admin_token, _ = _stub_discovery_history(env, monkeypatch, [])
-    monkeypatch.setattr(fk_probing, "recall_fk_candidates", lambda **_: [])
+    candidate = fk_probing.FkCandidate(
+        from_table="shop.dwd_orders",
+        from_catalog=None,
+        from_database="shop",
+        from_table_name="dwd_orders",
+        from_columns=["user_id"],
+        to_table="shop.dim_user",
+        to_catalog=None,
+        to_database="shop",
+        to_table_name="dim_user",
+        to_columns=["id"],
+    )
+    monkeypatch.setattr(
+        fk_probing,
+        "recall_fk_candidates",
+        lambda **_: [candidate] if recalled_count else [],
+    )
+
+    async def probe(*, candidates, **_):
+        return [
+            fk_probing.FkProbeOutcome(
+                candidate=item,
+                decision="skipped",
+                probing_status="skipped_no_partition",
+            )
+            for item in candidates
+        ]
+
+    monkeypatch.setattr(fk_probing, "probe_fk_candidates", probe)
     response = client.post(
         "/api/v1/discovery/runs",
         headers=_headers(admin_token),
-        json={"mine_query_history": False, "enable_fk_probing": True},
+        json={
+            "mine_query_history": False,
+            "enable_fk_probing": True,
+            "max_fk_candidates": 1,
+        },
     )
     assert response.status_code == 202, response.text
     run = _wait_run_terminal(client, admin_token, response.json()["id"])
 
     assert run["status"] == "completed"
     assert run["error"] is None
-    assert "召回 0 对外键候选" in run["summary"]
+    assert run["candidates_recalled"] == recalled_count
+    assert run["candidates_passed"] == 0
+    assert summary in run["summary"]
 
 
 def test_run_override_keeps_fetch_and_probe_timeouts_independent(env, monkeypatch):
