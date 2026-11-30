@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Space, Tag } from "antd";
 import type { components } from "./api";
+import { formatQueryHistoryFrequency } from "./discoveryEvidence";
 import { readErrorDetail } from "./httpErrors";
 import { getMessages, type Messages } from "./i18n";
 import type { Project } from "./ProjectSelector";
@@ -204,10 +205,7 @@ function CandidateCard({
 }) {
   const decisionMeta = candidateDecisionMeta(candidate.decision, t);
   const ev = (candidate.evidence ?? {}) as Record<string, unknown>;
-  const freq =
-    typeof ev.query_history_frequency === "number"
-      ? ev.query_history_frequency
-      : null;
+  const historyFrequency = formatQueryHistoryFrequency(ev, t);
   const callers =
     typeof ev.distinct_callers === "number" ? ev.distinct_callers : null;
   const sampleCount =
@@ -280,11 +278,7 @@ function CandidateCard({
           </div>
         )}
         <div className="discovery-evidence-pills">
-          {freq !== null && (
-            <Tag>
-              {t.discoveryEvidenceFrequency}: {freq}
-            </Tag>
-          )}
+          {historyFrequency !== null && <Tag>{historyFrequency}</Tag>}
           {callers !== null && (
             <Tag>
               {t.discoveryEvidenceDistinctCallers}: {callers}

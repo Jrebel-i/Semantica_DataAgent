@@ -429,6 +429,91 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
   expect(await screen.findByText("drun-2")).toBeTruthy();
 });
 
+test.each([
+  [
+    "sample only",
+    { query_history_sample: { matches: 18, size: 120 } },
+    ["抽样 18/120 条"],
+  ],
+  ["legacy count only", { query_history_frequency: 18 }, ["历史查询频次: 18"]],
+  [
+    "both keys",
+    {
+      query_history_sample: { matches: 18, size: 120 },
+      query_history_frequency: 42,
+    },
+    ["抽样 18/120 条"],
+  ],
+  ["neither key", {}, []],
+  [
+    "matches above size",
+    { query_history_sample: { matches: 121, size: 120 } },
+    [],
+  ],
+  ["zero size", { query_history_sample: { matches: 0, size: 0 } }, []],
+  [
+    "negative matches",
+    { query_history_sample: { matches: -1, size: 120 } },
+    [],
+  ],
+  ["non-object sample", { query_history_sample: 18 }, []],
+  ["string size", { query_history_sample: { matches: 18, size: "120" } }, []],
+])(
+  "renders query history frequency on a candidate with %s",
+  async (_, evidence, expected) => {
+    const run = {
+      id: "drun-1",
+      project_id: "default",
+      status: "completed",
+      created_at: "2026-05-01T01:00:00Z",
+    };
+    const target = "table:shop.orders";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/v1/projects") return Response.json(projects);
+        if (url === "/api/v1/providers") return Response.json([]);
+        if (url === "/api/v1/me/dtb-token") {
+          return Response.json({ configured: true });
+        }
+        if (url === "/api/v1/projects/default/discovery-config") {
+          return Response.json(baseConfig);
+        }
+        if (url === "/api/v1/projects/default/discovery/runs") {
+          return Response.json([run]);
+        }
+        if (url === "/api/v1/projects/default/discovery/runs/drun-1") {
+          return Response.json({
+            ...run,
+            candidates: [
+              {
+                id: "cand-1",
+                run_id: run.id,
+                project_id: run.project_id,
+                candidate_kind: "table",
+                target,
+                decision: "proposed",
+                evidence,
+                created_at: run.created_at,
+              },
+            ],
+          });
+        }
+        return new Response(null, { status: 404 });
+      }),
+    );
+
+    render(<DiscoveryPage token="token" messages={getMessages("zh")} />);
+
+    await screen.findByText(target);
+    expect(
+      screen
+        .queryAllByText(/^(抽样 |历史查询频次:)/)
+        .map((element) => element.textContent),
+    ).toEqual(expected);
+  },
+);
+
 test("missing personal DTB token allows history runs and blocks only optional FK probing", async () => {
   const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     if (input === "/api/v1/projects") return Response.json(projects);
