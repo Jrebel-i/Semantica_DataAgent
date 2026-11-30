@@ -7,6 +7,7 @@ import {
   MoreOutlined,
   PushpinFilled,
   PushpinOutlined,
+  ShareAltOutlined,
 } from "@ant-design/icons";
 import type { Messages } from "../i18n";
 import type { Conversation, Project } from "./types";
@@ -51,6 +52,7 @@ export function ConversationSidebar({
   onPatchConversation,
   onSaveTitle,
   onDeleteConversation,
+  onShareConversation,
   onToggleArchived,
 }: {
   messages: Messages;
@@ -85,6 +87,7 @@ export function ConversationSidebar({
   ) => void;
   onSaveTitle: (id: string) => void;
   onDeleteConversation: (id: string) => void;
+  onShareConversation?: (id: string) => void;
   onToggleArchived: () => void;
 }) {
   const t = messages;
@@ -275,6 +278,18 @@ export function ConversationSidebar({
                             <PushpinOutlined aria-hidden="true" />{" "}
                             {conversation.pinned ? t.unpin : t.pin}
                           </button>
+                          {onShareConversation && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setMenuId("");
+                                onShareConversation(conversation.id);
+                              }}
+                            >
+                              <ShareAltOutlined aria-hidden="true" />{" "}
+                              {t.shareConversation}
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -302,9 +317,21 @@ export function ConversationSidebar({
                     </div>
                   )}
                 </div>
-                <span className="session-meta">
-                  {shortTime(conversation.updated_at)}
-                </span>
+                <div className="session-meta-row">
+                  <span className="session-meta">
+                    {shortTime(conversation.updated_at)}
+                  </span>
+                  {conversation.shared && (
+                    <span
+                      className="session-shared-badge"
+                      title={t.sharedBadge}
+                      aria-label={t.sharedBadge}
+                    >
+                      <ShareAltOutlined aria-hidden="true" />
+                      <span>{t.sharedBadge}</span>
+                    </span>
+                  )}
+                </div>
               </div>
             </div>
           );

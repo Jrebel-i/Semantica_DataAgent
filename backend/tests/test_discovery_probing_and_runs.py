@@ -240,7 +240,7 @@ def test_alembic_0041_single_head_upgrade_downgrade_and_partial_unique_index(
 
     cfg = _alembic_config(db_path)
     heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert heads == ["0052"]
+    assert heads == ["0053"]
 
     command.upgrade(cfg, "0040")
     command.upgrade(cfg, "0041")
@@ -322,7 +322,7 @@ def test_alembic_0052_discovery_audit_round_trip(tmp_path, with_legacy_rows):
         run_indexes = db.execute("PRAGMA index_list(discovery_runs)").fetchall()
 
     command.upgrade(cfg, "head")
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0052"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["0053"]
     with sqlite3.connect(db_path) as db:
         assert db.execute(
             "SELECT project_id, run_id, trigger_type FROM query_audit"

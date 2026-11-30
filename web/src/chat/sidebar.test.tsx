@@ -194,7 +194,7 @@ test("删除他人会话返回 404 时提示失败且列表不变", async () => 
   expect(container.querySelectorAll(".session-item")).toHaveLength(1);
 });
 
-test("会话菜单提供重命名、置顶、归档和删除", async () => {
+test("会话菜单提供重命名、置顶、分享、归档和删除", async () => {
   const messages = getMessages("zh");
   vi.stubGlobal(
     "fetch",
@@ -205,7 +205,7 @@ test("会话菜单提供重命名、置顶、归档和删除", async () => {
   );
   render(<ChatPage token="token" role="user" messages={messages} />);
   fireEvent.click(await screen.findByRole("button", { name: "会话菜单" }));
-  for (const name of ["重命名", "置顶", "归档", "删除"]) {
+  for (const name of ["重命名", "置顶", "分享", "归档", "删除"]) {
     expect(screen.getByText(name)).toBeTruthy();
   }
 });
@@ -368,4 +368,49 @@ test("点击菜单外部或按 Escape 可收起会话操作菜单", async () => 
 
   fireEvent.keyDown(window.document, { key: "Escape" });
   expect(container.querySelector(".session-menu")).toBeNull();
+});
+
+test("侧栏展示已分享标记，并可通过会话菜单打开分享弹窗", async () => {
+  const messages = getMessages("zh");
+  const rows = [
+    { ...conversationRow("conv-1", "订单分析"), shared: true },
+    { ...conversationRow("conv-2", "未分享分析"), shared: false },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/agents")
+        return json([{ id: "pi", name: "pi", available: true }]);
+      if (url === "/api/v1/providers") return json([provider]);
+      if (url === "/api/v1/conversations") return json(rows);
+      if (url === "/api/v1/conversations?archived=true") return json([]);
+      if (url === "/api/v1/conversations/conv-1/share") {
+        return json({
+          shared: true,
+          share_id: "share-token-000001",
+          share_path: "/share/share-token-000001",
+          created_at: "2026-11-30T01:00:00Z",
+        });
+      }
+      return new Response("", { status: 404 });
+    }),
+  );
+  const { container } = render(
+    <ChatPage token="token" role="user" messages={messages} />,
+  );
+
+  expect(await screen.findByRole("button", { name: "订单分析" })).toBeTruthy();
+  const badges = container.querySelectorAll(".session-shared-badge");
+  expect(badges).toHaveLength(1);
+  expect(badges[0].textContent).toContain(messages.sharedBadge);
+
+  fireEvent.click(
+    screen.getAllByRole("button", { name: messages.conversationMenu })[0],
+  );
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.shareConversation }),
+  );
+  expect(await screen.findByText(messages.shareDialogTitle)).toBeTruthy();
+  expect(await screen.findByText(/\/share\/share-token-000001/)).toBeTruthy();
 });

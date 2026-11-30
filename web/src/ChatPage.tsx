@@ -2,7 +2,11 @@ import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button } from "antd";
 import type { Language, Messages } from "./i18n";
-import { PlusOutlined } from "@ant-design/icons";
+import {
+  CopyOutlined,
+  PlusOutlined,
+  ShareAltOutlined,
+} from "@ant-design/icons";
 import { Markdown } from "./Markdown";
 import {
   citationLabel,
@@ -24,6 +28,8 @@ import { SqlList } from "./chat/SqlList";
 import { CitationList } from "./chat/CitationList";
 import { ClarificationList } from "./chat/ClarificationList";
 import { QuestionText } from "./chat/QuestionText";
+import { ShareModal } from "./chat/ShareModal";
+import { TurnAttachments } from "./chat/TurnAttachments";
 import { TurnBlock } from "./chat/TurnBlock";
 import { ConversationSidebar } from "./chat/ConversationSidebar";
 import { Composer } from "./chat/Composer";
@@ -43,6 +49,10 @@ import { turnFailed } from "./chat/turnEvents";
 import { readErrorDetail } from "./httpErrors";
 
 const CONVERSATION_LOAD_TIMEOUT_MS = 30_000;
+
+function shortConversationId(id: string) {
+  return id.length > 12 ? `${id.slice(0, 8)}…` : id;
+}
 
 export {
   citationDisplayName,
@@ -73,7 +83,7 @@ export function ChatPage({
   sessionTarget?: HTMLElement | null;
   newTarget?: HTMLElement | null;
   initialConversationId?: string;
-  onNavigateChat?: () => void;
+  onNavigateChat?: (conversationId?: string, replace?: boolean) => void;
   onNavigateKnowledge?: () => void;
   onNavigatePersonalSettings?: () => void;
   language?: Language;
@@ -108,6 +118,7 @@ export function ChatPage({
   const [feedbackNotice, setFeedbackNotice] = useState("");
   const [markingTurnId, setMarkingTurnId] = useState<number | null>(null);
   const [correctionTurn, setCorrectionTurn] = useState<Turn | null>(null);
+  const [shareConversationId, setShareConversationId] = useState("");
   const [availableSkills, setAvailableSkills] = useState<AvailableSkill[]>([]);
   const [selectedSkill, setSelectedSkill] = useState<AvailableSkill | null>(
     null,
@@ -195,7 +206,10 @@ export function ChatPage({
     settingsOnly,
     refreshKey,
     currentConversationId,
-    onNewConversation: newConversation,
+    onNewConversation: () => {
+      newConversation();
+      onNavigateChat?.();
+    },
     onError: setError,
   });
 
@@ -443,6 +457,10 @@ export function ChatPage({
     selectedSkill,
     clearSelectedSkill: () => setSelectedSkill(null),
     agentSupportsSkills,
+    onConversationCreated: (id) => {
+      deepLinkLoaded.current = id;
+      onNavigateChat?.(id, true);
+    },
   });
 
   async function downloadLinks(id: string): Promise<Record<string, string>> {
@@ -480,6 +498,10 @@ export function ChatPage({
   }
 
   async function openConversation(id: string, fromDeepLink = false) {
+    if (!fromDeepLink) {
+      deepLinkTarget.current = id;
+      deepLinkLoaded.current = id;
+    }
     abortAsk();
     conversationAbort.current?.abort();
     const controller = new AbortController();
@@ -655,6 +677,7 @@ export function ChatPage({
     resetCitation();
     setLive(null);
     setError("");
+    setShareConversationId("");
     clearAttachments();
     setSelectedSkill(null);
     if (projectArchived) {
@@ -696,6 +719,75 @@ export function ChatPage({
   const liveCitations = live
     ? [...live.citations, ...citationsFromRefs(liveAnswer.refs)]
     : [];
+  const isCurrentShared = Boolean(
+    currentConversation?.shared ?? boundConversation?.shared,
+  );
+  const shareTargetConversation = [
+    ...conversations,
+    ...archivedConversations,
+  ].find((conversation) => conversation.id === shareConversationId);
+  const shareConversationTitle =
+    shareTargetConversation?.title ||
+    (shareConversationId === currentConversationId
+      ? boundConversation?.title
+      : undefined) ||
+    "";
+
+  function startNewConversation() {
+    newConversation();
+    onNavigateChat?.();
+  }
+
+  async function copyConversationId(id: string) {
+    setError("");
+    try {
+      await copyText(id);
+      setFeedbackNotice(t.conversationIdCopied);
+    } catch {
+      setError(t.copyError);
+    }
+  }
+
+  const sidebarProps = {
+    messages: t,
+    conversations,
+    archivedConversations,
+    projects,
+    projectFilter,
+    onProjectFilterChange: setProjectFilter,
+    showArchived,
+    currentConversationId,
+    sessionTarget,
+    sessionError,
+    sending,
+    menuId,
+    setMenuId,
+    editingId,
+    setEditingId,
+    draftTitle,
+    setDraftTitle,
+    hoveredConversationId,
+    setHoveredConversationId,
+    focusedConversationId,
+    setFocusedConversationId,
+    confirmingDeleteId,
+    setConfirmingDeleteId,
+    deletingConversationId,
+    onNewConversation: startNewConversation,
+    onOpenConversation: (id: string) => {
+      onNavigateChat?.(id);
+      if (id === currentConversationId && sending) return;
+      void openConversation(id);
+    },
+    onPatchConversation: (
+      id: string,
+      patch: { title?: string; pinned?: boolean; archived?: boolean },
+    ) => void patchConversation(id, patch),
+    onSaveTitle: saveTitle,
+    onDeleteConversation: (id: string) => void deleteConversation(id),
+    onShareConversation: (id: string) => setShareConversationId(id),
+    onToggleArchived: () => setShowArchived(!showArchived),
+  };
 
   return (
     <section style={{ height: "100%", minHeight: 0 }}>
@@ -711,10 +803,7 @@ export function ChatPage({
                 icon={<PlusOutlined />}
                 aria-label={t.newConversation}
                 title={t.newConversation}
-                onClick={() => {
-                  newConversation();
-                  onNavigateChat?.();
-                }}
+                onClick={startNewConversation}
               >
                 {t.newConversation}
               </Button>,
@@ -722,85 +811,11 @@ export function ChatPage({
             )}
           {sessionTarget ? (
             createPortal(
-              <ConversationSidebar
-                messages={t}
-                conversations={conversations}
-                archivedConversations={archivedConversations}
-                projects={projects}
-                projectFilter={projectFilter}
-                onProjectFilterChange={setProjectFilter}
-                showArchived={showArchived}
-                currentConversationId={currentConversationId}
-                sessionTarget={sessionTarget}
-                sessionError={sessionError}
-                sending={sending}
-                menuId={menuId}
-                setMenuId={setMenuId}
-                editingId={editingId}
-                setEditingId={setEditingId}
-                draftTitle={draftTitle}
-                setDraftTitle={setDraftTitle}
-                hoveredConversationId={hoveredConversationId}
-                setHoveredConversationId={setHoveredConversationId}
-                focusedConversationId={focusedConversationId}
-                setFocusedConversationId={setFocusedConversationId}
-                confirmingDeleteId={confirmingDeleteId}
-                setConfirmingDeleteId={setConfirmingDeleteId}
-                deletingConversationId={deletingConversationId}
-                onNewConversation={newConversation}
-                onOpenConversation={(id) => {
-                  onNavigateChat?.();
-                  if (id === currentConversationId && sending) return;
-                  void openConversation(id);
-                }}
-                onPatchConversation={(id, patch) =>
-                  void patchConversation(id, patch)
-                }
-                onSaveTitle={saveTitle}
-                onDeleteConversation={(id) => void deleteConversation(id)}
-                onToggleArchived={() => setShowArchived(!showArchived)}
-              />,
+              <ConversationSidebar {...sidebarProps} />,
               sessionTarget,
             )
           ) : (
-            <ConversationSidebar
-              messages={t}
-              conversations={conversations}
-              archivedConversations={archivedConversations}
-              projects={projects}
-              projectFilter={projectFilter}
-              onProjectFilterChange={setProjectFilter}
-              showArchived={showArchived}
-              currentConversationId={currentConversationId}
-              sessionTarget={sessionTarget}
-              sessionError={sessionError}
-              sending={sending}
-              menuId={menuId}
-              setMenuId={setMenuId}
-              editingId={editingId}
-              setEditingId={setEditingId}
-              draftTitle={draftTitle}
-              setDraftTitle={setDraftTitle}
-              hoveredConversationId={hoveredConversationId}
-              setHoveredConversationId={setHoveredConversationId}
-              focusedConversationId={focusedConversationId}
-              setFocusedConversationId={setFocusedConversationId}
-              confirmingDeleteId={confirmingDeleteId}
-              setConfirmingDeleteId={setConfirmingDeleteId}
-              deletingConversationId={deletingConversationId}
-              onNewConversation={newConversation}
-              onOpenConversation={(id) => {
-                onNavigateChat?.();
-                if (id === currentConversationId && sending) return;
-                void openConversation(id);
-              }}
-              onPatchConversation={(id, patch) =>
-                void patchConversation(id, patch)
-              }
-              onSaveTitle={saveTitle}
-              onDeleteConversation={(id) => void deleteConversation(id)}
-              onToggleArchived={() => setShowArchived(!showArchived)}
-            />
+            <ConversationSidebar {...sidebarProps} />
           )}
           <div className="chat-conversation">
             <header className="chat-header">
@@ -821,6 +836,40 @@ export function ChatPage({
                   </span>
                 </div>
               </div>
+              {currentConversationId && (
+                <div className="chat-header-actions">
+                  <button
+                    type="button"
+                    className="chat-header-id mono"
+                    title={currentConversationId}
+                    aria-label={`${t.copyConversationId}: ${currentConversationId}`}
+                    onClick={() =>
+                      void copyConversationId(currentConversationId)
+                    }
+                  >
+                    <CopyOutlined aria-hidden="true" />
+                    <span>
+                      ID: {shortConversationId(currentConversationId)}
+                    </span>
+                  </button>
+                  {isCurrentShared && (
+                    <span className="chat-header-shared-badge">
+                      {t.sharedBadge}
+                    </span>
+                  )}
+                  <Button
+                    size="small"
+                    autoInsertSpace={false}
+                    icon={<ShareAltOutlined aria-hidden="true" />}
+                    className={`chat-header-share${isCurrentShared ? " is-shared" : ""}`}
+                    onClick={() =>
+                      setShareConversationId(currentConversationId)
+                    }
+                  >
+                    {t.shareConversation}
+                  </Button>
+                </div>
+              )}
             </header>
             {currentConversation?.archived && (
               <div className="archive-banner">
@@ -858,7 +907,7 @@ export function ChatPage({
                     <Button
                       size="small"
                       type="primary"
-                      onClick={newConversation}
+                      onClick={startNewConversation}
                     >
                       {t.chatStartNewConversation}
                     </Button>
@@ -911,6 +960,10 @@ export function ChatPage({
                       我
                     </span>
                     <div className="message-body">
+                      <TurnAttachments
+                        attachments={live.attachments}
+                        messages={t}
+                      />
                       <QuestionText text={live.question} messages={t} />
                     </div>
                   </div>
@@ -1058,6 +1111,15 @@ export function ChatPage({
             }
             onClose={() => setCorrectionTurn(null)}
             onSubmitted={() => setFeedbackNotice(t.correctionSubmitted)}
+          />
+          <ShareModal
+            open={Boolean(shareConversationId)}
+            conversationId={shareConversationId}
+            conversationTitle={shareConversationTitle}
+            token={token}
+            messages={t}
+            onClose={() => setShareConversationId("")}
+            onShareChanged={() => void refreshConversations()}
           />
         </div>
       )}

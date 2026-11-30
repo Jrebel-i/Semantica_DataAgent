@@ -774,6 +774,10 @@ const messages = {
     loadingCitation: "正在加载来源…",
     clarification: "需要澄清",
     clarificationHint: "选择一个口径。选择只对当前问题有效。",
+    clarificationHintMulti:
+      "请为每个问题选择一个口径，完成后点击提交。选择只对当前问题有效。",
+    clarificationProgress: "已选 {selected} / {total} 项",
+    clarificationSubmit: "确认提交",
     clarificationOptionsLost: "该澄清的选项内容已丢失，请重新提问",
     answerFailed: "回答失败",
     unavailable: "不可用",
@@ -1238,6 +1242,26 @@ const messages = {
     skillsConflictError: "同名 Skill 已存在，无法覆盖",
     skillsUploadError: "Skill 包校验或上传失败，请检查格式与安全限制",
     skillsLoading: "加载中…",
+    conversationId: "会话 ID",
+    copyConversationId: "复制会话 ID",
+    conversationIdCopied: "会话 ID 已复制",
+    shareConversation: "分享",
+    shareDialogTitle: "分享只读对话",
+    sharePublicNotice:
+      "持有链接的人无需登录即可只读查看当前对话的历史记录，无法继续提问、执行查询或查看工作区配置；您可随时取消分享。",
+    createShareLink: "生成分享链接",
+    copyShareLink: "复制链接",
+    shareLinkCopied: "分享链接已复制",
+    openShareLink: "打开预览",
+    revokeShareLink: "取消分享",
+    shareRevoked: "已取消分享",
+    sharedBadge: "已分享",
+    sharedReadOnlyBadge: "只读分享",
+    sharedAt: "分享时间",
+    sharedNotFoundTitle: "分享链接不存在或已失效",
+    sharedNotFoundDesc:
+      "该分享链接可能已被创建者取消、所属对话已被删除，或链接地址不正确。",
+    backToWorkbench: "返回工作台",
   },
   en: {
     layerRaw: "Raw layer",
@@ -2060,6 +2084,10 @@ const messages = {
     clarification: "Clarification needed",
     clarificationHint:
       "Choose one interpretation. It applies only to this question.",
+    clarificationHintMulti:
+      "Select one option for each question, then submit. Choices apply only to this question.",
+    clarificationProgress: "{selected} / {total} selected",
+    clarificationSubmit: "Submit choices",
     clarificationOptionsLost:
       "The options for this clarification were lost. Please ask again.",
     answerFailed: "Answer failed",
@@ -2536,6 +2564,26 @@ const messages = {
     skillsConflictError: "A Skill with the same name already exists",
     skillsUploadError: "Skill package validation or upload failed",
     skillsLoading: "Loading…",
+    conversationId: "Conversation ID",
+    copyConversationId: "Copy conversation ID",
+    conversationIdCopied: "Conversation ID copied",
+    shareConversation: "Share",
+    shareDialogTitle: "Share read-only conversation",
+    sharePublicNotice:
+      "Anyone with the link can view this conversation read-only without signing in. They cannot ask follow-ups, run queries, or inspect workspace settings. You can revoke the link anytime.",
+    createShareLink: "Create share link",
+    copyShareLink: "Copy link",
+    shareLinkCopied: "Share link copied",
+    openShareLink: "Open preview",
+    revokeShareLink: "Revoke share link",
+    shareRevoked: "Share link revoked",
+    sharedBadge: "Shared",
+    sharedReadOnlyBadge: "Read-only share",
+    sharedAt: "Shared at",
+    sharedNotFoundTitle: "Shared conversation not found",
+    sharedNotFoundDesc:
+      "This share link may have been revoked by its owner, deleted, or the URL is invalid.",
+    backToWorkbench: "Back to workbench",
   },
 };
 

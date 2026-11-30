@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { Alert, Button, Space } from "antd";
 import type { Messages } from "../i18n";
 import { Markdown } from "../Markdown";
@@ -15,6 +16,7 @@ import { QuestionText } from "./QuestionText";
 import { ResultTable } from "./ResultTable";
 import { SqlList } from "./SqlList";
 import { ToolList } from "./ToolList";
+import { TurnAttachments } from "./TurnAttachments";
 import {
   clarificationsOfTurn,
   queryEvent,
@@ -22,9 +24,15 @@ import {
   toolsOfTurn,
   turnFailed,
 } from "./turnEvents";
-import type { Clarification, QueryPlan, QueryResult, Turn } from "./types";
+import type {
+  ClarificationChoice,
+  QueryPlan,
+  QueryResult,
+  Turn,
+  TurnBlockTurn,
+} from "./types";
 
-function hasLocalValidatedSql(turn: Turn, sqlCount: number): boolean {
+function hasLocalValidatedSql(turn: TurnBlockTurn, sqlCount: number): boolean {
   if (sqlCount === 0) return false;
   return (turn.events ?? []).some((event) => {
     if (event.type === "query_plan" && event.data) {
@@ -45,7 +53,7 @@ function hasLocalValidatedSql(turn: Turn, sqlCount: number): boolean {
   });
 }
 
-export function TurnBlock({
+export function TurnBlock<T extends TurnBlockTurn = Turn>({
   turn,
   messages,
   copied,
@@ -55,31 +63,30 @@ export function TurnBlock({
   onExecute,
   onDownload,
   onCopyLink,
-  executing,
-  expiredPlans,
+  executing = false,
+  expiredPlans = [],
   onMarkAccurate,
   onOpenCorrection,
   markingAccurate = false,
   actionsDisabled = false,
+  readOnly = false,
 }: {
-  turn: Turn;
+  turn: T;
   messages: Messages;
   copied: string;
   onCopy: (sql: string) => void;
-  onOpen: (ref: string) => void;
-  onClarify: (
-    question: Clarification,
-    option: NonNullable<Clarification["options"]>[number],
-  ) => void;
-  onExecute: (turn: Turn, plan: QueryPlan) => void;
-  onDownload: (id: string, format: string) => void;
-  onCopyLink: (id: string) => void;
-  executing: boolean;
-  expiredPlans: string[];
-  onMarkAccurate?: (turn: Turn) => void;
-  onOpenCorrection?: (turn: Turn) => void;
+  onOpen?: (ref: string) => void;
+  onClarify?: (choices: ClarificationChoice[]) => void;
+  onExecute?: (turn: T, plan: QueryPlan) => void;
+  onDownload?: (id: string, format: string) => void;
+  onCopyLink?: (id: string) => void;
+  executing?: boolean;
+  expiredPlans?: string[];
+  onMarkAccurate?: (turn: T) => void;
+  onOpenCorrection?: (turn: T) => void;
   markingAccurate?: boolean;
   actionsDisabled?: boolean;
+  readOnly?: boolean;
 }) {
   const plan = queryEvent<QueryPlan>(turn.events ?? [], "query_plan");
   const result = queryEvent<QueryResult>(turn.events ?? [], "query_result");
@@ -96,7 +103,10 @@ export function TurnBlock({
     ...citationsFromRefs(strippedAnswer.refs),
   ];
   const tools = toolsOfTurn(turn.events ?? []);
-  const clarifications = clarificationsOfTurn(turn.events ?? []);
+  const clarifications = useMemo(
+    () => clarificationsOfTurn(turn.events ?? []),
+    [turn.events],
+  );
   const rawSql = sqlBlocks(turn.sql);
   const matchingPlanSql = planSql
     ? rawSql.find((block) => normalizeSql(block.sql) === planSql)
@@ -117,6 +127,10 @@ export function TurnBlock({
               <span className="turn-skill-badge mono">/{turn.skill_name}</span>
             </div>
           )}
+          <TurnAttachments
+            attachments={turn.attachments ?? []}
+            messages={messages}
+          />
           <QuestionText text={turn.question} messages={messages} />
         </div>
       </div>
@@ -130,7 +144,7 @@ export function TurnBlock({
             messages={messages}
             failed={turnFailed(turn)}
           />
-          {awaitingPlan && plan ? (
+          {!readOnly && awaitingPlan && plan ? (
             <section className="card query-confirmation">
               <SqlList
                 blocks={[{ sql: plan.sql, dialect: matchingPlanSql?.dialect }]}
@@ -144,7 +158,7 @@ export function TurnBlock({
               <Button
                 type="primary"
                 disabled={executing || planExpired}
-                onClick={() => onExecute(turn, plan)}
+                onClick={() => onExecute?.(turn, plan)}
               >
                 {planExpired
                   ? messages.confirmExpired
@@ -179,23 +193,32 @@ export function TurnBlock({
                     plan.row_limit,
                     plan.execution_limit ?? plan.row_limit,
                   ) && <p>结果可能被截断</p>}
-              <Space wrap>
-                {[
-                  ["csv", "CSV"],
-                  ["xlsx", "Excel"],
-                  ["json", "JSON"],
-                ].map(([fmt, label]) => (
-                  <Button key={fmt} onClick={() => onDownload(result.id, fmt)}>
-                    下载 {label}
-                  </Button>
-                ))}
-                <Button onClick={() => onCopyLink(result.id)}>复制链接</Button>
-              </Space>
-              <p className="muted">
-                {result.row_count > 20
-                  ? messages.downloadLinkHint
-                  : messages.downloadResultHint}
-              </p>
+              {!readOnly && (
+                <>
+                  <Space wrap>
+                    {[
+                      ["csv", "CSV"],
+                      ["xlsx", "Excel"],
+                      ["json", "JSON"],
+                    ].map(([fmt, label]) => (
+                      <Button
+                        key={fmt}
+                        onClick={() => onDownload?.(result.id, fmt)}
+                      >
+                        下载 {label}
+                      </Button>
+                    ))}
+                    <Button onClick={() => onCopyLink?.(result.id)}>
+                      复制链接
+                    </Button>
+                  </Space>
+                  <p className="muted">
+                    {result.row_count > 20
+                      ? messages.downloadLinkHint
+                      : messages.downloadResultHint}
+                  </p>
+                </>
+              )}
             </div>
           )}
           {answer && <div className="answered-badge">已回答</div>}
@@ -212,15 +235,16 @@ export function TurnBlock({
           <CitationList
             citations={citations}
             messages={messages}
-            onOpen={onOpen}
+            onOpen={readOnly ? () => {} : (onOpen ?? (() => {}))}
           />
           <ClarificationList
             groups={clarifications}
             messages={messages}
-            disabled={false}
-            onSelect={onClarify}
+            disabled={readOnly || executing || actionsDisabled}
+            onSelect={readOnly ? () => {} : (onClarify ?? (() => {}))}
           />
-          {turn.status !== "running" &&
+          {!readOnly &&
+            turn.status !== "running" &&
             (onMarkAccurate || onOpenCorrection) &&
             (() => {
               const hasValidatedSql = Boolean(

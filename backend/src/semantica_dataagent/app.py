@@ -156,13 +156,24 @@ async def lifespan(application):
 
 
 class _RedactDownloadAccess(logging.Filter):
-    """Keep bearer link paths out of uvicorn access logs."""
+    """Keep bearer and share link paths out of uvicorn access logs."""
 
     def filter(self, record):
         if isinstance(record.args, tuple) and len(record.args) == 5:
             client, method, path, version, status = record.args
-            if "/download-link/" in path:
-                path = path.split("/download-link/", 1)[0] + "/download-link/[redacted]"
+            if isinstance(path, str):
+                if "/download-link/" in path:
+                    path = (
+                        path.split("/download-link/", 1)[0]
+                        + "/download-link/[redacted]"
+                    )
+                elif "/api/v1/shared/" in path:
+                    path = (
+                        path.split("/api/v1/shared/", 1)[0]
+                        + "/api/v1/shared/[redacted]"
+                    )
+                elif re.match(r"^/+share/", path):
+                    path = "/share/[redacted]"
                 record.args = (client, method, path, version, status)
         return True
 

@@ -752,10 +752,6 @@ export function Composer({
             </Button>
           </div>
         </div>
-        <div className="composer-hint">
-          <span>Enter 发送 · Shift+Enter 换行</span>
-          <span>{question.length} / 4000</span>
-        </div>
         {noPublishedAgents && !conversationAgentDisabled && (
           <Alert type="warning" title={t.chatNoPublishedAgents} />
         )}

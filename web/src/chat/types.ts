@@ -60,6 +60,27 @@ export type Clarification = {
   question?: string;
   options?: { id?: string; label?: string; ref?: string }[];
 };
+export type ClarificationChoice = {
+  question: Clarification;
+  option: NonNullable<Clarification["options"]>[number];
+};
+export type TurnAttachment = components["schemas"]["TurnAttachmentView"];
+export type LiveAttachment = TurnAttachment & { previewUrl?: string };
+export type TurnBlockTurn = {
+  id: number;
+  sequence: number;
+  question: string;
+  skill_name?: string | null;
+  attachments?: LiveAttachment[];
+  status: string;
+  answer: string;
+  sql: Record<string, unknown>[];
+  citations: Record<string, unknown>[];
+  error: string | null;
+  events?: EventView[];
+  has_validated_sql?: boolean;
+  feedback_accurate?: boolean;
+};
 export type QueryPlan = {
   id: string;
   sql: string;
@@ -78,6 +99,7 @@ export type QueryResult = {
 };
 export type LiveTurn = {
   question: string;
+  attachments: LiveAttachment[];
   text: string;
   tools: ToolCall[];
   sql: SqlBlock[];

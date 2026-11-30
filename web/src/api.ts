@@ -300,6 +300,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/conversations/{conversation_id}/share": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Conversation Share */
+        get: operations["get_conversation_share_api_v1_conversations__conversation_id__share_get"];
+        put?: never;
+        /** Create Conversation Share */
+        post: operations["create_conversation_share_api_v1_conversations__conversation_id__share_post"];
+        /** Delete Conversation Share */
+        delete: operations["delete_conversation_share_api_v1_conversations__conversation_id__share_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/conversations/{conversation_id}/turns/{turn_id}/feedback": {
         parameters: {
             query?: never;
@@ -1466,6 +1485,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/shared/{share_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Shared Conversation Detail */
+        get: operations["shared_conversation_detail_api_v1_shared__share_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/skill": {
         parameters: {
             query?: never;
@@ -2287,6 +2323,11 @@ export interface components {
             provider_id: string;
             /** Resumable */
             resumable: boolean;
+            /**
+             * Shared
+             * @default false
+             */
+            shared: boolean;
             /** Title */
             title: string;
             /** Turn Count */
@@ -2307,6 +2348,17 @@ export interface components {
             pinned?: boolean | null;
             /** Title */
             title?: string | null;
+        };
+        /** ConversationShareStatus */
+        ConversationShareStatus: {
+            /** Created At */
+            created_at?: string | null;
+            /** Share Id */
+            share_id?: string | null;
+            /** Share Path */
+            share_path?: string | null;
+            /** Shared */
+            shared: boolean;
         };
         /** ConversationView */
         ConversationView: {
@@ -2335,6 +2387,11 @@ export interface components {
             provider_id: string;
             /** Resumable */
             resumable: boolean;
+            /**
+             * Shared
+             * @default false
+             */
+            shared: boolean;
             /** Title */
             title: string;
             /** Turn Count */
@@ -4331,6 +4388,78 @@ export interface components {
                 [key: string]: string | null;
             };
         };
+        /** SharedConversationDetail */
+        SharedConversationDetail: {
+            /** Conversation Id */
+            conversation_id: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Model */
+            model: string;
+            /** Project Name */
+            project_name: string;
+            /** Share Id */
+            share_id: string;
+            /**
+             * Shared At
+             * Format: date-time
+             */
+            shared_at: string;
+            /** Title */
+            title: string;
+            /** Turns */
+            turns: components["schemas"]["SharedTurnView"][];
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** SharedTurnView */
+        SharedTurnView: {
+            /** Answer */
+            answer: string;
+            /**
+             * Attachments
+             * @default []
+             */
+            attachments: components["schemas"]["TurnAttachmentView"][];
+            /** Citations */
+            citations: {
+                [key: string]: unknown;
+            }[];
+            /** Error */
+            error: string | null;
+            /**
+             * Events
+             * @default []
+             */
+            events: components["schemas"]["EventView"][];
+            /** Finished At */
+            finished_at: string | null;
+            /** Id */
+            id: number;
+            /** Question */
+            question: string;
+            /** Sequence */
+            sequence: number;
+            /** Skill Name */
+            skill_name?: string | null;
+            /** Sql */
+            sql: {
+                [key: string]: unknown;
+            }[];
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Status */
+            status: string;
+        };
         /** SkillAuditView */
         SkillAuditView: {
             /** Action */
@@ -4657,6 +4786,17 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** TurnAttachmentView */
+        TurnAttachmentView: {
+            /** Is Image */
+            is_image: boolean;
+            /** Mime Type */
+            mime_type: string;
+            /** Name */
+            name: string;
+            /** Size */
+            size: number;
+        };
         /** TurnFeedbackRequest */
         TurnFeedbackRequest: {
             /** Caliber */
@@ -4714,6 +4854,11 @@ export interface components {
         TurnView: {
             /** Answer */
             answer: string;
+            /**
+             * Attachments
+             * @default []
+             */
+            attachments: components["schemas"]["TurnAttachmentView"][];
             /** Citations */
             citations: {
                 [key: string]: unknown;
@@ -5498,6 +5643,97 @@ export interface operations {
         };
     };
     end_conversation_api_v1_conversations__conversation_id__end_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_conversation_share_api_v1_conversations__conversation_id__share_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationShareStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_conversation_share_api_v1_conversations__conversation_id__share_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConversationShareStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_conversation_share_api_v1_conversations__conversation_id__share_delete: {
         parameters: {
             query?: never;
             header?: never;
@@ -8539,6 +8775,37 @@ export interface operations {
                     "application/json": {
                         [key: string]: string | null;
                     };
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    shared_conversation_detail_api_v1_shared__share_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                share_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedConversationDetail"];
                 };
             };
             /** @description Validation Error */

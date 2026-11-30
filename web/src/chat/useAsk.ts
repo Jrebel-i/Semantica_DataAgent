@@ -5,12 +5,14 @@ import type { Messages } from "../i18n";
 import { citationsOf, sqlBlocks } from "./citations";
 import type {
   AvailableSkill,
-  Clarification,
+  ClarificationChoice,
   Conversation,
   EffortLevel,
+  LiveAttachment,
   LiveTurn,
   QueryPlan,
   Turn,
+  TurnAttachment,
 } from "./types";
 import {
   releaseAttachment,
@@ -19,6 +21,69 @@ import {
 } from "./attachments";
 import { readSse } from "./sse";
 import { applyToolEnd, applyToolStart, clarificationsOf } from "./turnEvents";
+
+function parseTurnAttachment(raw: unknown): TurnAttachment | null {
+  if (typeof raw !== "object" || raw === null) return null;
+  const item = raw as Record<string, unknown>;
+  if (
+    typeof item.name !== "string" ||
+    typeof item.size !== "number" ||
+    !Number.isFinite(item.size)
+  ) {
+    return null;
+  }
+  return {
+    name: item.name,
+    size: item.size,
+    mime_type:
+      typeof item.mime_type === "string"
+        ? item.mime_type
+        : "application/octet-stream",
+    is_image: Boolean(item.is_image),
+  };
+}
+
+function mergeLiveAttachments(
+  existing: LiveAttachment[],
+  incoming: unknown[],
+): LiveAttachment[] {
+  const parsed = incoming
+    .map(parseTurnAttachment)
+    .filter((item): item is TurnAttachment => item !== null);
+  if (parsed.length === 0 && incoming.length > 0) return existing;
+  const used = new Set<number>();
+  return parsed.map((item, index) => {
+    const byIndex = existing[index];
+    if (
+      byIndex &&
+      !used.has(index) &&
+      byIndex.name === item.name &&
+      byIndex.previewUrl
+    ) {
+      used.add(index);
+      return { ...item, previewUrl: byIndex.previewUrl };
+    }
+    const byNameIndex = existing.findIndex(
+      (candidate, candidateIndex) =>
+        !used.has(candidateIndex) &&
+        candidate.name === item.name &&
+        Boolean(candidate.previewUrl),
+    );
+    if (byNameIndex >= 0) {
+      used.add(byNameIndex);
+      return { ...item, previewUrl: existing[byNameIndex].previewUrl };
+    }
+    const fallbackPreview =
+      byIndex &&
+      !used.has(index) &&
+      byIndex.is_image === item.is_image &&
+      byIndex.previewUrl
+        ? byIndex.previewUrl
+        : undefined;
+    if (fallbackPreview) used.add(index);
+    return fallbackPreview ? { ...item, previewUrl: fallbackPreview } : item;
+  });
+}
 
 export function useAsk({
   token,
@@ -51,6 +116,7 @@ export function useAsk({
   selectedSkill = null,
   clearSelectedSkill,
   agentSupportsSkills = true,
+  onConversationCreated,
 }: {
   token: string;
   messages: Messages;
@@ -82,24 +148,51 @@ export function useAsk({
   selectedSkill?: AvailableSkill | null;
   clearSelectedSkill?: () => void;
   agentSupportsSkills?: boolean;
+  onConversationCreated?: (id: string) => void;
 }) {
   const [question, setQuestion] = useState("");
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState("");
   const askAbort = useRef<AbortController | null>(null);
+  const attachmentsRef = useRef<PendingAttachment[]>([]);
+  attachmentsRef.current = attachments;
+  const livePreviewUrls = useRef<string[]>([]);
+
+  const revokeLivePreviewUrls = useCallback(
+    (keep: string[] = [], includePendingAttachments = false) => {
+      const pendingUrls = includePendingAttachments
+        ? []
+        : attachmentsRef.current
+            .map((item) => item.previewUrl)
+            .filter((url): url is string => Boolean(url));
+      if (typeof URL.revokeObjectURL === "function") {
+        for (const url of livePreviewUrls.current) {
+          if (!keep.includes(url) && !pendingUrls.includes(url)) {
+            URL.revokeObjectURL(url);
+          }
+        }
+      }
+      livePreviewUrls.current = livePreviewUrls.current.filter((url) =>
+        keep.includes(url),
+      );
+    },
+    [],
+  );
 
   const abortAsk = useCallback(() => {
     askSequence.current += 1;
     askAbort.current?.abort();
     askAbort.current = null;
+    revokeLivePreviewUrls();
     setSending(false);
-  }, [askSequence, setSending]);
+  }, [askSequence, revokeLivePreviewUrls, setSending]);
 
   useEffect(
     () => () => {
       askAbort.current?.abort();
+      revokeLivePreviewUrls([], true);
     },
-    [],
+    [revokeLivePreviewUrls],
   );
 
   function addAttachments(files: File[]) {
@@ -115,14 +208,28 @@ export function useAsk({
   function removeAttachment(id: string) {
     setAttachments((current) => {
       const removed = current.find((item) => item.id === id);
-      if (removed) releaseAttachment(removed);
+      if (removed) {
+        if (removed.previewUrl) {
+          livePreviewUrls.current = livePreviewUrls.current.filter(
+            (url) => url !== removed.previewUrl,
+          );
+        }
+        releaseAttachment(removed);
+      }
       return current.filter((item) => item.id !== id);
     });
   }
 
   function clearAttachments() {
     setAttachments((current) => {
-      current.forEach(releaseAttachment);
+      for (const item of current) {
+        if (item.previewUrl) {
+          livePreviewUrls.current = livePreviewUrls.current.filter(
+            (url) => url !== item.previewUrl,
+          );
+        }
+        releaseAttachment(item);
+      }
       return [];
     });
     setAttachmentError("");
@@ -256,8 +363,21 @@ export function useAsk({
     resetCitation();
     setSending(true);
     setError("");
+    const nextPreviewUrls = files
+      .map((item) => item.previewUrl)
+      .filter((url): url is string => Boolean(url));
+    revokeLivePreviewUrls(nextPreviewUrls);
+    livePreviewUrls.current = nextPreviewUrls;
+    const liveAttachments: LiveAttachment[] = files.map((item) => ({
+      name: item.file.name,
+      size: item.file.size,
+      mime_type: item.file.type || "application/octet-stream",
+      is_image: item.isImage,
+      ...(item.previewUrl ? { previewUrl: item.previewUrl } : {}),
+    }));
     setLive({
       question: trimmed,
+      attachments: liveAttachments,
       text: "",
       tools: [],
       sql: [],
@@ -314,7 +434,6 @@ export function useAsk({
       }
       requestAccepted = true;
       if (files.length > 0) {
-        files.forEach(releaseAttachment);
         setAttachments([]);
       }
       if (submittedSkillName) {
@@ -322,12 +441,24 @@ export function useAsk({
       }
       await readSse(response, (name, data) => {
         if (sequence !== askSequence.current) return;
-        if (
-          name === "conversation" &&
-          typeof data.conversation_id === "string"
-        ) {
-          conversationId = data.conversation_id;
-          setCurrentConversationId(data.conversation_id);
+        if (name === "conversation") {
+          if (typeof data.conversation_id === "string") {
+            conversationId = data.conversation_id;
+            setCurrentConversationId(data.conversation_id);
+            if (data.conversation_id) {
+              onConversationCreated?.(data.conversation_id);
+            }
+          }
+          if (Array.isArray(data.attachments)) {
+            const serverAttachments = data.attachments;
+            updateLive((current) => ({
+              ...current,
+              attachments: mergeLiveAttachments(
+                current.attachments,
+                serverAttachments,
+              ),
+            }));
+          }
         } else if (name === "text_delta" && typeof data.text === "string") {
           updateLive((current) => ({
             ...current,
@@ -409,21 +540,36 @@ export function useAsk({
     });
   }
 
-  function chooseClarification(
-    clarification: Clarification,
-    option: NonNullable<Clarification["options"]>[number],
-  ) {
-    const id = option.id?.trim() ?? "";
-    const label = option.label?.trim() ?? "";
-    const ref = option.ref?.trim() ?? "";
-    if (!label || !ref) return;
-    const prompt = [
-      "澄清选择：请只针对当前问题按所选口径继续回答，不要把它作为全局规则。",
-      `问题：${clarification.question ?? ""}`,
-      ...(id && id !== "…" ? [`选项 id：${id}`] : []),
-      `选项：${label}`,
-      `证据：${ref}`,
-    ].join("\n");
+  function chooseClarification(choices: ClarificationChoice[]) {
+    const valid = choices
+      .map(({ question: item, option }) => ({
+        question: item.question ?? "",
+        id: option.id?.trim() ?? "",
+        label: option.label?.trim() ?? "",
+        ref: option.ref?.trim() ?? "",
+      }))
+      .filter((item) => Boolean(item.label && item.ref));
+    if (valid.length === 0) return;
+    const prompt =
+      valid.length === 1
+        ? [
+            "澄清选择：请只针对当前问题按所选口径继续回答，不要把它作为全局规则。",
+            `问题：${valid[0].question}`,
+            ...(valid[0].id && valid[0].id !== "…"
+              ? [`选项 id：${valid[0].id}`]
+              : []),
+            `选项：${valid[0].label}`,
+            `证据：${valid[0].ref}`,
+          ].join("\n")
+        : [
+            "澄清选择：请只针对当前问题按以下所选口径继续回答，不要把它们作为全局规则。",
+            ...valid.flatMap((item, index) => [
+              `问题 ${index + 1}：${item.question}`,
+              ...(item.id && item.id !== "…" ? [`选项 id：${item.id}`] : []),
+              `选项：${item.label}`,
+              `证据：${item.ref}`,
+            ]),
+          ].join("\n");
     void submitPrompt(prompt);
   }
 
