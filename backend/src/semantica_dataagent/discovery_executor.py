@@ -9,7 +9,8 @@ import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from itertools import pairwise
+from typing import TYPE_CHECKING, Any
 
 import sqlglot
 from fastapi import HTTPException
@@ -28,6 +29,7 @@ from .dtb_auth import authentication_failed
 from .failure_diagnostics import safe_dtb_category
 from .plugins import ExecutorAuthenticationError, ExecutorError
 from .project_context import (
+    DEFAULT_DISCOVERY_PROBE_TIMEOUT_SECONDS,
     DISCOVERY_PRESET_VERSION,
     DISCOVERY_PRESETS,
     DTB_AUDIT_DISCOVERY_PRESET,
@@ -37,6 +39,12 @@ from .project_context import (
 )
 from .query_api import _config as _executor_config
 from .query_api import _validate_sql as _validate_readonly_query
+
+if TYPE_CHECKING:
+    from .query_history_miner import QueryHistorySample
+
+_HISTORY_SAMPLE_MAX_BYTES = 32 * 1024 * 1024
+_HISTORY_ROW_MAX_BYTES = 16 * 1024
 
 _ORIG_EXECUTOR_CONFIG = _executor_config
 
@@ -142,7 +150,7 @@ class QueryHistoryFetchResult:
 
     audit_id: str
     sql: str
-    records: list[QueryHistoryRecord]
+    records: list[QueryHistorySample]
     raw_row_count: int
     elapsed_ms: int
 
@@ -323,13 +331,14 @@ def _doris_audit_predicate(sql_column: str) -> exp.Expression:
     return exp.Not(this=exp.Paren(this=handshake))
 
 
-def build_query_history_sql(
+def _build_query_history_select(
     config: Mapping[str, Any],
     *,
     now: datetime | None = None,
     database_filter: str | Sequence[str] | None = None,
-) -> str:
-    """Construct a controlled read-only query-history SELECT strictly via sqlglot AST."""
+    window: tuple[datetime, datetime] | None = None,
+) -> tuple[exp.Select, datetime, datetime, int]:
+    """Build the common projections and validated filters for history reads."""
     source_table = config.get("source_table")
     table_node = build_table_node(str(source_table or ""))
 
@@ -449,15 +458,13 @@ def build_query_history_sql(
     else:
         anchor = anchor.astimezone(UTC)
     cutoff = anchor - timedelta(days=lookback_days)
-    cutoff_str = cutoff.strftime("%Y-%m-%d %H:%M:%S")
+    if window is not None:
+        cutoff, anchor = window
 
     query = exp.select(*projections).from_(table_node)
-    query = query.where(
-        exp.GTE(
-            this=build_column_node(time_col),
-            expression=exp.Literal.string(cutoff_str),
-        )
-    )
+    query = query.where(_history_time_bound(time_col, cutoff, exp.GTE))
+    if window is not None:
+        query = query.where(_history_time_bound(time_col, anchor, exp.LT))
     if len(statuses) == 1:
         query = query.where(
             exp.EQ(
@@ -496,7 +503,10 @@ def build_query_history_sql(
             )
 
     if config.get("preset") == DTB_AUDIT_DISCOVERY_PRESET:
-        query = query.where(*_dtb_audit_predicates(cutoff, anchor))
+        last_partition_time = (
+            anchor - timedelta(seconds=1) if window is not None else anchor
+        )
+        query = query.where(*_dtb_audit_predicates(cutoff, last_partition_time))
     elif preset == "doris_audit_log":
         query = query.where(_doris_audit_predicate(sql_col))
     query = query.where(*(_filter_predicate(*item) for item in extra_filters))
@@ -511,12 +521,92 @@ def build_query_history_sql(
             exp.or_(exp.Is(this=caller, expression=exp.Null()), exp.Not(this=excluded))
         )
 
-    query = query.order_by(exp.Ordered(this=build_column_node(time_col), desc=True))
-    query = query.limit(max_queries)
+    return query, cutoff, anchor, max_queries
 
+
+def _history_time_bound(
+    column: str, instant: datetime, operator: type[exp.GTE | exp.LT]
+) -> exp.Expression:
+    return operator(
+        this=build_column_node(column),
+        expression=exp.Literal.string(instant.strftime("%Y-%m-%d %H:%M:%S")),
+    )
+
+
+def build_query_history_sql(
+    config: Mapping[str, Any],
+    *,
+    now: datetime | None = None,
+    database_filter: str | Sequence[str] | None = None,
+) -> str:
+    """Build the bounded query used by the one-row source readability check."""
+    query, _, _, max_queries = _build_query_history_select(
+        config, now=now, database_filter=database_filter
+    )
+    query = query.order_by(
+        exp.Ordered(this=build_column_node(config["time_column"]), desc=True)
+    ).limit(max_queries)
     sql = query.sql(dialect="doris")
     ensure_readonly_select_sql(sql, dialect="doris", require_limit=True)
     return sql
+
+
+def _build_query_history_sample_sql(
+    config: Mapping[str, Any],
+    *,
+    now: datetime | None,
+    database_filter: str | Sequence[str] | None,
+) -> tuple[str, int, int]:
+    query, cutoff, anchor, max_queries = _build_query_history_select(
+        config, now=now, database_filter=database_filter
+    )
+    cutoff = cutoff.replace(microsecond=0)
+    anchor = anchor.replace(microsecond=0)
+    lookback_days = (anchor - cutoff).days
+    bucket_count = min(8, max(4, lookback_days))
+    bucket_width = (anchor - cutoff) / bucket_count
+    boundaries = [anchor - i * bucket_width for i in range(1, bucket_count)]
+    if lookback_days >= bucket_count:
+        # Align interior boundaries with UTC day partitions so a day is read by
+        # at most one branch. The first and last buckets can contain partial days.
+        boundaries = [
+            t.replace(hour=0, minute=0, second=0, microsecond=0) for t in boundaries
+        ]
+    boundaries = [anchor, *boundaries, cutoff]
+    quota, remainder = divmod(max_queries, bucket_count)
+    row_byte_limit = min(
+        _HISTORY_ROW_MAX_BYTES, _HISTORY_SAMPLE_MAX_BYTES // max_queries
+    )
+
+    # Doris LENGTH counts bytes. Guard the sum of all projected cells before LIMIT.
+    row_bytes: exp.Expression = exp.Literal.number(0)
+    for field in query.expressions:
+        cell = exp.cast(field.this.copy(), "text")
+        length = exp.Length(this=cell, binary=True)
+        row_bytes = exp.Add(
+            this=row_bytes,
+            expression=exp.Coalesce(this=length, expressions=[exp.Literal.number(0)]),
+        )
+    byte_bound = exp.LTE(this=row_bytes, expression=exp.Literal.number(row_byte_limit))
+
+    branches: list[exp.Select] = []
+    for i, (end, start) in enumerate(pairwise(boundaries)):
+        # Start from the same filters with the bucket start as the source window cutoff.
+        # Rebuilding with a bucket window gives the DTB audit preset direct day_num bounds.
+        branch, _, _, _ = _build_query_history_select(
+            config, now=anchor, database_filter=database_filter, window=(start, end)
+        )
+        branch = branch.where(byte_bound.copy()).limit(quota + int(i < remainder))
+        # No sort or random ordering is needed for an arbitrary bounded sample within a stratum.
+        branches.append(exp.select("*").from_(branch.subquery(f"history_bucket_{i}")))
+
+    sample: exp.Query = branches[0]
+    for branch in branches[1:]:
+        sample = exp.union(sample, branch, distinct=False)
+    bounded = (
+        exp.select("*").from_(sample.subquery("history_sample")).limit(max_queries)
+    )
+    return bounded.sql(dialect="doris"), max_queries, row_byte_limit
 
 
 def require_personal_dtb_token(owner_id: str) -> str:
@@ -727,10 +817,15 @@ async def fetch_query_history(
     runtime: tuple[Any, dict[str, Any], str] | None = None,
     project_id: str | None = None,
 ) -> QueryHistoryFetchResult:
-    """Fetch recent successful query-history rows using controlled AST SQL and caller DTB token."""
-    sql = build_query_history_sql(config, now=now, database_filter=database_filter)
-    max_queries = int(config.get("max_queries", 5000))
-    timeout_seconds = float(config.get("probe_timeout_seconds", 30))
+    """Sample the configured history window and compress accepted rows in memory."""
+    from .query_history_miner import compress_query_history
+
+    sql, max_queries, row_byte_limit = _build_query_history_sample_sql(
+        config, now=now, database_filter=database_filter
+    )
+    timeout_seconds = float(
+        config.get("probe_timeout_seconds", DEFAULT_DISCOVERY_PROBE_TIMEOUT_SECONDS)
+    )
     result = await execute_readonly_dtb_query(
         owner_id=owner_id,
         sql=sql,
@@ -741,6 +836,16 @@ async def fetch_query_history(
         require_limit=True,
         project_id=project_id,
     )
+
+    # Reject an executor result that exceeds the expected projected byte budget.
+    if any(
+        sum(len(str(cell).encode("utf-8")) for cell in row if cell is not None)
+        > row_byte_limit
+        for row in result.rows
+    ):
+        raise DiscoveryExecutionError(
+            "查询历史结果超过字节预算", status_code=502, category="result"
+        )
 
     lowered = [c.lower() for c in result.columns]
     idx_sql = _col_index(lowered, "sql_text", str(config.get("sql_column") or ""))
@@ -788,7 +893,7 @@ async def fetch_query_history(
     return QueryHistoryFetchResult(
         audit_id=result.audit_id,
         sql=result.sql,
-        records=records,
+        records=compress_query_history(records),
         raw_row_count=len(result.rows),
         elapsed_ms=result.elapsed_ms,
     )

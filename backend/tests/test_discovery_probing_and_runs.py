@@ -823,7 +823,8 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     assert ev["join_hit"] is True
     assert ev["sample_distinct_count"] == 100
     assert ev["matched_count"] == 95
-    assert ev["query_history_frequency"] == 3
+    assert ev.get("query_history_sample") == {"matches": 3, "size": 3}
+    assert "query_history_frequency" not in ev
     assert ev["distinct_callers"] == 3
     assert ev["probing_status"] == "passed"
     assert ev["probe_partitions"]["shop.dwd_orders"] == {"dt": "2026-11-18"}
@@ -1838,8 +1839,10 @@ def test_discovery_default_fk_probing_false_skips_probes_and_synthesizes_overrid
     user_ctx = json.loads(llm_calls[0]["messages"][1]["content"])
     assert user_ctx["source_type"] == "discovery"
     assert len(user_ctx["evidence"]["sql_clusters"]) == 2
-    assert user_ctx["evidence"]["sql_clusters"][0]["execution_count"] == 5
-    assert user_ctx["evidence"]["sql_clusters"][1]["execution_count"] == 4
+    samples = [
+        cl.get("query_history_sample") for cl in user_ctx["evidence"]["sql_clusters"]
+    ]
+    assert samples == [{"matches": 5, "size": 12}, {"matches": 4, "size": 12}]
     assert user_ctx["evidence"]["fk_probe_evidence"] == []
     assert "paid" not in json.dumps(user_ctx, ensure_ascii=False)
 
