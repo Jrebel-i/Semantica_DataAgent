@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import UTC, datetime
+from itertools import pairwise
 
 import httpx
 import pytest
@@ -370,7 +371,8 @@ def test_fetch_query_history_success_and_query_audit_persistence(db_env, monkeyp
     )
     assert fetched.raw_row_count == 2
     assert len(fetched.records) == 1
-    assert fetched.records[0].caller == "analyst_a"
+    assert fetched.records[0].distinct_callers == 1
+    assert fetched.records[0].weight == 1
     assert fetched.records[0].database == "shop"
 
     with sessions()() as db:
@@ -381,7 +383,8 @@ def test_fetch_query_history_success_and_query_audit_persistence(db_env, monkeyp
         assert audit.status == "succeeded"
         assert audit.row_count == 2
         assert audit.elapsed_ms >= 0
-        assert "LIMIT 5000" in audit.sql
+        assert audit.sql.endswith("LIMIT 5000")
+        assert "UNION ALL" in audit.sql
 
 
 def test_dtb_auth_401_aborts_immediately_and_scrubs_raw_errors(db_env, monkeypatch):
@@ -698,3 +701,294 @@ def test_versioned_history_snapshot_rejects_invalid_preset(preset):
         cfg["preset"] = preset
     with pytest.raises(discovery_executor.DiscoverySqlValidationError, match="预设"):
         discovery_executor.build_query_history_sql(cfg)
+
+
+@pytest.fixture
+def skewed_query_history():
+    import sqlite3
+    from datetime import timedelta
+
+    anchor = datetime(2026, 11, 19, tzinfo=UTC)
+    point = "SELECT id FROM orders WHERE id = {}"
+    sales = (
+        "SELECT SUM(o.amount) AS sales FROM orders o JOIN users u ON o.user_id = u.id "
+        "WHERE o.status = '{}'"
+    )
+    inventory = "SELECT COUNT(*) AS inventory FROM stock WHERE qty > 0"
+    rows = [
+        (
+            f"SELECT {column} FROM orders WHERE id = {i}",
+            "EOF",
+            (anchor - timedelta(seconds=i + 1)).strftime("%F %T"),
+            "shop",
+            "app",
+            "doris",
+        )
+        for i, column in enumerate(["id"] * 25 + ["amount"] * 15 + ["status"] * 10)
+    ]
+    for day in range(1, 7):
+        when = (anchor - timedelta(days=day, hours=1)).strftime("%F %T")
+        rows.extend(
+            (point.format(day * 100 + i), "EOF", when, "shop", "app", "doris")
+            for i in range(4)
+        )
+        database = "shop" if day < 3 else "outlet"
+        analysis = (
+            inventory if day >= 5 else sales.format("paid" if day % 2 else "shipped")
+        )
+        rows.extend(
+            (analysis, "EOF", when, database, caller, "doris")
+            for caller in ("alice", "bob" if day % 2 else "alice")
+        )
+    # More than 16 KiB of UTF-8 data even though the character count is smaller.
+    rows.append(
+        ("SELECT '" + "字" * 6000 + "'", "EOF", rows[-1][2], "shop", "app", "doris")
+    )
+    rows.append(
+        (point.format(9001), "EOF", anchor.strftime("%F %T"), "shop", "future", "doris")
+    )
+    rows.append(
+        (point.format(9002), "EOF", "2026-11-11 23:59:59", "shop", "expired", "doris")
+    )
+
+    orders = {
+        "name": "orders",
+        "fields": [{"name": col} for col in ("id", "amount", "user_id", "status")],
+    }
+    users = {"name": "users", "fields": [{"name": "id"}]}
+    tables = [
+        dict(table, database=database)
+        for database in ("shop", "outlet")
+        for table in (orders, users)
+    ] + [{"database": "outlet", "name": "stock", "fields": [{"name": "qty"}]}]
+    with sqlite3.connect(":memory:") as db:
+        db.create_function(
+            "LENGTH",
+            1,
+            lambda s: len(str(s).encode("utf-8")) if s is not None else None,
+        )
+        db.execute(
+            "CREATE TABLE history (stmt, state, time, db, user, engine, is_query)"
+        )
+        db.executemany("INSERT INTO history VALUES (?, ?, ?, ?, ?, ?, 1)", rows)
+        yield anchor, db, tables
+    db.close()
+
+
+def _fetch_skewed_history(monkeypatch, fixture):
+    from semantica_dataagent import discovery_executor, project_context
+
+    anchor, db, _ = fixture
+    captured = []
+
+    async def execute(**kwargs):
+        # SQLite gives STRING numeric affinity; Doris treats it as UTF-8 text.
+        cursor = db.execute(kwargs["sql"].replace(" AS STRING)", " AS TEXT)"))
+        rows = cursor.fetchall()
+        captured.append((kwargs, rows))
+        return discovery_executor.DiscoveryQueryResult(
+            audit_id="fixture",
+            sql=kwargs["sql"],
+            columns=[col[0] for col in cursor.description],
+            rows=[list(row) for row in rows],
+            total_rows=len(rows),
+            elapsed_ms=0,
+        )
+
+    monkeypatch.setattr(discovery_executor, "execute_readonly_dtb_query", execute)
+    cfg = {
+        **project_context.DISCOVERY_PRESETS["doris_audit_log"],
+        "source_table": "history",
+        "dialect_column": "engine",
+        "max_queries": 50,
+    }
+    # Exercise the original latest-N query against the same rows.
+    legacy_sql = discovery_executor.build_query_history_sql(cfg, now=anchor)
+    legacy_rows = db.execute(legacy_sql).fetchall()
+    result = asyncio.run(
+        discovery_executor.fetch_query_history(
+            owner_id="fixture", config=cfg, now=anchor
+        )
+    )
+    return result, captured, legacy_rows
+
+
+def _mine_fixture_rows(rows, tables):
+    from semantica_dataagent.discovery_executor import QueryHistoryRecord
+    from semantica_dataagent.query_history_miner import mine_query_history
+
+    return mine_query_history(
+        [QueryHistoryRecord(*row) for row in rows],
+        tables=tables,
+        min_frequency=2,
+        enable_llm=False,
+    )
+
+
+def test_query_history_sample_covers_all_buckets_with_row_byte_and_timeout_budgets(
+    monkeypatch, skewed_query_history
+):
+    fetched, captured, _ = _fetch_skewed_history(monkeypatch, skewed_query_history)
+    ((request, rows),) = captured
+    # Seven one-day strata. One gets 8 slots, the other six get 7 each.
+    assert {row[2][:10] for row in rows} == {f"2026-11-{day}" for day in range(12, 19)}
+    assert fetched.raw_row_count == len(rows) == 44
+    assert request["limit"] == 50
+    assert request["timeout_seconds"] == 30
+    assert all(sum(len(cell.encode("utf-8")) for cell in row) <= 16_384 for row in rows)
+    assert sum(len(cell.encode("utf-8")) for row in rows for cell in row) <= 819_200
+
+
+def test_query_history_sample_demotes_point_lookups_and_preserves_other_topics(
+    monkeypatch, skewed_query_history
+):
+    from semantica_dataagent.query_history_miner import mine_query_history
+
+    _, _, tables = skewed_query_history
+    fetched, _, legacy_rows = _fetch_skewed_history(monkeypatch, skewed_query_history)
+    legacy = _mine_fixture_rows(legacy_rows, tables)
+    assert len(legacy.templates[:3]) == 3
+    assert all("WHERE id = ?" in tpl.template_sql for tpl in legacy.templates[:3])
+
+    mined = mine_query_history(
+        fetched.records,
+        tables=tables,
+        min_frequency=2,
+        enable_llm=False,
+    )
+    top = mined.templates[:3]
+    assert {tuple(tpl.tables) for tpl in top} == {
+        ("shop.orders", "shop.users"),
+        ("outlet.orders", "outlet.users"),
+        ("outlet.stock",),
+    }
+    assert all(not tpl.is_point_lookup for tpl in top)
+    assert [tpl.execution_count for tpl in top] == [4, 4, 4]
+    assert len({tpl.fingerprint for tpl in top}) == 3
+    point = next(tpl for tpl in mined.templates if tpl.is_point_lookup)
+    assert point.execution_count == 32
+    assert point.sample_size == 44
+
+
+def test_query_history_sample_preserves_weighted_templates_joins_metrics_and_filters(
+    monkeypatch, skewed_query_history
+):
+    from semantica_dataagent.query_history_miner import mine_query_history
+
+    _, _, tables = skewed_query_history
+    fetched, captured, _ = _fetch_skewed_history(monkeypatch, skewed_query_history)
+    ((_, rows),) = captured
+    reference = _mine_fixture_rows(rows, tables)
+    weighted = mine_query_history(
+        fetched.records,
+        tables=tables,
+        min_frequency=2,
+        enable_llm=False,
+    )
+    assert len(fetched.records) < len(rows)
+    assert sum(record.weight for record in fetched.records) == len(rows)
+    assert weighted.to_dict() == reference.to_dict()
+    assert {
+        (p.from_database, p.to_database, p.execution_count) for p in weighted.join_pairs
+    } == {
+        ("shop", "shop", 4),
+        ("outlet", "outlet", 4),
+    }
+    assert {p.distinct_callers for p in weighted.join_pairs} == {2}
+    assert (
+        sum(m.execution_count for m in weighted.metrics if m.has_conflicting_variants)
+        == 8
+    )
+    assert any(f.co_occurrence_ratio == 0.1111 for f in weighted.filter_rules)
+    assert all("/44" in m.description for m in weighted.metrics)
+    assert any("/36" in f.instruction for f in weighted.filter_rules)
+
+
+def test_dtb_audit_sampling_prunes_each_partition_and_bounds_maximum_payload(
+    monkeypatch,
+):
+    from semantica_dataagent import discovery_executor, project_context
+
+    anchor = datetime(2026, 11, 19, 12, tzinfo=UTC)
+    cfg = {
+        **project_context.DISCOVERY_PRESETS["dtb_execute_query_audit"],
+        "max_queries": 20_000,
+        "probe_timeout_seconds": 9,
+    }
+
+    async def execute(**kwargs):
+        assert kwargs["timeout_seconds"] == 9
+        assert kwargs["limit"] == 20_000
+        tree = discovery_executor.ensure_readonly_select_sql(kwargs["sql"])
+        branches = [
+            select
+            for select in tree.find_all(exp.Select)
+            if select.find(exp.Table)
+            and isinstance(select.args["from_"].this, exp.Table)
+        ]
+        assert len(branches) == 7
+        quotas = []
+        partitions = set()
+        for branch in branches:
+            where = branch.args["where"]
+            time_lower = next(
+                n.expression.this
+                for n in where.find_all(exp.GTE)
+                if n.this.name == "request_time"
+            )
+            time_upper = next(
+                n.expression.this
+                for n in where.find_all(exp.LT)
+                if n.this.name == "request_time"
+            )
+            partition_lower = next(
+                n.expression.this
+                for n in where.find_all(exp.GTE)
+                if n.this.name == "day_num"
+            )
+            partition_upper = next(
+                n.expression.this
+                for n in where.find_all(exp.LTE)
+                if isinstance(n.this, exp.Column) and n.this.name == "day_num"
+            )
+            partitions.add((partition_lower, partition_upper))
+            assert partition_lower == time_lower[:10].replace("-", "")
+            assert partition_upper == (
+                time_upper[:10].replace("-", "")
+                if time_upper.endswith("12:00:00")
+                else partition_lower
+            )
+            assert (
+                "2026-11-12 12:00:00"
+                <= time_lower
+                < time_upper
+                <= "2026-11-19 12:00:00"
+            )
+            assert "error_message" in where.sql()
+            assert "query_entry" in where.sql()
+            assert "source_service" in where.sql()
+            quotas.append(int(branch.args["limit"].expression.this))
+            byte_limit = next(
+                int(n.expression.this)
+                for n in where.find_all(exp.LTE)
+                if isinstance(n.this, exp.Add)
+            )
+            assert byte_limit * kwargs["limit"] <= 32 * 1024 * 1024
+        assert sum(quotas) == 20_000 and max(quotas) - min(quotas) <= 1
+        # At noon the UTC cutoff and anchor include parts of a day. Interior
+        # boundaries are midnight so one day_num is never scanned by two branches.
+        assert len(partitions) == 7
+        ordered = sorted(partitions)
+        assert all(a[1] < b[0] for a, b in pairwise(ordered))
+        return discovery_executor.DiscoveryQueryResult(
+            "fixture", kwargs["sql"], ["sql_text"], [], 0, 0
+        )
+
+    monkeypatch.setattr(discovery_executor, "execute_readonly_dtb_query", execute)
+    fetched = asyncio.run(
+        discovery_executor.fetch_query_history(
+            owner_id="fixture", config=cfg, now=anchor
+        )
+    )
+    assert fetched.raw_row_count == 0
+    assert fetched.records == []

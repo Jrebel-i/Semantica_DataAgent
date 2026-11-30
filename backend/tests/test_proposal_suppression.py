@@ -8,9 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from test_historical_tickets import _configure
-from test_knowledge_synthesizer import _mock_warehouse_graph
-
 from semantica_dataagent import (
     corrections,
     eval_questions,
@@ -24,6 +21,8 @@ from semantica_dataagent.auth import Requester
 from semantica_dataagent.db import CorrectionProposal, Token, digest, sessions
 from semantica_dataagent.mcp_context import bind_mcp_context
 from semantica_dataagent.project_api import create_project_record
+from test_historical_tickets import _configure
+from test_knowledge_synthesizer import _mock_warehouse_graph
 
 TITLE = "每日退款金额统计"
 SQL = "SELECT SUM(amount) FROM shop.refunds"
@@ -73,7 +72,6 @@ def _retry(
             tpl=SimpleNamespace(
                 fingerprint="refund-template",
                 tables=tables,
-                execution_count=frequency,
                 distinct_callers=callers,
             ),
             candidate_sql=SQL,
@@ -81,6 +79,11 @@ def _retry(
             fallback_title=TITLE,
             fallback_caliber="仅统计已完成退款。",
             requester=requester,
+            query_history_sample={
+                "matches": frequency,
+                "size": 100,
+                "fixture_extra": 99,
+            },
         )
         return proposal_id if decision == "proposed" else None
 
@@ -156,7 +159,12 @@ def test_same_evidence_adds_zero_pending_after_review(proposals, path, action):
         _review(client, project, original, "approve")
     reviewed = _review(client, project, original, action)
     assert reviewed["status"] == {"reject": "rejected", "revert": "reverted"}[action]
-    assert reviewed["evidence"]["trigger_evidence"]["query_history_frequency"] == 10
+    evidence = reviewed["evidence"]["trigger_evidence"]
+    if path == "ticket":
+        assert evidence["query_history_sample"] == {"matches": 10, "size": 100}
+        assert "query_history_frequency" not in evidence
+    else:
+        assert evidence["query_history_frequency"] == 10
     if action == "revert":
         assert reviewed["revert_commit_sha"]
         assert reviewed["reverted_at"]
@@ -376,7 +384,8 @@ def test_discovery_ticket_retry_matches_rejected_synthesis_sql(proposals):
     _review(client, project, created["proposal_id"], "reject")
     _retry("ticket", project, requester)
     assert _pending(project) == 0
-    assert _retry("ticket", project, requester, frequency=15)
+    assert _retry("ticket", project, requester, frequency=15) is None
+    assert _retry("ticket", project, requester, callers=3)
 
 
 @pytest.mark.parametrize("explicit_project", [False, True])
@@ -523,3 +532,281 @@ def test_cooldown_archived_project_is_read_only(proposals):
         client.get("/api/v1/settings", params={"project": project}).json()[COOLDOWN_KEY]
         == "7"
     )
+
+
+@pytest.mark.parametrize(
+    "previous,current,blocked",
+    [
+        ({"matches": 10, "size": 100}, {"matches": 15, "size": 100}, False),
+        ({"matches": 10, "size": 100}, {"matches": 14, "size": 100}, True),
+        ({"matches": 20, "size": 200}, {"matches": 15, "size": 100}, False),
+        ({"matches": 10, "size": 100}, {"matches": 30, "size": 300}, True),
+        ({"matches": 1, "size": 100}, {"matches": 5, "size": 200}, True),
+        ({"matches": 40, "size": 100}, {"matches": 100, "size": 200}, True),
+        ({"matches": 0, "size": 100}, {"matches": 5, "size": 100}, False),
+        ({"matches": 10}, {"matches": 50, "size": 100}, True),
+    ],
+    ids=[
+        "equal-threshold",
+        "equal-below",
+        "unequal-growth",
+        "unequal-flat",
+        "unequal-below-absolute",
+        "unequal-below-relative",
+        "zero-known",
+        "size-missing",
+    ],
+)
+def test_sample_frequency_cooldown(previous, current, blocked):
+    proposal = CorrectionProposal(
+        status="rejected",
+        gate_report=json.dumps(
+            {"discovery_evidence": {"query_history_sample": previous}}
+        ),
+    )
+    assert (
+        proposal_suppression.blocks_retry(proposal, {"query_history_sample": current})
+        is blocked
+    )
+
+
+@pytest.mark.parametrize(
+    "invalid_sample",
+    [
+        pytest.param(None, id="null"),
+        pytest.param({"size": 100}, id="matches-missing"),
+        pytest.param({"matches": 10}, id="size-missing"),
+        pytest.param({"matches": None, "size": 100}, id="matches-null"),
+        pytest.param({"matches": "10", "size": 100}, id="matches-string"),
+        pytest.param({"matches": False, "size": 100}, id="matches-bool"),
+        pytest.param({"matches": 0, "size": True}, id="size-bool"),
+        pytest.param({"matches": 0, "size": 0}, id="size-zero"),
+        pytest.param({"matches": 101, "size": 100}, id="matches-exceed-size"),
+        pytest.param([10, 100], id="not-a-mapping"),
+    ],
+)
+def test_invalid_sample_frequency_stays_unknown_in_both_directions(invalid_sample):
+    invalid = {"query_history_sample": invalid_sample}
+    high_frequency = {"query_history_sample": {"matches": 40, "size": 100}}
+
+    assert not proposal_suppression._has_new_evidence(high_frequency, invalid, None)
+    assert not proposal_suppression._has_new_evidence(invalid, high_frequency, None)
+    # A fabricated 0/1 also fails the five-match growth threshold. Check the
+    # decoder result to distinguish that regression from an unknown frequency.
+    assert proposal_suppression._frequency(invalid, "query_history_frequency") is None
+
+
+def test_other_evidence_can_release_cooldown_with_unknown_frequency():
+    previous = {"query_history_sample": None, "distinct_callers": 2}
+    current = {
+        "query_history_sample": {"matches": 40, "size": 100},
+        "distinct_callers": 3,
+    }
+    assert proposal_suppression._has_new_evidence(previous, current, None)
+
+
+@pytest.mark.parametrize(
+    "previous,current,blocked",
+    [
+        ({"query_history_frequency": 10}, {"query_history_frequency": 15}, False),
+        ({"query_history_frequency": 10}, {"query_history_frequency": 14}, True),
+        (
+            {"query_history_frequency": 10},
+            {"query_history_sample": {"matches": 40, "size": 100}},
+            True,
+        ),
+        (
+            {"query_history_sample": {"matches": 10, "size": 100}},
+            {"query_history_frequency": 40},
+            True,
+        ),
+        ({"tables": ["shop.refunds"]}, {"query_history_frequency": 40}, True),
+        ({"query_history_frequency": 10}, {"tables": ["shop.refunds"]}, True),
+        ({"query_history_frequency": None}, {"query_history_frequency": 40}, True),
+        ({"query_history_frequency": 40}, {"query_history_frequency": None}, True),
+        (
+            {"sql_clusters": [{"fingerprint": "refund"}]},
+            {"query_history_frequency": 40},
+            True,
+        ),
+        (
+            {"query_history_frequency": 40},
+            {"sql_clusters": [{"fingerprint": "refund"}]},
+            True,
+        ),
+        ({"query_history_frequency": 0}, {"query_history_frequency": 5}, False),
+    ],
+    ids=[
+        "legacy-growth",
+        "legacy-below",
+        "legacy-to-sample",
+        "sample-to-legacy",
+        "previous-missing",
+        "current-missing",
+        "previous-legacy-null",
+        "current-legacy-null",
+        "previous-cluster-count-missing",
+        "current-cluster-count-missing",
+        "legacy-zero-known",
+    ],
+)
+def test_legacy_or_missing_frequency_cooldown(previous, current, blocked):
+    same_table = {"tables": ["shop.refunds"]}
+    proposal = CorrectionProposal(
+        status="rejected",
+        gate_report=json.dumps({"discovery_evidence": {**same_table, **previous}}),
+    )
+    assert (
+        proposal_suppression.blocks_retry(proposal, {**same_table, **current})
+        is blocked
+    )
+
+
+@pytest.mark.parametrize("matches,blocked", [(15, False), (14, True)])
+def test_raw_sample_clusters_compare_only_candidate_tables(matches, blocked):
+    previous = {
+        "query_history_sample": {"matches": 10, "size": 100},
+        "sql_clusters": [{"fingerprint": "refund", "tables": ["shop.refunds"]}],
+        "tables": ["shop.refunds"],
+    }
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    current = {
+        "sql_clusters": [
+            {
+                "fingerprint": "refund",
+                "tables": ["shop.refunds"],
+                "query_history_sample": {"matches": matches, "size": 100},
+            },
+            {
+                "fingerprint": "sales",
+                "tables": ["shop.sales"],
+                "query_history_sample": {"matches": 40, "size": 100},
+            },
+        ]
+    }
+    patch = {"metrics": {"refund": {"tables": ["shop.refunds"]}}}
+    assert (
+        proposal_suppression.blocks_retry(proposal, current, structured_patch=patch)
+        is blocked
+    )
+
+
+@pytest.mark.parametrize("incomplete_side", ["current", "previous"])
+@pytest.mark.parametrize(
+    "invalid_count",
+    [
+        pytest.param({}, id="missing"),
+        pytest.param({"query_history_sample": None}, id="null"),
+        pytest.param(
+            {"query_history_sample": {"matches": "5", "size": 100}}, id="invalid"
+        ),
+    ],
+)
+def test_partial_cluster_frequency_keeps_cooldown(incomplete_side, invalid_count):
+    # Skipping the second cluster would make 10/100 to 15/100 look like growth.
+    previous = {"query_history_sample": {"matches": 10, "size": 100}}
+    current = {"query_history_sample": {"matches": 15, "size": 100}}
+    if incomplete_side == "current":
+        current = {"sql_clusters": [current, invalid_count]}
+    else:
+        previous = {"sql_clusters": [previous, invalid_count]}
+
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    assert proposal_suppression.blocks_retry(proposal, current) is True
+
+
+def test_complete_cluster_frequencies_accumulate_and_release_cooldown():
+    previous = {
+        "sql_clusters": [
+            {"query_history_sample": {"matches": 6, "size": 100}},
+            {"query_history_sample": {"matches": 4, "size": 100}},
+        ]
+    }
+    current = {
+        "sql_clusters": [
+            {"query_history_sample": {"matches": 9, "size": 100}},
+            {"query_history_sample": {"matches": 6, "size": 100}},
+        ]
+    }
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    assert proposal_suppression.blocks_retry(proposal, current) is False
+
+
+@pytest.mark.parametrize("inconsistent_side", ["current", "previous"])
+@pytest.mark.parametrize(
+    "second_cluster",
+    [
+        pytest.param(
+            {"query_history_sample": {"matches": 5, "size": 50}}, id="different-size"
+        ),
+        pytest.param({"execution_count": 5}, id="legacy-count"),
+    ],
+)
+def test_inconsistent_cluster_denominators_keep_cooldown(
+    inconsistent_side, second_cluster
+):
+    previous = {"query_history_sample": {"matches": 10, "size": 100}}
+    current = {"query_history_sample": {"matches": 15, "size": 100}}
+    if inconsistent_side == "current":
+        current = {"sql_clusters": [previous, second_cluster]}
+    else:
+        previous = {
+            "sql_clusters": [
+                {"query_history_sample": {"matches": 5, "size": 100}},
+                second_cluster,
+            ]
+        }
+
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    assert proposal_suppression.blocks_retry(proposal, current) is True
+
+
+@pytest.mark.parametrize(
+    "second_matches,blocked",
+    [
+        pytest.param(60, True, id="above-size"),
+        pytest.param(40, False, id="equal-to-size"),
+    ],
+)
+def test_current_cluster_total_must_not_exceed_sample_size(second_matches, blocked):
+    previous = {"query_history_sample": {"matches": 60, "size": 100}}
+    current = {
+        "sql_clusters": [
+            {"query_history_sample": {"matches": 60, "size": 100}},
+            {"query_history_sample": {"matches": second_matches, "size": 100}},
+        ]
+    }
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    assert proposal_suppression.blocks_retry(proposal, current) is blocked
+
+
+def test_previous_cluster_total_above_sample_size_is_unknown(monkeypatch):
+    from unittest.mock import Mock
+
+    previous = {
+        "sql_clusters": [
+            {"query_history_sample": {"matches": 60, "size": 100}},
+            {"query_history_sample": {"matches": 60, "size": 100}},
+        ]
+    }
+    current = {"query_history_sample": {"matches": 100, "size": 100}}
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    # Even a full current sample cannot outgrow a fabricated rate above 100%.
+    # Observe the inputs while still running the real growth comparison.
+    compare = Mock(wraps=proposal_suppression._frequency_grew)
+    monkeypatch.setattr(proposal_suppression, "_frequency_grew", compare)
+
+    assert proposal_suppression.blocks_retry(proposal, current) is True
+    compare.assert_called_once_with(None, (100, 100))

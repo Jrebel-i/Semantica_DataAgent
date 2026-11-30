@@ -8,8 +8,6 @@ from pathlib import Path
 
 import httpx
 import pytest
-from sqlglot import exp
-
 from semantica_dataagent.agent_types import ProviderConfig
 from semantica_dataagent.discovery_executor import QueryHistoryRecord
 from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
@@ -18,6 +16,7 @@ from semantica_dataagent.query_history_miner import (
     scrub_and_fingerprint_sql,
     scrub_sensitive_text,
 )
+from sqlglot import exp
 
 
 def _sample_tables() -> list[dict]:
@@ -574,7 +573,6 @@ def test_mine_handles_bare_table_with_db_cte_malicious_alias_and_no_provider_fal
     tmp_path, monkeypatch
 ):
     from cryptography.fernet import Fernet
-
     from semantica_dataagent import knowledge
     from semantica_dataagent.cli import initialize
 
@@ -610,3 +608,53 @@ def test_mine_handles_bare_table_with_db_cte_malicious_alias_and_no_provider_fal
     assert any(f.column == "is_test" for f in result.filter_rules)
     assert result.llm_used is False
     assert result.llm_fallback_reason == "no_provider_configured"
+
+
+def test_common_point_lookups_cannot_displace_retained_analysis():
+    records = [
+        QueryHistoryRecord(f"SELECT id FROM shop.orders WHERE id = {i}")
+        for i in range(100)
+    ] + [
+        QueryHistoryRecord("SELECT SUM(amount) FROM shop.orders WHERE status = 'paid'")
+        for _ in range(2)
+    ]
+    result = mine_query_history(
+        records,
+        tables=_sample_tables(),
+        min_frequency=2,
+        enable_llm=False,
+    )
+    analysis, point_lookup = result.templates
+    assert not analysis.is_point_lookup and analysis.execution_count == 2
+    assert point_lookup.is_point_lookup and point_lookup.execution_count == 100
+    assert analysis.sample_size == point_lookup.sample_size == 102
+
+
+def test_repeated_metric_projection_counts_each_sample_only_once():
+    records = [
+        QueryHistoryRecord("SELECT SUM(amount), SUM(amount) FROM shop.orders")
+        for _ in range(3)
+    ]
+    result = mine_query_history(
+        records,
+        tables=_sample_tables(),
+        min_frequency=3,
+        enable_llm=False,
+    )
+    (metric,) = result.metrics
+    assert metric.execution_count == metric.sample_size == 3
+    assert "样本 3/3" in metric.description
+
+
+def test_mine_preserves_legacy_fingerprint_for_unambiguous_unqualified_tables():
+    sql = "SELECT SUM(amount) FROM orders"
+    _, legacy_fingerprint, _, _ = scrub_and_fingerprint_sql(sql)
+    result = mine_query_history(
+        [QueryHistoryRecord(sql, database="shop")],
+        tables=_sample_tables(),
+        min_frequency=1,
+        enable_llm=False,
+    )
+    (template,) = result.templates
+    assert template.tables == ["hive.shop.orders"]
+    assert template.fingerprint == legacy_fingerprint

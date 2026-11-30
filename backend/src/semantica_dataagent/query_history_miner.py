@@ -219,6 +219,24 @@ def scrub_and_fingerprint_sql(
     return template_sql, fingerprint, raw_tree, used_dialect
 
 
+@dataclass
+class QueryHistorySample:
+    """Weighted rows sharing a scrubbed structure, database, dialect and value cohort."""
+
+    template_sql: str
+    fingerprint: str
+    dialect: str
+    database: str | None
+    last_executed_at: datetime | None
+    callers: set[str] = field(repr=False)
+    tree: exp.Query | None = field(repr=False)
+    weight: int = 1
+
+    @property
+    def distinct_callers(self) -> int:
+        return len(self.callers)
+
+
 @dataclass(frozen=True)
 class QueryTemplateCluster:
     """Cluster of structurally equivalent scrubbed queries above min_frequency."""
@@ -230,6 +248,8 @@ class QueryTemplateCluster:
     distinct_callers: int
     last_executed_at: datetime | None = None
     dialect: str = "doris"
+    sample_size: int | None = None
+    is_point_lookup: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -237,6 +257,7 @@ class QueryTemplateCluster:
             "template_sql": self.template_sql,
             "tables": list(self.tables),
             "execution_count": self.execution_count,
+            "sample_size": self.sample_size,
             "distinct_callers": self.distinct_callers,
             "last_executed_at": (
                 self.last_executed_at.isoformat()
@@ -244,6 +265,7 @@ class QueryTemplateCluster:
                 else None
             ),
             "dialect": self.dialect,
+            "is_point_lookup": self.is_point_lookup,
         }
 
 
@@ -264,6 +286,7 @@ class JoinPairSignal:
     execution_count: int
     distinct_callers: int
     source_fingerprints: list[str] = field(default_factory=list)
+    sample_size: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -278,6 +301,7 @@ class JoinPairSignal:
             "to_table_name": self.to_table_name,
             "to_columns": list(self.to_columns),
             "execution_count": self.execution_count,
+            "sample_size": self.sample_size,
             "distinct_callers": self.distinct_callers,
             "source_fingerprints": list(self.source_fingerprints),
         }
@@ -301,6 +325,7 @@ class MetricCandidateSignal:
     has_conflicting_variants: bool = False
     boundary_diff: str | None = None
     source_fingerprints: list[str] = field(default_factory=list)
+    sample_size: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -313,6 +338,7 @@ class MetricCandidateSignal:
             "tables": list(self.tables),
             "dialect": self.dialect,
             "execution_count": self.execution_count,
+            "sample_size": self.sample_size,
             "distinct_callers": self.distinct_callers,
             "variant_index": self.variant_index,
             "has_conflicting_variants": self.has_conflicting_variants,
@@ -338,6 +364,7 @@ class FilterRuleCandidateSignal:
     co_occurrence_ratio: float
     distinct_callers: int
     source_fingerprints: list[str] = field(default_factory=list)
+    sample_size: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -349,6 +376,7 @@ class FilterRuleCandidateSignal:
             "predicate": self.predicate,
             "instruction": self.instruction,
             "execution_count": self.execution_count,
+            "sample_size": self.sample_size,
             "template_count": self.template_count,
             "table_execution_count": self.table_execution_count,
             "co_occurrence_ratio": self.co_occurrence_ratio,
@@ -441,21 +469,16 @@ def _match_history_table(
 ) -> _TableInfo | None:
     if not isinstance(table_node.this, exp.Identifier):
         return None
+    if not table_node.db and record_db:
+        table_node = exp.Table(
+            this=table_node.this.copy(),
+            db=exp.to_identifier(record_db),
+        )
     meta, reason, candidates = table_catalog.resolve_table(table_node, lookup)
     if meta is not None:
         return by_id.get(id(meta))
     if reason == "unqualified" and len(candidates) == 1:
         return by_id.get(id(candidates[0]))
-    if not table_node.db and record_db:
-        qualified = exp.Table(
-            this=table_node.this.copy(),
-            db=exp.to_identifier(record_db),
-        )
-        meta2, reason2, candidates2 = table_catalog.resolve_table(qualified, lookup)
-        if meta2 is not None:
-            return by_id.get(id(meta2))
-        if reason2 == "unqualified" and len(candidates2) == 1:
-            return by_id.get(id(candidates2[0]))
     return None
 
 
@@ -857,11 +880,12 @@ class _ClusterAccumulator:
     execution_count: int = 0
     callers: set[str] = field(default_factory=set)
     last_executed_at: datetime | None = None
+    is_point_lookup: bool = False
     # Kept strictly in memory during mining, never serialized or returned:
     sample_tree: exp.Query | None = None
     sample_record_db: str | None = None
-    raw_filter_signatures: list[tuple[tuple[str, ...], tuple[tuple[str, str], ...]]] = (
-        field(default_factory=list)
+    cohort_counts: dict[tuple[tuple[str, str], ...], int] = field(
+        default_factory=lambda: defaultdict(int)
     )
 
 
@@ -938,6 +962,7 @@ def _enrich_candidates_with_llm(
             "has_conflicting_variants": m.has_conflicting_variants,
             "boundary_diff": m.boundary_diff,
             "execution_count": m.execution_count,
+            "sample_size": m.sample_size,
         }
         for m in metrics[:25]
     ]
@@ -947,6 +972,7 @@ def _enrich_candidates_with_llm(
             "column": f.column,
             "predicate": f.predicate,
             "execution_count": f.execution_count,
+            "table_execution_count": f.table_execution_count,
             "template_count": f.template_count,
         }
         for f in filter_rules[:25]
@@ -1031,9 +1057,115 @@ def _coerce_record(item: QueryHistoryRecord | Mapping[str, Any]) -> QueryHistory
     )
 
 
+def _prepare_history_sample(record: QueryHistoryRecord) -> QueryHistorySample:
+    template, fingerprint, tree, dialect = scrub_and_fingerprint_sql(
+        record.sql, dialect=record.dialect
+    )
+    caller = record.caller.strip().lower() if record.caller else ""
+    return QueryHistorySample(
+        template_sql=template,
+        fingerprint=fingerprint,
+        dialect=dialect,
+        database=record.database,
+        last_executed_at=_parse_timestamp(record.executed_at),
+        callers={hashlib.sha256(caller.encode("utf-8")).hexdigest()[:16]}
+        if caller
+        else set(),
+        tree=tree,
+    )
+
+
+def _is_point_lookup(tree: exp.Query) -> bool:
+    if not isinstance(tree, exp.Select) or any(
+        tree.args.get(key) for key in ("group", "having", "distinct", "with_")
+    ):
+        return False
+    where = tree.args.get("where")
+    if where is None or any(
+        isinstance(node, (exp.Join, exp.AggFunc, exp.Query, exp.Window))
+        for node in tree.walk()
+        if node is not tree
+    ):
+        return False
+    for term in where.this.walk(prune=lambda node: isinstance(node, exp.EQ)):
+        if isinstance(term, (exp.And, exp.Paren)):
+            continue
+        if not isinstance(term, exp.EQ):
+            return False
+        left, right = term.this, term.expression
+        column, value = (
+            (right, left) if isinstance(right, exp.Column) else (left, right)
+        )
+        if not isinstance(column, exp.Column):
+            return False
+        if isinstance(value, exp.Neg):
+            value = value.this
+        if not isinstance(
+            value,
+            (
+                exp.Literal,
+                exp.Placeholder,
+                exp.Boolean,
+                exp.HexString,
+                exp.BitString,
+                exp.National,
+            ),
+        ):
+            return False
+    return True
+
+
+def compress_query_history(
+    records: Sequence[QueryHistoryRecord],
+) -> list[QueryHistorySample]:
+    """Coalesce local fingerprints while preserving metadata needed to mine weighted signals."""
+    groups: dict[tuple, QueryHistorySample] = {}
+    for record in records:
+        sample = _prepare_history_sample(record)
+        tree = sample.tree
+        # Retain pre-scrub identifier identity for metadata matching. Business filter value
+        # digests only matter to metric variants and never leave the mining process.
+        identifiers = (
+            tuple((node.name, node.quoted) for node in tree.find_all(exp.Identifier))
+            if tree is not None
+            else ()
+        )
+        value_cohort: tuple[str | None, ...] = ()
+        if isinstance(tree, exp.Select) and any(
+            proj.find(exp.AggFunc) is not None for proj in tree.expressions
+        ):
+            where = tree.args.get("where")
+            value_cohort = tuple(
+                _predicate_value_digest(term)
+                for term in _conjunctive_terms(
+                    where.this if where is not None else None
+                )
+            )
+        key = (
+            sample.fingerprint,
+            sample.database,
+            sample.dialect,
+            identifiers,
+            value_cohort,
+        )
+        existing = groups.get(key)
+        if existing is None:
+            groups[key] = sample
+            continue
+        existing.weight += sample.weight
+        existing.callers.update(sample.callers)
+        ts = sample.last_executed_at
+        if ts is not None and (
+            existing.last_executed_at is None or ts > existing.last_executed_at
+        ):
+            existing.last_executed_at = ts
+    return list(groups.values())
+
+
 def mine_query_history(
-    records: Sequence[QueryHistoryRecord | Mapping[str, Any]],
+    records: Sequence[QueryHistorySample | QueryHistoryRecord | Mapping[str, Any]],
     *,
+    sample_size: int | None = None,
     tables: Sequence[Mapping[str, Any]] | None = None,
     project_id: str = "default",
     min_frequency: int = 3,
@@ -1052,8 +1184,13 @@ def mine_query_history(
         )
     lookup, by_id = _build_table_index(tables)
 
+    total_weight = sum(
+        item.weight if isinstance(item, QueryHistorySample) else 1 for item in records
+    )
+    if sample_size is None:
+        sample_size = total_weight
     stats = {
-        "total_records": len(records),
+        "total_records": total_weight,
         "skipped_unparseable": 0,
         "skipped_non_project_tables": 0,
         "retained_records": 0,
@@ -1064,70 +1201,94 @@ def mine_query_history(
 
     accumulators: dict[str, _ClusterAccumulator] = {}
 
-    for raw_item in records:
-        rec = _coerce_record(raw_item)
-        template_sql, fingerprint, raw_tree, used_dialect = scrub_and_fingerprint_sql(
-            rec.sql, dialect=rec.dialect
+    for item in records:
+        sample = (
+            item
+            if isinstance(item, QueryHistorySample)
+            else _prepare_history_sample(_coerce_record(item))
         )
-        if raw_tree is None or not fingerprint:
-            stats["skipped_unparseable"] += 1
+        raw_tree = sample.tree
+        if raw_tree is None:
+            stats["skipped_unparseable"] += sample.weight
             continue
 
-        resolved_tables: set[str] = set()
         try:
             scopes = list(traverse_scope(raw_tree))
+            scope_tables = [
+                _resolve_scope_tables(scope, lookup, by_id, sample.database)
+                for scope in scopes
+            ]
         except Exception:  # noqa: BLE001
-            stats["skipped_unparseable"] += 1
+            stats["skipped_unparseable"] += sample.weight
             continue
 
-        for scope in scopes:
-            alias_map = _resolve_scope_tables(scope, lookup, by_id, rec.database)
-            for info in alias_map.values():
-                resolved_tables.add(info.canonical_name)
-
+        resolved_tables = {
+            info.canonical_name
+            for alias_map in scope_tables
+            for info in alias_map.values()
+        }
         if not resolved_tables:
-            stats["skipped_non_project_tables"] += 1
+            stats["skipped_non_project_tables"] += sample.weight
             continue
 
-        stats["retained_records"] += 1
+        # Disambiguate bare names shared by several physical tables. Retain the
+        # original identity for unambiguous templates used by persisted proposals.
+        bindings = [
+            (
+                index,
+                alias,
+                alias_map[alias.lower()].canonical_name
+                if alias.lower() in alias_map
+                else None,
+            )
+            for index, (scope, alias_map) in enumerate(
+                zip(scopes, scope_tables, strict=True)
+            )
+            for alias, (_, source) in scope.selected_sources.items()
+            if isinstance(source, exp.Table)
+            and not source.db
+            and len(lookup["name"].get(source.name.strip().lower(), ())) > 1
+        ]
+        fingerprint = sample.fingerprint
+        if bindings:
+            fingerprint = hashlib.sha256(
+                json.dumps([fingerprint, bindings], ensure_ascii=False).encode("utf-8")
+            ).hexdigest()
+
+        stats["retained_records"] += sample.weight
         acc = accumulators.get(fingerprint)
         if acc is None:
             acc = _ClusterAccumulator(
                 fingerprint=fingerprint,
-                template_sql=template_sql,
-                dialect=used_dialect,
+                template_sql=sample.template_sql,
+                dialect=sample.dialect,
                 sample_tree=raw_tree,
-                sample_record_db=rec.database,
+                sample_record_db=sample.database,
+                is_point_lookup=_is_point_lookup(raw_tree),
             )
             accumulators[fingerprint] = acc
 
-        acc.execution_count += 1
+        acc.execution_count += sample.weight
         acc.tables.update(resolved_tables)
-        if rec.caller:
-            caller_key = hashlib.sha256(
-                rec.caller.strip().lower().encode("utf-8")
-            ).hexdigest()[:16]
-            acc.callers.add(caller_key)
-        ts = _parse_timestamp(rec.executed_at)
+        acc.callers.update(sample.callers)
+        ts = sample.last_executed_at
         if ts is not None and (
             acc.last_executed_at is None or ts > acc.last_executed_at
         ):
             acc.last_executed_at = ts
 
-        # Record in-memory-only hashed value signatures of top-level business filters
-        # to detect high-frequency conflicting constant branches without storing raw values.
-        root_select = raw_tree if isinstance(raw_tree, exp.Select) else None
-        if root_select is not None and scopes:
-            root_scope = next(
-                (s for s in scopes if s.expression is root_select), scopes[-1]
+        if isinstance(raw_tree, exp.Select) and any(
+            proj.find(exp.AggFunc) is not None for proj in raw_tree.expressions
+        ):
+            root_tables = next(
+                (
+                    alias_map
+                    for scope, alias_map in zip(scopes, scope_tables, strict=True)
+                    if scope.expression is raw_tree
+                ),
+                scope_tables[-1],
             )
-            root_aliases = _resolve_scope_tables(
-                root_scope, lookup, by_id, rec.database
-            )
-            flts = _extract_single_table_filters(root_select, root_aliases)
-            scrubbed_key = tuple(
-                sorted({f"{info.canonical_name}:{pred}" for info, _, pred, _ in flts})
-            )
+            flts = _extract_single_table_filters(raw_tree, root_tables)
             val_sig = tuple(
                 sorted(
                     {
@@ -1138,7 +1299,7 @@ def mine_query_history(
                 )
             )
             if val_sig:
-                acc.raw_filter_signatures.append((scrubbed_key, val_sig))
+                acc.cohort_counts[val_sig] += sample.weight
 
     stats["total_clusters"] = len(accumulators)
     threshold = max(1, int(min_frequency))
@@ -1149,7 +1310,13 @@ def mine_query_history(
     stats["retained_templates"] = len(retained_accs)
 
     retained_accs.sort(
-        key=lambda a: (-a.execution_count, -len(a.callers), a.fingerprint)
+        # Sort point lookups after other retained templates regardless of their volume.
+        key=lambda a: (
+            a.is_point_lookup,
+            -a.execution_count,
+            -len(a.callers),
+            a.fingerprint,
+        )
     )
 
     templates = [
@@ -1158,6 +1325,8 @@ def mine_query_history(
             template_sql=acc.template_sql,
             tables=sorted(acc.tables),
             execution_count=acc.execution_count,
+            sample_size=sample_size,
+            is_point_lookup=acc.is_point_lookup,
             distinct_callers=len(acc.callers),
             last_executed_at=acc.last_executed_at,
             dialect=acc.dialect,
@@ -1258,11 +1427,8 @@ def mine_query_history(
 
         # Detect whether this template has >=2 distinct high-frequency constant-value cohorts
         # on the same business filter columns (e.g. status='paid' x4 vs status='completed' x4).
-        cohort_counts: dict[tuple[tuple[str, str], ...], int] = defaultdict(int)
-        for _, vsig in acc.raw_filter_signatures:
-            cohort_counts[vsig] += 1
         qualifying_cohorts = [
-            (vsig, cnt) for vsig, cnt in cohort_counts.items() if cnt >= threshold
+            (vsig, cnt) for vsig, cnt in acc.cohort_counts.items() if cnt >= threshold
         ]
         if len(qualifying_cohorts) >= 2:
             cohorts_to_emit = [
@@ -1318,9 +1484,9 @@ def mine_query_history(
                         },
                     )
                     mslot["tables"].update(combined_tables)
-                    mslot["execution_count"] += cohort_exec_count
-                    mslot["callers"].update(acc.callers)
                     if acc.fingerprint not in mslot["fingerprints"]:
+                        mslot["execution_count"] += cohort_exec_count
+                        mslot["callers"].update(acc.callers)
                         mslot["fingerprints"].append(acc.fingerprint)
 
     join_pairs = [
@@ -1336,6 +1502,7 @@ def mine_query_history(
             to_table_name=slot["to_info"].name,
             to_columns=list(slot["to_cols"]),
             execution_count=slot["execution_count"],
+            sample_size=sample_size,
             distinct_callers=len(slot["callers"]),
             source_fingerprints=sorted(slot["fingerprints"]),
         )
@@ -1393,7 +1560,7 @@ def mine_query_history(
             )
             base_desc = (
                 f"来自查询历史高频聚合表达式 `{slot['expression']}`"
-                f"（出现 {slot['execution_count']} 次）{filter_desc}"
+                f"（样本 {slot['execution_count']}/{sample_size}）{filter_desc}"
             )
             if boundary_diff:
                 base_desc = f"{base_desc}。口径边界差异：{boundary_diff}"
@@ -1408,6 +1575,7 @@ def mine_query_history(
                     tables=sorted(slot["tables"]),
                     dialect=slot["dialect"],
                     execution_count=slot["execution_count"],
+                    sample_size=sample_size,
                     distinct_callers=len(slot["callers"]),
                     variant_index=idx,
                     has_conflicting_variants=has_conflict,
@@ -1428,7 +1596,7 @@ def mine_query_history(
         ratio = round(slot["execution_count"] / total_for_table, 4)
         instruction = (
             f"查询表 {info.canonical_name} 时高频使用非分区过滤条件 `{slot['predicate']}`"
-            f"（出现 {slot['execution_count']} 次，覆盖 {slot['template_count']} 类模板），"
+            f"（该表保留模板样本 {slot['execution_count']}/{total_for_table}，覆盖 {slot['template_count']} 类模板），"
             "请核实是否为默认业务口径约束。"
         )
         filter_rules.append(
@@ -1441,6 +1609,7 @@ def mine_query_history(
                 predicate=slot["predicate"],
                 instruction=instruction,
                 execution_count=slot["execution_count"],
+                sample_size=sample_size,
                 template_count=slot["template_count"],
                 table_execution_count=total_for_table,
                 co_occurrence_ratio=ratio,

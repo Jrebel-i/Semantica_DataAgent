@@ -549,10 +549,16 @@ def _relationship_structured_patch(
 
 
 def _fk_outcome_aggregate_evidence(
-    outcome: FkProbeOutcome, *, run_id: str
+    outcome: FkProbeOutcome, *, run_id: str, history_sample_size: int
 ) -> dict[str, Any]:
     """Build strictly aggregate FK probe metrics (zero business fact rows)."""
     evidence = outcome.to_evidence()
+    history_matches = evidence.pop("query_history_frequency")
+    if history_sample_size and "query_history" in outcome.candidate.recall_sources:
+        evidence["query_history_sample"] = {
+            "matches": history_matches,
+            "size": history_sample_size,
+        }
     evidence["run_id"] = run_id
     evidence["discovery_run_id"] = run_id
     evidence["candidate_kind"] = "relationship"
@@ -579,6 +585,7 @@ def _build_cluster_summaries(
                 "filters": list(metric.filters),
                 "tables": list(metric.tables),
                 "execution_count": metric.execution_count,
+                "sample_size": metric.sample_size,
                 "has_conflicting_variants": metric.has_conflicting_variants,
                 "boundary_diff": metric.boundary_diff,
             }
@@ -590,6 +597,7 @@ def _build_cluster_summaries(
                 "column": rule.column,
                 "predicate": rule.predicate,
                 "execution_count": rule.execution_count,
+                "table_execution_count": rule.table_execution_count,
                 "co_occurrence_ratio": rule.co_occurrence_ratio,
             }
             for fp in rule.source_fingerprints:
@@ -602,7 +610,11 @@ def _build_cluster_summaries(
                 "fingerprint": tpl.fingerprint,
                 "template_sql": tpl.template_sql,
                 "tables": list(tpl.tables),
-                "execution_count": tpl.execution_count,
+                "query_history_sample": {
+                    "matches": tpl.execution_count,
+                    "size": tpl.sample_size,
+                },
+                "is_point_lookup": tpl.is_point_lookup,
                 "distinct_callers": tpl.distinct_callers,
                 "dialect": tpl.dialect,
                 "metrics": metrics_by_fp.get(tpl.fingerprint, [])[:10],
@@ -618,6 +630,7 @@ def _build_synthesis_inputs(
     top_clusters: Sequence[QueryTemplateCluster],
     total_clusters: int,
     top_n: int,
+    history_sample_size: int,
     mining_result: QueryHistoryMiningResult | None,
     passed_outcomes: Sequence[FkProbeOutcome],
     enable_fk_probing: bool,
@@ -630,7 +643,9 @@ def _build_synthesis_inputs(
 ]:
     cluster_summaries = _build_cluster_summaries(top_clusters, mining_result)
     fk_probe_summaries = [
-        _fk_outcome_aggregate_evidence(outcome, run_id=run_id)
+        _fk_outcome_aggregate_evidence(
+            outcome, run_id=run_id, history_sample_size=history_sample_size
+        )
         for outcome in passed_outcomes
     ]
     sql_blocks = [
@@ -657,8 +672,9 @@ def _build_synthesis_inputs(
     ]
     for idx, cl in enumerate(cluster_summaries, start=1):
         tbls = ", ".join(cl["tables"]) or "未知表"
+        sample = cl["query_history_sample"]
         lines.append(
-            f"{idx}. [执行 {cl['execution_count']} 次 / 调用方 {cl['distinct_callers']} 人 / 表: {tbls}] "
+            f"{idx}. [样本 {sample['matches']}/{sample['size']}，去重调用方 {cl['distinct_callers']} 人，表: {tbls}] "
             f"SQL: {cl['template_sql']}"
         )
         if cl["filters"]:
@@ -783,6 +799,7 @@ def _enrich_proposal_evidence(
     enable_fk_probing: bool,
     cluster_summaries: Sequence[Mapping[str, Any]],
     passed_outcomes: Sequence[FkProbeOutcome],
+    history_sample_size: int = 0,
 ) -> tuple[dict[str, Any], set[frozenset]]:
     cand_kind = _candidate_kind_for_proposal(cand)
     ref_tables = _proposal_referenced_tables(cand)
@@ -795,7 +812,11 @@ def _enrich_proposal_evidence(
     if not matching_clusters:
         matching_clusters = list(cluster_summaries)
 
-    total_freq = sum(int(cl.get("execution_count", 0) or 0) for cl in matching_clusters)
+    total_matches = sum(
+        cl["query_history_sample"]["matches"]
+        for cl in matching_clusters
+        if "query_history_sample" in cl
+    )
     max_callers = max(
         (int(cl.get("distinct_callers", 0) or 0) for cl in matching_clusters),
         default=0,
@@ -805,14 +826,14 @@ def _enrich_proposal_evidence(
         "discovery_run_id": run_id,
         "candidate_kind": cand_kind,
         "enable_fk_probing": enable_fk_probing,
-        "query_history_frequency": total_freq,
         "distinct_callers": max_callers,
         "sql_clusters": [
             {
                 "fingerprint": cl["fingerprint"],
                 "template_sql": cl["template_sql"],
                 "tables": list(cl["tables"]),
-                "execution_count": cl["execution_count"],
+                "query_history_sample": cl.get("query_history_sample"),
+                "is_point_lookup": cl.get("is_point_lookup", False),
                 "distinct_callers": cl["distinct_callers"],
                 "dialect": cl["dialect"],
             }
@@ -821,6 +842,12 @@ def _enrich_proposal_evidence(
         "llm_rationale": cand.reason,
         "probing_status": "not_applicable",
     }
+
+    if matching_clusters and history_sample_size:
+        trigger_evidence["query_history_sample"] = {
+            "matches": total_matches,
+            "size": history_sample_size,
+        }
 
     covered_fk_pairs: set[frozenset] = set()
     outcome_by_pair = {
@@ -835,7 +862,9 @@ def _enrich_proposal_evidence(
             if pair is not None and pair in outcome_by_pair:
                 outcome = outcome_by_pair[pair]
                 covered_fk_pairs.add(pair)
-                fk_ev = _fk_outcome_aggregate_evidence(outcome, run_id=run_id)
+                fk_ev = _fk_outcome_aggregate_evidence(
+                    outcome, run_id=run_id, history_sample_size=history_sample_size
+                )
                 matched_fk_evs.append(fk_ev)
                 trigger_evidence.update(
                     {
@@ -869,7 +898,9 @@ def _enrich_proposal_evidence(
                 or tt_short in text_haystack
             ):
                 matched_fk_evs.append(
-                    _fk_outcome_aggregate_evidence(outcome, run_id=run_id)
+                    _fk_outcome_aggregate_evidence(
+                        outcome, run_id=run_id, history_sample_size=history_sample_size
+                    )
                 )
 
     if matched_fk_evs:
@@ -1040,7 +1071,7 @@ def _build_eval_draft_question(template: QueryTemplateCluster) -> tuple[str, str
     short_fp = template.fingerprint[:8]
     question = f"请统计 {tables_desc} 的高频查询口径指标（历史模板 {short_fp}）"
     caliber = (
-        f"【待人工确认口径】来自查询历史高频脱敏模板（执行 {template.execution_count} 次，"
+        f"【待人工确认口径】来自查询历史高频脱敏模板（样本 {template.execution_count}/{template.sample_size}，"
         f"去重调用方 {template.distinct_callers} 人），占位常量已脱敏，请管理员核验后确认。"
     )
     return question, caliber
@@ -1138,6 +1169,7 @@ async def _execute_discovery_run_async(
             queries_fetched = fetched.raw_row_count
             mining_result = query_history_miner.mine_query_history(
                 fetched.records,
+                sample_size=fetched.raw_row_count,
                 tables=tables,
                 project_id=project_id,
                 min_frequency=int(cfg.get("min_frequency", 3)),
@@ -1250,7 +1282,9 @@ async def _execute_discovery_run_async(
             passed_outcomes.append(outcome)
             continue
         cand = outcome.candidate
-        evidence = _fk_outcome_aggregate_evidence(outcome, run_id=run_id)
+        evidence = _fk_outcome_aggregate_evidence(
+            outcome, run_id=run_id, history_sample_size=queries_fetched
+        )
         _record_candidate(
             run_id=run_id,
             project_id=project_id,
@@ -1283,6 +1317,7 @@ async def _execute_discovery_run_async(
                 top_clusters=top_clusters,
                 total_clusters=templates_clustered,
                 top_n=top_n,
+                history_sample_size=queries_fetched,
                 mining_result=mining_result,
                 passed_outcomes=passed_outcomes,
                 enable_fk_probing=probe_relationships_flag,
@@ -1354,6 +1389,7 @@ async def _execute_discovery_run_async(
                     enable_fk_probing=probe_relationships_flag,
                     cluster_summaries=cluster_summaries,
                     passed_outcomes=passed_outcomes,
+                    history_sample_size=queries_fetched,
                 )
                 if cand.is_duplicate or _proposal_duplicates_existing_relationship(
                     cand, dedup["relationships"]
@@ -1467,7 +1503,9 @@ async def _execute_discovery_run_async(
         pair_key = cand.normalized_pair_key()
         if pair_key in covered_fk_pairs:
             continue
-        evidence = _fk_outcome_aggregate_evidence(outcome, run_id=run_id)
+        evidence = _fk_outcome_aggregate_evidence(
+            outcome, run_id=run_id, history_sample_size=queries_fetched
+        )
         target_ref = cand.target_ref()
         if pair_key in dedup["relationships"]:
             duplicates_skipped += 1
@@ -1558,16 +1596,22 @@ async def _execute_discovery_run_async(
             target_ref = f"historical_ticket:{tpl.fingerprint[:12]}"
             candidate_sql, eval_dialect = _render_synthetic_eval_sql(tpl, tables)
             question, caliber = _build_eval_draft_question(tpl)
+            sample = (
+                {"matches": tpl.execution_count, "size": tpl.sample_size}
+                if tpl.sample_size is not None
+                else None
+            )
             evidence = {
                 "run_id": run_id,
                 "candidate_kind": "historical_ticket",
                 "fingerprint": tpl.fingerprint,
                 "tables": list(tpl.tables),
                 "dialect": eval_dialect,
-                "query_history_frequency": tpl.execution_count,
                 "distinct_callers": tpl.distinct_callers,
                 "probing_status": "not_applicable",
             }
+            if sample is not None:
+                evidence["query_history_sample"] = sample
             ok, err = eval_questions.validate_sql_if_available(
                 candidate_sql, eval_dialect, project_id
             )
@@ -1593,6 +1637,7 @@ async def _execute_discovery_run_async(
                     fallback_title=question,
                     fallback_caliber=caliber,
                     requester=actor_requester,
+                    query_history_sample=sample,
                 )
             )
             merged_ev = {**evidence, **(ticket_ev or {})}

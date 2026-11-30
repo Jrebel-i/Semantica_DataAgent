@@ -779,6 +779,7 @@ def propose_ticket_from_discovery(
     fallback_title: str,
     fallback_caliber: str,
     requester: Requester,
+    query_history_sample: dict[str, int] | None = None,
 ) -> tuple[str, str | None, str | None, dict[str, Any]]:
     """Create a pending historical-ticket proposal from a discovery query template."""
     leak = check_eval_benchmark_leakage(
@@ -799,10 +800,18 @@ def propose_ticket_from_discovery(
         "fingerprint": fingerprint,
         "tables": list(getattr(tpl, "tables", ()) or ()),
         "dialect": eval_dialect,
-        "query_history_frequency": int(getattr(tpl, "execution_count", 0) or 0),
         "distinct_callers": int(getattr(tpl, "distinct_callers", 0) or 0),
         "probing_status": "not_applicable",
     }
+
+    user_notes = f"来自查询历史聚类发现（运行 {run_id}）。"
+    if query_history_sample is not None:
+        matches = query_history_sample["matches"]
+        size = query_history_sample["size"]
+        disc_ev["query_history_sample"] = {"matches": matches, "size": size}
+        user_notes = (
+            f"来自查询历史聚类发现（运行 {run_id}，抽样 {matches}/{size} 条）。"
+        )
 
     if fingerprint:
         with sessions()() as db:
@@ -827,7 +836,7 @@ def propose_ticket_from_discovery(
         reference_sql=candidate_sql,
         dialect=eval_dialect,
         discovery_evidence=disc_ev,
-        user_notes=f"来自查询历史聚类发现（运行 {run_id}，执行频次 {disc_ev['query_history_frequency']}）。",
+        user_notes=user_notes,
     )
     disc_ev["question"] = synthesized["title"]
     disc_ev["reference_sql"] = candidate_sql
