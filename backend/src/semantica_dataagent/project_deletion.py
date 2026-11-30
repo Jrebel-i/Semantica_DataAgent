@@ -40,6 +40,7 @@ from .db import (
     MetadataOverride,
     Project,
     ProjectDeletion,
+    ProjectDiscoveryConfig,
     ProjectEvolutionConfig,
     ProjectMember,
     ProjectPendingBuild,
@@ -241,6 +242,9 @@ def _delete_database(project_id: str, settings: dict) -> None:
         ).delete(synchronize_session=False)
         db.query(ProjectEvolutionConfig).filter(
             ProjectEvolutionConfig.project_id == project_id
+        ).delete(synchronize_session=False)
+        db.query(ProjectDiscoveryConfig).filter(
+            ProjectDiscoveryConfig.project_id == project_id
         ).delete(synchronize_session=False)
         db.query(DiscoveryCandidate).filter(
             DiscoveryCandidate.project_id == project_id

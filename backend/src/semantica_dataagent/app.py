@@ -133,10 +133,12 @@ async def lifespan(application):
     project_context.start_schedule()
     build_cron_scheduler.start()
     instance_pull_scheduler.start()
+    from .discovery_scheduler import discovery_scheduler
     from .evolution_scheduler import evolution_scheduler
 
     evolution_scheduler.start()
     discovery_dispatcher.start()
+    discovery_scheduler.start()
     server = create_mcp()
     application.state.mcp_app = server.streamable_http_app()
     async with server.session_manager.run():
@@ -145,6 +147,7 @@ async def lifespan(application):
         finally:
             cleanup_task.cancel()
             await asyncio.gather(cleanup_task, return_exceptions=True)
+            discovery_scheduler.stop()
             discovery_dispatcher.stop()
             evolution_scheduler.stop()
             instance_pull_scheduler.stop()

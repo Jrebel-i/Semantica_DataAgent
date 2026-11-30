@@ -354,19 +354,25 @@ def next_scheduled_slot(
     return None
 
 
-def is_instance_due(instance, now_utc: datetime) -> bool:
-    """Return True iff a scheduled slot lies strictly after anchor and <= now_utc."""
+def is_instance_due(instance, now_utc: datetime, *, skip_missed: bool = False) -> bool:
+    """Find an unclaimed slot, optionally considering only the current minute."""
     if not getattr(instance, "enabled", False):
         return False
     cron_expr = (getattr(instance, "schedule_cron", None) or "").strip()
     if not cron_expr:
         return False
     now_norm = as_utc(now_utc)
-    slot = latest_scheduled_slot(
-        cron_expr, getattr(instance, "timezone", None) or "Asia/Shanghai", now_norm
-    )
-    if slot is None:
-        return False
+    tz_name = getattr(instance, "timezone", None) or "Asia/Shanghai"
+    if skip_missed:
+        slot = now_norm.replace(second=0, microsecond=0)
+        if not cron_matches(
+            cron_expr, slot.astimezone(ZoneInfo(validate_timezone(tz_name)))
+        ):
+            return False
+    else:
+        slot = latest_scheduled_slot(cron_expr, tz_name, now_norm)
+        if slot is None:
+            return False
     anchor_raw = getattr(instance, "last_triggered_at", None) or getattr(
         instance, "created_at", None
     )
@@ -563,9 +569,9 @@ class BuildCronScheduler:
                 fresh = project_context.read_build_schedule(
                     db, project_id, now_utc=now_utc
                 )
-                if not project_context.project_is_frozen(project_id) and is_instance_due(
-                    fresh, now_utc
-                ):
+                if not project_context.project_is_frozen(
+                    project_id
+                ) and is_instance_due(fresh, now_utc):
                     project_context.mark_build_schedule_triggered(
                         db, project_id, now_utc
                     )

@@ -116,6 +116,8 @@ MCP 请求必须解析出**一个**项目，所有读知识库的工具都只经
 ### 单向门清单
 
 - `0052_discovery_query_audit`（#391 B2）为查询审计增加可空的项目、运行与触发类型字段，并为发现运行记录触发类型。降回 `0051` 会移除新字段并丢失这些关联，保留运行、审计行和已有 `kind`。部署升级和回退均由维护者确认，降级前先备份。
+- `0053_turn_attachments_and_conversation_shares`（#453）为对话轮次增加附件元数据，并新增会话分享表。降回 `0052` 会删除附件元数据和分享记录，保留原有对话轮次。
+- `0054_discovery_schedule`（#396 D1）新增项目发现调度表。降回 `0053` 会删除表及其中的 Cron、时区、启停状态和时隙认领记录。发现运行与查询审计保留。
 
 ## 平台与环境矩阵
 
@@ -446,9 +448,10 @@ MCP 认证层对绑定项目已归档或删除中的 agent 凭据仍在工具分
   - 管理员可 POST `/api/v1/projects/{project_id}/discovery-config/check` 检查已保存的 DTB 查询审计配置。查询同一回看窗口，仅投影各列空值标志，限一行、本地等待至多五秒。具体结果为 `readable`（可读有数据）、`empty`（可读空窗）、`permission_denied`（权限不足）、`table_missing`（表缺失）、`timeout`（超时），其它执行失败为 `failed`。缺凭据、认证失败、配置无效或执行器不可用分别保留 HTTP 400、401、422、503 和固定提示，且都附带“管理员可改选 Doris 审计日志预设”，不回传上游原文。检查失败时同样提示可改选 Doris 预设；检查本身不切换、不自动回退数据来源，数据来源只由管理员保存设置变更。
 - **只读历史取数与触发方式（[ADR 0013](adr/0013-unified-llm-knowledge-evolution-and-trace-source.md)、B2）**：
   - 查询历史与数据探活由 `sqlglot` AST 构造受控只读查询，历史和业务行取数强制 `LIMIT`。历史挖掘和历史工单取数使用环境变量 `GATEWAY_AGENT_KEY` 配置的全局 admin Key，引擎固定为 `doris_ai`，源表由项目配置指定。服务账号沿用网关默认权限，凭据发送到系统管理员配置的网关。手动运行勾选外键探活时要求触发者的个人 Key，配置可读性检查也使用个人 Key。
-  - 运行审计使用 `discovery_history_service_account` 与 `discovery_probe` 区分两条路径，记录触发主体、项目、运行和触发类型。缺少全局 Key 时，需要历史取数的运行直接记为失败并显示在看板。运行器接受使用独立主体的调度触发并强制关闭探活，Cron 接入由 D1 负责。
+  - 运行审计使用 `discovery_history_service_account` 与 `discovery_probe` 区分两条路径，记录触发主体、项目、运行和触发类型。缺少全局 Key 时，需要历史取数的运行直接记为失败并显示在看板。定时运行使用受限系统主体，运行记录的 `created_by` 为 NULL，查询审计使用 `discovery-scheduler` 标识，强制关闭探活。
   - 查询历史取数使用独立的 `fetch_timeout_seconds`（默认 90 秒，范围 5–300）；外键探活使用 `probe_timeout_seconds`（默认 30 秒，范围 5–120）。两项均支持项目设置和单次运行覆盖，实际等待仍受执行器配置的超时上限约束。存量项目缺少取数超时设置时使用 90 秒。
   - 目录读取失败和当前知识代没有物理表都在取数前结束运行，各自写入失败摘要。取数结果缺 SQL 列或配置成功状态时缺状态列，按 schema 失败结束运行，来源权限不足单独记录。空状态行计入状态过滤丢弃数。
+  - 按项目配置五段 Cron 和 IANA 时区，默认关闭。调度器只触发当前 Cron 分钟，错过的时隙直接跳过。时隙认领与运行创建在同一事务中完成。关闭调度后，已创建的运行自然结束。
   - 拉回的 SQL 经 `sqlglot` 剥离字面量与敏感凭据并按结构指纹聚类，按频次与去重调用方筛选高频口径、非分区默认过滤约束与等值连接对。
 - **三段漏斗外键召回与分区裁剪失败关闭（`fk_probing.py`）**：
   - 本地零扫库综合查询历史高频等值连接、列名/类型/语义相似度与已有**维度值**值域交集召回 Top-K 候选**外键关系**；随后在单次候选上限、并发上限（1–2）与单条超时预算内执行两步**数据探活**（采样包含度 + `LIMIT 1` JOIN 命中校验）。
@@ -456,7 +459,7 @@ MCP 认证层对绑定项目已归档或删除中的 agent 凭据仍在工具分
 - **状态机、强制待审批提案、中断恢复与级联删除（Alembic `0041`、`discovery_runner.py`）**：
   - `discovery_runs`（部分唯一索引强制每项目至多 1 个 `running`，并发触发返回 `409`）与 `discovery_candidates` 持久化运行状态、阶段计数、脱敏错误摘要与逐条候选决策；所有响应时间字段使用 `UtcDatetime`（`backend/tests/test_api_time.py` 守护）。
   - 查询历史的 `stage_counts` 随运行记录持久化并通过运行接口返回。时间窗口内库端过滤前后的总行数不由有界样本推算，写为「未知」。库端过滤后的分母是过滤前总行数，取回行数的分母是过滤后总行数。状态保留和丢弃以取回行数为分母，压缩样本和不可解析行数以通过状态过滤的行数为分母，非项目表行数以可解析行数为分母，过频次门槛的模板以过滤前聚类总数为分母。缺失历史阶段计数的旧运行返回空映射。
-  - `discovery_dispatcher` 提供 `fork_child()` 并向 `os.register_at_fork` 注册（`backend/tests/test_fork_safety.py` 守护）；应用启动恢复器将残留 `running` 安全标为 `incomplete`，`project_deletion.py` 永久删除项目时同步清理发现运行、候选明细与项目级配置。
+  - `discovery_dispatcher` 和 `discovery_scheduler` 均向 `os.register_at_fork` 注册 `fork_child()`。单实例应用启动时，恢复器将残留的手动运行标为 `incomplete`、定时运行标为 `failed`，`project_deletion.py` 永久删除项目时同步清理发现运行、候选明细与项目级配置。
   - 挖掘出的指标、过滤约束与探活通过的**外键关系**经 L1 静态校验后生成 `source="discovery"` 的 `pending` 纠错提案，携带 `gate_report.discovery_evidence`。
   - 可选的历史工单阶段按 [ADR 0014](adr/0014-historical-tickets-and-pure-eval-bank.md) 将高频有效查询模板经 `validate_sql` 校验、评测题泄漏检查与归纳后，生成指向 `historical-tickets/` 的历史工单提案，一律进入人工审批。运行摘要将其计入提案总数，并单独列出待审批历史工单提案数。
 - **项目级提案重提冷却（`proposal_suppression.py`、`project_context.py`）**：
