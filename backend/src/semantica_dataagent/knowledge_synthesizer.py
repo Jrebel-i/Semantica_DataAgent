@@ -59,7 +59,7 @@ ProposalSource = Literal["manual", "mcp", "evolution", "discovery"]
 _MAX_CONTEXT_TABLES = 20
 _MAX_CONTEXT_DOCS = 10
 _MAX_DOC_CHARS = 3000
-_LLM_TIMEOUT_SECONDS = 30.0
+_LLM_TIMEOUT_SECONDS = 120.0
 _TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]{2,}", re.IGNORECASE)
 
 
@@ -341,7 +341,7 @@ def invoke_llm_json(
             url = f"{base_url}/v1/messages"
             body: dict[str, Any] = {
                 "model": model,
-                "max_tokens": 2048,
+                "max_tokens": 8192,
                 "system": system_prompt,
                 "messages": [{"role": "user", "content": user_payload}],
             }
