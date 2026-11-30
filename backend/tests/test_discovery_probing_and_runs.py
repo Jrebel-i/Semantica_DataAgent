@@ -1234,6 +1234,73 @@ def test_mid_run_401_aborts_immediately_and_single_candidate_timeout_degrades_pa
     assert {"proposed", "failed"}.issubset(decisions)
 
 
+def test_discovery_run_summary_counts_pending_historical_ticket_proposals(
+    env, monkeypatch: pytest.MonkeyPatch
+):
+    from semantica_dataagent import discovery_executor, knowledge, sql_validation
+
+    client, admin_token, owner_id, _, _ = env
+    _save_personal_token(owner_id, "tok-ticket-summary")
+    _enable_dtb_executor()
+
+    tables = _sample_tables()
+    monkeypatch.setattr(knowledge, "describe", lambda *args, **kwargs: tables)
+    snapshot = sql_validation.Snapshot(
+        tables=tables, edges=[], documents=[], relationships=[]
+    )
+    monkeypatch.setattr(
+        sql_validation,
+        "validate_sql",
+        lambda sql, dialect="doris", project_id=None: sql_validation.check_sql(
+            sql, dialect, snapshot, partition_tables=tables
+        ),
+    )
+    records = [
+        discovery_executor.QueryHistoryRecord(
+            sql="SELECT SUM(amount) AS gmv FROM shop.dwd_orders WHERE dt = '2026-11-18'",
+            status="EOF",
+            database="shop",
+            caller=caller,
+            dialect="doris",
+        )
+        for caller in ("u1", "u2", "u3")
+    ]
+
+    async def fetch_history(**kwargs):
+        return discovery_executor.QueryHistoryFetchResult(
+            audit_id="test-history-audit",
+            sql="",
+            records=records,
+            raw_row_count=len(records),
+            elapsed_ms=0,
+        )
+
+    monkeypatch.setattr(discovery_executor, "fetch_query_history", fetch_history)
+    response = client.post(
+        "/api/v1/discovery/runs",
+        headers=_headers(admin_token),
+        json={"mine_query_history": False, "generate_eval_drafts": True},
+    )
+    assert response.status_code == 202, response.text
+    detail = _wait_run_terminal(client, admin_token, response.json()["id"])
+    assert detail["status"] == "completed", detail
+    assert detail["proposals_created"] == detail["eval_drafts_created"] == 1
+
+    (candidate,) = detail["candidates"]
+    assert candidate["candidate_kind"] == "historical_ticket"
+    assert candidate["decision"] == "proposed"
+    proposals = client.get(
+        "/api/v1/corrections",
+        params={"project": "default", "destination_kind": "historical_ticket"},
+        headers=_headers(admin_token),
+    )
+    assert proposals.status_code == 200, proposals.text
+    (proposal,) = proposals.json()
+    assert proposal["status"] == "pending"
+    assert "其中 1 条为待审批历史工单提案" in detail["summary"]
+    assert "待确认评测草稿" not in detail["summary"]
+
+
 def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
     env, monkeypatch: pytest.MonkeyPatch
 ):

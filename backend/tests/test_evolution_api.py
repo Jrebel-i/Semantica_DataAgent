@@ -32,6 +32,78 @@ def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def test_evolution_config_round_trip_preserves_legacy_rows_and_project_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from semantica_dataagent import project_context
+    from semantica_dataagent.db import ProjectSetting, sessions
+    from sqlalchemy import select
+
+    client, token = _setup_client(tmp_path, monkeypatch)
+    headers = _headers(token)
+    legacy_values = {
+        "evolution_min_trajectories": "42",
+        "evolution_min_interval_hours": "12.5",
+        "evolution_max_idle_days": "9",
+        "evolution_max_rounds": "5",
+        "evolution_max_eval_cases": "35",
+        "evolution_judge_provider_id": "former-provider",
+        "evolution_judge_model": "former-model",
+    }
+    with client:
+        project = client.post(
+            "/api/v1/projects",
+            headers=headers,
+            json={"name": "Legacy evolution settings", "type": "warehouse"},
+        )
+        assert project.status_code == 201, project.text
+        project_id = project.json()["id"]
+        with sessions().begin() as db:
+            db.add_all(
+                ProjectSetting(project_id=project_id, key=key, value=value)
+                for key, value in legacy_values.items()
+            )
+
+        url = f"/api/v1/projects/{project_id}/evolution/config"
+        before = client.get(url, headers=headers)
+        assert before.status_code == 200, before.text
+        assert before.json()["max_traces_per_run"] == 200
+        assert before.json()["schedule_cron"] is None
+
+        update = client.put(
+            url,
+            headers=headers,
+            json={"max_traces_per_run": 137, "schedule_cron": "15 3 * * 1-5"},
+        )
+        assert update.status_code == 200, update.text
+        reread = client.get(url, headers=headers)
+        assert reread.status_code == 200, reread.text
+        assert reread.json()["max_traces_per_run"] == 137
+        assert reread.json()["schedule_cron"] == "15 3 * * 1-5"
+        with sessions()() as db:
+            rows = db.execute(
+                select(ProjectSetting.key, ProjectSetting.value).where(
+                    ProjectSetting.project_id == project_id,
+                    ProjectSetting.key.in_(legacy_values),
+                )
+            ).all()
+            assert dict(rows) == legacy_values
+
+        default_config = client.get(
+            "/api/v1/projects/default/evolution/config", headers=headers
+        )
+        assert default_config.status_code == 200, default_config.text
+        assert default_config.json()["max_traces_per_run"] == 200
+        assert default_config.json()["schedule_cron"] is None
+
+        assert project_context.evolution_config(project_id) == {
+            "auto_evolve_enabled": False,
+            "evolution_provider_id": None,
+            "evolution_model": None,
+            "max_traces_per_run": 137,
+        }
+
+
 def test_trace_source_plugins_endpoint_exposes_schema_and_secret_keys(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
