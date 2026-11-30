@@ -639,6 +639,7 @@ export function App() {
         <EvolutionPage
           token={token}
           messages={t}
+          isSystemAdmin={role === "admin"}
           onNavigateCorrections={(proposalId) =>
             navigate(
               proposalId

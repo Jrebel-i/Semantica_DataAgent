@@ -1022,6 +1022,11 @@ const messages = {
     evolutionTraceSourcePlugin: "对话追踪源插件",
     evolutionTraceSourceNone: "未选择（使用全局 Langfuse 回退）",
     evolutionGlobalLangfuseBadge: "全局 Langfuse 已配置（可作为默认回退）",
+    evolutionCaptureContentEnabled: "全局内容采集：已开启",
+    evolutionCaptureContentDisabled: "全局内容采集：已关闭",
+    evolutionCaptureContentHint:
+      "演化需要对话内容，开启后问答正文会上报到 Langfuse",
+    evolutionCaptureContentSettingsLink: "前往插件设置",
     evolutionNoTraceSourcePlugins: "未发现已安装的 TraceSource 插件",
     evolutionScheduleCron: "定时规则",
     evolutionTimezone: "时区",
@@ -2341,6 +2346,11 @@ const messages = {
     evolutionTraceSourceNone: "None (use global Langfuse fallback)",
     evolutionGlobalLangfuseBadge:
       "Global Langfuse configured (available as fallback)",
+    evolutionCaptureContentEnabled: "Global content capture: Enabled",
+    evolutionCaptureContentDisabled: "Global content capture: Disabled",
+    evolutionCaptureContentHint:
+      "Evolution requires conversation content. Turning on content capture sends question and answer text to Langfuse.",
+    evolutionCaptureContentSettingsLink: "Go to plugin settings",
     evolutionNoTraceSourcePlugins: "No TraceSource plugins installed",
     evolutionScheduleCron: "Schedule",
     evolutionTimezone: "Timezone",

@@ -18,6 +18,7 @@ from .db import (
     ProjectEvolutionConfig,
     ProjectSetting,
     Provider,
+    Setting,
     sessions,
 )
 from .evolution_scheduler import evolution_scheduler, next_run_at_for_config
@@ -46,6 +47,7 @@ class TraceSourcePluginView(BaseModel):
 class EvolutionConfigView(BaseModel):
     project_id: str
     enabled: bool
+    capture_content_enabled: bool
     trace_source_plugin: str | None = None
     trace_source_parameters: dict[str, Any] = Field(default_factory=dict)
     trace_source_secrets: dict[str, str] = Field(default_factory=dict)
@@ -235,9 +237,12 @@ def _build_config_view(project_id: str, db=None) -> EvolutionConfigView:
         if row is not None and row.model
         else cfg.get("evolution_model")
     )
+    capture_setting = db.get(Setting, "langfuse_capture_content")
     return EvolutionConfigView(
         project_id=project_id,
         enabled=bool(row.enabled) if row is not None else False,
+        capture_content_enabled=capture_setting is not None
+        and capture_setting.value == "true",
         trace_source_plugin=plugin_id,
         trace_source_parameters=public_params,
         trace_source_secrets={k: "***" for k in configured_secrets},

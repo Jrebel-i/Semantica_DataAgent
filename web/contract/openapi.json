@@ -4003,6 +4003,10 @@
       },
       "EvolutionConfigView": {
         "properties": {
+          "capture_content_enabled": {
+            "title": "Capture Content Enabled",
+            "type": "boolean"
+          },
           "configured_secrets": {
             "items": {
               "type": "string"
@@ -4133,7 +4137,8 @@
         },
         "required": [
           "project_id",
-          "enabled"
+          "enabled",
+          "capture_content_enabled"
         ],
         "title": "EvolutionConfigView",
         "type": "object"

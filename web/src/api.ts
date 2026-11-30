@@ -3263,6 +3263,8 @@ export interface components {
         };
         /** EvolutionConfigView */
         EvolutionConfigView: {
+            /** Capture Content Enabled */
+            capture_content_enabled: boolean;
             /** Configured Secrets */
             configured_secrets?: string[];
             /** Enabled */

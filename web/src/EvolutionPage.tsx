@@ -7,6 +7,9 @@ import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
 
 type TraceSourcePlugin = components["schemas"]["TraceSourcePluginView"];
 type EvolutionConfig = components["schemas"]["EvolutionConfigView"];
+type EvolutionConfigDraft = Omit<EvolutionConfig, "capture_content_enabled"> & {
+  capture_content_enabled: boolean | null;
+};
 type EvolutionConfigUpdate = components["schemas"]["EvolutionConfigUpdate"];
 type EvolutionRun = components["schemas"]["EvolutionRunView"];
 type EvolutionRunTrigger = components["schemas"]["EvolutionRunTrigger"];
@@ -23,9 +26,10 @@ type ParamSchema = {
   required?: string[];
 };
 
-const DEFAULT_CONFIG: EvolutionConfig = {
+const DEFAULT_CONFIG: EvolutionConfigDraft = {
   project_id: "default",
   enabled: false,
+  capture_content_enabled: null,
   trace_source_plugin: null,
   trace_source_parameters: {},
   trace_source_secrets: {},
@@ -228,10 +232,12 @@ function ProviderModelPair({
 export function EvolutionPage({
   token,
   messages: t,
+  isSystemAdmin = false,
   onNavigateCorrections,
 }: {
   token: string;
   messages: Messages;
+  isSystemAdmin?: boolean;
   onNavigateCorrections?: (proposalId?: string) => void;
   onNavigatePersonalSettings?: () => void;
 }) {
@@ -251,7 +257,7 @@ export function EvolutionPage({
 
   const [providers, setProviders] = useState<Provider[]>([]);
   const [plugins, setPlugins] = useState<TraceSourcePlugin[]>([]);
-  const [config, setConfig] = useState<EvolutionConfig>(DEFAULT_CONFIG);
+  const [config, setConfig] = useState<EvolutionConfigDraft>(DEFAULT_CONFIG);
   const [runs, setRuns] = useState<EvolutionRun[]>([]);
   const [selectedRunId, setSelectedRunId] = useState("");
   const [sinceInput, setSinceInput] = useState("");
@@ -321,6 +327,7 @@ export function EvolutionPage({
       setConfig({
         ...DEFAULT_CONFIG,
         ...nextConfig,
+        capture_content_enabled: nextConfig.capture_content_enabled ?? false,
         trace_source_parameters: nextConfig.trace_source_parameters ?? {},
         trace_source_secrets: nextConfig.trace_source_secrets ?? {},
         configured_secrets: nextConfig.configured_secrets ?? [],
@@ -465,6 +472,7 @@ export function EvolutionPage({
         setConfig({
           ...DEFAULT_CONFIG,
           ...updated,
+          capture_content_enabled: updated.capture_content_enabled ?? false,
           trace_source_parameters: updated.trace_source_parameters ?? {},
           trace_source_secrets: updated.trace_source_secrets ?? {},
           configured_secrets: updated.configured_secrets ?? [],
@@ -592,8 +600,33 @@ export function EvolutionPage({
                 !config.trace_source_plugin && (
                   <Tag color="green">{t.evolutionGlobalLangfuseBadge}</Tag>
                 )}
+              {config.capture_content_enabled !== null && (
+                <Tag
+                  color={config.capture_content_enabled ? "green" : undefined}
+                >
+                  {config.capture_content_enabled
+                    ? t.evolutionCaptureContentEnabled
+                    : t.evolutionCaptureContentDisabled}
+                </Tag>
+              )}
             </Space>
           </div>
+
+          {config.capture_content_enabled === false &&
+            config.trace_source_plugin === "langfuse" && (
+              <Alert
+                type="info"
+                showIcon
+                title={t.evolutionCaptureContentHint}
+                action={
+                  isSystemAdmin && (
+                    <a href="/plugins">
+                      {t.evolutionCaptureContentSettingsLink}
+                    </a>
+                  )
+                }
+              />
+            )}
 
           <div className="evolution-config-grid">
             <label className="evolution-checkbox">
