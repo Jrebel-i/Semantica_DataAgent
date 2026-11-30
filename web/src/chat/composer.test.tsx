@@ -1234,3 +1234,20 @@ test("输入框按 Enter 发送消息，按 Alt+Enter 换行不发送", async ()
   fireEvent.keyDown(screen.getByLabelText("问题"), { key: "Enter" });
   expect(onAsk).toHaveBeenCalledTimes(1);
 });
+
+test("输入区不显示快捷键提示与 4000 字数上限提示", async () => {
+  vi.stubGlobal("fetch", effortFetcher());
+  const { container } = render(
+    <ChatPage token="token" role="user" messages={getMessages("zh")} />,
+  );
+
+  const textarea = await screen.findByLabelText("问题");
+  expect(container.querySelector(".composer-hint")).toBeNull();
+  expect(screen.queryByText(/Enter 发送 · Shift\+Enter 换行/)).toBeNull();
+  expect(screen.queryByText(/\/\s*4000/)).toBeNull();
+
+  fireEvent.change(textarea, { target: { value: "测试问题长度显示" } });
+  expect(container.querySelector(".composer-hint")).toBeNull();
+  expect(screen.queryByText(/Enter 发送 · Shift\+Enter 换行/)).toBeNull();
+  expect(screen.queryByText(/\/\s*4000/)).toBeNull();
+});

@@ -70,6 +70,7 @@ def seed_project_data(
     from semantica_dataagent.db import (
         Build,
         Conversation,
+        ConversationShare,
         CorrectionProposal,
         GenerationPointer,
         KnowledgeGeneration,
@@ -118,6 +119,14 @@ def seed_project_data(
                 agent="pi",
                 provider_id="provider",
                 model="model",
+            )
+        )
+        db.add(
+            ConversationShare(
+                id=f"share-{conversation_id}-01",
+                conversation_id=conversation_id,
+                owner_id=owner_id(token),
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
         )
         db.add(
@@ -197,6 +206,7 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
     from semantica_dataagent.db import (
         Build,
         Conversation,
+        ConversationShare,
         CorrectionProposal,
         GenerationPointer,
         KnowledgeGeneration,
@@ -265,6 +275,25 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
                 started_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
         )
+        db.add(
+            Conversation(
+                id="kept-default-conv",
+                owner_id=owner_id(admin),
+                project_id=DEFAULT,
+                title="kept",
+                agent="pi",
+                provider_id="provider",
+                model="model",
+            )
+        )
+        db.add(
+            ConversationShare(
+                id="share-kept-default-01",
+                conversation_id="kept-default-conv",
+                owner_id=owner_id(admin),
+                created_at=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        )
 
     calls: list[str] = []
     monkeypatch.setattr(
@@ -310,6 +339,13 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
             db.query(Conversation).filter(Conversation.project_id == project_id).first()
             is None
         )
+        assert (
+            db.query(ConversationShare)
+            .filter(ConversationShare.conversation_id == "old")
+            .first()
+            is None
+        )
+        assert db.get(ConversationShare, "share-kept-default-01") is not None
         assert db.query(Turn).filter(Turn.conversation_id == "old").first() is None
         assert (
             db.query(ProjectSetting)

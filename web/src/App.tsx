@@ -31,6 +31,7 @@ import { McpAccessPage } from "./McpAccessPage";
 import { AgentProfilesPage } from "./AgentSettings";
 import { AgentRunnersPage } from "./AgentRunnersPage";
 import { ProviderSettingsPage } from "./chat/ProviderSettings";
+import { SharedConversationPage } from "./chat/SharedConversationPage";
 import { PlatformSettings } from "./PlatformSettings";
 import { SkillsPage } from "./SkillsPage";
 import {
@@ -83,6 +84,17 @@ function conversationIdFromPath(pathname: string) {
     return decodeURIComponent(encoded);
   } catch {
     return encoded;
+  }
+}
+
+function shareIdFromPath(pathname: string) {
+  if (!pathname.startsWith("/share/")) return "";
+  const raw = pathname.slice("/share/".length).replace(/\/+$/, "");
+  if (!raw || raw.includes("/")) return "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
   }
 }
 
@@ -189,6 +201,7 @@ export function App() {
   const [newTarget, setNewTarget] = useState<HTMLDivElement | null>(null);
   const [personalOpen, setPersonalOpen] = useState(false);
   const [path, setPath] = useState(window.location.pathname);
+  const shareId = shareIdFromPath(path);
   const [globalProject, setGlobalProject] = useState(storedProject);
   const [correctionProposalId, setCorrectionProposalId] = useState<
     string | null
@@ -241,7 +254,7 @@ export function App() {
   }, [authenticate, token]);
 
   useEffect(() => {
-    if (!loggedIn || !token) return;
+    if (!loggedIn || !token || shareId) return;
     let active = true;
     void loadProjects(token).then((projects) => {
       if (!active) return;
@@ -253,7 +266,7 @@ export function App() {
     return () => {
       active = false;
     };
-  }, [loggedIn, refreshKey, token]);
+  }, [loggedIn, refreshKey, token, shareId]);
 
   useEffect(() => {
     const onPop = () => setPath(window.location.pathname);
@@ -273,7 +286,7 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    if (loggedIn) {
+    if (loggedIn && !shareId) {
       void refresh();
       const headers = { Authorization: `Bearer ${token}` };
       void fetch("/api/v1/generations", { headers })
@@ -302,7 +315,7 @@ export function App() {
         )
         .catch(() => setDtbConfigured(null));
     }
-  }, [loggedIn, refresh, token, path]);
+  }, [loggedIn, refresh, token, path, shareId]);
 
   const changeLanguage = () => {
     const next = lang === "zh" ? "en" : "zh";
@@ -349,6 +362,25 @@ export function App() {
     setDrawerOpen(false);
     setPersonalOpen(false);
   };
+
+  const navigateChat = useCallback(
+    (nextConversationId?: string, replace = false) => {
+      const target = nextConversationId
+        ? `/chat/${encodeURIComponent(nextConversationId)}`
+        : "/chat";
+      if (window.location.pathname !== target) {
+        if (replace) {
+          history.replaceState(null, "", target);
+        } else {
+          history.pushState(null, "", target);
+        }
+      }
+      setPath(target);
+      setDrawerOpen(false);
+      setPersonalOpen(false);
+    },
+    [],
+  );
 
   const canManageProject = role === "admin" || projectAdmin;
   const canViewProjects = role === "admin" || projectAdmin || projectMember;
@@ -783,13 +815,24 @@ export function App() {
   return (
     <ConfigProvider theme={antThemeConfig}>
       <main className="app-shell">
-        {error && (
+        {!shareId && error && (
           <Alert
             type="error"
             title={error === "invalid" ? t.invalid : t.error}
           />
         )}
-        {!loggedIn ? (
+        {shareId ? (
+          <SharedConversationPage
+            shareId={shareId}
+            messages={t}
+            language={lang}
+            isDark={isDark}
+            loggedIn={loggedIn}
+            onChangeLanguage={changeLanguage}
+            onToggleTheme={toggleTheme}
+            onBackToWorkbench={() => navigate("/chat")}
+          />
+        ) : !loggedIn ? (
           <div className="login">
             <div className="side-brand">
               semantica<span className="brand-slash">/</span>workbench
@@ -1097,7 +1140,7 @@ export function App() {
                     sessionTarget={sessionTarget}
                     newTarget={newTarget}
                     initialConversationId={conversationId}
-                    onNavigateChat={() => navigate("/chat")}
+                    onNavigateChat={navigateChat}
                     onNavigateKnowledge={() => navigate("/knowledge")}
                     onNavigatePersonalSettings={() =>
                       navigate("/personal-settings")

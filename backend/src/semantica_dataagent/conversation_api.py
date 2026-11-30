@@ -5,8 +5,10 @@ import contextlib
 import json
 import logging
 import os
+import re
+import secrets
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
@@ -18,10 +20,11 @@ from fastapi import (
     Form,
     HTTPException,
     Request,
+    Response,
     UploadFile,
 )
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator
 from sqlalchemy import func, text
 
 from .agent_plugin import build_attachment_prompt
@@ -44,16 +47,19 @@ from .auth import Requester, current_requester, issue_agent_credential
 from .db import (
     AgentCredential,
     Conversation,
+    ConversationShare,
     Project,
     Provider,
     QueryExecution,
     Setting,
+    Token,
     Turn,
     TurnEvent,
     sessions,
 )
 from .failure_diagnostics import failure_details, failure_label
 from .project_api import accessible_projects, resolve_project_scope
+from .project_context import ARCHIVED_DETAIL, FROZEN_STATUSES
 from .provider_api import EFFORT_LEVELS, EffortLevel, provider_config
 from .query_api import query_requester
 from .skill_catalog import NAME as SKILL_NAME_RE
@@ -95,6 +101,13 @@ class EventView(BaseModel):
     data: dict
 
 
+class TurnAttachmentView(BaseModel):
+    name: str
+    size: int
+    mime_type: str
+    is_image: bool
+
+
 class TurnView(BaseModel):
     id: int
     sequence: int
@@ -103,6 +116,7 @@ class TurnView(BaseModel):
     effort: str | None
     question: str
     skill_name: str | None = None
+    attachments: list[TurnAttachmentView] = []
     status: str
     answer: str
     sql: list[dict]
@@ -134,6 +148,7 @@ class ConversationView(BaseModel):
     resumable: bool
     pinned: bool
     archived: bool
+    shared: bool = False
 
 
 class ConversationPatch(BaseModel):
@@ -153,6 +168,41 @@ class ConversationPatch(BaseModel):
 
 class ConversationDetail(ConversationView):
     turns: list[TurnView]
+
+
+class ConversationShareStatus(BaseModel):
+    shared: bool
+    share_id: str | None = None
+    share_path: str | None = None
+    created_at: UtcDatetime | None = None
+
+
+class SharedTurnView(BaseModel):
+    id: int
+    sequence: int
+    question: str
+    skill_name: str | None = None
+    attachments: list[TurnAttachmentView] = []
+    status: str
+    answer: str
+    sql: list[dict]
+    citations: list[dict]
+    error: str | None
+    started_at: UtcDatetime
+    finished_at: UtcDatetime | None
+    events: list[EventView] = []
+
+
+class SharedConversationDetail(BaseModel):
+    share_id: str
+    conversation_id: str
+    title: str
+    project_name: str
+    model: str
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    shared_at: UtcDatetime
+    turns: list[SharedTurnView]
 
 
 def agent_root() -> Path:
@@ -302,6 +352,56 @@ def _latest_query_plan_sql_from_db(db, turn_id: int) -> str | None:
     return None
 
 
+_SHARE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_SHARED_RESPONSE_HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+}
+
+
+def _parse_turn_attachments(raw: str | None) -> list[TurnAttachmentView]:
+    """Parse stored turn attachment metadata JSON, ignoring legacy or malformed rows."""
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    items: list[TurnAttachmentView] = []
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            items.append(TurnAttachmentView.model_validate(entry))
+        except ValidationError:
+            continue
+    return items
+
+
+def _attachment_metadata(attachments: Iterable[Any]) -> list[dict[str, Any]]:
+    """Extract safe public attachment metadata without workspace paths."""
+    return [
+        {
+            "name": item.name,
+            "size": item.size,
+            "mime_type": item.mime_type,
+            "is_image": item.is_image,
+        }
+        for item in attachments
+    ]
+
+
+def _turn_sql_blocks(row: Turn, events: list[TurnEvent]) -> list[dict]:
+    sql_blocks = json.loads(row.sql)
+    if not sql_blocks:
+        plan_sql = _latest_query_plan_sql_from_events(events)
+        if plan_sql:
+            sql_blocks = [{"sql": plan_sql, "dialect": "doris"}]
+    return sql_blocks
+
+
 def _turn(
     row: Turn,
     events: list[TurnEvent],
@@ -311,11 +411,7 @@ def _turn(
 ) -> TurnView:
     from .eval_questions import turn_validated_sql
 
-    sql_blocks = json.loads(row.sql)
-    if not sql_blocks:
-        plan_sql = _latest_query_plan_sql_from_events(events)
-        if plan_sql:
-            sql_blocks = [{"sql": plan_sql, "dialect": "doris"}]
+    sql_blocks = _turn_sql_blocks(row, events)
     validated = turn_validated_sql(sql_blocks, events)
     return TurnView(
         id=row.id,
@@ -325,6 +421,7 @@ def _turn(
         effort=row.effort,
         question=row.question,
         skill_name=row.skill_name,
+        attachments=_parse_turn_attachments(row.attachments),
         status=row.status,
         answer=row.answer,
         sql=sql_blocks,
@@ -350,6 +447,49 @@ def _turn(
     )
 
 
+def _shared_turn(row: Turn, events: list[TurnEvent]) -> SharedTurnView:
+    return SharedTurnView(
+        id=row.id,
+        sequence=row.sequence,
+        question=row.question,
+        skill_name=row.skill_name,
+        attachments=_parse_turn_attachments(row.attachments),
+        status=row.status,
+        answer=row.answer,
+        sql=_turn_sql_blocks(row, events),
+        citations=json.loads(row.citations),
+        error=row.error,
+        started_at=row.started_at,
+        finished_at=row.finished_at,
+        events=[_event(item) for item in events],
+    )
+
+
+def _load_turns_and_events(
+    db, conversation_id: str
+) -> tuple[list[Turn], dict[int, list[TurnEvent]]]:
+    turns = (
+        db.query(Turn)
+        .filter(Turn.conversation_id == conversation_id)
+        .order_by(Turn.sequence)
+        .all()
+    )
+    events = (
+        (
+            db.query(TurnEvent)
+            .filter(TurnEvent.turn_id.in_([turn.id for turn in turns]))
+            .order_by(TurnEvent.turn_id, TurnEvent.seq)
+            .all()
+        )
+        if turns
+        else []
+    )
+    by_turn: dict[int, list[TurnEvent]] = {turn.id: [] for turn in turns}
+    for event in events:
+        by_turn[event.turn_id].append(event)
+    return turns, by_turn
+
+
 def _project_names(db, project_ids: list[str]) -> dict[str, str]:
     if not project_ids:
         return {}
@@ -365,7 +505,41 @@ def _project_name(db, project_id: str) -> str:
     return _project_names(db, [project_id]).get(project_id, project_id)
 
 
-def _view(row: Conversation, turn_count: int, project_name: str) -> ConversationView:
+def _is_conversation_shared(db, conversation_id: str) -> bool:
+    return (
+        db.query(ConversationShare.id)
+        .filter(ConversationShare.conversation_id == conversation_id)
+        .first()
+        is not None
+    )
+
+
+def _share_status(share: ConversationShare | None) -> ConversationShareStatus:
+    if share is None:
+        return ConversationShareStatus(shared=False)
+    return ConversationShareStatus(
+        shared=True,
+        share_id=share.id,
+        share_path=f"/share/{share.id}",
+        created_at=share.created_at,
+    )
+
+
+def _share_not_found() -> HTTPException:
+    return HTTPException(
+        status_code=404,
+        detail="Shared conversation not found",
+        headers=_SHARED_RESPONSE_HEADERS,
+    )
+
+
+def _view(
+    row: Conversation,
+    turn_count: int,
+    project_name: str,
+    *,
+    shared: bool = False,
+) -> ConversationView:
     return ConversationView(
         id=row.id,
         project_id=row.project_id,
@@ -381,6 +555,7 @@ def _view(row: Conversation, turn_count: int, project_name: str) -> Conversation
         resumable=row.resumable,
         pinned=row.pinned_at is not None,
         archived=row.archived_at is not None,
+        shared=shared,
     )
 
 
@@ -501,8 +676,23 @@ def conversations(
             else {}
         )
         names = _project_names(db, [row.project_id for row in rows])
+        shared_ids = (
+            {
+                item[0]
+                for item in db.query(ConversationShare.conversation_id)
+                .filter(ConversationShare.conversation_id.in_([row.id for row in rows]))
+                .all()
+            }
+            if rows
+            else set()
+        )
         return [
-            _view(row, counts.get(row.id, 0), names.get(row.project_id, row.project_id))
+            _view(
+                row,
+                counts.get(row.id, 0),
+                names.get(row.project_id, row.project_id),
+                shared=row.id in shared_ids,
+            )
             for row in rows
         ]
 
@@ -518,32 +708,19 @@ def conversation_detail(
         row = db.get(Conversation, conversation_id)
         if row is None or row.owner_id != requester.id:
             raise HTTPException(404, "Conversation not found")
-        turns = (
-            db.query(Turn)
-            .filter(Turn.conversation_id == conversation_id)
-            .order_by(Turn.sequence)
-            .all()
-        )
-        events = (
-            (
-                db.query(TurnEvent)
-                .filter(TurnEvent.turn_id.in_([turn.id for turn in turns]))
-                .order_by(TurnEvent.turn_id, TurnEvent.seq)
-                .all()
-            )
-            if turns
-            else []
-        )
+        turns, by_turn = _load_turns_and_events(db, conversation_id)
         from .historical_tickets import list_feedback_proposals_by_turn
 
-        by_turn: dict[int, list[TurnEvent]] = {turn.id: [] for turn in turns}
-        for event in events:
-            by_turn[event.turn_id].append(event)
         feedback_by_turn = list_feedback_proposals_by_turn(
             row.project_id, conversation_id
         )
         return ConversationDetail(
-            **_view(row, len(turns), _project_name(db, row.project_id)).model_dump(),
+            **_view(
+                row,
+                len(turns),
+                _project_name(db, row.project_id),
+                shared=_is_conversation_shared(db, row.id),
+            ).model_dump(),
             turns=[
                 _turn(
                     turn,
@@ -610,7 +787,12 @@ def patch_conversation(
             .filter_by(conversation_id=conversation_id)
             .scalar()
         )
-        return _view(row, count, _project_name(db, row.project_id))
+        return _view(
+            row,
+            count,
+            _project_name(db, row.project_id),
+            shared=_is_conversation_shared(db, row.id),
+        )
 
 
 @router.delete("/api/v1/conversations/{conversation_id}", status_code=204)
@@ -638,9 +820,117 @@ def delete_conversation(
         db.query(QueryExecution).filter_by(conversation_id=conversation_id).delete(
             synchronize_session=False
         )
+        db.query(ConversationShare).filter_by(conversation_id=conversation_id).delete(
+            synchronize_session=False
+        )
         db.delete(conversation)
     remove_conversation_workspace(agent_root(), conversation_id)
     cleanup_conversation_attachments(conversation_id)
+
+
+@router.get(
+    "/api/v1/conversations/{conversation_id}/share",
+    response_model=ConversationShareStatus,
+)
+def get_conversation_share(
+    conversation_id: str, requester: Annotated[Requester, Depends(current_requester)]
+):
+    with sessions()() as db:
+        row = db.get(Conversation, conversation_id)
+        if row is None or row.owner_id != requester.id:
+            raise HTTPException(404, "Conversation not found")
+        share = (
+            db.query(ConversationShare)
+            .filter(ConversationShare.conversation_id == conversation_id)
+            .first()
+        )
+        return _share_status(share)
+
+
+@router.post(
+    "/api/v1/conversations/{conversation_id}/share",
+    response_model=ConversationShareStatus,
+)
+def create_conversation_share(
+    conversation_id: str, requester: Annotated[Requester, Depends(current_requester)]
+):
+    with sessions()() as db:
+        row = db.get(Conversation, conversation_id)
+        if row is None or row.owner_id != requester.id:
+            raise HTTPException(404, "Conversation not found")
+        project_id = row.project_id
+    resolve_project_scope(project_id, requester, allow_frozen=False)
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(Conversation, conversation_id)
+        if row is None or row.owner_id != requester.id:
+            raise HTTPException(404, "Conversation not found")
+        project = db.get(Project, row.project_id)
+        if project is None:
+            raise HTTPException(404, "Project not found")
+        if project.status in FROZEN_STATUSES:
+            raise HTTPException(409, ARCHIVED_DETAIL)
+        share = (
+            db.query(ConversationShare)
+            .filter(ConversationShare.conversation_id == conversation_id)
+            .first()
+        )
+        if share is None:
+            share = ConversationShare(
+                id=secrets.token_urlsafe(24),
+                conversation_id=conversation_id,
+                owner_id=requester.id,
+                created_at=datetime.now(UTC),
+            )
+            db.add(share)
+            db.flush()
+        return _share_status(share)
+
+
+@router.delete("/api/v1/conversations/{conversation_id}/share", status_code=204)
+def delete_conversation_share(
+    conversation_id: str, requester: Annotated[Requester, Depends(current_requester)]
+):
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(Conversation, conversation_id)
+        if row is None or row.owner_id != requester.id:
+            raise HTTPException(404, "Conversation not found")
+        db.query(ConversationShare).filter(
+            ConversationShare.conversation_id == conversation_id
+        ).delete(synchronize_session=False)
+
+
+@router.get("/api/v1/shared/{share_id}", response_model=SharedConversationDetail)
+def shared_conversation_detail(share_id: str, response: Response):
+    if _SHARE_ID_RE.fullmatch(share_id) is None:
+        raise _share_not_found()
+    with sessions()() as db:
+        share = db.get(ConversationShare, share_id)
+        if share is None:
+            raise _share_not_found()
+        conv = db.get(Conversation, share.conversation_id)
+        if conv is None or conv.owner_id != share.owner_id:
+            raise _share_not_found()
+        owner = db.query(Token).filter(Token.id == conv.owner_id).first()
+        if owner is None or owner.revoked:
+            raise _share_not_found()
+        project = db.get(Project, conv.project_id)
+        if project is None or project.status == "deleting":
+            raise _share_not_found()
+        turns, by_turn = _load_turns_and_events(db, conv.id)
+        response.headers.update(_SHARED_RESPONSE_HEADERS)
+        return SharedConversationDetail(
+            share_id=share.id,
+            conversation_id=conv.id,
+            title=conv.title,
+            project_name=project.name,
+            model=conv.model,
+            created_at=conv.created_at,
+            updated_at=conv.updated_at,
+            shared_at=share.created_at,
+            turns=[_shared_turn(turn, by_turn[turn.id]) for turn in turns],
+        )
 
 
 def _agent_allowed_providers(db, agent_id: str) -> set[str] | None:
@@ -891,6 +1181,13 @@ async def _start_turn(
                     turn_id, "failed", AgentEvent(ERROR, {"message": message}), message
                 )
                 raise HTTPException(500, message) from None
+            attachment_json = json.dumps(
+                _attachment_metadata(attachments), ensure_ascii=False
+            )
+            with sessions().begin() as db:
+                turn_row = db.get(Turn, turn_id)
+                if turn_row is not None:
+                    turn_row.attachments = attachment_json
             prompt = build_attachment_prompt(prompt, attachments)
         else:
             attachments = []
@@ -1124,7 +1421,11 @@ async def _stream(
     if include_conversation:
         yield _sse(
             "conversation",
-            {"conversation_id": conversation_id, "turn_id": turn_id},
+            {
+                "conversation_id": conversation_id,
+                "turn_id": turn_id,
+                "attachments": _attachment_metadata(run_request.attachments),
+            },
         )
     from .project_context import DEFAULT_PROJECT_ID
     from .telemetry import submit, trace_id

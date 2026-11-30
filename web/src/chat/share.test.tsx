@@ -1,0 +1,329 @@
+/// <reference types="node" />
+// @vitest-environment jsdom
+import { readFileSync } from "node:fs";
+import { expect, test, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { getMessages } from "../i18n";
+import { ShareModal } from "./ShareModal";
+import { SharedConversationPage } from "./SharedConversationPage";
+import { json, setupChatTestEnv } from "./testUtils";
+
+setupChatTestEnv();
+
+test("ShareModal 支持复制会话 ID、生成链接、复制链接、打开预览和取消分享", async () => {
+  const messages = getMessages("zh");
+  const onClose = vi.fn();
+  const onShareChanged = vi.fn();
+  let shared = false;
+  const requests: { url: string; method: string; auth: string | null }[] = [];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const auth = new Headers(init?.headers).get("Authorization");
+      requests.push({ url, method, auth });
+      if (url === "/api/v1/conversations/conv-share-1/share") {
+        if (method === "GET") {
+          return json({
+            shared,
+            share_id: shared ? "tok-1234567890abcdef" : null,
+            share_path: shared ? "/share/tok-1234567890abcdef" : null,
+            created_at: shared ? "2026-11-30T01:00:00Z" : null,
+          });
+        }
+        if (method === "POST") {
+          shared = true;
+          return json({
+            shared: true,
+            share_id: "tok-1234567890abcdef",
+            share_path: "/share/tok-1234567890abcdef",
+            created_at: "2026-11-30T01:00:00Z",
+          });
+        }
+        if (method === "DELETE") {
+          shared = false;
+          return new Response(null, { status: 204 });
+        }
+      }
+      return new Response("", { status: 404 });
+    }),
+  );
+
+  render(
+    <ShareModal
+      open={true}
+      conversationId="conv-share-1"
+      conversationTitle="GMV 口径分析"
+      token="secret-token"
+      messages={messages}
+      onClose={onClose}
+      onShareChanged={onShareChanged}
+    />,
+  );
+
+  expect(await screen.findByText(messages.sharePublicNotice)).toBeTruthy();
+  expect(screen.getByText("conv-share-1")).toBeTruthy();
+
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.copyConversationId }),
+  );
+  await waitFor(() =>
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith("conv-share-1"),
+  );
+  expect(await screen.findByText(messages.conversationIdCopied)).toBeTruthy();
+
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.createShareLink }),
+  );
+  const expectedUrl = `${window.location.origin}/share/tok-1234567890abcdef`;
+  expect(await screen.findByText(expectedUrl)).toBeTruthy();
+  expect(onShareChanged).toHaveBeenCalledTimes(1);
+
+  const previewLink = screen.getByRole("link", {
+    name: messages.openShareLink,
+  }) as HTMLAnchorElement;
+  expect(previewLink.getAttribute("href")).toBe(expectedUrl);
+  expect(previewLink.getAttribute("target")).toBe("_blank");
+  expect(previewLink.getAttribute("rel")).toContain("noopener");
+  expect(previewLink.getAttribute("rel")).toContain("noreferrer");
+
+  fireEvent.click(screen.getByRole("button", { name: messages.copyShareLink }));
+  await waitFor(() =>
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(expectedUrl),
+  );
+  expect(await screen.findByText(messages.shareLinkCopied)).toBeTruthy();
+
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.revokeShareLink }),
+  );
+  expect(await screen.findByText(messages.shareRevoked)).toBeTruthy();
+  expect(onShareChanged).toHaveBeenCalledTimes(2);
+  expect(
+    screen.getByRole("button", { name: messages.createShareLink }),
+  ).toBeTruthy();
+  expect(requests.every((req) => req.auth === "Bearer secret-token")).toBe(
+    true,
+  );
+});
+
+test("ShareModal 处理 409 归档项目错误", async () => {
+  const messages = getMessages("zh");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if ((init?.method ?? "GET") === "GET") {
+        return json({ shared: false, share_id: null, share_path: null });
+      }
+      return new Response(JSON.stringify({ detail: "项目已归档" }), {
+        status: 409,
+        headers: { "Content-Type": "application/json" },
+      });
+    }),
+  );
+
+  render(
+    <ShareModal
+      open={true}
+      conversationId="conv-archived"
+      conversationTitle="归档对话"
+      token="secret-token"
+      messages={messages}
+      onClose={vi.fn()}
+      onShareChanged={vi.fn()}
+    />,
+  );
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: messages.createShareLink }),
+  );
+  expect(await screen.findByText("项目已归档")).toBeTruthy();
+});
+
+test("SharedConversationPage 无鉴权头渲染附件、SQL、结果表与只读澄清，且不触发受保护请求", async () => {
+  const messages = getMessages("zh");
+  const requests: { url: string; auth: string | null }[] = [];
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const auth = new Headers(init?.headers).get("Authorization");
+      requests.push({ url, auth });
+      if (url === "/api/v1/shared/pub-token-1234567890") {
+        return json({
+          share_id: "pub-token-1234567890",
+          conversation_id: "conv-public-123456789",
+          title: "公开只读分析",
+          project_name: "核心数仓",
+          model: "claude-sonnet-4",
+          created_at: "2026-11-30T00:00:00Z",
+          updated_at: "2026-11-30T00:05:00Z",
+          shared_at: "2026-11-30T02:00:00Z",
+          turns: [
+            {
+              id: 10,
+              sequence: 1,
+              question: "查看昨日订单总额",
+              skill_name: null,
+              attachments: [
+                {
+                  name: "orders-spec.xlsx",
+                  size: 4096,
+                  mime_type:
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                  is_image: false,
+                },
+                {
+                  name: "chart.png",
+                  size: 1024,
+                  mime_type: "image/png",
+                  is_image: true,
+                },
+              ],
+              status: "completed",
+              answer: "昨日订单总额为 100 万元。",
+              sql: [
+                {
+                  sql: "SELECT SUM(amount) FROM shop.orders",
+                  dialect: "hive",
+                },
+              ],
+              citations: [{ ref: "table:shop.orders", type: "table" }],
+              error: null,
+              started_at: "2026-11-30T00:00:00Z",
+              finished_at: "2026-11-30T00:01:00Z",
+              events: [
+                {
+                  seq: 0,
+                  type: "query_result",
+                  data: {
+                    id: "res-1",
+                    columns: ["total_amount"],
+                    rows: [[1000000]],
+                    row_count: 1,
+                  },
+                },
+                {
+                  seq: 1,
+                  type: "clarification",
+                  data: {
+                    questions: [
+                      {
+                        id: "q1",
+                        question: "按哪天口径？",
+                        options: [
+                          {
+                            id: "opt1",
+                            label: "支付时间",
+                            ref: "table:shop.orders",
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          ],
+        });
+      }
+      return new Response("", { status: 404 });
+    }),
+  );
+
+  render(
+    <SharedConversationPage
+      shareId="pub-token-1234567890"
+      messages={messages}
+      language="zh"
+      isDark={false}
+      loggedIn={false}
+      onChangeLanguage={vi.fn()}
+      onToggleTheme={vi.fn()}
+      onBackToWorkbench={vi.fn()}
+    />,
+  );
+
+  expect(await screen.findByText("昨日订单总额为 100 万元。")).toBeTruthy();
+  expect(screen.getByText("公开只读分析")).toBeTruthy();
+  expect(screen.getByText("核心数仓")).toBeTruthy();
+  expect(screen.getByText("claude-sonnet-4")).toBeTruthy();
+  expect(screen.getByText("orders-spec.xlsx")).toBeTruthy();
+  expect(screen.getByText("chart.png")).toBeTruthy();
+  expect(screen.getByText("SELECT SUM(amount) FROM shop.orders")).toBeTruthy();
+  expect(screen.getByText("total_amount")).toBeTruthy();
+  expect(screen.getByText("1000000")).toBeTruthy();
+
+  expect(screen.queryByRole("button", { name: /下载/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "复制链接" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /沉淀工单/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /纠错/ })).toBeNull();
+
+  const optionBtn = screen.getByRole("radio", { name: /支付时间/ });
+  expect((optionBtn as HTMLButtonElement).disabled).toBe(true);
+
+  fireEvent.click(screen.getByRole("button", { name: "table:shop.orders" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: /conv-public-123456789/ }),
+  );
+  await waitFor(() =>
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(
+      "conv-public-123456789",
+    ),
+  );
+  expect(await screen.findByText(messages.conversationIdCopied)).toBeTruthy();
+
+  expect(requests).toEqual([
+    { url: "/api/v1/shared/pub-token-1234567890", auth: null },
+  ]);
+});
+
+test("SharedConversationPage 在 404 时显示失效页面并支持已登录返回工作台", async () => {
+  const messages = getMessages("zh");
+  const onBackToWorkbench = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => new Response("", { status: 404 })),
+  );
+
+  render(
+    <SharedConversationPage
+      shareId="missing-share-token-01"
+      messages={messages}
+      language="zh"
+      isDark={true}
+      loggedIn={true}
+      onChangeLanguage={vi.fn()}
+      onToggleTheme={vi.fn()}
+      onBackToWorkbench={onBackToWorkbench}
+    />,
+  );
+
+  expect(await screen.findByText(messages.sharedNotFoundTitle)).toBeTruthy();
+  expect(screen.getByText(messages.sharedNotFoundDesc)).toBeTruthy();
+  fireEvent.click(
+    screen.getAllByRole("button", { name: messages.backToWorkbench })[0],
+  );
+  expect(onBackToWorkbench).toHaveBeenCalledTimes(1);
+});
+
+test("新增桌面端 CSS 规则全部位于 @media (max-width: 768px) 之前", () => {
+  const css = readFileSync(`${process.cwd()}/src/workbench.css`, "utf8");
+  const mediaIndex = css.indexOf("@media (max-width: 768px)");
+  expect(mediaIndex).toBeGreaterThan(0);
+  const desktopCss = css.slice(0, mediaIndex);
+  for (const selector of [
+    ".turn-attachments",
+    ".turn-attachment",
+    ".clarification-actions",
+    ".clarification-progress",
+    ".chat-header-actions",
+    "button.chat-header-id",
+    ".share-modal-url",
+    ".shared-page",
+  ]) {
+    expect(desktopCss).toContain(selector);
+  }
+});

@@ -2,14 +2,16 @@
 // @vitest-environment jsdom
 import { expect, test, vi } from "vitest";
 import {
-  act,
   fireEvent,
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { ChatPage } from "../ChatPage";
 import { getMessages } from "../i18n";
+import { ClarificationList } from "./ClarificationList";
+import { TurnBlock } from "./TurnBlock";
 import {
   composerSelectText,
   conversationFetcher,
@@ -73,7 +75,7 @@ test("a clarification option continues the same conversation with its evidence",
   });
   fireEvent.click(screen.getByRole("button", { name: /提\s*问/ }));
   fireEvent.click(
-    await screen.findByRole("button", { name: /支付销售额（支付成功时间）/ }),
+    await screen.findByRole("radio", { name: /支付销售额（支付成功时间）/ }),
   );
 
   expect(
@@ -150,7 +152,7 @@ test("含中文编码 ref 的澄清选项显示友好名称并提交原 ref", as
     target: { value: "上个月销售额是多少？" },
   });
   fireEvent.click(screen.getByRole("button", { name: /提\s*问/ }));
-  const option = await screen.findByRole("button", {
+  const option = await screen.findByRole("radio", {
     name: /支付销售额（支付成功时间）/,
   });
   expect(screen.getByText("指标 · 订单 · 口径 1")).toBeTruthy();
@@ -234,7 +236,7 @@ test("长澄清选项换行、来源另起一行，超过三行可展开且提�
     target: { value: "上个月销售额是多少？" },
   });
   fireEvent.click(screen.getByRole("button", { name: /提\s*问/ }));
-  const option = await screen.findByRole("button", { name: /GMV 口径/ });
+  const option = await screen.findByRole("radio", { name: /GMV 口径/ });
 
   const card = container.querySelector(".clarification-card") as HTMLElement;
   const stack = card.querySelector(".clarification-options") as HTMLElement;
@@ -376,11 +378,11 @@ test("直播澄清完成后重载历史仍显示选项并提交原 id", async ()
   });
   fireEvent.click(screen.getByRole("button", { name: /提\s*问/ }));
   await waitFor(() => expect(detailFetches).toBeGreaterThan(0));
-  const option = await screen.findByRole("button", {
+  const option = await screen.findByRole("radio", {
     name: /支付销售额（支付成功时间）/,
   });
   expect(
-    screen.getAllByRole("button", { name: /销售额（.*时间）/ }),
+    screen.getAllByRole("radio", { name: /销售额（.*时间）/ }),
   ).toHaveLength(2);
   fireEvent.click(option);
 
@@ -468,3 +470,470 @@ test.each([
     expect(card.querySelectorAll("button")).toHaveLength(0);
   },
 );
+
+test("两道澄清问题先分别选择再统一提交，支持修改且发送时禁用控件", async () => {
+  const messages = getMessages("zh");
+  const questions = [
+    {
+      id: "q-metric",
+      question: "销售额按支付口径还是下单口径？",
+      options: [
+        {
+          id: "o-pay",
+          label: "支付销售额（支付成功时间）",
+          ref: "document:metrics/sales_pay.md#chunk-1",
+        },
+        {
+          id: "o-order",
+          label: "下单销售额（订单创建时间）",
+          ref: "document:metrics/sales_order.md#chunk-1",
+        },
+      ],
+    },
+    {
+      id: "q-channel",
+      question: "渠道按主站还是全渠道？",
+      options: [
+        {
+          id: "o-web",
+          label: "仅主站渠道",
+          ref: "field:shop.orders.channel_web",
+        },
+        {
+          id: "o-all",
+          label: "全渠道汇总",
+          ref: "field:shop.orders.channel_all",
+        },
+      ],
+    },
+  ];
+  const firstSse = [
+    'event: conversation\ndata: {"conversation_id":"conv-multi-2","turn_id":1}',
+    `event: clarification\ndata: ${JSON.stringify({ questions })}`,
+    'event: done\ndata: {"text":"请确认以下两个口径。","sql":[],"citations":[]}',
+  ].join("\n\n");
+  const askBodies: string[] = [];
+  let secondController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/agents")
+        return json([{ id: "pi", name: "pi", available: true }]);
+      if (url === "/api/v1/providers") return json([provider]);
+      if (url === "/api/v1/conversations") return json([]);
+      if (url === "/api/v1/conversations/ask") {
+        askBodies.push(String(init?.body));
+        if (askBodies.length === 1) {
+          return new Response(firstSse, {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          });
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              secondController = controller;
+              controller.enqueue(
+                new TextEncoder().encode(
+                  'event: conversation\ndata: {"conversation_id":"conv-multi-2","turn_id":2}\n\n',
+                ),
+              );
+            },
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          },
+        );
+      }
+      return new Response("", { status: 404 });
+    }),
+  );
+
+  const { container } = render(
+    <ChatPage token="personal-token" role="user" messages={messages} />,
+  );
+  await waitFor(() =>
+    expect(composerSelectText("模型")).toBe(provider.models[0]),
+  );
+  fireEvent.change(screen.getByLabelText("问题"), {
+    target: { value: "查一下上月销售额" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /提\s*问/ }));
+
+  const card = (
+    await screen.findByText(messages.clarificationHintMulti)
+  ).closest(".clarification-card") as HTMLElement;
+  expect(card).toBeTruthy();
+  expect(within(card).queryByText(messages.clarificationHint)).toBeNull();
+  expect(within(card).getByText("已选 0 / 2 项")).toBeTruthy();
+  const submitBtn = within(card).getByRole("button", {
+    name: messages.clarificationSubmit,
+  }) as HTMLButtonElement;
+  expect(submitBtn.disabled).toBe(true);
+
+  const optPay = within(card).getByRole("radio", {
+    name: /支付销售额（支付成功时间）/,
+  });
+  const optOrder = within(card).getByRole("radio", {
+    name: /下单销售额（订单创建时间）/,
+  });
+  fireEvent.click(optPay);
+  expect(askBodies).toHaveLength(1);
+  expect(optPay.getAttribute("aria-checked")).toBe("true");
+  expect(within(card).getByText("已选 1 / 2 项")).toBeTruthy();
+  expect(submitBtn.disabled).toBe(true);
+
+  fireEvent.click(optOrder);
+  expect(askBodies).toHaveLength(1);
+  expect(optPay.getAttribute("aria-checked")).toBe("false");
+  expect(optOrder.getAttribute("aria-checked")).toBe("true");
+  expect(within(card).getByText("已选 1 / 2 项")).toBeTruthy();
+  expect(submitBtn.disabled).toBe(true);
+
+  const optAll = within(card).getByRole("radio", { name: /全渠道汇总/ });
+  fireEvent.click(optAll);
+  expect(askBodies).toHaveLength(1);
+  expect(within(card).getByText("已选 2 / 2 项")).toBeTruthy();
+  expect(submitBtn.disabled).toBe(false);
+  expect(container.querySelectorAll(".clarification-actions")).toHaveLength(1);
+
+  fireEvent.click(submitBtn);
+  await waitFor(() => expect(askBodies).toHaveLength(2));
+
+  secondController?.enqueue(
+    new TextEncoder().encode(
+      'event: done\ndata: {"text":"已按下单与全渠道汇总计算。","sql":[],"citations":[]}\n\n',
+    ),
+  );
+  secondController?.close();
+  expect(await screen.findByText("已按下单与全渠道汇总计算。")).toBeTruthy();
+
+  const followUp = JSON.parse(askBodies[1]) as {
+    question: string;
+    conversation_id: string;
+  };
+  expect(followUp.conversation_id).toBe("conv-multi-2");
+  expect(followUp.question).toContain("问题 1：销售额按支付口径还是下单口径？");
+  expect(followUp.question).toContain("选项 id：o-order");
+  expect(followUp.question).toContain("下单销售额（订单创建时间）");
+  expect(followUp.question).toContain(
+    "document:metrics/sales_order.md#chunk-1",
+  );
+  expect(followUp.question).not.toContain("选项 id：o-pay");
+  expect(followUp.question).toContain("问题 2：渠道按主站还是全渠道？");
+  expect(followUp.question).toContain("选项 id：o-all");
+  expect(followUp.question).toContain("全渠道汇总");
+  expect(followUp.question).toContain("field:shop.orders.channel_all");
+});
+
+test("历史回合的三道澄清问题可分步选择并在提交发送期间禁用", async () => {
+  const messages = getMessages("zh");
+  const row = conversationRow("conv-multi-3", "三题澄清历史");
+  const questions = [
+    {
+      id: "q1",
+      question: "指标口径？",
+      options: [
+        { id: "q1-a", label: "含税销售额", ref: "document:m/a.md#chunk-1" },
+        { id: "q1-b", label: "净销售额", ref: "document:m/b.md#chunk-1" },
+      ],
+    },
+    {
+      id: "q2",
+      question: "时间字段？",
+      options: [
+        { id: "q2-a", label: "支付时间", ref: "field:shop.orders.paid_at" },
+        { id: "q2-b", label: "发货时间", ref: "field:shop.orders.shipped_at" },
+      ],
+    },
+    {
+      id: "q3",
+      question: "币种？",
+      options: [
+        { id: "q3-a", label: "人民币 CNY", ref: "table:shop.fx_cny" },
+        { id: "q3-b", label: "原币种", ref: "table:shop.fx_orig" },
+      ],
+    },
+  ];
+  const askBodies: string[] = [];
+  let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let followUpDone = false;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/agents")
+        return json([{ id: "pi", name: "pi", available: true }]);
+      if (url === "/api/v1/providers") return json([provider]);
+      if (url === "/api/v1/conversations") return json([row]);
+      if (url === "/api/v1/conversations/conv-multi-3")
+        return json({
+          ...row,
+          turns: [
+            {
+              id: 1,
+              sequence: 1,
+              question: "看下季度销售",
+              status: "completed",
+              answer: "请确认以下口径。",
+              sql: [],
+              citations: [],
+              error: null,
+              started_at: row.created_at,
+              finished_at: row.updated_at,
+              events: [{ seq: 0, type: "clarification", data: { questions } }],
+            },
+            ...(followUpDone
+              ? [
+                  {
+                    id: 2,
+                    sequence: 2,
+                    question: JSON.parse(askBodies[0]).question,
+                    status: "completed",
+                    answer: "已完成三题口径统计。",
+                    sql: [],
+                    citations: [],
+                    error: null,
+                    started_at: row.created_at,
+                    finished_at: row.updated_at,
+                    events: [],
+                  },
+                ]
+              : []),
+          ],
+        });
+      if (url === "/api/v1/conversations/ask") {
+        askBodies.push(String(init?.body));
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController = controller;
+              controller.enqueue(
+                new TextEncoder().encode(
+                  'event: conversation\ndata: {"conversation_id":"conv-multi-3","turn_id":2}\n\n',
+                ),
+              );
+            },
+          }),
+          {
+            status: 200,
+            headers: { "Content-Type": "text/event-stream" },
+          },
+        );
+      }
+      return new Response("", { status: 404 });
+    }),
+  );
+
+  render(<ChatPage token="personal-token" role="user" messages={messages} />);
+  await openHistory("三题澄清历史");
+  const card = (await screen.findByText("已选 0 / 3 项")).closest(
+    ".clarification-card",
+  ) as HTMLElement;
+  const submitBtn = within(card).getByRole("button", {
+    name: messages.clarificationSubmit,
+  }) as HTMLButtonElement;
+  expect(submitBtn.disabled).toBe(true);
+
+  fireEvent.click(within(card).getByRole("radio", { name: /净销售额/ }));
+  fireEvent.click(within(card).getByRole("radio", { name: /发货时间/ }));
+  expect(within(card).getByText("已选 2 / 3 项")).toBeTruthy();
+  expect(askBodies).toHaveLength(0);
+
+  // Typing in composer must not reset partial selections in TurnBlock
+  fireEvent.change(screen.getByLabelText("问题"), {
+    target: { value: "草稿" },
+  });
+  expect(within(card).getByText("已选 2 / 3 项")).toBeTruthy();
+
+  fireEvent.click(within(card).getByRole("radio", { name: /人民币 CNY/ }));
+  expect(within(card).getByText("已选 3 / 3 项")).toBeTruthy();
+  expect(submitBtn.disabled).toBe(false);
+  expect(askBodies).toHaveLength(0);
+
+  fireEvent.click(submitBtn);
+  await waitFor(() => expect(askBodies).toHaveLength(1));
+  await waitFor(() => expect(submitBtn.disabled).toBe(true));
+  for (const radio of within(card).getAllByRole("radio")) {
+    expect((radio as HTMLButtonElement).disabled).toBe(true);
+  }
+
+  followUpDone = true;
+  streamController?.enqueue(
+    new TextEncoder().encode(
+      'event: done\ndata: {"text":"已完成三题口径统计。","sql":[],"citations":[]}\n\n',
+    ),
+  );
+  streamController?.close();
+  expect(await screen.findByText("已完成三题口径统计。")).toBeTruthy();
+
+  const followUp = JSON.parse(askBodies[0]) as { question: string };
+  expect(followUp.question).toContain("问题 1：指标口径？");
+  expect(followUp.question).toContain("选项 id：q1-b");
+  expect(followUp.question).toContain("净销售额");
+  expect(followUp.question).toContain("document:m/b.md#chunk-1");
+  expect(followUp.question).toContain("问题 2：时间字段？");
+  expect(followUp.question).toContain("选项 id：q2-b");
+  expect(followUp.question).toContain("发货时间");
+  expect(followUp.question).toContain("field:shop.orders.shipped_at");
+  expect(followUp.question).toContain("问题 3：币种？");
+  expect(followUp.question).toContain("选项 id：q3-a");
+  expect(followUp.question).toContain("人民币 CNY");
+  expect(followUp.question).toContain("table:shop.fx_cny");
+});
+
+test("ClarificationList 在 groups 变化时重置已选项，TurnBlock readOnly 禁用全部交互入口", () => {
+  const messages = getMessages("zh");
+  const groupsA = [
+    [
+      {
+        id: "qa1",
+        question: "问题 A1",
+        options: [
+          { id: "a1", label: "选项 A1-1", ref: "table:shop.a1" },
+          { id: "a2", label: "选项 A1-2", ref: "table:shop.a2" },
+        ],
+      },
+      {
+        id: "qa2",
+        question: "问题 A2",
+        options: [
+          { id: "b1", label: "选项 A2-1", ref: "table:shop.b1" },
+          { id: "b2", label: "选项 A2-2", ref: "table:shop.b2" },
+        ],
+      },
+    ],
+  ];
+  const groupsB = [
+    [
+      {
+        id: "qb1",
+        question: "问题 B1",
+        options: [
+          { id: "c1", label: "选项 B1-1", ref: "table:shop.c1" },
+          { id: "c2", label: "选项 B1-2", ref: "table:shop.c2" },
+        ],
+      },
+      {
+        id: "qb2",
+        question: "问题 B2",
+        options: [
+          { id: "d1", label: "选项 B2-1", ref: "table:shop.d1" },
+          { id: "d2", label: "选项 B2-2", ref: "table:shop.d2" },
+        ],
+      },
+    ],
+  ];
+  const onSelect = vi.fn();
+  const { rerender } = render(
+    <ClarificationList
+      groups={groupsA}
+      messages={messages}
+      disabled={false}
+      onSelect={onSelect}
+    />,
+  );
+  fireEvent.click(screen.getByRole("radio", { name: /选项 A1-1/ }));
+  expect(screen.getByText("已选 1 / 2 项")).toBeTruthy();
+
+  rerender(
+    <ClarificationList
+      groups={groupsB}
+      messages={messages}
+      disabled={false}
+      onSelect={onSelect}
+    />,
+  );
+  expect(screen.getByText("已选 0 / 2 项")).toBeTruthy();
+  expect(onSelect).not.toHaveBeenCalled();
+
+  const onOpen = vi.fn();
+  const onClarify = vi.fn();
+  const onExecute = vi.fn();
+  const onDownload = vi.fn();
+  const onCopyLink = vi.fn();
+  const onMarkAccurate = vi.fn();
+  const onOpenCorrection = vi.fn();
+
+  render(
+    <TurnBlock
+      turn={{
+        id: 10,
+        sequence: 1,
+        question: "只读分享回合",
+        status: "awaiting_confirmation",
+        answer: "请核对结果。",
+        sql: [],
+        citations: [{ ref: "table:shop.payments", type: "table" }],
+        error: null,
+        events: [
+          {
+            seq: 0,
+            type: "query_plan",
+            data: {
+              id: "plan-ro",
+              sql: "SELECT COUNT(*) FROM shop.payments",
+              data_source: "doris_ai",
+              tables: ["shop.payments"],
+              estimated_partitions: 1,
+              estimated_rows: 1,
+              row_limit: 100,
+            },
+          },
+          {
+            seq: 1,
+            type: "query_result",
+            data: {
+              id: "plan-ro",
+              columns: ["total"],
+              rows: [[42]],
+              row_count: 1,
+            },
+          },
+          {
+            seq: 2,
+            type: "clarification",
+            data: { questions: groupsA[0] },
+          },
+        ],
+      }}
+      messages={messages}
+      copied=""
+      onCopy={vi.fn()}
+      onOpen={onOpen}
+      onClarify={onClarify}
+      onExecute={onExecute}
+      onDownload={onDownload}
+      onCopyLink={onCopyLink}
+      onMarkAccurate={onMarkAccurate}
+      onOpenCorrection={onOpenCorrection}
+      readOnly
+    />,
+  );
+
+  expect(screen.getByText("SELECT COUNT(*) FROM shop.payments")).toBeTruthy();
+  expect(screen.getByText("42")).toBeTruthy();
+  expect(
+    screen.queryByRole("button", { name: /确\s*认\s*执\s*行/ }),
+  ).toBeNull();
+  expect(screen.queryByRole("button", { name: "下载 CSV" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "复制链接" })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: messages.turnAccurateBtn }),
+  ).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: messages.turnCorrectBtn }),
+  ).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "table:shop.payments" }));
+  expect(onOpen).not.toHaveBeenCalled();
+
+  expect(
+    (screen.getByRole("radio", { name: /选项 A1-1/ }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("radio", { name: /选项 A1-1/ }));
+  expect(onClarify).not.toHaveBeenCalled();
+});

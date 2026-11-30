@@ -445,7 +445,7 @@ test("browser back reopens a deep link after the user selected another conversat
       selector: ".chat-header-title strong",
     }),
   ).toBeTruthy();
-  expect(window.location.pathname).toBe("/chat");
+  expect(window.location.pathname).toBe("/chat/conv-b");
 
   act(() => window.history.back());
 
@@ -484,7 +484,7 @@ test("a late conversation response cannot replace the conversation restored by b
   ).toBeTruthy();
 
   fireEvent.click(await screen.findByRole("button", { name: "会话 B" }));
-  await waitFor(() => expect(window.location.pathname).toBe("/chat"));
+  await waitFor(() => expect(window.location.pathname).toBe("/chat/conv-b"));
   act(() => window.history.back());
   await waitFor(() => expect(window.location.pathname).toBe("/chat/conv-a"));
 
@@ -1208,5 +1208,260 @@ test("知识治理拆分为独立子导航入口并校验权限", async () => {
       (screen.getByLabelText("取数超时（秒）") as HTMLInputElement).value,
     ).toBe("125"),
   );
+  history.replaceState(null, "", "/");
+});
+
+test("新对话提问生成会话后 replaceState 同步为 /chat/<id>，点击新对话回到 /chat", async () => {
+  history.replaceState(null, "", "/chat");
+  localStorage.setItem("token", "user-token");
+  let created = false;
+  const createdRow = {
+    ...conversationFixture("conv-created-1", "新建问题", "新建回答").row,
+    turn_count: 1,
+  };
+  const createdDetail = conversationFixture(
+    "conv-created-1",
+    "新建问题",
+    "新建回答",
+  ).detail;
+  const providerFixture = {
+    id: "provider-1",
+    name: "Local gateway",
+    type: "anthropic-messages",
+    base_url: "http://127.0.0.1:3425",
+    models: ["model-1"],
+    has_api_key: false,
+    created_at: "2026-11-05T00:00:00Z",
+    updated_at: "2026-11-05T00:00:00Z",
+  };
+  const sseStream = [
+    'event: conversation\ndata: {"conversation_id":"conv-created-1","turn_id":1}',
+    'event: done\ndata: {"text":"新建回答","sql":[],"citations":[]}',
+  ].join("\n\n");
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return Response.json({ role: "user" });
+      if (url === "/api/v1/projects")
+        return Response.json([
+          {
+            id: "default",
+            name: "业务数据",
+            status: "active",
+            my_role: "member",
+          },
+        ]);
+      if (url === "/api/v1/agents")
+        return Response.json([{ id: "pi", name: "pi", available: true }]);
+      if (url === "/api/v1/providers") return Response.json([providerFixture]);
+      if (url === "/api/v1/conversations")
+        return Response.json(created ? [createdRow] : []);
+      if (url === "/api/v1/conversations?archived=true")
+        return Response.json([]);
+      if (url === "/api/v1/conversations/ask" && init?.method === "POST") {
+        created = true;
+        return new Response(sseStream, {
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
+      if (url === "/api/v1/conversations/conv-created-1")
+        return Response.json(createdDetail);
+      return Response.json({});
+    }),
+  );
+
+  const replaceSpy = vi.spyOn(history, "replaceState");
+  const pushSpy = vi.spyOn(history, "pushState");
+
+  render(<App />);
+  const questionInput = (await screen.findByLabelText(
+    "问题",
+  )) as HTMLTextAreaElement;
+  await waitFor(() => {
+    fireEvent.change(questionInput, { target: { value: "新建问题" } });
+    expect(
+      (screen.getByRole("button", { name: /提\s*问/ }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false);
+  });
+  fireEvent.click(screen.getByRole("button", { name: /提\s*问/ }));
+
+  await waitFor(() =>
+    expect(window.location.pathname).toBe("/chat/conv-created-1"),
+  );
+  expect(
+    replaceSpy.mock.calls.some(([, , url]) => url === "/chat/conv-created-1"),
+  ).toBe(true);
+  expect(
+    pushSpy.mock.calls.some(([, , url]) => url === "/chat/conv-created-1"),
+  ).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: "新对话" }));
+  expect(window.location.pathname).toBe("/chat");
+  history.replaceState(null, "", "/");
+});
+
+test("未登录访问 /share/<token> 直接渲染只读分享页，不展示登录框且不请求认证接口", async () => {
+  localStorage.clear();
+  history.replaceState(null, "", "/share/share-token-123456");
+  const requests: { url: string; auth: string | null }[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const headers = new Headers(init?.headers);
+      requests.push({ url, auth: headers.get("Authorization") });
+      if (url === "/api/v1/shared/share-token-123456") {
+        return Response.json({
+          share_id: "share-token-123456",
+          conversation_id: "conv-shared-99",
+          title: "订单分享分析",
+          project_name: "业务数据",
+          model: "model-1",
+          created_at: "2026-11-30T00:00:00Z",
+          updated_at: "2026-11-30T00:05:00Z",
+          shared_at: "2026-11-30T01:00:00Z",
+          turns: [
+            {
+              id: 1,
+              sequence: 1,
+              question: "请汇总订单数",
+              skill_name: null,
+              attachments: [
+                {
+                  name: "report.csv",
+                  size: 2048,
+                  mime_type: "text/csv",
+                  is_image: false,
+                },
+              ],
+              status: "completed",
+              answer: "共 42 单。",
+              sql: [
+                {
+                  sql: "SELECT COUNT(*) FROM shop.orders",
+                  dialect: "hive",
+                },
+              ],
+              citations: [],
+              error: null,
+              started_at: "2026-11-30T00:00:00Z",
+              finished_at: "2026-11-30T00:01:00Z",
+              events: [],
+            },
+          ],
+        });
+      }
+      return new Response("", { status: 404 });
+    }),
+  );
+
+  render(<App />);
+
+  expect(await screen.findByText("共 42 单。")).toBeTruthy();
+  expect(screen.getByText("订单分享分析")).toBeTruthy();
+  expect(screen.getByText("report.csv")).toBeTruthy();
+  expect(screen.getByText("SELECT COUNT(*) FROM shop.orders")).toBeTruthy();
+  expect(screen.getByText("只读分享")).toBeTruthy();
+  expect(screen.queryByLabelText("粘贴个人令牌")).toBeNull();
+  expect(screen.queryByRole("button", { name: /登\s*录/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "返回工作台" })).toBeNull();
+
+  expect(requests).toEqual([
+    { url: "/api/v1/shared/share-token-123456", auth: null },
+  ]);
+  history.replaceState(null, "", "/");
+});
+
+test("带前缀的 /workbench/share/<token> 或多段 /share/a/b 不识别为分享页", async () => {
+  localStorage.clear();
+  for (const invalidPath of [
+    "/workbench/share/share-token-123456",
+    "/share/a/b",
+  ]) {
+    history.replaceState(null, "", invalidPath);
+    const fetcher = vi.fn(
+      async (_input: RequestInfo | URL) => new Response("", { status: 404 }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+
+    render(<App />);
+    expect(screen.getByLabelText("粘贴个人令牌")).toBeTruthy();
+    expect(
+      fetcher.mock.calls.some(([input]) =>
+        String(input).startsWith("/api/v1/shared/"),
+      ),
+    ).toBe(false);
+    cleanup();
+  }
+  history.replaceState(null, "", "/");
+});
+
+test("未登录访问已撤销或不存在的 /share/<bad> 展示失效提示而非登录框", async () => {
+  localStorage.clear();
+  history.replaceState(null, "", "/share/revoked-token-1234");
+  const requests: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requests.push(url);
+      if (url === "/api/v1/shared/revoked-token-1234") {
+        return new Response(JSON.stringify({ detail: "Not found" }), {
+          status: 404,
+        });
+      }
+      return Response.json({});
+    }),
+  );
+
+  render(<App />);
+
+  expect(await screen.findByText("分享链接不存在或已失效")).toBeTruthy();
+  expect(screen.queryByLabelText("粘贴个人令牌")).toBeNull();
+  expect(requests).toEqual(["/api/v1/shared/revoked-token-1234"]);
+  history.replaceState(null, "", "/");
+});
+
+test("已登录访问 /share/<token> 显示返回工作台按钮，点击后回到 /chat", async () => {
+  localStorage.setItem("token", "user-token");
+  history.replaceState(null, "", "/share/share-token-123456");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return Response.json({ role: "user" });
+      if (url === "/api/v1/shared/share-token-123456") {
+        return Response.json({
+          share_id: "share-token-123456",
+          conversation_id: "conv-shared-99",
+          title: "订单分享分析",
+          project_name: "业务数据",
+          model: "model-1",
+          created_at: "2026-11-30T00:00:00Z",
+          updated_at: "2026-11-30T00:05:00Z",
+          shared_at: "2026-11-30T01:00:00Z",
+          turns: [],
+        });
+      }
+      if (url === "/api/v1/projects") return Response.json([]);
+      if (url === "/api/v1/agents") return Response.json([]);
+      if (url === "/api/v1/providers") return Response.json([]);
+      if (url === "/api/v1/conversations") return Response.json([]);
+      if (url === "/api/v1/conversations?archived=true")
+        return Response.json([]);
+      return Response.json({});
+    }),
+  );
+
+  render(<App />);
+
+  const backButton = await screen.findByRole("button", { name: "返回工作台" });
+  expect(await screen.findByText("订单分享分析")).toBeTruthy();
+  fireEvent.click(backButton);
+  expect(window.location.pathname).toBe("/chat");
+  expect(await screen.findByRole("button", { name: "新对话" })).toBeTruthy();
   history.replaceState(null, "", "/");
 });

@@ -1494,3 +1494,100 @@ test("对话回答进行中时仍可点击其他历史会话或新对话并中�
   fireEvent.click(newConvButton);
   expect(screen.queryByText("B的回答")).toBeNull();
 });
+
+test("对话标题栏展示可复制的会话 ID 与分享按钮，并同步路由回调", async () => {
+  const messages = getMessages("zh");
+  const fullId = "conv-1234567890abcdef";
+  let shared = false;
+  const onNavigateChat = vi.fn();
+  const makeRow = () => ({
+    ...conversationRow(fullId, "ID 与分享测试"),
+    shared,
+  });
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/projects") return json([]);
+      if (url === "/api/v1/agents")
+        return json([{ id: "pi", name: "pi", available: true }]);
+      if (url === "/api/v1/providers") return json([provider]);
+      if (url === "/api/v1/conversations") return json([makeRow()]);
+      if (url === "/api/v1/conversations?archived=true") return json([]);
+      if (url === `/api/v1/conversations/${fullId}`) {
+        return json({ ...makeRow(), turns: [] });
+      }
+      if (url === `/api/v1/conversations/${fullId}/share`) {
+        if (init?.method === "POST") {
+          shared = true;
+          return json({
+            shared: true,
+            share_id: "share-token-abcdef123456",
+            share_path: "/share/share-token-abcdef123456",
+            created_at: "2026-11-30T01:00:00Z",
+          });
+        }
+        return json({
+          shared,
+          share_id: shared ? "share-token-abcdef123456" : null,
+          share_path: shared ? "/share/share-token-abcdef123456" : null,
+          created_at: shared ? "2026-11-30T01:00:00Z" : null,
+        });
+      }
+      return new Response("", { status: 404 });
+    }),
+  );
+
+  const { container } = render(
+    <ChatPage
+      token="token"
+      role="user"
+      messages={messages}
+      onNavigateChat={onNavigateChat}
+    />,
+  );
+
+  fireEvent.click(await screen.findByRole("button", { name: "ID 与分享测试" }));
+  expect(onNavigateChat).toHaveBeenCalledWith(fullId);
+
+  const idBadge = await screen.findByRole("button", {
+    name: new RegExp(fullId),
+  });
+  expect(idBadge.getAttribute("title")).toBe(fullId);
+  expect(idBadge.textContent).toContain("ID: conv-123");
+
+  fireEvent.click(idBadge);
+  await waitFor(() =>
+    expect(navigator.clipboard.writeText).toHaveBeenCalledWith(fullId),
+  );
+  expect(await screen.findByText(messages.conversationIdCopied)).toBeTruthy();
+
+  const shareBtn = screen.getByRole("button", {
+    name: messages.shareConversation,
+  });
+  expect(shareBtn.className).not.toContain("is-shared");
+  fireEvent.click(shareBtn);
+
+  expect(await screen.findByText(messages.shareDialogTitle)).toBeTruthy();
+  fireEvent.click(
+    await screen.findByRole("button", { name: messages.createShareLink }),
+  );
+  expect(
+    await screen.findByText(/\/share\/share-token-abcdef123456/),
+  ).toBeTruthy();
+
+  await waitFor(() =>
+    expect(container.querySelector(".chat-header-share")?.className).toContain(
+      "is-shared",
+    ),
+  );
+  expect(
+    container.querySelector(".chat-header-shared-badge")?.textContent,
+  ).toBe(messages.sharedBadge);
+
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.newConversation }),
+  );
+  expect(onNavigateChat).toHaveBeenLastCalledWith();
+});

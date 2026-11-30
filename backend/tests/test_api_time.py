@@ -76,6 +76,7 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         AgentRunnerRecord,
         Build,
         Conversation,
+        ConversationShare,
         CorrectionProposal,
         DiscoveryCandidate,
         DiscoveryRun,
@@ -222,6 +223,12 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
                     model="model",
                     created_at=datetime(2026, 1, 1),
                     updated_at=datetime(2026, 1, 1),
+                ),
+                ConversationShare(
+                    id="time-share-token-01",
+                    conversation_id="conversation",
+                    owner_id=owner.id,
+                    created_at=datetime(2026, 1, 1),
                 ),
                 Turn(
                     conversation_id="conversation",
@@ -476,6 +483,13 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         "conversation": c.get(
             "/api/v1/conversations/conversation", headers=headers
         ).json(),
+        "conversation_share_get": c.get(
+            "/api/v1/conversations/conversation/share", headers=headers
+        ).json(),
+        "conversation_share_post": c.post(
+            "/api/v1/conversations/conversation/share", headers=headers
+        ).json(),
+        "shared_conversation": c.get("/api/v1/shared/time-share-token-01").json(),
         "projects": c.get("/api/v1/projects", headers=headers).json(),
         "project_audit": c.get(
             "/api/v1/projects/default/audit", headers=headers
@@ -513,6 +527,8 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
     }
     assert not failures, f"time fields without UTC offset: {failures}"
     assert payloads["providers"][0]["catalog_fetched_at"] == "2026-01-01T00:00:00Z"
+    assert payloads["conversation_share_get"]["created_at"] == "2026-01-01T00:00:00Z"
+    assert payloads["shared_conversation"]["shared_at"] == "2026-01-01T00:00:00Z"
     assert "fallback_reason" in payloads["build"]
     assert payloads["pull_instance_trigger"]["instance_id"] == "time-inst"
     assert payloads["pull_instance_trigger"]["warnings"] == ["dim_x carry-forward"]

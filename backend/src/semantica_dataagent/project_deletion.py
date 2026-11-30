@@ -27,6 +27,7 @@ from .db import (
     CatalogSkillProject,
     Clarification,
     Conversation,
+    ConversationShare,
     CorrectionProposal,
     DiscoveryCandidate,
     DiscoveryRun,
@@ -225,6 +226,9 @@ def _delete_database(project_id: str, settings: dict) -> None:
             ).delete(synchronize_session=False)
             db.query(QueryExecution).filter(
                 QueryExecution.conversation_id.in_(conversation_ids)
+            ).delete(synchronize_session=False)
+            db.query(ConversationShare).filter(
+                ConversationShare.conversation_id.in_(conversation_ids)
             ).delete(synchronize_session=False)
         db.query(EvolutionRound).filter(EvolutionRound.project_id == project_id).delete(
             synchronize_session=False

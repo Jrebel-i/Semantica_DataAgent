@@ -98,12 +98,23 @@ def _ask_files(
 
 
 def _conversation_id(body: str) -> str:
+    return _conversation_event(body)["conversation_id"]
+
+
+def _conversation_event(body: str) -> dict:
     for block in body.split("\n\n"):
+        event_name = None
         for line in block.splitlines():
-            if line.startswith("data: "):
+            if line.startswith("event: "):
+                event_name = line[7:].strip()
+            elif line.startswith("data: "):
                 data = json.loads(line[6:])
-                if isinstance(data, dict) and data.get("conversation_id"):
-                    return data["conversation_id"]
+                if (
+                    event_name == "conversation"
+                    and isinstance(data, dict)
+                    and data.get("conversation_id")
+                ):
+                    return data
     raise AssertionError(f"no conversation event in {body[:200]!r}")
 
 
@@ -609,3 +620,133 @@ print(json.dumps({{"type": "agent_settled"}}), flush=True)
     models = json.loads((workspace / "config" / "models.json").read_text())
     model_entry = models["providers"]["dataagent"]["models"][0]
     assert model_entry["input"] == ["text", "image"]
+
+
+def test_turn_attachments_persist_in_db_emit_in_sse_and_omit_path(client, monkeypatch):
+    from semantica_dataagent.db import Turn, sessions
+
+    c, admin = client
+    _install_runner(monkeypatch)
+    vision_provider = _provider(c, admin, vision=True)
+
+    status, body = _ask_files(
+        c,
+        admin,
+        vision_provider,
+        [
+            ("chart.png", PNG, "image/png"),
+            ("notes.txt", b"hello notes", "text/plain"),
+        ],
+        question="分析附件",
+    )
+    assert status == 200, body
+
+    sse_event = _conversation_event(body)
+    conversation_id = sse_event["conversation_id"]
+    turn_id = sse_event["turn_id"]
+    expected = [
+        {
+            "name": "chart.png",
+            "size": len(PNG),
+            "mime_type": "image/png",
+            "is_image": True,
+        },
+        {
+            "name": "notes.txt",
+            "size": len(b"hello notes"),
+            "mime_type": "text/plain",
+            "is_image": False,
+        },
+    ]
+    assert sse_event["attachments"] == expected
+    assert all("path" not in item for item in sse_event["attachments"])
+
+    with sessions()() as db:
+        stored_turn = db.get(Turn, turn_id)
+        assert stored_turn is not None
+        assert json.loads(stored_turn.attachments) == expected
+
+    detail_resp = c.get(
+        f"/api/v1/conversations/{conversation_id}", headers=_headers(admin)
+    )
+    assert detail_resp.status_code == 200, detail_resp.text
+    detail = detail_resp.json()
+    assert len(detail["turns"]) == 1
+    assert detail["turns"][0]["attachments"] == expected
+    assert all("path" not in item for item in detail["turns"][0]["attachments"])
+
+    # Turn without attachments emits empty list in SSE and persists []
+    plain_resp = c.post(
+        "/api/v1/conversations/ask",
+        headers=_headers(admin),
+        json={
+            "question": "无附件问题",
+            "agent": "pi",
+            "provider_id": vision_provider["id"],
+            "model": "model",
+            "conversation_id": conversation_id,
+        },
+    )
+    assert plain_resp.status_code == 200, plain_resp.text
+    plain_event = _conversation_event(plain_resp.text)
+    assert plain_event["attachments"] == []
+
+    reloaded = c.get(
+        f"/api/v1/conversations/{conversation_id}", headers=_headers(admin)
+    ).json()
+    assert len(reloaded["turns"]) == 2
+    assert reloaded["turns"][0]["attachments"] == expected
+    assert reloaded["turns"][1]["attachments"] == []
+
+
+def test_malformed_or_legacy_turn_attachments_degrade_safely(client, monkeypatch):
+    from semantica_dataagent.db import Turn, sessions
+
+    c, admin = client
+    _install_runner(monkeypatch)
+    provider = _provider(c, admin, vision=False)
+
+    status, body = _ask_files(
+        c,
+        admin,
+        provider,
+        [("good.txt", b"ok", "text/plain")],
+        question="附件容错",
+    )
+    assert status == 200, body
+    conv_event = _conversation_event(body)
+    conversation_id = conv_event["conversation_id"]
+    turn_id = conv_event["turn_id"]
+
+    with sessions().begin() as db:
+        row = db.get(Turn, turn_id)
+        row.attachments = "not-valid-json"
+    resp = c.get(f"/api/v1/conversations/{conversation_id}", headers=_headers(admin))
+    assert resp.status_code == 200
+    assert resp.json()["turns"][0]["attachments"] == []
+
+    with sessions().begin() as db:
+        row = db.get(Turn, turn_id)
+        row.attachments = json.dumps(
+            [
+                "not-a-dict",
+                {"name": "missing-fields.txt"},
+                {
+                    "name": "good.txt",
+                    "size": 2,
+                    "mime_type": "text/plain",
+                    "is_image": False,
+                    "path": "/secret/workspace/attachments/good.txt",
+                },
+            ]
+        )
+    resp = c.get(f"/api/v1/conversations/{conversation_id}", headers=_headers(admin))
+    assert resp.status_code == 200
+    assert resp.json()["turns"][0]["attachments"] == [
+        {
+            "name": "good.txt",
+            "size": 2,
+            "mime_type": "text/plain",
+            "is_image": False,
+        }
+    ]

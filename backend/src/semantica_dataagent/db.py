@@ -308,6 +308,24 @@ class Conversation(Base):
     archived_at: Mapped[datetime | None]
 
 
+class ConversationShare(Base):
+    """Public read-only share link for a single conversation."""
+
+    __tablename__ = "conversation_shares"
+    __table_args__ = (
+        Index(
+            "ix_conversation_shares_conversation_id",
+            "conversation_id",
+            unique=True,
+        ),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True)
+    conversation_id: Mapped[str]
+    owner_id: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
 class Turn(Base):
     __tablename__ = "turns"
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -319,6 +337,7 @@ class Turn(Base):
     question: Mapped[str]
     skill_name: Mapped[str | None] = mapped_column(default=None)
     source: Mapped[str | None] = mapped_column(default=None)
+    attachments: Mapped[str] = mapped_column(default="[]", server_default="[]")
     status: Mapped[str]
     answer: Mapped[str]
     sql: Mapped[str]
