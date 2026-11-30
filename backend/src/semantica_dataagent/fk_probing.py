@@ -1059,6 +1059,7 @@ async def _resolve_table_latest_partitions(
     *,
     owner_id: str,
     project_id: str,
+    run_id: str | None,
     timeout_seconds: float,
     runtime: tuple[Any, dict[str, Any], str],
     cache: dict[str, tuple[list[dict[str, str]] | None, str | None]],
@@ -1090,6 +1091,8 @@ async def _resolve_table_latest_partitions(
                 runtime=runtime,
                 require_limit=False,
                 project_id=project_id,
+                run_id=run_id,
+                trigger_type="manual",
             )
         except DiscoveryAuthenticationError:
             raise
@@ -1136,6 +1139,7 @@ async def probe_fk_candidates(
     tables: Sequence[Mapping[str, Any]],
     owner_id: str,
     project_id: str = "default",
+    run_id: str | None = None,
     sample_limit: int = 1000,
     min_inclusion_ratio: float = 0.8,
     probe_timeout_seconds: float = 30.0,
@@ -1191,6 +1195,7 @@ async def probe_fk_candidates(
                     from_tbl,
                     owner_id=owner_id,
                     project_id=project_id,
+                    run_id=run_id,
                     timeout_seconds=probe_timeout_seconds,
                     runtime=resolved_runtime,
                     cache=partition_cache,
@@ -1202,6 +1207,7 @@ async def probe_fk_candidates(
                     to_tbl,
                     owner_id=owner_id,
                     project_id=project_id,
+                    run_id=run_id,
                     timeout_seconds=probe_timeout_seconds,
                     runtime=resolved_runtime,
                     cache=partition_cache,
@@ -1251,6 +1257,8 @@ async def probe_fk_candidates(
                     runtime=resolved_runtime,
                     require_limit=True,
                     project_id=project_id,
+                    run_id=run_id,
+                    trigger_type="manual",
                 )
             except DiscoveryAuthenticationError as exc:
                 auth_errors.append(exc)
@@ -1334,6 +1342,8 @@ async def probe_fk_candidates(
                     runtime=resolved_runtime,
                     require_limit=True,
                     project_id=project_id,
+                    run_id=run_id,
+                    trigger_type="manual",
                 )
             except DiscoveryAuthenticationError as exc:
                 auth_errors.append(exc)

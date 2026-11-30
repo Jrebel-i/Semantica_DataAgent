@@ -408,24 +408,25 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
   expect(await screen.findByText("drun-2")).toBeTruthy();
 });
 
-test("missing personal DTB token displays alert with /personal-settings link and disables run trigger", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: string) => {
-      if (input === "/api/v1/projects") return Response.json(projects);
-      if (input === "/api/v1/providers") return Response.json([]);
-      if (input === "/api/v1/me/dtb-token") {
-        return Response.json({ configured: false });
+test("missing personal DTB token allows history runs and blocks only optional FK probing", async () => {
+  const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
+    if (input === "/api/v1/projects") return Response.json(projects);
+    if (input === "/api/v1/providers") return Response.json([]);
+    if (input === "/api/v1/me/dtb-token") {
+      return Response.json({ configured: false });
+    }
+    if (input === "/api/v1/projects/default/discovery-config") {
+      return Response.json(baseConfig);
+    }
+    if (input === "/api/v1/projects/default/discovery/runs") {
+      if (init?.method === "POST") {
+        return Response.json({ detail: "fixture response" }, { status: 503 });
       }
-      if (input === "/api/v1/projects/default/discovery-config") {
-        return Response.json(baseConfig);
-      }
-      if (input === "/api/v1/projects/default/discovery/runs") {
-        return Response.json([]);
-      }
-      return Response.json({});
-    }),
-  );
+      return Response.json([]);
+    }
+    return Response.json({});
+  });
+  vi.stubGlobal("fetch", fetchMock);
 
   const onNavigatePersonalSettings = vi.fn();
   render(
@@ -447,7 +448,24 @@ test("missing personal DTB token displays alert with /personal-settings link and
   const triggerBtn = screen.getByRole("button", {
     name: "触发知识发现运行",
   }) as HTMLButtonElement;
+  expect(triggerBtn.disabled).toBe(false);
+  const fk = screen.getByRole("checkbox", { name: /启用外键关系数据探活/ });
+  fireEvent.click(fk);
   expect(triggerBtn.disabled).toBe(true);
+  expect(screen.getByText("启用外键探活需先配置个人 DTB 令牌")).toBeTruthy();
+  fireEvent.click(fk);
+  expect(triggerBtn.disabled).toBe(false);
+  fireEvent.click(triggerBtn);
+  await waitFor(() => {
+    const post = fetchMock.mock.calls.find(
+      ([, init]) => init?.method === "POST",
+    );
+    expect(post?.[0]).toBe("/api/v1/projects/default/discovery/runs");
+    expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({
+      mine_query_history: true,
+      enable_fk_probing: false,
+    });
+  });
 });
 
 test("document projects show unsupported notice and archived warehouse projects are read-only", async () => {

@@ -799,6 +799,7 @@ def test_discovery_runner_and_fk_probing_use_target_project_executor(env, monkey
     from semantica_dataagent.fk_probing import FkCandidate
 
     c, admin, calls = env
+    monkeypatch.setenv("GATEWAY_AGENT_KEY", "fixture-history-key")
     proj_a = _create_project(c, admin, "Disc A", "warehouse")
     proj_b = _create_project(c, admin, "Disc B", "warehouse")
     _enable_stub_executor(c, admin, proj_a, "http://disc-a.executor.test")
@@ -826,7 +827,7 @@ def test_discovery_runner_and_fk_probing_use_target_project_executor(env, monkey
     assert [call["op"] for call in calls] == ["submit", "wait"]
     assert all(
         call["endpoint"] == "http://disc-a.executor.test"
-        and call["token"] == "disc-personal-tok"
+        and call["token"] == "fixture-history-key"
         for call in calls
     )
     calls.clear()

@@ -454,6 +454,9 @@ class QueryAudit(Base):
     sql: Mapped[str]
     status: Mapped[str]
     kind: Mapped[str] = mapped_column(default="query", server_default="query")
+    project_id: Mapped[str | None]
+    run_id: Mapped[str | None]
+    trigger_type: Mapped[str | None]
     row_count: Mapped[int | None]
     elapsed_ms: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
@@ -651,6 +654,7 @@ class DiscoveryRun(Base):
     eval_drafts_created: Mapped[int] = mapped_column(default=0, server_default="0")
     error: Mapped[str | None]
     created_by: Mapped[str | None]
+    trigger_type: Mapped[str] = mapped_column(default="manual", server_default="manual")
     started_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
     finished_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))

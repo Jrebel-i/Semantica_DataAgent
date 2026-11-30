@@ -802,13 +802,7 @@ export function DiscoveryPanel({
   }
 
   async function triggerRun() {
-    if (
-      isArchivedProject ||
-      isDocumentProject ||
-      repairing ||
-      dtbConfigured !== true
-    )
-      return;
+    if (isDocumentProject || triggerDisabled) return;
     const targetProject = project;
     setTriggering(true);
     setError("");
@@ -903,10 +897,11 @@ export function DiscoveryPanel({
         0 ||
       (activeRun.candidates_recalled ?? 0) > 0),
   );
+  const fkProbingNeedsToken = enableFkProbing && dtbConfigured !== true;
   const triggerDisabled =
     isArchivedProject ||
     repairing ||
-    dtbConfigured !== true ||
+    fkProbingNeedsToken ||
     hasRunning ||
     noScopeSelected;
 
@@ -1598,10 +1593,10 @@ export function DiscoveryPanel({
           >
             {t.discoveryTriggerButton}
           </Button>
-          {dtbConfigured === false && !isArchivedProject && (
+          {enableFkProbing && dtbConfigured === false && !isArchivedProject && (
             <span className="muted">{t.discoveryTriggerDisabledNoToken}</span>
           )}
-          {noScopeSelected && !isArchivedProject && dtbConfigured === true && (
+          {noScopeSelected && !isArchivedProject && (
             <span className="muted">{t.discoveryTriggerNeedScope}</span>
           )}
         </div>

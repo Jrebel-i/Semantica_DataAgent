@@ -12,7 +12,7 @@ import uuid
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import sqlglot
 from sqlalchemy import text, update
@@ -43,6 +43,7 @@ from .db import (
 from .discovery_executor import (
     DiscoveryAuthenticationError,
     DiscoveryExecutionError,
+    DiscoveryHistoryKeyMissingError,
 )
 from .fk_probing import FkCandidate, FkProbeOutcome
 from .mcp_context import bind_mcp_context
@@ -262,6 +263,7 @@ def create_discovery_run(
     project_id: str,
     *,
     owner_id: str,
+    trigger_type: Literal["manual", "scheduled"] = "manual",
     mine_query_history: bool = True,
     enable_fk_probing: bool | None = None,
     probe_relationships: bool | None = None,
@@ -272,16 +274,12 @@ def create_discovery_run(
     model: str | None = None,
     overrides: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Validate preconditions and reserve a single running discovery_runs row."""
-    # Pre-flight personal DTB token (400) & executor availability (503)
-    discovery_executor.require_personal_dtb_token(owner_id)
-    discovery_executor.resolve_executor_plugin(project_id=project_id)
-
+    """Persist a terminal configuration failure or reserve one running row."""
     eff_fk_probing = (
         bool(enable_fk_probing)
         if enable_fk_probing is not None
         else (bool(probe_relationships) if probe_relationships is not None else False)
-    )
+    ) and trigger_type == "manual"
     eff_eval_drafts = (
         bool(generate_eval_drafts)
         if generate_eval_drafts is not None
@@ -292,6 +290,16 @@ def create_discovery_run(
         if top_templates is not None
         else DEFAULT_TOP_TEMPLATES
     )
+    history_error: str | None = None
+    if mine_query_history or eff_eval_drafts:
+        try:
+            discovery_executor.require_discovery_history_key()
+        except DiscoveryHistoryKeyMissingError as exc:
+            history_error = exc.detail
+    if history_error is None:
+        if eff_fk_probing:
+            discovery_executor.require_personal_dtb_token(owner_id)
+        discovery_executor.resolve_executor_plugin(project_id=project_id)
 
     now = datetime.now(UTC)
     run_id = uuid.uuid4().hex
@@ -347,20 +355,22 @@ def create_discovery_run(
             "proposal_ids": [],
             "llm_used": False,
             "llm_error": None,
-            "summary": "",
+            "summary": history_error or "",
         }
 
         row = DiscoveryRun(
             id=run_id,
             project_id=project_id,
-            status="running",
+            status="failed" if history_error else "running",
             mine_query_history=bool(mine_query_history),
             probe_relationships=eff_fk_probing,
             seed_eval_drafts=eff_eval_drafts,
             config_snapshot=json.dumps(effective_cfg, ensure_ascii=False),
             created_by=owner_id,
+            trigger_type=trigger_type,
+            error=history_error,
             started_at=now,
-            finished_at=None,
+            finished_at=now if history_error else None,
             created_at=now,
         )
         db.add(row)
@@ -1088,8 +1098,12 @@ async def _execute_discovery_run_async(
         if row is None or row.status != "running":
             return
         project_id = row.project_id
+        owner_id = row.created_by or owner_id
+        trigger_type = row.trigger_type
         mine_query_history_flag = bool(row.mine_query_history)
-        probe_relationships_flag = bool(row.probe_relationships)
+        probe_relationships_flag = trigger_type == "manual" and bool(
+            row.probe_relationships
+        )
         seed_eval_drafts_flag = bool(row.seed_eval_drafts)
         cfg = _loads_json(row.config_snapshot, {})
         if not isinstance(cfg, Mapping):
@@ -1126,21 +1140,6 @@ async def _execute_discovery_run_async(
     partial_reasons: list[str] = []
 
     try:
-        runtime = discovery_executor.resolve_discovery_dtb_runtime(
-            owner_id, project_id=project_id
-        )
-    except DiscoveryExecutionError as exc:
-        err_msg = _scrub_error_summary(exc.detail)
-        _update_run_fields(
-            run_id,
-            status="failed",
-            error=err_msg,
-            finished_at=datetime.now(UTC),
-            run_stats={"summary": err_msg or ""},
-        )
-        return
-
-    try:
         tables = (
             knowledge.describe(summary=False)
             if project_id in (None, project_context.DEFAULT_PROJECT_ID)
@@ -1163,8 +1162,9 @@ async def _execute_discovery_run_async(
             fetched = await discovery_executor.fetch_query_history(
                 owner_id=owner_id,
                 config=cfg,
-                runtime=runtime,
                 project_id=project_id,
+                run_id=run_id,
+                trigger_type=trigger_type,
             )
             queries_fetched = fetched.raw_row_count
             mining_result = query_history_miner.mine_query_history(
@@ -1186,7 +1186,7 @@ async def _execute_discovery_run_async(
                 templates_clustered=templates_clustered,
                 run_stats={"templates_synthesized": templates_synthesized},
             )
-        except DiscoveryAuthenticationError as exc:
+        except (DiscoveryAuthenticationError, DiscoveryHistoryKeyMissingError) as exc:
             err_msg = _scrub_error_summary(exc.detail)
             _update_run_fields(
                 run_id,
@@ -1234,9 +1234,9 @@ async def _execute_discovery_run_async(
                 min_inclusion_ratio=float(cfg.get("min_inclusion_ratio", 0.8)),
                 probe_timeout_seconds=float(cfg.get("probe_timeout_seconds", 30)),
                 probe_concurrency=int(cfg.get("probe_concurrency", 2)),
-                runtime=runtime,
+                run_id=run_id,
             )
-        except DiscoveryAuthenticationError as exc:
+        except DiscoveryExecutionError as exc:
             err_msg = _scrub_error_summary(exc.detail)
             _update_run_fields(
                 run_id,

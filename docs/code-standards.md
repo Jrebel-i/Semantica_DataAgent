@@ -113,6 +113,10 @@ MCP 请求必须解析出**一个**项目，所有读知识库的工具都只经
 - 升级即生效，不重建、不停服、不移动检索存储数据。`serve` / `migrate` 在版本不是 head 时先自动备份 SQLite，再执行迁移；已是 head 时不备份。
 - 迁移测试用上一版本（合并时的 master）的数据库升级，逐行比较会话、令牌、纠错审批、构建记录、设置和知识代指针，并检查默认项目、成员回填、自动备份与空库单头。
 
+### 单向门清单
+
+- `0052_discovery_query_audit`（#391 B2）为查询审计增加可空的项目、运行与触发类型字段，并为发现运行记录触发类型。降回 `0051` 会移除新字段并丢失这些关联，保留运行、审计行和已有 `kind`。部署升级和回退均由维护者确认，降级前先备份。
+
 ## 平台与环境矩阵
 
 Python 3.12 / uv；Node 24 / pnpm 10；开发机 WSL2 Linux；存储运行在 k8s，见 [infrastructure.md](infrastructure.md)。
@@ -440,9 +444,9 @@ MCP 认证层对绑定项目已归档或删除中的 agent 凭据仍在工具分
   - `extra_filters` 是 AND 连接的「列、运算符、值」三元组列表，运算符限 `=`、`!=`、`IN`、`IS NULL`、`IS NOT NULL`。值按类型、长度及集合规模校验并转换为 AST 字面量，拒绝自由 SQL。API 保存（`PUT` 请求校验并通过 `_build_config_view` 重读）、持久化反序列化（`project_context.discovery_config` 读取项目设置）和执行前（`discovery_executor.build_query_history_sql` 与运行快照校验）三处都校验，损坏配置拒绝取数；`knowledge_synthesizer.resolve_llm_provider` 只为选择发现模型读取该配置，读取失败时按未配置发现专用 provider 处理、回落到系统默认，不吞掉取数侧拒绝。
   - `exclude_sources` 是调用方列的字符串排除列表，生成 `NOT IN`。比较保留大小写和空白，保留 NULL 调用方。显式空列表不添加来源谓词。
   - 管理员可 POST `/api/v1/projects/{project_id}/discovery-config/check` 检查已保存的 DTB 查询审计配置。查询同一回看窗口，仅投影各列空值标志，限一行、本地等待至多五秒。具体结果为 `readable`（可读有数据）、`empty`（可读空窗）、`permission_denied`（权限不足）、`table_missing`（表缺失）、`timeout`（超时），其它执行失败为 `failed`。缺凭据、认证失败、配置无效或执行器不可用分别保留 HTTP 400、401、422、503 和固定提示，且都附带“管理员可改选 Doris 审计日志预设”，不回传上游原文。检查失败时同样提示可改选 Doris 预设；检查本身不切换、不自动回退数据来源，数据来源只由管理员保存设置变更。
-- **只读历史取数与触发方式（[ADR 0013](adr/0013-unified-llm-knowledge-evolution-and-trace-source.md)、B2/D1 终态）**：
-  - 查询历史与数据探活由 `sqlglot` AST 构造受控只读 `SELECT` 并强制 `LIMIT`。查询历史使用服务账号取数。手动运行可选外键探活，该步骤使用触发者自己的凭据。两条路径分别记录 `QueryAudit`。
-  - 管理员可按需触发，项目也可选配 Cron 与时区，定时默认关闭。定时运行使用受限系统主体并关闭外键探活。服务账号未配置时，失败运行仍可在看板查询。
+- **只读历史取数与触发方式（[ADR 0013](adr/0013-unified-llm-knowledge-evolution-and-trace-source.md)、B2）**：
+  - 查询历史与数据探活由 `sqlglot` AST 构造受控只读查询，历史和业务行取数强制 `LIMIT`。历史挖掘和历史工单取数使用环境变量 `GATEWAY_AGENT_KEY` 配置的全局 admin Key，引擎固定为 `doris_ai`，源表由项目配置指定。服务账号沿用网关默认权限，凭据发送到系统管理员配置的网关。手动运行勾选外键探活时要求触发者的个人 Key，配置可读性检查也使用个人 Key。
+  - 运行审计使用 `discovery_history_service_account` 与 `discovery_probe` 区分两条路径，记录触发主体、项目、运行和触发类型。缺少全局 Key 时，需要历史取数的运行直接记为失败并显示在看板。运行器接受使用独立主体的调度触发并强制关闭探活，Cron 接入由 D1 负责。
   - 拉回的 SQL 经 `sqlglot` 剥离字面量与敏感凭据并按结构指纹聚类，按频次与去重调用方筛选高频口径、非分区默认过滤约束与等值连接对。
 - **三段漏斗外键召回与分区裁剪失败关闭（`fk_probing.py`）**：
   - 本地零扫库综合查询历史高频等值连接、列名/类型/语义相似度与已有**维度值**值域交集召回 Top-K 候选**外键关系**；随后在单次候选上限、并发上限（1–2）与单条超时预算内执行两步**数据探活**（采样包含度 + `LIMIT 1` JOIN 命中校验）。

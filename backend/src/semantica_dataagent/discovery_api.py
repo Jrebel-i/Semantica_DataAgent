@@ -685,7 +685,8 @@ def _trigger_discovery_run_for_scope(
     except discovery_runner.DiscoveryConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
 
-    discovery_runner.discovery_dispatcher.dispatch_run(created["id"], requester.id)
+    if created["status"] == "running":
+        discovery_runner.discovery_dispatcher.dispatch_run(created["id"], requester.id)
     return DiscoveryRunView.model_validate(created)
 
 
