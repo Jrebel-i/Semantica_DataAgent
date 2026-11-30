@@ -736,3 +736,77 @@ def test_complete_cluster_frequencies_accumulate_and_release_cooldown():
         status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
     )
     assert proposal_suppression.blocks_retry(proposal, current) is False
+
+
+@pytest.mark.parametrize("inconsistent_side", ["current", "previous"])
+@pytest.mark.parametrize(
+    "second_cluster",
+    [
+        pytest.param(
+            {"query_history_sample": {"matches": 5, "size": 50}}, id="different-size"
+        ),
+        pytest.param({"execution_count": 5}, id="legacy-count"),
+    ],
+)
+def test_inconsistent_cluster_denominators_keep_cooldown(
+    inconsistent_side, second_cluster
+):
+    previous = {"query_history_sample": {"matches": 10, "size": 100}}
+    current = {"query_history_sample": {"matches": 15, "size": 100}}
+    if inconsistent_side == "current":
+        current = {"sql_clusters": [previous, second_cluster]}
+    else:
+        previous = {
+            "sql_clusters": [
+                {"query_history_sample": {"matches": 5, "size": 100}},
+                second_cluster,
+            ]
+        }
+
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    assert proposal_suppression.blocks_retry(proposal, current) is True
+
+
+@pytest.mark.parametrize(
+    "second_matches,blocked",
+    [
+        pytest.param(60, True, id="above-size"),
+        pytest.param(40, False, id="equal-to-size"),
+    ],
+)
+def test_current_cluster_total_must_not_exceed_sample_size(second_matches, blocked):
+    previous = {"query_history_sample": {"matches": 60, "size": 100}}
+    current = {
+        "sql_clusters": [
+            {"query_history_sample": {"matches": 60, "size": 100}},
+            {"query_history_sample": {"matches": second_matches, "size": 100}},
+        ]
+    }
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    assert proposal_suppression.blocks_retry(proposal, current) is blocked
+
+
+def test_previous_cluster_total_above_sample_size_is_unknown(monkeypatch):
+    from unittest.mock import Mock
+
+    previous = {
+        "sql_clusters": [
+            {"query_history_sample": {"matches": 60, "size": 100}},
+            {"query_history_sample": {"matches": 60, "size": 100}},
+        ]
+    }
+    current = {"query_history_sample": {"matches": 100, "size": 100}}
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    # Even a full current sample cannot outgrow a fabricated rate above 100%.
+    # Observe the inputs while still running the real growth comparison.
+    compare = Mock(wraps=proposal_suppression._frequency_grew)
+    monkeypatch.setattr(proposal_suppression, "_frequency_grew", compare)
+
+    assert proposal_suppression.blocks_retry(proposal, current) is True
+    compare.assert_called_once_with(None, (100, 100))
