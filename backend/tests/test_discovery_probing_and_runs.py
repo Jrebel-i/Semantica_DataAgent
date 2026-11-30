@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -1173,6 +1174,191 @@ def test_scheduled_history_uses_scheduler_identity_and_disables_probing(
         )
         assert audit.kind == "discovery_history_service_account"
         assert audit.status == "succeeded"
+
+
+@pytest.mark.parametrize("with_eval_drafts", [False, True], ids=["tick", "eval-drafts"])
+def test_scheduled_history_produces_readable_pending_proposals(
+    env, monkeypatch, with_eval_drafts
+):
+    from semantica_dataagent import (
+        corrections,
+        knowledge,
+        knowledge_synthesizer,
+        sql_validation,
+    )
+    from semantica_dataagent.db import (
+        DiscoveryRun,
+        ProjectDiscoveryConfig,
+        Token,
+        sessions,
+    )
+    from semantica_dataagent.discovery_runner import (
+        create_discovery_run,
+        discovery_dispatcher,
+    )
+    from semantica_dataagent.discovery_scheduler import (
+        DiscoveryScheduler,
+        discovery_scheduler,
+    )
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
+
+    client, admin_token, _, _, _ = env
+    # Only the explicit test clock should be able to claim this project's slot.
+    discovery_scheduler.stop()
+    _enable_dtb_executor()
+    tables = _sample_tables()
+    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: tables)
+    monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
+    monkeypatch.setattr(knowledge, "dimension_values", lambda *args, **kwargs: [])
+    snapshot = sql_validation.Snapshot(
+        tables=tables, edges=[], documents=[], relationships=[]
+    )
+    monkeypatch.setattr(
+        sql_validation,
+        "validate_sql",
+        lambda sql, dialect="doris", project_id=None: sql_validation.check_sql(
+            sql, dialect, snapshot, partition_tables=tables
+        ),
+    )
+    with sessions().begin() as db:
+        db.add(
+            ProjectDiscoveryConfig(
+                project_id="default",
+                enabled=True,
+                schedule_cron="30 8 * * *",
+                created_at=_DISCOVERY_SLOT - timedelta(days=1),
+            )
+        )
+        assert db.query(Token).filter_by(id="discovery-scheduler").one_or_none() is None
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        assert request.headers["X-Agent-Key"] == "fixture-history-key"
+        if request.url.path == "/async-execute":
+            return httpx.Response(200, json={"data": {"queryKey": "fixture-history"}})
+        assert request.url.path == "/result/fixture-history"
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "status": "200",
+                    "data": {
+                        "progress": 1.0,
+                        "columns": [
+                            {"name": name}
+                            for name in (
+                                "sql_text",
+                                "exec_status",
+                                "database_name",
+                                "caller",
+                            )
+                        ],
+                        "data": [
+                            [
+                                (
+                                    "SELECT SUM(amount) AS gmv FROM shop.dwd_orders "
+                                    "WHERE dt = '2026-01-04'"
+                                ),
+                                "EOF",
+                                "shop",
+                                caller,
+                            ]
+                            for caller in ("fixture-u1", "fixture-u2", "fixture-u3")
+                        ],
+                    },
+                }
+            },
+        )
+
+    async_client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(
+        DtbAiGatewayExecutor,
+        "bind",
+        lambda self, params, token: DtbAiGatewayExecutor(
+            params["base_url"], token, client=async_client, retry_delays=()
+        ),
+    )
+
+    def llm_response(_payload):
+        return {
+            "proposals": [
+                {
+                    "route": "new_document",
+                    "new_doc_path": "knowledge/guides/order_gmv.md",
+                    "reason": "记录订单金额统计口径",
+                    "patch": "# 订单 GMV\n\n使用 `shop.dwd_orders`，按 `dt` 分区汇总订单金额。\n",
+                }
+            ]
+        }
+
+    synthesize_proposals = knowledge_synthesizer.synthesize_proposals
+
+    def synthesize_with_fake_llm(**kwargs):
+        kwargs["llm_fn"] = llm_response
+        return synthesize_proposals(**kwargs)
+
+    monkeypatch.setattr(
+        knowledge_synthesizer, "synthesize_proposals", synthesize_with_fake_llm
+    )
+    try:
+        if with_eval_drafts:
+            # The scheduler has no eval-draft setting, so opt in at the same
+            # scheduled claim entry point used by tick_once.
+            run_id = create_discovery_run(
+                "default",
+                owner_id=None,
+                trigger_type="scheduled",
+                claim_scheduled_at=_DISCOVERY_SLOT,
+                generate_eval_drafts=True,
+            )["id"]
+            discovery_dispatcher.dispatch_run(run_id, None)
+        else:
+            claimed = DiscoveryScheduler().tick_once(now=_DISCOVERY_SLOT)
+            assert len(claimed) == 1
+            run_id = claimed[0]
+        assert discovery_dispatcher.wait_idle(timeout=15)
+    finally:
+        asyncio.run(async_client.aclose())
+
+    detail = _wait_run_terminal(client, admin_token, run_id)
+    assert detail["status"] == "completed", detail
+    with sessions()() as db:
+        assert db.get(DiscoveryRun, run_id).trigger_type == "scheduled"
+    assert detail["queries_fetched"] == 3
+    assert detail["templates_clustered"] == 1
+    assert detail["proposals_created"] == (2 if with_eval_drafts else 1), detail
+    assert detail["eval_drafts_created"] == (1 if with_eval_drafts else 0), detail
+    headers = _headers(admin_token)
+    listed = client.get(
+        "/api/v1/corrections", params={"source": "discovery"}, headers=headers
+    )
+    assert listed.status_code == 200, listed.text
+    proposals = listed.json()
+    assert set(detail["proposal_ids"]) == {proposal["id"] for proposal in proposals}
+    expected_destinations = (
+        {"knowledge_doc", "historical_ticket"}
+        if with_eval_drafts
+        else {"knowledge_doc"}
+    )
+    assert {
+        proposal["destination_kind"] for proposal in proposals
+    } == expected_destinations
+    for proposal in proposals:
+        proposal_id = proposal["id"]
+        response = client.get(f"/api/v1/corrections/{proposal_id}", headers=headers)
+        assert response.status_code == 200, response.text
+        assert response.json() == proposal
+        assert (proposal["source"], proposal["status"], proposal["owner_id"]) == (
+            "discovery",
+            "pending",
+            "discovery-scheduler",
+        )
+        with sessions()() as db:
+            # The REST view exposes the owner ID. The correction name lookup
+            # used during finalization must also handle this missing token.
+            assert (
+                corrections._token_name(db, proposal["owner_id"])
+                == "discovery-scheduler"
+            )
 
 
 def test_rest_guard_status_codes_and_spoofing_rejection(env, monkeypatch):
@@ -3136,6 +3322,32 @@ def test_discovery_schedule_migration_round_trip(tmp_path, with_legacy_rows):
             )
 
 
+def test_discovery_schedule_migration_acquires_write_lock_before_ddl(tmp_path):
+    from sqlalchemy import event
+    from sqlalchemy.engine import Engine
+
+    cfg = _alembic_config(tmp_path / "schedule-write-lock.db")
+    command.upgrade(cfg, "0053")
+    sql = []
+
+    def trace(connection, _):
+        connection.set_trace_callback(sql.append)
+
+    event.listen(Engine, "connect", trace)
+    try:
+        command.upgrade(cfg, "0054")
+    finally:
+        event.remove(Engine, "connect", trace)
+
+    ddl_index = next(
+        i
+        for i, statement in enumerate(sql)
+        if statement.lstrip().startswith("CREATE TABLE project_discovery_configs")
+    )
+    assert ddl_index > 0
+    assert sql[ddl_index - 1].strip() == "BEGIN IMMEDIATE"
+
+
 _DISCOVERY_SLOT = datetime(2026, 1, 5, 0, 30, tzinfo=UTC)
 
 
@@ -3245,6 +3457,180 @@ print(len(claimed))
 
     with sessions()() as db:
         assert db.query(DiscoveryRun).one().status == "running"
+
+
+def test_discovery_schedule_failed_insert_rolls_back_slot(discovery_schedule_db):
+    from sqlalchemy import text
+
+    from semantica_dataagent.db import DiscoveryRun, ProjectDiscoveryConfig, sessions
+    from semantica_dataagent.discovery_runner import (
+        DiscoveryConflictError,
+        create_discovery_run,
+    )
+
+    with sessions().begin() as db:
+        db.execute(
+            text(
+                "CREATE TRIGGER reject_discovery_run BEFORE INSERT ON discovery_runs "
+                "BEGIN SELECT RAISE(ABORT, 'fixture run insert failure'); END"
+            )
+        )
+
+    def claim():
+        return create_discovery_run(
+            "default",
+            owner_id=None,
+            trigger_type="scheduled",
+            claim_scheduled_at=_DISCOVERY_SLOT,
+        )
+
+    with pytest.raises(DiscoveryConflictError) as exc:
+        claim()
+    assert "fixture run insert failure" in str(exc.value.__cause__)
+    with sessions().begin() as db:
+        assert db.get(ProjectDiscoveryConfig, "default").last_triggered_at is None
+        assert db.query(DiscoveryRun).count() == 0
+        db.execute(text("DROP TRIGGER reject_discovery_run"))
+    assert claim()["status"] == "running"
+
+
+def test_discovery_schedule_failed_run_claimed_once_between_processes(
+    discovery_schedule_db, monkeypatch
+):
+    from semantica_dataagent.db import DiscoveryRun, sessions
+
+    monkeypatch.delenv("GATEWAY_AGENT_KEY")
+    script = f"""
+import json
+import sys
+from datetime import datetime
+
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+from semantica_dataagent import discovery_runner, project_context
+
+second = sys.argv[1] == "second"
+write_lock_requested = False
+read_config = project_context.discovery_config
+
+@event.listens_for(Engine, "before_cursor_execute")
+def observe_lock_request(conn, cursor, sql, parameters, context, executemany):
+    global write_lock_requested
+    if sql == "BEGIN IMMEDIATE":
+        write_lock_requested = True
+        if second:
+            print("requesting write lock", flush=True)
+
+def pause_before_insert(*args, **kwargs):
+    # This hook runs after the transaction has accepted the slot.
+    if not second or not write_lock_requested:
+        print("slot read", flush=True)
+    assert sys.stdin.readline() == "commit\\n"
+    return read_config(*args, **kwargs)
+
+project_context.discovery_config = pause_before_insert
+try:
+    run = discovery_runner.create_discovery_run(
+        "default", owner_id=None, trigger_type="scheduled",
+        claim_scheduled_at=datetime.fromisoformat({_DISCOVERY_SLOT.isoformat()!r}),
+    )
+except discovery_runner.DiscoveryConflictError:
+    run = None
+print(json.dumps(None if run is None else [run["id"], run["status"]]))
+"""
+
+    def start(stack, role):
+        child = stack.enter_context(
+            subprocess.Popen(
+                [sys.executable, "-c", script, role],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                text=True,
+            )
+        )
+        stack.callback(child.kill)
+        return child
+
+    def read_marker(child):
+        assert select.select([child.stdout], [], [], 30)[0]
+        return child.stdout.readline().strip()
+
+    def finish(child):
+        stdout, _ = child.communicate(input="commit\n", timeout=30)
+        assert child.returncode == 0
+        return json.loads(stdout)
+
+    with ExitStack() as stack:
+        first = start(stack, "first")
+        assert read_marker(first) == "slot read"
+        second = start(stack, "second")
+        # Without a write lock, the second process can accept the same slot
+        # while the first is still paused. Commit the two writes in order.
+        assert read_marker(second) in {"requesting write lock", "slot read"}
+        first_run = finish(first)
+        second_run = finish(second)
+
+    assert first_run is not None
+    first_id, first_status = first_run
+    assert first_status == "failed"
+    with sessions()() as db:
+        runs = db.query(DiscoveryRun).all()
+        assert [(run.id, run.status) for run in runs] == [(first_id, "failed")]
+        assert "GATEWAY_AGENT_KEY" in runs[0].error
+    assert second_run is None
+
+
+@pytest.mark.parametrize(
+    ("owner_id", "claim_scheduled_at"),
+    [("fixture-manual", _DISCOVERY_SLOT), (None, None)],
+    ids=["slot", "missing-owner"],
+)
+def test_discovery_manual_run_rejects_schedule_only_arguments(
+    discovery_schedule_db, owner_id, claim_scheduled_at
+):
+    from semantica_dataagent.discovery_runner import create_discovery_run
+
+    with pytest.raises(ValueError, match="手动发现运行"):
+        create_discovery_run(
+            "default", owner_id=owner_id, claim_scheduled_at=claim_scheduled_at
+        )
+
+
+def test_discovery_schedule_manual_conflict_leaves_slot_claimable(
+    discovery_schedule_db,
+):
+    from semantica_dataagent.db import DiscoveryRun, ProjectDiscoveryConfig, sessions
+    from semantica_dataagent.discovery_runner import (
+        DiscoveryConflictError,
+        create_discovery_run,
+    )
+    from semantica_dataagent.discovery_scheduler import DiscoveryScheduler
+
+    manual = create_discovery_run("default", owner_id="fixture-manual")
+    prior_slot = datetime(2026, 1, 4, 0, 30)
+    with sessions().begin() as db:
+        db.get(ProjectDiscoveryConfig, "default").last_triggered_at = prior_slot
+
+    with pytest.raises(DiscoveryConflictError, match="已有正在执行"):
+        create_discovery_run(
+            "default",
+            owner_id=None,
+            trigger_type="scheduled",
+            claim_scheduled_at=_DISCOVERY_SLOT,
+        )
+
+    with sessions().begin() as db:
+        assert db.get(ProjectDiscoveryConfig, "default").last_triggered_at == prior_slot
+        db.get(DiscoveryRun, manual["id"]).status = "completed"
+
+    claimed = DiscoveryScheduler().tick_once(now=_DISCOVERY_SLOT, dispatch=False)
+    assert len(claimed) == 1
+    with sessions()() as db:
+        assert db.get(DiscoveryRun, claimed[0]).trigger_type == "scheduled"
+        assert db.get(ProjectDiscoveryConfig, "default").last_triggered_at == datetime(
+            2026, 1, 5, 0, 30
+        )
 
 
 def test_discovery_schedule_claim_competes_with_manual_run(discovery_schedule_db):
@@ -3357,7 +3743,10 @@ os.kill(os.getpid(), signal.SIGKILL)
 
 
 @pytest.mark.parametrize("status", ["archived", "deleting"])
-def test_discovery_schedule_skips_frozen_project(discovery_schedule_db, status):
+def test_discovery_schedule_skips_frozen_project(
+    discovery_schedule_db, status, monkeypatch
+):
+    from semantica_dataagent import discovery_runner
     from semantica_dataagent.db import (
         DiscoveryRun,
         Project,
@@ -3366,12 +3755,55 @@ def test_discovery_schedule_skips_frozen_project(discovery_schedule_db, status):
     )
     from semantica_dataagent.discovery_scheduler import DiscoveryScheduler
 
+    attempts = []
+    create_run = discovery_runner.create_discovery_run
+
+    def record_claim(project_id, **kwargs):
+        attempts.append(project_id)
+        return create_run(project_id, **kwargs)
+
+    monkeypatch.setattr(discovery_runner, "create_discovery_run", record_claim)
     with sessions().begin() as db:
         db.get(Project, "default").status = status
-    assert DiscoveryScheduler().tick_once(now=_DISCOVERY_SLOT, dispatch=False) == []
+    claimed = DiscoveryScheduler().tick_once(now=_DISCOVERY_SLOT, dispatch=False)
+    assert attempts == []
+    assert claimed == []
     with sessions()() as db:
         assert db.query(DiscoveryRun).count() == 0
         assert db.get(ProjectDiscoveryConfig, "default").last_triggered_at is None
+
+
+@pytest.mark.parametrize(
+    "last_triggered_at", [None, datetime(2026, 1, 4, 0, 30)], ids=["never", "previous"]
+)
+def test_discovery_schedule_tick_excludes_disabled_config(
+    discovery_schedule_db, last_triggered_at, monkeypatch
+):
+    from semantica_dataagent import scheduler
+    from semantica_dataagent.db import DiscoveryRun, ProjectDiscoveryConfig, sessions
+    from semantica_dataagent.discovery_scheduler import DiscoveryScheduler
+
+    seen = []
+    is_due = scheduler.is_instance_due
+
+    def record_due_check(config, now, **kwargs):
+        if isinstance(config, ProjectDiscoveryConfig):
+            seen.append(config.project_id)
+        return is_due(config, now, **kwargs)
+
+    monkeypatch.setattr(scheduler, "is_instance_due", record_due_check)
+    with sessions().begin() as db:
+        config = db.get(ProjectDiscoveryConfig, "default")
+        config.enabled = False
+        config.last_triggered_at = last_triggered_at
+
+    assert DiscoveryScheduler().tick_once(now=_DISCOVERY_SLOT, dispatch=False) == []
+    assert seen == []
+    with sessions()() as db:
+        assert db.query(DiscoveryRun).count() == 0
+        assert db.get(ProjectDiscoveryConfig, "default").last_triggered_at == (
+            last_triggered_at
+        )
 
 
 def test_discovery_schedule_missing_admin_key_records_failed_run(

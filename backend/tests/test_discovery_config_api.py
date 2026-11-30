@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 from cryptography.fernet import Fernet
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def initialized_app(tmp_path, monkeypatch):
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
@@ -18,9 +19,53 @@ def env(tmp_path, monkeypatch):
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
 
-    admin_token = initialize()
+    return app, initialize()
+
+
+@pytest.fixture
+def env(initialized_app):
+    app, admin_token = initialized_app
     with TestClient(app) as client:
         yield client, admin_token
+
+
+@pytest.fixture
+def lifespan_discovery_scheduler(monkeypatch):
+    from semantica_dataagent import discovery_scheduler
+
+    scheduler = discovery_scheduler.DiscoveryScheduler()
+    monkeypatch.setattr(discovery_scheduler, "discovery_scheduler", scheduler)
+    yield
+    scheduler.stop()
+
+
+def _discovery_scheduler_threads():
+    return [
+        thread
+        for thread in threading.enumerate()
+        if thread.name == "dataagent-discovery-scheduler"
+    ]
+
+
+def test_lifespan_starts_discovery_scheduler(
+    initialized_app, lifespan_discovery_scheduler
+):
+    app, _ = initialized_app
+    assert _discovery_scheduler_threads() == []
+    with TestClient(app):
+        threads = _discovery_scheduler_threads()
+        assert len(threads) == 1
+        assert threads[0].is_alive()
+
+
+def test_lifespan_stops_discovery_scheduler(
+    initialized_app, lifespan_discovery_scheduler
+):
+    app, _ = initialized_app
+    with TestClient(app):
+        threads = _discovery_scheduler_threads()
+        assert len(threads) == 1
+    assert not threads[0].is_alive()
 
 
 def _headers(token: str) -> dict[str, str]:
