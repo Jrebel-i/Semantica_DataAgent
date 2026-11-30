@@ -35,6 +35,7 @@ from .db import (
     KnowledgeGeneration,
     PluginConfig,
     Project,
+    ProjectDiscoveryConfig,
     ProjectSetting,
     Setting,
     generation_pointer,
@@ -404,6 +405,21 @@ def write_discovery_preset(db, project_id: str, preset: str) -> None:
     )
 
 
+def write_discovery_schedule(db, project_id: str, values: Mapping[str, Any]) -> None:
+    row = db.get(ProjectDiscoveryConfig, project_id)
+    if row is None:
+        row = ProjectDiscoveryConfig(
+            project_id=project_id, enabled=False, timezone="Asia/Shanghai"
+        )
+        db.add(row)
+    row.enabled = values.get("schedule_enabled", row.enabled)
+    row.schedule_cron = values.get("schedule_cron", row.schedule_cron)
+    row.timezone = values.get("timezone", row.timezone)
+    if row.enabled and row.schedule_cron is None:
+        raise ValueError("启用定时发现时必须设置 Cron 表达式")
+    row.updated_at = datetime.now(UTC)
+
+
 def discovery_config(project_id: str, db=None) -> dict[str, Any]:
     """Return a project's query-history and data-probing config with safe defaults."""
     if db is None:
@@ -442,8 +458,12 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
         if raw_caller and not is_valid_sql_identifier(raw_caller):
             raise DiscoveryFilterConfigError("exclude_sources 的调用方列不合法")
     validate_exclude_sources_caller(filters["exclude_sources"], caller_column)
+    schedule = db.get(ProjectDiscoveryConfig, project_id)
 
     return {
+        "schedule_cron": schedule.schedule_cron if schedule else None,
+        "timezone": schedule.timezone if schedule else "Asia/Shanghai",
+        "schedule_enabled": schedule.enabled if schedule else False,
         "preset": preset,
         "source_table": _parse_discovery_identifier(
             rows.get(DISCOVERY_SOURCE_TABLE_KEY),

@@ -1935,6 +1935,22 @@
             ],
             "title": "Sample Limit"
           },
+          "schedule_cron": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Cron"
+          },
+          "schedule_enabled": {
+            "default": false,
+            "title": "Schedule Enabled",
+            "type": "boolean"
+          },
           "source_table": {
             "anyOf": [
               {
@@ -1992,6 +2008,11 @@
               }
             ],
             "title": "Time Column"
+          },
+          "timezone": {
+            "default": "Asia/Shanghai",
+            "title": "Timezone",
+            "type": "string"
           }
         },
         "title": "DiscoveryConfigUpdate",
@@ -2113,6 +2134,22 @@
             "title": "Sample Limit",
             "type": "integer"
           },
+          "schedule_cron": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schedule Cron"
+          },
+          "schedule_enabled": {
+            "default": false,
+            "title": "Schedule Enabled",
+            "type": "boolean"
+          },
           "source_table": {
             "title": "Source Table",
             "type": "string"
@@ -2134,6 +2171,11 @@
           },
           "time_column": {
             "title": "Time Column",
+            "type": "string"
+          },
+          "timezone": {
+            "default": "Asia/Shanghai",
+            "title": "Timezone",
             "type": "string"
           }
         },

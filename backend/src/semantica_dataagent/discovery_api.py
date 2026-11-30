@@ -8,6 +8,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+from sqlalchemy import text
 
 from . import discovery_executor, discovery_runner, project_context
 from .api_time import UtcDatetime
@@ -15,11 +16,13 @@ from .auth import Requester, current_requester
 from .db import (
     DiscoveryCandidate,
     DiscoveryRun,
+    Project,
     Provider,
     sessions,
 )
 from .discovery_executor import DiscoveryStageCount
 from .discovery_filters import DiscoveryFilterConfigError, ExcludeSources, ExtraFilters
+from .discovery_scheduler import discovery_scheduler
 from .project_api import (
     _require_project_admin,
     actor_name,
@@ -58,6 +61,7 @@ from .project_context import (
     is_valid_status_literal,
     is_valid_table_identifier,
 )
+from .scheduler import normalize_schedule_cron, validate_timezone
 
 router = APIRouter()
 
@@ -121,6 +125,9 @@ class DiscoveryConfigView(BaseModel):
     probe_concurrency: int
     provider_id: str | None = None
     model: str | None = None
+    schedule_cron: str | None = None
+    timezone: str = "Asia/Shanghai"
+    schedule_enabled: bool = False
     presets: dict[str, DiscoveryPresetTemplate] = Field(default_factory=dict)
 
 
@@ -149,6 +156,21 @@ class DiscoveryConfigUpdate(BaseModel):
     probe_concurrency: int | None = Field(default=None, ge=1, le=2)
     provider_id: str | None = None
     model: str | None = None
+    schedule_cron: str | None = None
+    timezone: str = "Asia/Shanghai"
+    schedule_enabled: bool = False
+
+    @field_validator("schedule_cron")
+    @classmethod
+    def _validate_schedule_cron(cls, value: str | None) -> str | None:
+        if value is not None and len(value.split()) != 5:
+            raise ValueError("定时发现仅支持 5 段 Cron 表达式")
+        return normalize_schedule_cron(value)
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_timezone(cls, value: str) -> str:
+        return validate_timezone(value)
 
     @field_validator(
         "lookback_days",
@@ -317,7 +339,21 @@ def put_project_discovery_config(
         if field_name in body.model_fields_set and getattr(body, field_name) is None:
             raise HTTPException(status_code=422, detail=f"{field_name} 不能为空")
 
+    schedule = body.model_dump(
+        include={"schedule_cron", "timezone", "schedule_enabled"}, exclude_unset=True
+    )
     with sessions().begin() as db:
+        if schedule:
+            db.execute(text("BEGIN IMMEDIATE"))
+            project = db.get(Project, scope.project_id)
+            if project is None:
+                raise HTTPException(status_code=404, detail="Project not found")
+            if project.status in FROZEN_STATUSES:
+                raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
+            try:
+                project_context.write_discovery_schedule(db, scope.project_id, schedule)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
         updates: list[tuple[str, str | None]] = []
         preset_changed = False
         if body.preset is not None:
@@ -401,7 +437,9 @@ def put_project_discovery_config(
             action="project.discovery_config",
             detail=saved.model_dump(mode="json", exclude={"presets"}),
         )
-        return saved
+    if schedule:
+        discovery_scheduler.wake()
+    return saved
 
 
 class DiscoveryHistoryCheckView(BaseModel):

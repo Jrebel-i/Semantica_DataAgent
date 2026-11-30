@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import sqlglot
-from sqlalchemy import text, update
+from sqlalchemy import case, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlglot import exp
 
@@ -28,6 +28,7 @@ from . import (
     knowledge_synthesizer,
     project_context,
     query_history_miner,
+    scheduler,
     semantic_overrides,
 )
 from .api_time import as_utc as _as_utc
@@ -37,6 +38,7 @@ from .db import (
     DiscoveryCandidate,
     DiscoveryRun,
     Project,
+    ProjectDiscoveryConfig,
     Token,
     sessions,
 )
@@ -57,6 +59,7 @@ from .semantic_overrides import GateValidationError
 
 logger = logging.getLogger(__name__)
 
+DISCOVERY_SCHEDULER_ID = "discovery-scheduler"
 MAX_EVAL_DRAFTS_PER_RUN = 20
 DEFAULT_TOP_TEMPLATES = 20
 MAX_TOP_TEMPLATES = 100
@@ -177,7 +180,7 @@ def serialize_run(
 
 
 class DiscoveryDispatcher:
-    """Fork-safe background thread dispatcher for manual discovery runs."""
+    """Fork-safe background thread dispatcher for discovery runs."""
 
     def __init__(self) -> None:
         self._condition = threading.Condition()
@@ -195,7 +198,7 @@ class DiscoveryDispatcher:
         with self._condition:
             self._stopping = False
 
-    def dispatch_run(self, run_id: str, owner_id: str) -> None:
+    def dispatch_run(self, run_id: str, owner_id: str | None) -> None:
         """Spawn a tracked daemon worker thread for an already-reserved run."""
         with self._condition:
             if self._stopping:
@@ -209,7 +212,7 @@ class DiscoveryDispatcher:
             self._workers.add(worker)
             worker.start()
 
-    def _run_worker(self, run_id: str, owner_id: str) -> None:
+    def _run_worker(self, run_id: str, owner_id: str | None) -> None:
         current = threading.current_thread()
         try:
             execute_discovery_run(run_id, owner_id=owner_id)
@@ -246,14 +249,17 @@ if hasattr(os, "register_at_fork"):
 
 
 def recover_interrupted_discovery_runs() -> int:
-    """Mark leftover running discovery runs as incomplete on application startup."""
+    """Finalize interrupted discovery runs on application startup."""
     now = datetime.now(UTC)
     with sessions().begin() as db:
         result = db.execute(
             update(DiscoveryRun)
             .where(DiscoveryRun.status == "running")
             .values(
-                status="incomplete",
+                status=case(
+                    (DiscoveryRun.trigger_type == "scheduled", "failed"),
+                    else_="incomplete",
+                ),
                 error="Discovery run interrupted by application restart",
                 finished_at=now,
             )
@@ -264,7 +270,7 @@ def recover_interrupted_discovery_runs() -> int:
 def create_discovery_run(
     project_id: str,
     *,
-    owner_id: str,
+    owner_id: str | None,
     trigger_type: Literal["manual", "scheduled"] = "manual",
     mine_query_history: bool = True,
     enable_fk_probing: bool | None = None,
@@ -275,8 +281,13 @@ def create_discovery_run(
     provider_id: str | None = None,
     model: str | None = None,
     overrides: Mapping[str, Any] | None = None,
+    claim_scheduled_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Persist a terminal configuration failure or reserve one running row."""
+    if trigger_type == "scheduled":
+        owner_id = None
+    elif owner_id is None or claim_scheduled_at is not None:
+        raise ValueError("手动发现运行需要触发者且不能认领定时时隙")
     eff_fk_probing = (
         bool(enable_fk_probing)
         if enable_fk_probing is not None
@@ -293,13 +304,13 @@ def create_discovery_run(
         else DEFAULT_TOP_TEMPLATES
     )
     history_error: str | None = None
-    if mine_query_history or eff_eval_drafts:
+    if trigger_type == "scheduled" or mine_query_history or eff_eval_drafts:
         try:
             discovery_executor.require_discovery_history_key()
         except DiscoveryHistoryKeyMissingError as exc:
             history_error = exc.detail
     if history_error is None:
-        if eff_fk_probing:
+        if eff_fk_probing and owner_id is not None:
             discovery_executor.require_personal_dtb_token(owner_id)
         discovery_executor.resolve_executor_plugin(project_id=project_id)
 
@@ -328,6 +339,18 @@ def create_discovery_run(
             raise DiscoveryConflictError(
                 "该项目已有正在执行的知识发现运行，请等待完成后重试"
             )
+
+        if claim_scheduled_at is not None:
+            slot = _as_utc(claim_scheduled_at).replace(second=0, microsecond=0)
+            schedule = db.get(ProjectDiscoveryConfig, project_id)
+            if schedule is None or not scheduler.is_instance_due(
+                schedule, slot, skip_missed=True
+            ):
+                raise DiscoveryConflictError(
+                    "该项目本轮定时发现已触发或不再满足调度条件"
+                )
+            schedule.last_triggered_at = slot
+            schedule.updated_at = now
 
         effective_cfg = dict(project_context.discovery_config(project_id, db))
         if overrides:
@@ -1120,7 +1143,7 @@ def _build_eval_draft_question(template: QueryTemplateCluster) -> tuple[str, str
 
 async def _execute_discovery_run_async(
     run_id: str,
-    owner_id: str,
+    owner_id: str | None,
     *,
     llm_fn: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> None:
@@ -1140,7 +1163,15 @@ async def _execute_discovery_run_async(
         if not isinstance(cfg, Mapping):
             cfg = {}
 
-    actor_requester = _requester_for_owner(owner_id)
+    if trigger_type == "scheduled":
+        owner_id = DISCOVERY_SCHEDULER_ID
+        actor_requester = Requester(
+            id=owner_id, role="user", token="", project_id=project_id
+        )
+    else:
+        if owner_id is None:
+            raise ValueError("手动发现运行缺少触发者")
+        actor_requester = _requester_for_owner(owner_id)
     try:
         top_n = max(
             1,
@@ -1790,7 +1821,7 @@ async def _execute_discovery_run_async(
 def execute_discovery_run(
     run_id: str,
     *,
-    owner_id: str,
+    owner_id: str | None,
     llm_fn: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
 ) -> None:
     """Synchronous entry point executed by the background worker thread."""

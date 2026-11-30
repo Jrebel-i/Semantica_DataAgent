@@ -554,6 +554,22 @@ class ProjectEvolutionConfig(Base):
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
 
+class ProjectDiscoveryConfig(Base):
+    """Per-project cold-start discovery schedule."""
+
+    __tablename__ = "project_discovery_configs"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    enabled: Mapped[bool] = mapped_column(default=False, server_default="0")
+    schedule_cron: Mapped[str | None]
+    timezone: Mapped[str] = mapped_column(
+        default="Asia/Shanghai", server_default="Asia/Shanghai"
+    )
+    last_triggered_at: Mapped[datetime | None]
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
 class EvolutionCheckpoint(Base):
     """Per-project trajectory checkpoint advanced only on accepted evolution runs."""
 

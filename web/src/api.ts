@@ -2472,6 +2472,13 @@ export interface components {
             provider_id?: string | null;
             /** Sample Limit */
             sample_limit?: number | null;
+            /** Schedule Cron */
+            schedule_cron?: string | null;
+            /**
+             * Schedule Enabled
+             * @default false
+             */
+            schedule_enabled: boolean;
             /** Source Table */
             source_table?: string | null;
             /** Sql Column */
@@ -2482,6 +2489,11 @@ export interface components {
             success_statuses?: string[] | null;
             /** Time Column */
             time_column?: string | null;
+            /**
+             * Timezone
+             * @default Asia/Shanghai
+             */
+            timezone: string;
         };
         /** DiscoveryConfigView */
         DiscoveryConfigView: {
@@ -2524,6 +2536,13 @@ export interface components {
             provider_id?: string | null;
             /** Sample Limit */
             sample_limit: number;
+            /** Schedule Cron */
+            schedule_cron?: string | null;
+            /**
+             * Schedule Enabled
+             * @default false
+             */
+            schedule_enabled: boolean;
             /** Source Table */
             source_table: string;
             /** Sql Column */
@@ -2534,6 +2553,11 @@ export interface components {
             success_statuses: string[];
             /** Time Column */
             time_column: string;
+            /**
+             * Timezone
+             * @default Asia/Shanghai
+             */
+            timezone: string;
         };
         /** DiscoveryHistoryCheckView */
         DiscoveryHistoryCheckView: {

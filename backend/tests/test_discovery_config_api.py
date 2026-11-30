@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 
 import pytest
 from cryptography.fernet import Fernet
@@ -10,7 +11,7 @@ from fastapi.testclient import TestClient
 
 
 @pytest.fixture
-def env(tmp_path, monkeypatch):
+def initialized_app(tmp_path, monkeypatch):
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
@@ -18,9 +19,53 @@ def env(tmp_path, monkeypatch):
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
 
-    admin_token = initialize()
+    return app, initialize()
+
+
+@pytest.fixture
+def env(initialized_app):
+    app, admin_token = initialized_app
     with TestClient(app) as client:
         yield client, admin_token
+
+
+@pytest.fixture
+def lifespan_discovery_scheduler(monkeypatch):
+    from semantica_dataagent import discovery_scheduler
+
+    scheduler = discovery_scheduler.DiscoveryScheduler()
+    monkeypatch.setattr(discovery_scheduler, "discovery_scheduler", scheduler)
+    yield
+    scheduler.stop()
+
+
+def _discovery_scheduler_threads():
+    return [
+        thread
+        for thread in threading.enumerate()
+        if thread.name == "dataagent-discovery-scheduler"
+    ]
+
+
+def test_lifespan_starts_discovery_scheduler(
+    initialized_app, lifespan_discovery_scheduler
+):
+    app, _ = initialized_app
+    assert _discovery_scheduler_threads() == []
+    with TestClient(app):
+        threads = _discovery_scheduler_threads()
+        assert len(threads) == 1
+        assert threads[0].is_alive()
+
+
+def test_lifespan_stops_discovery_scheduler(
+    initialized_app, lifespan_discovery_scheduler
+):
+    app, _ = initialized_app
+    with TestClient(app):
+        threads = _discovery_scheduler_threads()
+        assert len(threads) == 1
+    assert not threads[0].is_alive()
 
 
 def _headers(token: str) -> dict[str, str]:
@@ -83,6 +128,9 @@ def test_discovery_config_unset_returns_explicit_defaults(env):
     assert data["probe_concurrency"] == 2
     assert data["provider_id"] is None
     assert data["model"] is None
+    assert data["schedule_cron"] is None
+    assert data["timezone"] == "Asia/Shanghai"
+    assert data["schedule_enabled"] is False
     assert set(data["presets"]) == {
         "doris_audit_log",
         "dtb_tracking_table",
@@ -93,6 +141,54 @@ def test_discovery_config_unset_returns_explicit_defaults(env):
     ctx_cfg = project_context.discovery_config("default")
     for key, val in ctx_cfg.items():
         assert data[key] == val
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        {"schedule_enabled": True},
+        {"schedule_enabled": True, "schedule_cron": None},
+        {"schedule_cron": "  "},
+        {"schedule_cron": "08:00"},
+        {"schedule_cron": "60 8 * * *"},
+        {"schedule_cron": "* * * * * *"},
+        {"timezone": "invalid/zone"},
+    ],
+)
+def test_discovery_schedule_rejects_invalid_config(env, schedule):
+    client, admin_token = env
+    response = client.put(
+        "/api/v1/projects/default/discovery-config",
+        headers=_headers(admin_token),
+        json=schedule,
+    )
+    assert response.status_code == 422, response.text
+
+
+def test_discovery_schedule_config_preserves_values_on_legacy_put(env):
+    client, admin_token = env
+    url = "/api/v1/projects/default/discovery-config"
+    headers = _headers(admin_token)
+    schedule = {
+        "schedule_cron": "15 3 * * *",
+        "timezone": "America/New_York",
+        "schedule_enabled": True,
+    }
+    for body in (schedule, {"lookback_days": 14}):
+        response = client.put(url, headers=headers, json=body)
+        assert response.status_code == 200, response.text
+        assert {key: response.json()[key] for key in schedule} == schedule
+
+    response = client.put(url, headers=headers, json={"schedule_cron": None})
+    assert response.status_code == 422, response.text
+    response = client.put(
+        url, headers=headers, json={"schedule_enabled": False, "schedule_cron": None}
+    )
+    assert response.status_code == 200, response.text
+    saved = client.get(url, headers=headers).json()
+    assert saved["schedule_enabled"] is False
+    assert saved["schedule_cron"] is None
+    assert saved["timezone"] == "America/New_York"
 
 
 def test_discovery_config_legacy_project_uses_doris_filter_default(env):
@@ -542,9 +638,10 @@ def test_discovery_filter_switch_round_trip_and_rejects_corrupt_settings(env):
     from datetime import UTC, datetime
 
     import sqlglot
+    from sqlglot import exp
+
     from semantica_dataagent import discovery_executor, project_context
     from semantica_dataagent.db import ProjectSetting, sessions
-    from sqlglot import exp
 
     client, token = env
     path = "/api/v1/projects/default/discovery-config"
@@ -635,9 +732,10 @@ def test_dtb_audit_readability_is_bounded_and_never_falls_back(
 
     import httpx
     import sqlglot
+    from sqlglot import exp
+
     from semantica_dataagent import discovery_executor
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
-    from sqlglot import exp
 
     client, token = env
     project = _create_project(client, token, "Readability audit project")
