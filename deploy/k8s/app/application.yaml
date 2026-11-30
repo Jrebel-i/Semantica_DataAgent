@@ -63,6 +63,12 @@ spec:
                 secretKeyRef:
                   name: neo4j-auth
                   key: auth
+            - name: GATEWAY_AGENT_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: dataagent-gateway
+                  key: agent-key
+                  optional: true
             - name: DATAAGENT_DB_PATH
               value: /data/dataagent.db
             - name: DATAAGENT_AGENT_ROOT

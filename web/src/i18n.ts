@@ -1067,7 +1067,7 @@ const messages = {
     discoveryDtbReady: "个人 DTB 令牌已就绪",
     discoveryDtbMissingTitle: "尚未配置个人 DTB 令牌",
     discoveryDtbMissingDesc:
-      "知识发现运行需使用当前触发人保存在个人设置中的 DTB 令牌执行只读查询历史拉取与数据探活，请先完成配置。",
+      "启用外键探活或检查已保存的查询历史源时，需要配置个人 DTB 令牌。历史挖掘和历史工单提案使用服务账号。",
     discoveryGoPersonalSettings: "前往个人设置配置 DTB 令牌",
     discoveryConfigTitle: "查询历史源与数据探活配置",
     discoveryPresetLabel: "查询历史预设模板",
@@ -1117,8 +1117,7 @@ const messages = {
     discoveryBudgetOverridesTitle: "本次运行局部预算覆盖（留空沿用项目配置）",
     discoveryOverridePrefix: "本次覆盖：",
     discoveryTriggerButton: "触发知识发现运行",
-    discoveryTriggerDisabledNoToken:
-      "需先在个人设置配置个人 DTB 令牌后才可触发",
+    discoveryTriggerDisabledNoToken: "启用外键探活需先配置个人 DTB 令牌",
     discoveryTriggerNeedScope: "请至少勾选一项知识发现步骤",
     discoveryRunsTitle: "知识发现运行记录",
     discoveryEmptyRuns: "暂无知识发现运行记录",
@@ -2362,7 +2361,7 @@ const messages = {
     discoveryDtbReady: "Personal DTB token ready",
     discoveryDtbMissingTitle: "Personal DTB token not configured",
     discoveryDtbMissingDesc:
-      "Discovery runs use your personal DTB token from Personal Settings to execute readonly query-history fetches and data probing.",
+      "A personal DTB token is required to probe foreign keys or check the saved query history source. History mining and historical ticket proposals use the service account.",
     discoveryGoPersonalSettings: "Go to Personal Settings",
     discoveryConfigTitle: "Query History & Data Probing Config",
     discoveryPresetLabel: "Query history preset",
@@ -2415,7 +2414,7 @@ const messages = {
     discoveryOverridePrefix: "Override: ",
     discoveryTriggerButton: "Run discovery now",
     discoveryTriggerDisabledNoToken:
-      "Configure your personal DTB token in Personal Settings before running discovery",
+      "Configure your personal DTB token to enable foreign-key probing",
     discoveryTriggerNeedScope: "Select at least one discovery step",
     discoveryRunsTitle: "Discovery runs",
     discoveryEmptyRuns: "No discovery runs yet",

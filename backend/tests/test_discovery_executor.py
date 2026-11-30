@@ -299,20 +299,31 @@ def test_execute_missing_token_returns_400_and_unconfigured_executor_returns_503
     assert exc_503.value.status_code == 503
 
 
-def test_fetch_query_history_success_and_query_audit_persistence(db_env, monkeypatch):
+@pytest.mark.parametrize("gateway_result", ["success", "auth_failed", "echoed_key"])
+def test_fetch_query_history_and_query_audit_persistence(
+    db_env, monkeypatch, caplog, gateway_result
+):
     from semantica_dataagent import discovery_executor, project_context
     from semantica_dataagent.db import QueryAudit, sessions
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
 
     owner_id, _ = db_env
-    _save_personal_token(owner_id, "real-user-dtb-tok-999")
+    admin_key = "fixture-history-gateway-key"
+    monkeypatch.setenv("GATEWAY_AGENT_KEY", admin_key)
     _enable_dtb_executor()
 
     captured: dict = {}
+    caplog.set_level("INFO", logger="httpx")
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert request.headers.get("X-Agent-Key") == "real-user-dtb-tok-999"
+        assert request.headers.get("X-Agent-Key") == admin_key
         if request.url.path == "/async-execute":
+            if gateway_result == "auth_failed":
+                return httpx.Response(401, json={"error": admin_key})
+            if gateway_result == "echoed_key":
+                return httpx.Response(
+                    200, json={"data": {"queryKey": f"qk-{admin_key}"}}
+                )
             captured["sql"] = request.read().decode("utf-8")
             return httpx.Response(200, json={"data": {"queryKey": "qk-1"}})
         if request.url.path == "/result/qk-1":
@@ -350,7 +361,7 @@ def test_fetch_query_history_success_and_query_audit_persistence(db_env, monkeyp
                     }
                 },
             )
-        raise AssertionError(f"Unexpected path {request.url.path}")
+        return httpx.Response(400, json={"error": "unexpected poll"})
 
     async_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
     monkeypatch.setattr(
@@ -366,9 +377,24 @@ def test_fetch_query_history_success_and_query_audit_persistence(db_env, monkeyp
     )
 
     cfg = project_context.discovery_config("default")
-    fetched = asyncio.run(
-        discovery_executor.fetch_query_history(owner_id=owner_id, config=cfg)
-    )
+    call = discovery_executor.fetch_query_history(owner_id=owner_id, config=cfg)
+    if gateway_result != "success":
+        with pytest.raises(discovery_executor.DiscoveryExecutionError) as exc:
+            asyncio.run(call)
+        if gateway_result == "auth_failed":
+            assert "服务账号认证失败" in str(exc.value)
+        else:
+            assert exc.value.category == "result"
+        assert admin_key not in str(exc.value)
+        assert admin_key not in caplog.text
+        with sessions()() as db:
+            audit = db.query(QueryAudit).one()
+            assert audit.status == "failed"
+            assert audit.kind == "discovery_history_service_account"
+            assert admin_key not in audit.sql
+        return
+
+    fetched = asyncio.run(call)
     assert fetched.raw_row_count == 2
     assert len(fetched.records) == 1
     assert fetched.records[0].distinct_callers == 1
@@ -379,7 +405,8 @@ def test_fetch_query_history_success_and_query_audit_persistence(db_env, monkeyp
         audit = db.get(QueryAudit, fetched.audit_id)
         assert audit is not None
         assert audit.owner_id == owner_id
-        assert audit.kind == "discovery_history"
+        assert audit.kind == "discovery_history_service_account"
+        assert admin_key not in audit.sql
         assert audit.status == "succeeded"
         assert audit.row_count == 2
         assert audit.elapsed_ms >= 0
@@ -795,6 +822,10 @@ def _fetch_skewed_history(monkeypatch, fixture):
             elapsed_ms=0,
         )
 
+    monkeypatch.setenv("GATEWAY_AGENT_KEY", "fixture-history-key")
+    monkeypatch.setattr(
+        discovery_executor, "resolve_executor_plugin", lambda **kwargs: (None, {})
+    )
     monkeypatch.setattr(discovery_executor, "execute_readonly_dtb_query", execute)
     cfg = {
         **project_context.DISCOVERY_PRESETS["doris_audit_log"],
@@ -984,6 +1015,10 @@ def test_dtb_audit_sampling_prunes_each_partition_and_bounds_maximum_payload(
             "fixture", kwargs["sql"], ["sql_text"], [], 0, 0
         )
 
+    monkeypatch.setenv("GATEWAY_AGENT_KEY", "fixture-history-key")
+    monkeypatch.setattr(
+        discovery_executor, "resolve_executor_plugin", lambda **kwargs: (None, {})
+    )
     monkeypatch.setattr(discovery_executor, "execute_readonly_dtb_query", execute)
     fetched = asyncio.run(
         discovery_executor.fetch_query_history(

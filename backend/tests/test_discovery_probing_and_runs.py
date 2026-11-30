@@ -193,6 +193,7 @@ def _sample_tables() -> list[dict]:
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("GATEWAY_AGENT_KEY", "fixture-history-key")
     db_path = tmp_path / "app.db"
     source_dir = tmp_path / "source"
     _init_git_source_dir(source_dir)
@@ -239,7 +240,7 @@ def test_alembic_0041_single_head_upgrade_downgrade_and_partial_unique_index(
 
     cfg = _alembic_config(db_path)
     heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert heads == ["0051"]
+    assert heads == ["0052"]
 
     command.upgrade(cfg, "0040")
     command.upgrade(cfg, "0041")
@@ -289,6 +290,100 @@ def test_alembic_0041_single_head_upgrade_downgrade_and_partial_unique_index(
         }
         assert "discovery_runs" not in tables_after
         assert "discovery_candidates" not in tables_after
+
+
+@pytest.mark.parametrize("with_legacy_rows", [False, True])
+def test_alembic_0052_discovery_audit_round_trip(tmp_path, with_legacy_rows):
+    db_path = tmp_path / "query-audit.db"
+    cfg = _alembic_config(db_path)
+    command.upgrade(cfg, "0051")
+    with sqlite3.connect(db_path) as db:
+        if with_legacy_rows:
+            db.execute(
+                "INSERT INTO query_audit (id, owner_id, sql, status, kind, "
+                "row_count, elapsed_ms, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    "legacy",
+                    "owner",
+                    "SELECT 1",
+                    "succeeded",
+                    "discovery_history",
+                    1,
+                    2,
+                    "2026-01-01",
+                ),
+            )
+            db.execute(
+                "INSERT INTO discovery_runs (id, created_by, started_at, created_at) "
+                "VALUES ('legacy-run', 'owner', '2026-01-01', '2026-01-01')"
+            )
+        legacy_audits = db.execute("SELECT * FROM query_audit").fetchall()
+        legacy_runs = db.execute("SELECT * FROM discovery_runs").fetchall()
+        run_indexes = db.execute("PRAGMA index_list(discovery_runs)").fetchall()
+
+    command.upgrade(cfg, "head")
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["0052"]
+    with sqlite3.connect(db_path) as db:
+        assert db.execute(
+            "SELECT project_id, run_id, trigger_type FROM query_audit"
+        ).fetchall() == [(None, None, None)] * len(legacy_audits)
+        assert db.execute("SELECT trigger_type FROM discovery_runs").fetchall() == [
+            ("manual",)
+        ] * len(legacy_runs)
+        db.execute(
+            "INSERT INTO query_audit (id, owner_id, sql, status, kind, elapsed_ms, "
+            "created_at, project_id, run_id, trigger_type) VALUES "
+            "('new', 'scheduler', 'SELECT 2', 'succeeded', "
+            "'discovery_history_service_account', 2, '2026-01-01', 'default', "
+            "'scheduled-run', 'scheduled')"
+        )
+
+    command.downgrade(cfg, "0051")
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            "0051",
+        )
+        assert (
+            db.execute("SELECT * FROM query_audit WHERE id = 'legacy'").fetchall()
+            == legacy_audits
+        )
+        assert db.execute("SELECT * FROM discovery_runs").fetchall() == legacy_runs
+        assert db.execute(
+            "SELECT kind FROM query_audit WHERE id = 'new'"
+        ).fetchone() == ("discovery_history_service_account",)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(query_audit)")}
+        assert columns.isdisjoint({"project_id", "run_id", "trigger_type"})
+        assert {row[1:] for row in db.execute("PRAGMA index_list(discovery_runs)")} == {
+            row[1:] for row in run_indexes
+        }
+
+
+def test_alembic_0052_can_retry_after_interrupted_upgrade(tmp_path, monkeypatch):
+    from alembic.operations import Operations
+
+    db_path = tmp_path / "interrupted-migration.db"
+    cfg = _alembic_config(db_path)
+    command.upgrade(cfg, "0051")
+    add_column = Operations.add_column
+
+    def interrupt(self, table_name, column, **kwargs):
+        if column.name == "run_id":
+            raise RuntimeError("interrupted before adding run_id")
+        return add_column(self, table_name, column, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Operations, "add_column", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted before adding run_id"):
+            command.upgrade(cfg, "0052")
+
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
+            "0051",
+        )
+        assert "project_id" not in {
+            column[1] for column in db.execute("PRAGMA table_info(query_audit)")
+        }
+    command.upgrade(cfg, "0052")
 
 
 def test_stage1_three_path_recall_and_exclusions():
@@ -527,7 +622,7 @@ def test_stage2_fail_closed_skipped_no_partition_never_scans_business_table(
 
 
 def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
-    env, monkeypatch: pytest.MonkeyPatch
+    env, monkeypatch: pytest.MonkeyPatch, caplog
 ):
     from semantica_dataagent import (
         canonical,
@@ -540,7 +635,10 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
 
     client, admin_token, owner_id, db_path, source_dir = env
-    _save_personal_token(owner_id, "personal-dtb-secret-token-e2e")
+    admin_key = "fixture-e2e-history-key"
+    personal_key = "fixture-e2e-probe-key"
+    monkeypatch.setenv("GATEWAY_AGENT_KEY", admin_key)
+    _save_personal_token(owner_id, personal_key)
     _enable_dtb_executor()
 
     # Disable auto-review switch to prove source="discovery" STILL forces status="pending"!
@@ -645,12 +743,21 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
         if request.url.path == "/async-execute":
             body = json.loads(request.read().decode("utf-8"))
             sql = body.get("sql", "")
+            is_history = "audit_log" in sql
+            assert request.headers["X-Agent-Key"] == (
+                admin_key if is_history else personal_key
+            )
+            if is_history:
+                assert body["dataSource"] == "doris_ai"
             qk = f"qk-{len(sql_by_key) + 1}"
             sql_by_key[qk] = sql
             return httpx.Response(200, json={"data": {"queryKey": qk}})
         if request.url.path.startswith("/result/"):
             qk = request.url.path.rsplit("/", 1)[-1]
             sql = sql_by_key[qk]
+            assert request.headers["X-Agent-Key"] == (
+                admin_key if "audit_log" in sql else personal_key
+            )
             if "audit_log" in sql:
                 return httpx.Response(
                     200,
@@ -752,6 +859,7 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
         lambda self, params, tok: DtbAiGatewayExecutor(
             params["base_url"],
             tok,
+            data_source=params.get("data_source", "presto"),
             client=async_client,
             retry_delays=(),
             poll_interval=0,
@@ -792,7 +900,11 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     assert sentinel_fact not in llm_blob
     assert sentinel_email not in llm_blob
     assert sentinel_phone not in llm_blob
-    assert "personal-dtb-secret-token-e2e" not in llm_blob
+    for key in (admin_key, personal_key):
+        assert key not in llm_blob
+        assert key not in start.text
+        assert key not in json.dumps(detail)
+        assert key not in caplog.text
 
     # Verify probe SQLs enforced partition pruning on partitioned tables & LIMIT on unpartitioned tables
     assert any("2026-11-18" in sql and "LIMIT" in sql for sql in probe_sqls)
@@ -801,11 +913,16 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     with sessions()() as db:
         audits = db.query(QueryAudit).filter(QueryAudit.owner_id == owner_id).all()
         assert any(
-            a.kind == "discovery_history" and a.status == "succeeded" for a in audits
+            a.kind == "discovery_history_service_account" and a.status == "succeeded"
+            for a in audits
         )
         assert any(
             a.kind == "discovery_probe" and a.status == "succeeded" for a in audits
         )
+        assert {(a.project_id, a.run_id, a.trigger_type) for a in audits} == {
+            ("default", run_id, "manual")
+        }
+        assert all(admin_key not in a.sql and personal_key not in a.sql for a in audits)
 
     # Verify all generated proposals are source="discovery" and FORCED status="pending"
     props_resp = client.get("/api/v1/corrections", headers=_headers(admin_token))
@@ -840,7 +957,7 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
                 assert sentinel_fact not in blob, f"Leaked fact in {tbl_name}: {blob}"
                 assert sentinel_email not in blob, f"Leaked email in {tbl_name}: {blob}"
                 assert sentinel_phone not in blob, f"Leaked phone in {tbl_name}: {blob}"
-                assert "personal-dtb-secret-token-e2e" not in blob
+                assert admin_key not in blob and personal_key not in blob
 
     for path in source_dir.rglob("*"):
         if path.is_file() and ".git" not in path.parts:
@@ -848,6 +965,7 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
             assert sentinel_fact not in text
             assert sentinel_email not in text
             assert sentinel_phone not in text
+            assert admin_key not in text and personal_key not in text
 
     # Approve relationship proposal (with edited description to verify discovery_evidence preserved!)
     edited_patch = json.loads(json.dumps(rel_prop["structured_patch"]))
@@ -937,6 +1055,101 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     assert any(c["decision"] == "deduplicated" for c in detail2["candidates"])
 
 
+@pytest.mark.parametrize(
+    ("admin_key", "body"),
+    [
+        (None, None),
+        (None, {"enable_fk_probing": True}),
+        ("", None),
+        ("   ", None),
+        (None, {"mine_query_history": False, "generate_eval_drafts": True}),
+    ],
+)
+def test_missing_admin_key_persists_first_failed_run(env, monkeypatch, admin_key, body):
+    client, admin_token, _, _, _ = env
+    if admin_key is None:
+        monkeypatch.delenv("GATEWAY_AGENT_KEY", raising=False)
+    else:
+        monkeypatch.setenv("GATEWAY_AGENT_KEY", admin_key)
+    headers = _headers(admin_token)
+    runs_url = "/api/v1/projects/default/discovery/runs"
+    assert client.get(runs_url, headers=headers).json() == []
+
+    response = client.post(runs_url, headers=headers, json=body)
+
+    assert response.status_code == 202, response.text
+    run = response.json()
+    assert run["status"] == "failed"
+    assert "GATEWAY_AGENT_KEY" in run["error"]
+    assert run["finished_at"] is not None
+    assert run["enable_fk_probing"] is bool(body and body.get("enable_fk_probing"))
+    assert client.get(runs_url, headers=headers).json() == [run]
+
+
+def test_scheduled_history_uses_scheduler_identity_and_disables_probing(
+    env, monkeypatch
+):
+    from semantica_dataagent import discovery_runner, knowledge
+    from semantica_dataagent.db import QueryAudit, sessions
+    from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
+
+    _enable_dtb_executor()
+    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: [])
+    calls = []
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        calls.append((request.url.path, request.headers["X-Agent-Key"]))
+        if request.url.path == "/async-execute":
+            return httpx.Response(200, json={"data": {"queryKey": "fixture-history"}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "status": "200",
+                    "data": {
+                        "progress": 1.0,
+                        "columns": [{"name": "sql_text"}],
+                        "data": [],
+                    },
+                }
+            },
+        )
+
+    async_client = httpx.AsyncClient(transport=httpx.MockTransport(handle))
+    monkeypatch.setattr(
+        DtbAiGatewayExecutor,
+        "bind",
+        lambda self, params, token: DtbAiGatewayExecutor(
+            params["base_url"],
+            token,
+            client=async_client,
+            retry_delays=(),
+        ),
+    )
+    run = discovery_runner.create_discovery_run(
+        "default",
+        owner_id="fixture-discovery-scheduler",
+        trigger_type="scheduled",
+        enable_fk_probing=True,
+    )
+    assert run["enable_fk_probing"] is False
+    discovery_runner.execute_discovery_run(run["id"], owner_id=run["created_by"])
+    assert calls == [
+        ("/async-execute", "fixture-history-key"),
+        ("/result/fixture-history", "fixture-history-key"),
+    ]
+    with sessions()() as db:
+        audit = db.query(QueryAudit).one()
+        assert (audit.owner_id, audit.trigger_type, audit.project_id, audit.run_id) == (
+            "fixture-discovery-scheduler",
+            "scheduled",
+            "default",
+            run["id"],
+        )
+        assert audit.kind == "discovery_history_service_account"
+        assert audit.status == "succeeded"
+
+
 def test_rest_guard_status_codes_and_spoofing_rejection(env, monkeypatch):
     from semantica_dataagent import corrections, discovery_runner, knowledge
     from semantica_dataagent.db import DiscoveryRun, sessions
@@ -948,7 +1161,11 @@ def test_rest_guard_status_codes_and_spoofing_rejection(env, monkeypatch):
     )
 
     # 1. Missing personal DTB token -> 400
-    r400 = client.post("/api/v1/discovery/runs", headers=_headers(admin_token))
+    r400 = client.post(
+        "/api/v1/discovery/runs",
+        headers=_headers(admin_token),
+        json={"enable_fk_probing": True},
+    )
     assert r400.status_code == 400, r400.text
 
     # 2. Personal token present, executor disabled -> 503
@@ -1084,6 +1301,7 @@ def test_mid_run_401_aborts_immediately_and_single_candidate_timeout_degrades_pa
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
 
     client, admin_token, owner_id, _, _ = env
+    monkeypatch.delenv("GATEWAY_AGENT_KEY", raising=False)
     secret_tok = "tok-midrun-expiry-98765"
     _save_personal_token(owner_id, secret_tok)
     _enable_dtb_executor()
@@ -1687,7 +1905,6 @@ def test_discovery_default_fk_probing_false_skips_probes_and_synthesizes_overrid
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
 
     client, admin_token, owner_id, _, source_dir = env
-    _save_personal_token(owner_id, "tok-default-no-fk")
     _enable_dtb_executor()
 
     # Seed existing Markdown doc and LLM provider
@@ -1870,7 +2087,7 @@ def test_discovery_default_fk_probing_false_skips_probes_and_synthesizes_overrid
 
     with sessions()() as db:
         audits = db.query(QueryAudit).filter(QueryAudit.owner_id == owner_id).all()
-        assert [a.kind for a in audits] == ["discovery_history"]
+        assert [a.kind for a in audits] == ["discovery_history_service_account"]
         assert audits[0].status == "succeeded"
 
     # Verify LLM context respected top_templates=2 and carried scrubbed templates
@@ -2146,6 +2363,7 @@ def test_project_path_discovery_runs_guards_and_trigger_validation(env, monkeypa
         client.post(
             "/api/v1/projects/default/discovery/runs",
             headers=_headers(admin_token),
+            json={"probe_relationships": True},
         ).status_code
         == 400
     )

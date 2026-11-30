@@ -421,6 +421,7 @@ def test_discovery_config_provider_model_used_by_project_discovery_run_trigger(
     env, monkeypatch: pytest.MonkeyPatch
 ):
     client, admin_token = env
+    monkeypatch.setenv("GATEWAY_AGENT_KEY", "fixture-history-key")
     from semantica_dataagent import discovery_runner, project_context
     from semantica_dataagent.crypto import encrypt
     from semantica_dataagent.db import (

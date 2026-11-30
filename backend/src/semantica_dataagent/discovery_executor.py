@@ -1,9 +1,10 @@
-"""Controlled read-only SQL AST builder and Personal DTB Token execution with QueryAudit (#303)."""
+"""Controlled read-only discovery SQL and audited gateway execution."""
 
 from __future__ import annotations
 
 import asyncio
 import inspect
+import os
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -92,8 +93,17 @@ class DiscoveryTokenMissingError(DiscoveryExecutionError):
         super().__init__(detail, status_code=400, category="missing_token")
 
 
+class DiscoveryHistoryKeyMissingError(DiscoveryExecutionError):
+    def __init__(self):
+        super().__init__(
+            "查询历史服务账号未配置，请联系管理员设置 GATEWAY_AGENT_KEY",
+            status_code=503,
+            category="missing_token",
+        )
+
+
 class DiscoveryAuthenticationError(DiscoveryExecutionError):
-    """Raised when the caller's personal DTB / AI Gov Dev Key is rejected or expired (401)."""
+    """Raised when the gateway rejects the credential (401)."""
 
     def __init__(self, detail: str = "DTB / AI Gov Dev Key 失效，请在个人设置中更新"):
         super().__init__(detail, status_code=401, category="authentication")
@@ -658,7 +668,22 @@ def resolve_discovery_dtb_runtime(
     return plugin, config, token
 
 
-def _start_audit(owner_id: str, sql: str, kind: str) -> str:
+def require_discovery_history_key() -> str:
+    key = os.environ.get("GATEWAY_AGENT_KEY", "").strip()
+    if not key:
+        raise DiscoveryHistoryKeyMissingError()
+    return key
+
+
+def _start_audit(
+    owner_id: str,
+    sql: str,
+    kind: str,
+    *,
+    project_id: str | None,
+    run_id: str | None,
+    trigger_type: str | None,
+) -> str:
     audit_id = uuid.uuid4().hex
     with sessions().begin() as db:
         db.add(
@@ -667,6 +692,9 @@ def _start_audit(owner_id: str, sql: str, kind: str) -> str:
                 owner_id=owner_id,
                 sql=sql,
                 kind=kind,
+                project_id=project_id,
+                run_id=run_id,
+                trigger_type=trigger_type,
                 status="running",
                 row_count=None,
                 elapsed_ms=0,
@@ -696,10 +724,12 @@ async def execute_readonly_dtb_query(
     runtime: tuple[Any, dict[str, Any], str] | None = None,
     require_limit: bool = True,
     project_id: str | None = None,
+    run_id: str | None = None,
+    trigger_type: str | None = None,
 ) -> DiscoveryQueryResult:
-    """Execute one controlled read-only SELECT via caller's personal DTB token with QueryAudit.
+    """Execute one controlled read-only SELECT with QueryAudit.
 
-    Reusable by both query-history fetching (#303) and data probing (#304).
+    Without an explicit runtime, use the caller's personal DTB token.
     Raw external platform errors, credentials, cookies, and stack traces are never propagated.
     """
     ensure_readonly_select_sql(sql, dialect="doris", require_limit=require_limit)
@@ -719,13 +749,25 @@ async def execute_readonly_dtb_query(
     )
 
     started = time.monotonic()
-    audit_id = _start_audit(owner_id, sql, kind)
+    audit_id = _start_audit(
+        owner_id,
+        sql,
+        kind,
+        project_id=project_id,
+        run_id=run_id,
+        trigger_type=trigger_type,
+    )
     status = "failed"
     row_count: int | None = None
     try:
         executor = plugin.bind(config, token)
         async with asyncio.timeout(effective_timeout):
             key = await executor.submit(sql, limit)
+            # The gateway puts the query handle in the poll URL, which HTTP clients log.
+            if token and token in key:
+                raise DiscoveryExecutionError(
+                    "执行器返回的查询标识无效", category="result"
+                )
             result = await executor.wait(key)
 
         if not isinstance(result, dict):
@@ -814,8 +856,9 @@ async def fetch_query_history(
     config: Mapping[str, Any],
     now: datetime | None = None,
     database_filter: str | Sequence[str] | None = None,
-    runtime: tuple[Any, dict[str, Any], str] | None = None,
     project_id: str | None = None,
+    run_id: str | None = None,
+    trigger_type: str = "manual",
 ) -> QueryHistoryFetchResult:
     """Sample the configured history window and compress accepted rows in memory."""
     from .query_history_miner import compress_query_history
@@ -826,16 +869,24 @@ async def fetch_query_history(
     timeout_seconds = float(
         config.get("probe_timeout_seconds", DEFAULT_DISCOVERY_PROBE_TIMEOUT_SECONDS)
     )
-    result = await execute_readonly_dtb_query(
-        owner_id=owner_id,
-        sql=sql,
-        limit=max_queries,
-        kind="discovery_history",
-        timeout_seconds=timeout_seconds,
-        runtime=runtime,
-        require_limit=True,
-        project_id=project_id,
-    )
+    key = require_discovery_history_key()
+    plugin, executor_config = resolve_executor_plugin(project_id=project_id)
+    try:
+        result = await execute_readonly_dtb_query(
+            owner_id=owner_id,
+            sql=sql,
+            limit=max_queries,
+            kind="discovery_history_service_account",
+            timeout_seconds=timeout_seconds,
+            runtime=(plugin, {**executor_config, "data_source": "doris_ai"}, key),
+            project_id=project_id,
+            run_id=run_id,
+            trigger_type=trigger_type,
+        )
+    except DiscoveryAuthenticationError:
+        raise DiscoveryAuthenticationError(
+            "查询历史服务账号认证失败，请联系管理员检查 GATEWAY_AGENT_KEY 及网关授权"
+        ) from None
 
     # Reject an executor result that exceeds the expected projected byte budget.
     if any(
