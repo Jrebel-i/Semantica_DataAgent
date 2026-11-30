@@ -953,7 +953,7 @@ def _build_run_summary(
     duplicates_skipped: int,
     l1_rejected: int,
     candidates_passed: int,
-    eval_drafts_created: int,
+    historical_ticket_proposals_created: int,
     llm_error: str | None,
 ) -> str:
     parts: list[str] = []
@@ -964,12 +964,14 @@ def _build_run_summary(
     if candidates_passed > 0:
         parts.append(f"验证通过 {candidates_passed} 对外键关系")
     parts.append(f"生成 {proposals_created} 条待审批纠错提案")
+    if historical_ticket_proposals_created:
+        parts.append(
+            f"其中 {historical_ticket_proposals_created} 条为待审批历史工单提案"
+        )
     if duplicates_skipped:
         parts.append(f"跳过 {duplicates_skipped} 条重复提案")
     if l1_rejected:
         parts.append(f"拦截 {l1_rejected} 条 L1 校验未通过提案")
-    if eval_drafts_created:
-        parts.append(f"生成 {eval_drafts_created} 条待确认评测草稿")
     if llm_error:
         parts.append(f"LLM 提示：{llm_error}")
     return "，".join(parts) + "。"
@@ -1085,7 +1087,7 @@ async def _execute_discovery_run_async(
     proposals_created = 0
     duplicates_skipped = 0
     l1_rejected = 0
-    eval_drafts_created = 0
+    historical_ticket_proposals_created = 0
     proposal_ids: list[str] = []
     llm_used = False
     llm_error: str | None = None
@@ -1595,7 +1597,7 @@ async def _execute_discovery_run_async(
             )
             merged_ev = {**evidence, **(ticket_ev or {})}
             if decision == "proposed" and prop_id:
-                eval_drafts_created += 1
+                historical_ticket_proposals_created += 1
                 proposals_created += 1
                 proposal_ids.append(prop_id)
             elif decision == "deduplicated":
@@ -1615,7 +1617,6 @@ async def _execute_discovery_run_async(
 
     has_any_valid_progress = (
         proposals_created > 0
-        or eval_drafts_created > 0
         or candidates_passed > 0
         or candidates_skipped > 0
         or (candidates_probed > candidates_failed)
@@ -1635,7 +1636,7 @@ async def _execute_discovery_run_async(
         duplicates_skipped=duplicates_skipped,
         l1_rejected=l1_rejected,
         candidates_passed=candidates_passed,
-        eval_drafts_created=eval_drafts_created,
+        historical_ticket_proposals_created=historical_ticket_proposals_created,
         llm_error=llm_error,
     )
 
@@ -1650,7 +1651,8 @@ async def _execute_discovery_run_async(
         candidates_skipped=candidates_skipped,
         candidates_failed=candidates_failed,
         proposals_created=proposals_created,
-        eval_drafts_created=eval_drafts_created,
+        # Keep the persisted and REST field name for existing consumers.
+        eval_drafts_created=historical_ticket_proposals_created,
         error=final_error,
         finished_at=datetime.now(UTC),
         run_stats={

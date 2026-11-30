@@ -418,27 +418,21 @@ MCP 认证层对绑定项目已归档或删除中的 agent 凭据仍在工具分
   - 混合维度阈值由 `low_cardinality_limit`（默认 `20`）和 `sample_limit`（默认 `5`）控制：低基数列排序取值原样内联写入字段 `ai_context.instructions`；包含任一高基数列的表写入前 `sample_limit` 个示例至字段说明，并由 `write_dtb_ossie_output` 将该表全部有效物理行（带同行 `row_id`）写出到 `dimension_values.json`（通过 `schemas/v2/dimension_value.schema.json` 校验）。
   - 离线入口为 CLI `semantica-dataagent convert-dtb-ossie`；在线入口为 `DtbOssiePuller`（`puller/ossie`，前端配置称 `DTB 拉取为 Ossie`）与 `POST /api/v1/pulls/ossie`。`publish_ossie_pull` 与 `"mode": "ossie"` 启动恢复支持 `SIGKILL` 断点回放、保留人工提交的文件、仅清理历史 `"定时拉取"` 残留文件并兼容无变更空提交；项目尚未存在成功 `full` 知识代时首次 `ossie` 拉取自动入队 `full` 构建，之后入队 `incremental`。`GET /api/v1/pulls?project=<id>` 通过 `resolve_project_scope(..., allow_frozen=True)` 按项目过滤拉取记录（归档项目保持只读可见，未传 `project` 时按 `accessible_projects` 范围过滤），`POST /api/v1/pulls/dtb` 与 `POST /api/v1/pulls/ossie` 支持可选 `?project=<id>` 并走 `admin_project_scope` 校验。
 
-## 问答轨迹、演化运行状态机与看板
+## 对话回溯演化与运行看板
 
-- **Git 源目录修正覆盖层与评测题集（[ADR 0009](adr/0009-git-backed-semantic-overrides-and-correction-policy.md)、[ADR 0010](adr/0010-local-trajectories-and-candidate-generation-gate.md)）**：
-  - 业务术语同义词、表/字段说明与额外指令统一存放在项目源目录 `overrides/semantic_overrides.yaml`（`semantic_overrides.py`），随 Git 提交版本化并通过 `correction_proposals` 审批管线（`manual` / `mcp` / `evolution`）写入后触发增量构建；`evolution_require_review` 与 `correction_require_review` 项目级双开关分别控制演化与纠错提案是否需人工审批。
-  - `eval_questions.py` 将评测题集持久化在每项目专属 YAML 文件 `<projects_root>/<project_id>/eval/questions.yaml`（`project_context.eval_questions_path`，含 `dev` / `holdout` 切分与归一化去重防跨切分泄露）；仅允许写入确认后答案，自动演化禁止读取 `holdout` 评测题与对应问答轨迹。
-- **问答轨迹挖掘与防泄露切分（`trajectory_miner.py`）**：
-  - 采集阶段（`trajectories.py`）排除已过期或删除的会话与问答轨迹，并剔除归一化文本匹配 `holdout` 题集的问答轨迹；挖掘前先合并同一会话内重复问答及跨会话近似问题（保留区分口径与编号的数字后缀 Token），再按时间顺序切分为 **70% 诊断池 + 30% 验证保留池**。
-  - 归纳五类问题信号：`search_detour`（多轮检索绕路）、`sql_self_repair`（`validate_sql` 先败后成自修）、`multi_turn_correction`（多轮用户纠偏）、`divergent_clarification`（多口径重复澄清，保留全部**口径变体**而不坍缩为单一默认）与 `knowledge_gap_or_failure`（知识缺口或执行失败聚合）。
-- **单假设演化运行状态机与门禁闭环（Alembic `0040`、`evolution_runner.py`、`evolution_gate.py`）**：
-  - `evolution_checkpoints`、`evolution_runs`（部分唯一索引 `one_running_evolution_run_per_project` 强制每项目至多 1 个 `running` 运行）与 `evolution_rounds` 记录运行状态机与轮次证据。应用启动时恢复器将中断的 `running` 标记为 `incomplete`，保持源目录、活跃知识代与批次检查点不变并清理孤立候选知识代；`project_deletion.py` 同步清理上述演化状态表。
-  - 每轮只测试一个主因假设（默认 `max_rounds=3`、`max_eval_cases=20`），生成针对 `overrides/semantic_overrides.yaml`、可编辑 `knowledge/*.md` 或 `ossie/*.yaml` 的候选变更并写入临时候选对象：先后通过 L1 静态校验（YAML/Schema/反坍缩守卫）与 L2 隔离**候选知识代**评估（`confirmed_regression` 无回归且关键指标严格提升，或 `cold_start_ab` 满足 `E_c == 0` 且 `W_c > W_p` 且无新增静态 SQL 校验错误）。
-  - 通过 L1+L2 后按 `evolution_require_review` 创建 `source="evolution"` 纠错提案（携带 `l1_gate`、`l2_gate` 与 `provenance` 报告），并将 `checkpoint_trajectory_id` / `checkpoint_at` 推进至冻结批次上限；任一轮拒收或预算耗尽则标记 `incomplete` 且不推进检查点、不改写源目录或活跃知识代。
-- **Fork 安全自动调度器、REST 契约与前端看板（`evolution_scheduler.py`、`evolution_api.py`、`EvolutionPage.tsx`）**：
-  - `evolution_scheduler.py` 严格效仿 `scheduler.py` 提供 `fork_child()` 并向 `os.register_at_fork(after_in_child=...)` 注册（由 `backend/tests/test_fork_safety.py` 守护）。
-  - 项目配置读写统一通过 `project_context.py`（由 `tests/test_project_context_guard.py` 守护），`GET/PUT /api/v1/projects/{project_id}/evolution-config` 默认值严格设定为 `auto_evolve_enabled=false`、`min_trajectories=30`、`min_interval_hours=24`、`max_idle_days=7`、`max_rounds=3`、`max_eval_cases=20`；归档项目 `PUT` 与并发运行 `POST /api/v1/evolution/runs?project=` 统一返回 `409`，所有 REST 响应时间字段使用 `UtcDatetime`（`backend/tests/test_api_time.py` 守护）。
-  - 自动触发判定满足 `(new_trajectories >= min_trajectories and elapsed >= min_interval_hours) or (elapsed >= max_idle_days and new_trajectories >= 1)`（包含数据库未配置或零历史首轮场景）；手动触发 `POST /api/v1/evolution/runs` 在 `auto_evolve_enabled=false` 时仍可按需执行，并发冲突返回 `409`。
-  - 前端 `/evolution` 页面向 `admin` 与项目管理员开放，支持配置调整、触发运行、查看每轮假设及 L1/L2 门禁详情并跳转至 `/corrections?proposal_id=<id>` 审阅产出纠错提案。
+- **追踪源与配置（[ADR 0013](adr/0013-unified-llm-knowledge-evolution-and-trace-source.md)、`trace_sources.py`、`evolution_api.py`）**：
+  - 对话回溯演化通过可插拔 `TraceSource`（内置 Langfuse）按项目和时间窗增量读取脱敏的人机对话消息。演化输入限人机消息，排除工具调用明细、密钥和业务查询结果行。
+  - 系统管理员和项目管理员通过 `GET/PUT /api/v1/projects/{project_id}/evolution/config` 管理追踪源、Cron、时区、模型 provider 与 `max_traces_per_run`（默认 `200`）。追踪源密钥密文保存，响应只显示配置状态与掩码。项目设置通过 `project_context.py` 读取，归档项目配置只读。
+- **调度与水位（`evolution_scheduler.py`、`evolution_runner.py`）**：
+  - 自动演化默认关闭，启用后由项目 Cron 和时区调度。管理员可通过 `POST /api/v1/projects/{project_id}/evolution/runs` 手动触发并指定时间窗。同一项目至多一个 `running` 运行，并发触发返回 `409`。调度器通过 `os.register_at_fork` 注册 `fork_child()`。
+  - 运行记录包含时间窗、提案统计及 `succeeded`、`incomplete`、`failed` 终态。增量水位 `last_trace_timestamp` 只推进到已完整处理的连续时间窗边界。启动恢复将中断的 `running` 标为 `incomplete`。
+- **L1 静态校验与审批**：
+  - 大模型结合追踪证据和已有知识归纳，生成针对 `overrides/semantic_overrides.yaml` 或知识文档的变更。对已有知识与待审批队列去重，并通过 L1 静态校验后，以 `source="evolution"` 创建 `pending` 纠错提案。批准后写入 Git 源目录并触发增量构建。
+  - `/evolution` 展示运行结果和提案入口。评测题集按项目存放于 `eval/questions.yaml`，独立用于回归验证，保留 `dev` / `holdout` 切分和跨切分去重。
 
 ## 查询历史挖掘与受控数据探活冷启动发现
 
-- **项目级查询历史源配置与预设（[ADR 0011](adr/0011-query-history-mining-and-data-probed-relationships.md)、`discovery_api.py`、`project_context.py`）**：
+- **项目级查询历史源配置与预设（`discovery_api.py`、`project_context.py`）**：
   - 全部发现配置读写统一封装在 `project_context.py`（由 `tests/test_project_context_guard.py` 守护）。`GET/PUT /api/v1/projects/{project_id}/discovery-config` 仅面向系统管理员与项目管理员开放，内置 `doris_audit_log`、`dtb_tracking_table` 和 `dtb_execute_query_audit` 三套预设模板并支持自定义源表名、关键列映射、成功状态值、挖掘/探活预算及可选 `provider_id` / `model`。
   - 文档型项目返回 `422`；归档或删除中项目 `GET` 可只读查看，`PUT` 与触发运行统一返回 `409 项目已归档`。
   - 新项目显式保存 `dtb_execute_query_audit` 和预设版本。缺省预设记录（含已有默认项目）按 `doris_audit_log` 解析。DTB 审计表为 `hive.ods.ods_bd_dtb_execute_query`，列映射为 `sql`、`request_time`、`source_service`、`event_phase`，成功值为 `end`。按回看窗口裁剪 `day_num`，错误字段仅接受 NULL 或空串。预设额外保留 `query_entry = 'dtb-data-query'`，默认排除 `ai-gov`、`codex`、`codex-skill`、`probe` 和 `fx-alert-checker`。
@@ -446,20 +440,22 @@ MCP 认证层对绑定项目已归档或删除中的 agent 凭据仍在工具分
   - `extra_filters` 是 AND 连接的「列、运算符、值」三元组列表，运算符限 `=`、`!=`、`IN`、`IS NULL`、`IS NOT NULL`。值按类型、长度及集合规模校验并转换为 AST 字面量，拒绝自由 SQL。API 保存（`PUT` 请求校验并通过 `_build_config_view` 重读）、持久化反序列化（`project_context.discovery_config` 读取项目设置）和执行前（`discovery_executor.build_query_history_sql` 与运行快照校验）三处都校验，损坏配置拒绝取数；`knowledge_synthesizer.resolve_llm_provider` 只为选择发现模型读取该配置，读取失败时按未配置发现专用 provider 处理、回落到系统默认，不吞掉取数侧拒绝。
   - `exclude_sources` 是调用方列的字符串排除列表，生成 `NOT IN`。比较保留大小写和空白，保留 NULL 调用方。显式空列表不添加来源谓词。
   - 管理员可 POST `/api/v1/projects/{project_id}/discovery-config/check` 检查已保存的 DTB 查询审计配置。查询同一回看窗口，仅投影各列空值标志，限一行、本地等待至多五秒。具体结果为 `readable`（可读有数据）、`empty`（可读空窗）、`permission_denied`（权限不足）、`table_missing`（表缺失）、`timeout`（超时），其它执行失败为 `failed`。缺凭据、认证失败、配置无效或执行器不可用分别保留 HTTP 400、401、422、503 和固定提示，且都附带“管理员可改选 Doris 审计日志预设”，不回传上游原文。检查失败时同样提示可改选 Doris 预设；检查本身不切换、不自动回退数据来源，数据来源只由管理员保存设置变更。
-- **AST 只读 SQL 构造与个人 DTB 令牌执行审计（`discovery_executor.py`、`query_history_miner.py`）**：
-  - 查询历史拉取与数据探活 SQL 一律由 `sqlglot` AST 结合合法标识符与状态白名单拼装受控只读 `SELECT` 并强制 `LIMIT`，严禁用户手写任意自由 SQL 模板。
-  - **知识发现运行**仅允许管理员按需手动触发，强制使用触发人保存在个人设置中的个人 DTB 令牌（`GET /api/v1/me/dtb-token`，未配置返回 `400`，绝不在后台定时任务静默借用他人凭据）；所有经 DTB 执行的查询均全量写入 `QueryAudit` 审计记录。拉回的 SQL 经 `sqlglot` 剥离字面量与敏感凭据并按结构指纹聚类，按频次与去重调用方筛选高频口径、非分区默认过滤约束与等值连接对。
+- **只读历史取数与触发方式（[ADR 0013](adr/0013-unified-llm-knowledge-evolution-and-trace-source.md)、B2/D1 终态）**：
+  - 查询历史与数据探活由 `sqlglot` AST 构造受控只读 `SELECT` 并强制 `LIMIT`。查询历史使用服务账号取数。手动运行可选外键探活，该步骤使用触发者自己的凭据。两条路径分别记录 `QueryAudit`。
+  - 管理员可按需触发，项目也可选配 Cron 与时区，定时默认关闭。定时运行使用受限系统主体并关闭外键探活。服务账号未配置时，失败运行仍可在看板查询。
+  - 拉回的 SQL 经 `sqlglot` 剥离字面量与敏感凭据并按结构指纹聚类，按频次与去重调用方筛选高频口径、非分区默认过滤约束与等值连接对。
 - **三段漏斗外键召回与分区裁剪失败关闭（`fk_probing.py`）**：
   - 本地零扫库综合查询历史高频等值连接、列名/类型/语义相似度与已有**维度值**值域交集召回 Top-K 候选**外键关系**；随后在单次候选上限、并发上限（1–2）与单条超时预算内执行两步**数据探活**（采样包含度 + `LIMIT 1` JOIN 命中校验）。
   - 分区表强制仅探测最新单分区，无可用分区、元数据缺失或超时直接失败关闭为 `skipped` / `failed`，绝不退化为全表扫描；非分区表强制子查询采样上限（默认 `1000`）。探活结果仅持久化重合率、采样/命中数、JOIN 状态与探活分区等聚合核验证据，严禁将业务事实表数据行写入知识库或应用数据库。
 - **状态机、强制待审批提案、中断恢复与级联删除（Alembic `0041`、`discovery_runner.py`）**：
   - `discovery_runs`（部分唯一索引强制每项目至多 1 个 `running`，并发触发返回 `409`）与 `discovery_candidates` 持久化运行状态、阶段计数、脱敏错误摘要与逐条候选决策；所有响应时间字段使用 `UtcDatetime`（`backend/tests/test_api_time.py` 守护）。
   - `discovery_dispatcher` 提供 `fork_child()` 并向 `os.register_at_fork` 注册（`backend/tests/test_fork_safety.py` 守护）；应用启动恢复器将残留 `running` 安全标为 `incomplete`，`project_deletion.py` 永久删除项目时同步清理发现运行、候选明细与项目级配置。
-  - 挖掘出的指标、过滤约束与探活通过的**外键关系**经 L1 静态校验后通过受信任上下文生成 `source="discovery"` **纠错提案**，**一律强制进入 `pending` 待审批状态**（不受项目自动生效开关影响），携带 `gate_report.discovery_evidence`；管理员触发时显式勾选 `seed_eval_drafts`（默认关闭）才会将通过 `validate_sql` 的脱敏查询写入 `answer_confirmed=false` 的隔离**评测题集**草稿。
+  - 挖掘出的指标、过滤约束与探活通过的**外键关系**经 L1 静态校验后生成 `source="discovery"` 的 `pending` 纠错提案，携带 `gate_report.discovery_evidence`。
+  - 可选的历史工单阶段按 [ADR 0014](adr/0014-historical-tickets-and-pure-eval-bank.md) 将高频有效查询模板经 `validate_sql` 校验、评测题泄漏检查与归纳后，生成指向 `historical-tickets/` 的历史工单提案，一律进入人工审批。运行摘要将其计入提案总数，并单独列出待审批历史工单提案数。
 - **项目级提案重提冷却（`proposal_suppression.py`、`project_context.py`）**：
   - 系统管理员用 `GET/PUT /api/v1/settings` 查看或写入 `proposal_suppression_cooldown_days`。省略 `project` 时作用于默认项目。加 `?project=<id>` 时，此接口只读写指定项目的冷却键，归档或删除中的项目只可读。
   - PUT 在 `values` 中接受表示 0–3650 天的 ASCII 数字字符串。空串或 `null` 清除设置，生效值回到 30 天。GET 和 PUT 返回生效值字符串。各项目单独计算，缺失或无效的旧值使用 30 天。
   - `0` 表示人工解除该项目的冷却。同证据重提仍需经过既有查重、泄漏检查与审批。拒绝从 `reviewed_at` 起算，撤回从 `reverted_at` 起算。
 - **工作台接入与样式规范（`DiscoveryPanel.tsx`、`EvolutionPage.tsx`、`CorrectionsPage.tsx`）**：
-  - `/evolution` 页面提供「自主演化」与「冷启动发现」切换视图，支持个人 DTB 令牌就绪检测与 `/personal-settings` 直达链接、预设切换与配置保存、`seed_eval_drafts` 默认未勾选、运行与候选明细及 `/corrections?proposal_id=<id>` 跳转，并带项目切换竞态保护。
+  - `/evolution` 提供「自主演化」与「冷启动发现」切换视图，支持预设切换与配置保存、查看运行与候选明细以及跳转至 `/corrections?proposal_id=<id>` 审批，项目切换时保护请求结果的作用域。
   - `CorrectionsPage.tsx` 支持 `discovery`（「历史发现」）来源筛选、标签与结构化 `discovery_evidence` 核验证据卡片；新增桌面端 CSS 规则统一置于 `web/src/workbench.css` 的 `@media (max-width: 768px)` 之前，且不对 `workbench.css` 运行 Prettier。
