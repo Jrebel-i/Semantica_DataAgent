@@ -691,3 +691,48 @@ def test_raw_sample_clusters_compare_only_candidate_tables(matches, blocked):
         proposal_suppression.blocks_retry(proposal, current, structured_patch=patch)
         is blocked
     )
+
+
+@pytest.mark.parametrize("incomplete_side", ["current", "previous"])
+@pytest.mark.parametrize(
+    "invalid_count",
+    [
+        pytest.param({}, id="missing"),
+        pytest.param({"query_history_sample": None}, id="null"),
+        pytest.param(
+            {"query_history_sample": {"matches": "5", "size": 100}}, id="invalid"
+        ),
+    ],
+)
+def test_partial_cluster_frequency_keeps_cooldown(incomplete_side, invalid_count):
+    # Skipping the second cluster would make 10/100 to 15/100 look like growth.
+    previous = {"query_history_sample": {"matches": 10, "size": 100}}
+    current = {"query_history_sample": {"matches": 15, "size": 100}}
+    if incomplete_side == "current":
+        current = {"sql_clusters": [current, invalid_count]}
+    else:
+        previous = {"sql_clusters": [previous, invalid_count]}
+
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    assert proposal_suppression.blocks_retry(proposal, current) is True
+
+
+def test_complete_cluster_frequencies_accumulate_and_release_cooldown():
+    previous = {
+        "sql_clusters": [
+            {"query_history_sample": {"matches": 6, "size": 100}},
+            {"query_history_sample": {"matches": 4, "size": 100}},
+        ]
+    }
+    current = {
+        "sql_clusters": [
+            {"query_history_sample": {"matches": 9, "size": 100}},
+            {"query_history_sample": {"matches": 6, "size": 100}},
+        ]
+    }
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    assert proposal_suppression.blocks_retry(proposal, current) is False
