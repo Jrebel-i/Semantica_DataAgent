@@ -32,12 +32,66 @@ def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+@pytest.mark.parametrize(
+    ("stored_value", "expected"),
+    [(None, False), ("false", False), ("true", True), ("", False), ("yes", False)],
+    ids=["missing", "disabled", "enabled", "empty", "invalid"],
+)
+def test_evolution_config_exposes_global_capture_status_to_both_admin_roles(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stored_value: str | None,
+    expected: bool,
+):
+    from semantica_dataagent.db import Setting, sessions
+
+    client, token = _setup_client(tmp_path, monkeypatch)
+    project_admin = client.post(
+        "/api/v1/tokens",
+        headers=_headers(token),
+        json={
+            "name": "capture-status-project-admin",
+            "role": "user",
+            "projects": [{"project_id": "default", "role": "admin"}],
+        },
+    )
+    assert project_admin.status_code == 201, project_admin.text
+    with sessions().begin() as db:
+        if stored_value is not None:
+            db.add(Setting(key="langfuse_capture_content", value=stored_value))
+        db.add(Setting(key="langfuse_public_key", value="fake-langfuse-public-key"))
+        db.add(Setting(key="langfuse_secret_key", value="fake-langfuse-secret-key"))
+
+    for admin_token in (project_admin.json()["token"], token):
+        response = client.get(
+            "/api/v1/projects/default/evolution/config", headers=_headers(admin_token)
+        )
+        assert response.status_code == 200, response.text
+        assert response.json().get("capture_content_enabled") is expected
+        assert "fake-langfuse-public-key" not in response.text
+        assert "fake-langfuse-secret-key" not in response.text
+
+
+def test_evolution_config_rejects_capture_status_in_put(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    client, token = _setup_client(tmp_path, monkeypatch)
+    response = client.put(
+        "/api/v1/projects/default/evolution/config",
+        headers=_headers(token),
+        json={"capture_content_enabled": True},
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"][0]["loc"] == ["body", "capture_content_enabled"]
+
+
 def test_evolution_config_round_trip_preserves_legacy_rows_and_project_defaults(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    from sqlalchemy import select
+
     from semantica_dataagent import project_context
     from semantica_dataagent.db import ProjectSetting, sessions
-    from sqlalchemy import select
 
     client, token = _setup_client(tmp_path, monkeypatch)
     headers = _headers(token)

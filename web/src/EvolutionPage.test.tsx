@@ -102,6 +102,166 @@ const traceSourcePlugins = [
   },
 ];
 
+const captureHintZh = "演化需要对话内容，开启后问答正文会上报到 Langfuse";
+const captureHintEn =
+  "Evolution requires conversation content. Turning on content capture sends question and answer text to Langfuse.";
+
+function renderCaptureStatus({
+  captureEnabled,
+  traceSource = "langfuse",
+  globalLangfuseConfigured = false,
+  isSystemAdmin = false,
+  language = "zh",
+}: {
+  captureEnabled?: boolean;
+  traceSource?: string | null;
+  globalLangfuseConfigured?: boolean;
+  isSystemAdmin?: boolean;
+  language?: "zh" | "en";
+}) {
+  const responses: Record<string, unknown> = {
+    "/api/v1/projects": projects,
+    "/api/v1/providers": [],
+    "/api/v1/trace-source-plugins": [
+      ...traceSourcePlugins,
+      {
+        id: "other-trace-source",
+        version: "1.0.0",
+        display_name: "Other trace source",
+        secret_parameter_keys: [],
+        parameters_schema: { type: "object", properties: {} },
+      },
+    ],
+    "/api/v1/projects/default/evolution/config": {
+      project_id: "default",
+      enabled: false,
+      trace_source_plugin: traceSource,
+      trace_source_parameters: {},
+      trace_source_secrets: {},
+      configured_secrets: [],
+      secret_configured: false,
+      schedule_cron: null,
+      timezone: "Asia/Shanghai",
+      evolution_provider_id: null,
+      evolution_model: null,
+      max_traces_per_run: 200,
+      last_trace_timestamp: null,
+      last_triggered_at: null,
+      next_run_at: null,
+      global_langfuse_configured: globalLangfuseConfigured,
+      capture_content_enabled: captureEnabled,
+    },
+    "/api/v1/projects/default/evolution/runs": [],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: string) => {
+      if (Object.hasOwn(responses, input))
+        return Response.json(responses[input]);
+      throw new Error(`Unexpected request: ${input}`);
+    }),
+  );
+  render(
+    <EvolutionPage
+      token="token"
+      messages={getMessages(language)}
+      isSystemAdmin={isSystemAdmin}
+    />,
+  );
+}
+
+test("shows disabled capture guidance to a project admin when the setting is absent", async () => {
+  renderCaptureStatus({});
+
+  expect(await screen.findByText(captureHintZh)).toBeTruthy();
+  expect(screen.getByText("全局内容采集：已关闭")).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "前往插件设置" })).toBeNull();
+});
+
+test("shows disabled capture guidance and the plugin settings link to a system admin in English", async () => {
+  renderCaptureStatus({
+    captureEnabled: false,
+    isSystemAdmin: true,
+    language: "en",
+  });
+
+  expect(await screen.findByText(captureHintEn)).toBeTruthy();
+  expect(screen.getByText("Global content capture: Disabled")).toBeTruthy();
+  expect(
+    screen
+      .getByRole("link", { name: "Go to plugin settings" })
+      .getAttribute("href"),
+  ).toBe("/plugins");
+});
+
+test("shows enabled content capture without guidance or a settings link", async () => {
+  renderCaptureStatus({ captureEnabled: true, isSystemAdmin: true });
+
+  expect(await screen.findByText("全局内容采集：已开启")).toBeTruthy();
+  expect(screen.queryByText(captureHintZh)).toBeNull();
+  expect(screen.queryByRole("link", { name: "前往插件设置" })).toBeNull();
+});
+
+test("shows global Langfuse capture guidance to a project admin without a settings link", async () => {
+  renderCaptureStatus({
+    captureEnabled: false,
+    traceSource: null,
+    globalLangfuseConfigured: true,
+  });
+
+  expect(await screen.findByText(captureHintZh)).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "前往插件设置" })).toBeNull();
+});
+
+test("shows global Langfuse capture guidance and the settings link to a system admin", async () => {
+  renderCaptureStatus({
+    captureEnabled: false,
+    traceSource: null,
+    globalLangfuseConfigured: true,
+    isSystemAdmin: true,
+  });
+
+  expect(await screen.findByText(captureHintZh)).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "前往插件设置" }).getAttribute("href"),
+  ).toBe("/plugins");
+});
+
+test("shows capture status without guidance when no trace source is configured", async () => {
+  renderCaptureStatus({
+    captureEnabled: false,
+    traceSource: null,
+    globalLangfuseConfigured: false,
+    isSystemAdmin: true,
+  });
+
+  expect(await screen.findByText("全局内容采集：已关闭")).toBeTruthy();
+  expect(screen.queryByText(captureHintZh)).toBeNull();
+  expect(screen.queryByRole("link", { name: "前往插件设置" })).toBeNull();
+});
+
+test("shows capture status without Langfuse guidance for a different trace source", async () => {
+  renderCaptureStatus({
+    captureEnabled: false,
+    traceSource: "other-trace-source",
+    globalLangfuseConfigured: true,
+    isSystemAdmin: true,
+  });
+
+  await waitFor(() => {
+    expect(
+      (
+        screen.getByRole("combobox", {
+          name: "对话追踪源插件",
+        }) as HTMLSelectElement
+      ).value,
+    ).toBe("other-trace-source");
+  });
+  expect(screen.getByText("全局内容采集：已关闭")).toBeTruthy();
+  expect(screen.queryByText(captureHintZh)).toBeNull();
+  expect(screen.queryByRole("link", { name: "前往插件设置" })).toBeNull();
+});
+
 test("configures TraceSource plugin with masked secrets, Cron schedule, watermark, manual window trigger, and proposal link", async () => {
   let config = {
     project_id: "default",
