@@ -806,9 +806,9 @@ def propose_ticket_from_discovery(
 
     user_notes = f"来自查询历史聚类发现（运行 {run_id}）。"
     if query_history_sample is not None:
-        disc_ev["query_history_sample"] = dict(query_history_sample)
         matches = query_history_sample["matches"]
         size = query_history_sample["size"]
+        disc_ev["query_history_sample"] = {"matches": matches, "size": size}
         user_notes = (
             f"来自查询历史聚类发现（运行 {run_id}，抽样 {matches}/{size} 条）。"
         )

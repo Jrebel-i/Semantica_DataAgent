@@ -79,7 +79,11 @@ def _retry(
             fallback_title=TITLE,
             fallback_caliber="仅统计已完成退款。",
             requester=requester,
-            query_history_sample={"matches": frequency, "size": 100},
+            query_history_sample={
+                "matches": frequency,
+                "size": 100,
+                "fixture_extra": 99,
+            },
         )
         return proposal_id if decision == "proposed" else None
 
