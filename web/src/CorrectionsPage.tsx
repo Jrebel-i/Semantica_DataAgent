@@ -6,6 +6,7 @@ import type { Messages } from "./i18n";
 import { safeDecodePath } from "./paths";
 import { ProjectSelector, storedProject } from "./ProjectSelector";
 import { formatOverlapRatio, formatProbePartitions } from "./DiscoveryPanel";
+import { formatQueryHistoryFrequency } from "./discoveryEvidence";
 import { CorrectionDraftDrawer } from "./chat/CorrectionDraftDrawer";
 
 function formatRegressions(regressions: unknown): string {
@@ -110,7 +111,8 @@ type TriggerEvidence = {
   to_columns?: string[];
   recall_sources?: string[];
   recall_score?: number;
-  query_history_frequency?: number;
+  query_history_sample?: unknown;
+  query_history_frequency?: unknown;
   distinct_callers?: number;
   sample_distinct_count?: number | null;
   matched_count?: number | null;
@@ -311,6 +313,7 @@ function ProposalEvidenceCard({
   };
   const sourceType = unified?.source_type || proposal.source || "manual";
   const summaryReason = unified?.summary_reason || proposal.reason;
+  const historyFrequency = formatQueryHistoryFrequency(trigger, t);
   const runId =
     trigger.run_id ||
     trigger.discovery_run_id ||
@@ -351,7 +354,7 @@ function ProposalEvidenceCard({
     trigger.window_since ||
     trigger.window_until ||
     messageSummary.length > 0 ||
-    typeof trigger.query_history_frequency === "number" ||
+    historyFrequency !== null ||
     sqlClusters.length > 0 ||
     fkProbes.length > 0 ||
     overlapText ||
@@ -513,11 +516,7 @@ function ProposalEvidenceCard({
       )}
 
       <div className="discovery-evidence-pills">
-        {typeof trigger.query_history_frequency === "number" && (
-          <Tag>
-            {t.discoveryEvidenceFrequency}: {trigger.query_history_frequency}
-          </Tag>
-        )}
+        {historyFrequency !== null && <Tag>{historyFrequency}</Tag>}
         {typeof trigger.distinct_callers === "number" && (
           <Tag>
             {t.discoveryEvidenceDistinctCallers}: {trigger.distinct_callers}
