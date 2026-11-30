@@ -1461,11 +1461,17 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
     assert resp.status_code == 202, resp.text
     detail = _wait_run_terminal(client, admin_token, resp.json()["id"])
     assert detail["status"] == "completed", detail
-    assert detail["eval_drafts_created"] == 1
-
     ticket_cands = [
         c for c in detail["candidates"] if c["candidate_kind"] == "historical_ticket"
     ]
+    assert ticket_cands
+    for candidate in ticket_cands:
+        assert candidate["evidence"]["query_history_sample"] == {
+            "matches": 3,
+            "size": 9,
+        }
+        assert "query_history_frequency" not in candidate["evidence"]
+    assert detail["eval_drafts_created"] == 1
     decisions = {c["decision"] for c in ticket_cands}
     assert decisions == {"proposed", "deduplicated", "rejected"}
 

@@ -1231,9 +1231,8 @@ def mine_query_history(
             stats["skipped_non_project_tables"] += sample.weight
             continue
 
-        # The same unqualified SQL can refer to different physical tables. Include the
-        # resolved bindings of unqualified sources, preserving the original fingerprint
-        # for fully qualified statements.
+        # Disambiguate bare names shared by several physical tables. Retain the
+        # original identity for unambiguous templates used by persisted proposals.
         bindings = [
             (
                 index,
@@ -1246,7 +1245,9 @@ def mine_query_history(
                 zip(scopes, scope_tables, strict=True)
             )
             for alias, (_, source) in scope.selected_sources.items()
-            if isinstance(source, exp.Table) and not source.db
+            if isinstance(source, exp.Table)
+            and not source.db
+            and len(lookup["name"].get(source.name.strip().lower(), ())) > 1
         ]
         fingerprint = sample.fingerprint
         if bindings:
@@ -1595,7 +1596,7 @@ def mine_query_history(
         ratio = round(slot["execution_count"] / total_for_table, 4)
         instruction = (
             f"查询表 {info.canonical_name} 时高频使用非分区过滤条件 `{slot['predicate']}`"
-            f"（该表样本 {slot['execution_count']}/{total_for_table}，覆盖 {slot['template_count']} 类模板），"
+            f"（该表保留模板样本 {slot['execution_count']}/{total_for_table}，覆盖 {slot['template_count']} 类模板），"
             "请核实是否为默认业务口径约束。"
         )
         filter_rules.append(

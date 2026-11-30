@@ -1637,6 +1637,8 @@ async def _execute_discovery_run_async(
                 )
             )
             merged_ev = {**evidence, **(ticket_ev or {})}
+            # The historical ticket writer still returns the legacy count.
+            merged_ev.pop("query_history_frequency", None)
             if decision == "proposed" and prop_id:
                 historical_ticket_proposals_created += 1
                 proposals_created += 1

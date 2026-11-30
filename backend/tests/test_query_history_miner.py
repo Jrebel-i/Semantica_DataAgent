@@ -644,3 +644,17 @@ def test_repeated_metric_projection_counts_each_sample_only_once():
     (metric,) = result.metrics
     assert metric.execution_count == metric.sample_size == 3
     assert "样本 3/3" in metric.description
+
+
+def test_mine_preserves_legacy_fingerprint_for_unambiguous_unqualified_tables():
+    sql = "SELECT SUM(amount) FROM orders"
+    _, legacy_fingerprint, _, _ = scrub_and_fingerprint_sql(sql)
+    result = mine_query_history(
+        [QueryHistoryRecord(sql, database="shop")],
+        tables=_sample_tables(),
+        min_frequency=1,
+        enable_llm=False,
+    )
+    (template,) = result.templates
+    assert template.tables == ["hive.shop.orders"]
+    assert template.fingerprint == legacy_fingerprint
