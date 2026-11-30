@@ -571,6 +571,41 @@ def test_sample_frequency_cooldown(previous, current, blocked):
 
 
 @pytest.mark.parametrize(
+    "invalid_sample",
+    [
+        pytest.param(None, id="null"),
+        pytest.param({"size": 100}, id="matches-missing"),
+        pytest.param({"matches": 10}, id="size-missing"),
+        pytest.param({"matches": None, "size": 100}, id="matches-null"),
+        pytest.param({"matches": "10", "size": 100}, id="matches-string"),
+        pytest.param({"matches": False, "size": 100}, id="matches-bool"),
+        pytest.param({"matches": 0, "size": True}, id="size-bool"),
+        pytest.param({"matches": 0, "size": 0}, id="size-zero"),
+        pytest.param({"matches": 101, "size": 100}, id="matches-exceed-size"),
+        pytest.param([10, 100], id="not-a-mapping"),
+    ],
+)
+def test_invalid_sample_frequency_stays_unknown_in_both_directions(invalid_sample):
+    invalid = {"query_history_sample": invalid_sample}
+    high_frequency = {"query_history_sample": {"matches": 40, "size": 100}}
+
+    assert not proposal_suppression._has_new_evidence(high_frequency, invalid, None)
+    assert not proposal_suppression._has_new_evidence(invalid, high_frequency, None)
+    # A fabricated 0/1 also fails the five-match growth threshold. Check the
+    # decoder result to distinguish that regression from an unknown frequency.
+    assert proposal_suppression._frequency(invalid, "query_history_frequency") is None
+
+
+def test_other_evidence_can_release_cooldown_with_unknown_frequency():
+    previous = {"query_history_sample": None, "distinct_callers": 2}
+    current = {
+        "query_history_sample": {"matches": 40, "size": 100},
+        "distinct_callers": 3,
+    }
+    assert proposal_suppression._has_new_evidence(previous, current, None)
+
+
+@pytest.mark.parametrize(
     "previous,current,blocked",
     [
         ({"query_history_frequency": 10}, {"query_history_frequency": 15}, False),
@@ -587,6 +622,19 @@ def test_sample_frequency_cooldown(previous, current, blocked):
         ),
         ({"tables": ["shop.refunds"]}, {"query_history_frequency": 40}, True),
         ({"query_history_frequency": 10}, {"tables": ["shop.refunds"]}, True),
+        ({"query_history_frequency": None}, {"query_history_frequency": 40}, True),
+        ({"query_history_frequency": 40}, {"query_history_frequency": None}, True),
+        (
+            {"sql_clusters": [{"fingerprint": "refund"}]},
+            {"query_history_frequency": 40},
+            True,
+        ),
+        (
+            {"query_history_frequency": 40},
+            {"sql_clusters": [{"fingerprint": "refund"}]},
+            True,
+        ),
+        ({"query_history_frequency": 0}, {"query_history_frequency": 5}, False),
     ],
     ids=[
         "legacy-growth",
@@ -595,6 +643,11 @@ def test_sample_frequency_cooldown(previous, current, blocked):
         "sample-to-legacy",
         "previous-missing",
         "current-missing",
+        "previous-legacy-null",
+        "current-legacy-null",
+        "previous-cluster-count-missing",
+        "current-cluster-count-missing",
+        "legacy-zero-known",
     ],
 )
 def test_legacy_or_missing_frequency_cooldown(previous, current, blocked):
