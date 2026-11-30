@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Space, Tag } from "antd";
 import type { components } from "./api";
 import { readErrorDetail } from "./httpErrors";
-import type { Messages } from "./i18n";
+import { getMessages, type Messages } from "./i18n";
 import type { Project } from "./ProjectSelector";
 
 type DiscoveryConfig = components["schemas"]["DiscoveryConfigView"];
@@ -73,6 +73,7 @@ const DEFAULT_DISCOVERY_CONFIG: DiscoveryConfig = {
   max_fk_candidates: 20,
   sample_limit: 1000,
   min_inclusion_ratio: 0.8,
+  fetch_timeout_seconds: 90,
   probe_timeout_seconds: 30,
   probe_concurrency: 2,
   provider_id: null,
@@ -347,6 +348,10 @@ export function DiscoveryPanel({
   onNavigateEvaluations?: () => void;
   onNavigatePersonalSettings?: () => void;
 }) {
+  const fetchTimeoutLabel =
+    t.language === getMessages("zh").language
+      ? "取数超时（秒）"
+      : "History fetch timeout (seconds)";
   const projectRef = useRef(project);
   projectRef.current = project;
   const requestGenRef = useRef(0);
@@ -398,6 +403,7 @@ export function DiscoveryPanel({
   const [overrideSampleLimit, setOverrideSampleLimit] = useState("");
   const [overrideMinInclusionRatio, setOverrideMinInclusionRatio] =
     useState("");
+  const [overrideFetchTimeout, setOverrideFetchTimeout] = useState("");
   const [overrideProbeTimeout, setOverrideProbeTimeout] = useState("");
 
   const [loading, setLoading] = useState(false);
@@ -713,6 +719,7 @@ export function DiscoveryPanel({
       max_fk_candidates: config.max_fk_candidates,
       sample_limit: config.sample_limit,
       min_inclusion_ratio: config.min_inclusion_ratio,
+      fetch_timeout_seconds: config.fetch_timeout_seconds,
       probe_timeout_seconds: config.probe_timeout_seconds,
       probe_concurrency: config.probe_concurrency,
       provider_id: config.provider_id ?? null,
@@ -827,6 +834,9 @@ export function DiscoveryPanel({
     if (sl !== undefined) payload.sample_limit = sl;
     const mir = parseOptionalFloat(overrideMinInclusionRatio);
     if (mir !== undefined) payload.min_inclusion_ratio = mir;
+    const fetchTimeout = parseOptionalInt(overrideFetchTimeout);
+    if (fetchTimeout !== undefined)
+      payload.fetch_timeout_seconds = fetchTimeout;
     const pt = parseOptionalInt(overrideProbeTimeout);
     if (pt !== undefined) payload.probe_timeout_seconds = pt;
 
@@ -1277,6 +1287,24 @@ export function DiscoveryPanel({
           </div>
 
           <div className="evolution-field">
+            <label htmlFor="disc-fetch-timeout">{fetchTimeoutLabel}</label>
+            <input
+              id="disc-fetch-timeout"
+              type="number"
+              min={5}
+              max={300}
+              disabled={isArchivedProject}
+              value={config.fetch_timeout_seconds}
+              onChange={(e) =>
+                setConfig((prev) => ({
+                  ...prev,
+                  fetch_timeout_seconds: Number(e.target.value) || 5,
+                }))
+              }
+            />
+          </div>
+
+          <div className="evolution-field">
             <label htmlFor="disc-probe-timeout">
               {t.discoveryProbeTimeoutSeconds}
             </label>
@@ -1564,6 +1592,21 @@ export function DiscoveryPanel({
                 placeholder={String(config.min_inclusion_ratio)}
                 value={overrideMinInclusionRatio}
                 onChange={(e) => setOverrideMinInclusionRatio(e.target.value)}
+              />
+            </div>
+            <div className="evolution-field">
+              <label htmlFor="disc-override-fetch-timeout">
+                {`${t.discoveryOverridePrefix}${fetchTimeoutLabel}`}
+              </label>
+              <input
+                id="disc-override-fetch-timeout"
+                type="number"
+                min={5}
+                max={300}
+                disabled={isArchivedProject}
+                placeholder={String(config.fetch_timeout_seconds)}
+                value={overrideFetchTimeout}
+                onChange={(e) => setOverrideFetchTimeout(e.target.value)}
               />
             </div>
             <div className="evolution-field">

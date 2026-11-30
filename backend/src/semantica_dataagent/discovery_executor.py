@@ -9,9 +9,10 @@ import time
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal, TypedDict
 
 import sqlglot
 from fastapi import HTTPException
@@ -30,7 +31,7 @@ from .dtb_auth import authentication_failed
 from .failure_diagnostics import safe_dtb_category
 from .plugins import ExecutorAuthenticationError, ExecutorError
 from .project_context import (
-    DEFAULT_DISCOVERY_PROBE_TIMEOUT_SECONDS,
+    DEFAULT_DISCOVERY_FETCH_TIMEOUT_SECONDS,
     DISCOVERY_PRESET_VERSION,
     DISCOVERY_PRESETS,
     DTB_AUDIT_DISCOVERY_PRESET,
@@ -44,6 +45,7 @@ from .query_api import _validate_sql as _validate_readonly_query
 if TYPE_CHECKING:
     from .query_history_miner import QueryHistorySample
 
+_HISTORY_FETCH_AUDIT_KIND = "discovery_history_service_account"
 _HISTORY_SAMPLE_MAX_BYTES = 32 * 1024 * 1024
 _HISTORY_ROW_MAX_BYTES = 16 * 1024
 
@@ -154,15 +156,21 @@ class QueryHistoryRecord:
     dialect: str | None = None
 
 
+class DiscoveryStageCount(TypedDict):
+    count: int | Literal["未知"]
+    of: int | Literal["未知"]
+
+
 @dataclass(frozen=True)
 class QueryHistoryFetchResult:
-    """Result of fetching query history via the caller's personal DTB token."""
+    """Bounded service-account sample and its pre-compression row counts."""
 
     audit_id: str
     sql: str
     records: list[QueryHistorySample]
     raw_row_count: int
     elapsed_ms: int
+    stage_counts: dict[str, DiscoveryStageCount] = dataclass_field(default_factory=dict)
 
 
 def validate_sql_identifier(value: Any, label: str = "标识符") -> str:
@@ -780,6 +788,10 @@ async def execute_readonly_dtb_query(
         names = column_names(result.get("columns"))
         rows = result.get("data")
         cap = int(config.get("download_limit", 100000))
+        if not names and kind == _HISTORY_FETCH_AUDIT_KIND:
+            raise DiscoveryExecutionError(
+                "查询历史结果缺少有效列定义", category="schema"
+            )
         if names is None:
             raise DiscoveryExecutionError(
                 "执行器返回结果格式无效", status_code=502, category="result"
@@ -815,8 +827,13 @@ async def execute_readonly_dtb_query(
         raise DiscoveryTimeoutError() from None
     except ExecutorError as exc:
         category = safe_dtb_category(getattr(exc, "failure_category", "unknown"))
+        detail = (
+            "查询历史来源权限不足"
+            if kind == _HISTORY_FETCH_AUDIT_KIND and category == "permission_denied"
+            else "DTB 查询执行失败"
+        )
         raise DiscoveryExecutionError(
-            "DTB 查询执行失败", status_code=502, category=category
+            detail, status_code=502, category=category
         ) from None
     except Exception:  # noqa: BLE001 - scrub any unexpected internal/external error
         raise DiscoveryExecutionError(
@@ -867,7 +884,7 @@ async def fetch_query_history(
         config, now=now, database_filter=database_filter
     )
     timeout_seconds = float(
-        config.get("probe_timeout_seconds", DEFAULT_DISCOVERY_PROBE_TIMEOUT_SECONDS)
+        config.get("fetch_timeout_seconds", DEFAULT_DISCOVERY_FETCH_TIMEOUT_SECONDS)
     )
     key = require_discovery_history_key()
     plugin, executor_config = resolve_executor_plugin(project_id=project_id)
@@ -876,7 +893,7 @@ async def fetch_query_history(
             owner_id=owner_id,
             sql=sql,
             limit=max_queries,
-            kind="discovery_history_service_account",
+            kind=_HISTORY_FETCH_AUDIT_KIND,
             timeout_seconds=timeout_seconds,
             runtime=(plugin, {**executor_config, "data_source": "doris_ai"}, key),
             project_id=project_id,
@@ -887,16 +904,6 @@ async def fetch_query_history(
         raise DiscoveryAuthenticationError(
             "查询历史服务账号认证失败，请联系管理员检查 GATEWAY_AGENT_KEY 及网关授权"
         ) from None
-
-    # Reject an executor result that exceeds the expected projected byte budget.
-    if any(
-        sum(len(str(cell).encode("utf-8")) for cell in row if cell is not None)
-        > row_byte_limit
-        for row in result.rows
-    ):
-        raise DiscoveryExecutionError(
-            "查询历史结果超过字节预算", status_code=502, category="result"
-        )
 
     lowered = [c.lower() for c in result.columns]
     idx_sql = _col_index(lowered, "sql_text", str(config.get("sql_column") or ""))
@@ -917,36 +924,60 @@ async def fetch_query_history(
     allowed_statuses = {
         str(s).strip().lower() for s in (config.get("success_statuses") or ())
     }
-    records: list[QueryHistoryRecord] = []
-    if idx_sql is not None:
-        for row in result.rows:
-            raw_sql = _cell_str(row, idx_sql)
-            if not raw_sql:
-                continue
-            row_status = _cell_str(row, idx_status)
-            if (
-                allowed_statuses
-                and row_status is not None
-                and row_status.lower() not in allowed_statuses
-            ):
-                continue
-            records.append(
-                QueryHistoryRecord(
-                    sql=raw_sql,
-                    status=row_status,
-                    executed_at=_cell_str(row, idx_time),
-                    database=_cell_str(row, idx_db),
-                    caller=_cell_str(row, idx_caller),
-                    dialect=_cell_str(row, idx_dialect),
-                )
-            )
+    if idx_sql is None:
+        raise DiscoveryExecutionError("查询历史结果缺少 SQL 列", category="schema")
+    if allowed_statuses and idx_status is None:
+        raise DiscoveryExecutionError("查询历史结果缺少状态列", category="schema")
 
+    # Reject an executor result that exceeds the expected projected byte budget.
+    if any(
+        sum(len(str(cell).encode("utf-8")) for cell in row if cell is not None)
+        > row_byte_limit
+        for row in result.rows
+    ):
+        raise DiscoveryExecutionError(
+            "查询历史结果超过字节预算", status_code=502, category="result"
+        )
+
+    records: list[QueryHistoryRecord] = []
+    for row in result.rows:
+        row_status = _cell_str(row, idx_status)
+        if allowed_statuses and (
+            row_status is None or row_status.lower() not in allowed_statuses
+        ):
+            continue
+        records.append(
+            QueryHistoryRecord(
+                sql=_cell_str(row, idx_sql) or "",
+                status=row_status,
+                executed_at=_cell_str(row, idx_time),
+                database=_cell_str(row, idx_db),
+                caller=_cell_str(row, idx_caller),
+                dialect=_cell_str(row, idx_dialect),
+            )
+        )
+
+    fetched_count = len(result.rows)
+    accepted_count = len(records)
+    samples = compress_query_history(records)
     return QueryHistoryFetchResult(
         audit_id=result.audit_id,
         sql=result.sql,
-        records=compress_query_history(records),
-        raw_row_count=len(result.rows),
+        records=samples,
+        raw_row_count=fetched_count,
         elapsed_ms=result.elapsed_ms,
+        stage_counts={
+            # The bounded sample cannot measure the warehouse populations.
+            "rows_before_database_filter": {"count": "未知", "of": "未知"},
+            "rows_after_database_filter": {"count": "未知", "of": "未知"},
+            "rows_fetched": {"count": fetched_count, "of": "未知"},
+            "rows_after_status_filter": {"count": accepted_count, "of": fetched_count},
+            "rows_discarded_by_status": {
+                "count": fetched_count - accepted_count,
+                "of": fetched_count,
+            },
+            "compressed_samples": {"count": len(samples), "of": accepted_count},
+        },
     )
 
 

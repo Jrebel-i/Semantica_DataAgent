@@ -1169,6 +1169,7 @@ test("知识治理拆分为独立子导航入口并校验权限", async () => {
           max_fk_candidates: 20,
           sample_limit: 1000,
           min_inclusion_ratio: 0.8,
+          fetch_timeout_seconds: 125,
           probe_timeout_seconds: 30,
           probe_concurrency: 2,
           provider_id: null,
@@ -1201,6 +1202,11 @@ test("知识治理拆分为独立子导航入口并校验权限", async () => {
   ).toBeTruthy();
   expect(container.querySelector(".workbench-crumb")?.textContent).toContain(
     "知识治理 / 冷启动发现",
+  );
+  await waitFor(() =>
+    expect(
+      (screen.getByLabelText("取数超时（秒）") as HTMLInputElement).value,
+    ).toBe("125"),
   );
   history.replaceState(null, "", "/");
 });

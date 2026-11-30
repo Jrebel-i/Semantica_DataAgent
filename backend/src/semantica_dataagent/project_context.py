@@ -97,6 +97,7 @@ DISCOVERY_MIN_FREQUENCY_KEY = "discovery_min_frequency"
 DISCOVERY_MAX_FK_CANDIDATES_KEY = "discovery_max_fk_candidates"
 DISCOVERY_SAMPLE_LIMIT_KEY = "discovery_sample_limit"
 DISCOVERY_MIN_INCLUSION_RATIO_KEY = "discovery_min_inclusion_ratio"
+DISCOVERY_FETCH_TIMEOUT_SECONDS_KEY = "discovery_fetch_timeout_seconds"
 DISCOVERY_PROBE_TIMEOUT_SECONDS_KEY = "discovery_probe_timeout_seconds"
 DISCOVERY_PROBE_CONCURRENCY_KEY = "discovery_probe_concurrency"
 DISCOVERY_PROVIDER_ID_KEY = "discovery_provider_id"
@@ -121,6 +122,7 @@ DISCOVERY_SETTING_KEYS = (
     DISCOVERY_MAX_FK_CANDIDATES_KEY,
     DISCOVERY_SAMPLE_LIMIT_KEY,
     DISCOVERY_MIN_INCLUSION_RATIO_KEY,
+    DISCOVERY_FETCH_TIMEOUT_SECONDS_KEY,
     DISCOVERY_PROBE_TIMEOUT_SECONDS_KEY,
     DISCOVERY_PROBE_CONCURRENCY_KEY,
     DISCOVERY_PROVIDER_ID_KEY,
@@ -136,6 +138,7 @@ DEFAULT_DISCOVERY_MIN_FREQUENCY = 3
 DEFAULT_DISCOVERY_MAX_FK_CANDIDATES = 20
 DEFAULT_DISCOVERY_SAMPLE_LIMIT = 1000
 DEFAULT_DISCOVERY_MIN_INCLUSION_RATIO = 0.8
+DEFAULT_DISCOVERY_FETCH_TIMEOUT_SECONDS = 90
 DEFAULT_DISCOVERY_PROBE_TIMEOUT_SECONDS = 30
 DEFAULT_DISCOVERY_PROBE_CONCURRENCY = 2
 
@@ -506,6 +509,12 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
             default=DEFAULT_DISCOVERY_MIN_INCLUSION_RATIO,
             minimum=0.5,
             maximum=1.0,
+        ),
+        "fetch_timeout_seconds": _parse_int_setting(
+            rows.get(DISCOVERY_FETCH_TIMEOUT_SECONDS_KEY),
+            default=DEFAULT_DISCOVERY_FETCH_TIMEOUT_SECONDS,
+            minimum=5,
+            maximum=300,
         ),
         "probe_timeout_seconds": _parse_int_setting(
             rows.get(DISCOVERY_PROBE_TIMEOUT_SECONDS_KEY),

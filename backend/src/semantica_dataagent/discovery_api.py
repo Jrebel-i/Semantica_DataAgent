@@ -18,6 +18,7 @@ from .db import (
     Provider,
     sessions,
 )
+from .discovery_executor import DiscoveryStageCount
 from .discovery_filters import DiscoveryFilterConfigError, ExcludeSources, ExtraFilters
 from .project_api import (
     _require_project_admin,
@@ -34,6 +35,7 @@ from .project_context import (
     DISCOVERY_DIALECT_COLUMN_KEY,
     DISCOVERY_EXCLUDE_SOURCES_KEY,
     DISCOVERY_EXTRA_FILTERS_KEY,
+    DISCOVERY_FETCH_TIMEOUT_SECONDS_KEY,
     DISCOVERY_LOOKBACK_DAYS_KEY,
     DISCOVERY_MAX_FK_CANDIDATES_KEY,
     DISCOVERY_MAX_QUERIES_KEY,
@@ -114,6 +116,7 @@ class DiscoveryConfigView(BaseModel):
     max_fk_candidates: int
     sample_limit: int
     min_inclusion_ratio: float
+    fetch_timeout_seconds: int
     probe_timeout_seconds: int
     probe_concurrency: int
     provider_id: str | None = None
@@ -141,6 +144,7 @@ class DiscoveryConfigUpdate(BaseModel):
     max_fk_candidates: int | None = Field(default=None, ge=0, le=50)
     sample_limit: int | None = Field(default=None, ge=100, le=5000)
     min_inclusion_ratio: float | None = Field(default=None, ge=0.5, le=1.0)
+    fetch_timeout_seconds: int | None = Field(default=None, ge=5, le=300)
     probe_timeout_seconds: int | None = Field(default=None, ge=5, le=120)
     probe_concurrency: int | None = Field(default=None, ge=1, le=2)
     provider_id: str | None = None
@@ -152,6 +156,7 @@ class DiscoveryConfigUpdate(BaseModel):
         "min_frequency",
         "max_fk_candidates",
         "sample_limit",
+        "fetch_timeout_seconds",
         "probe_timeout_seconds",
         "probe_concurrency",
         mode="before",
@@ -365,6 +370,7 @@ def put_project_discovery_config(
             ("max_fk_candidates", DISCOVERY_MAX_FK_CANDIDATES_KEY),
             ("sample_limit", DISCOVERY_SAMPLE_LIMIT_KEY),
             ("min_inclusion_ratio", DISCOVERY_MIN_INCLUSION_RATIO_KEY),
+            ("fetch_timeout_seconds", DISCOVERY_FETCH_TIMEOUT_SECONDS_KEY),
             ("probe_timeout_seconds", DISCOVERY_PROBE_TIMEOUT_SECONDS_KEY),
             ("probe_concurrency", DISCOVERY_PROBE_CONCURRENCY_KEY),
         ):
@@ -500,6 +506,7 @@ class DiscoveryRunTrigger(BaseModel):
     max_fk_candidates: int | None = Field(default=None, ge=0, le=50)
     sample_limit: int | None = Field(default=None, ge=100, le=5000)
     min_inclusion_ratio: float | None = Field(default=None, ge=0.5, le=1.0)
+    fetch_timeout_seconds: int | None = Field(default=None, ge=5, le=300)
     probe_timeout_seconds: int | None = Field(default=None, ge=5, le=120)
     probe_concurrency: int | None = Field(default=None, ge=1, le=2)
 
@@ -510,6 +517,7 @@ class DiscoveryRunTrigger(BaseModel):
         "min_frequency",
         "max_fk_candidates",
         "sample_limit",
+        "fetch_timeout_seconds",
         "probe_timeout_seconds",
         "probe_concurrency",
         mode="before",
@@ -567,6 +575,7 @@ class DiscoveryRunView(BaseModel):
     generate_eval_drafts: bool = False
     top_templates: int = 20
     config_snapshot: dict[str, Any] = Field(default_factory=dict)
+    stage_counts: dict[str, DiscoveryStageCount] = Field(default_factory=dict)
     queries_fetched: int = 0
     templates_clustered: int = 0
     templates_synthesized: int = 0
@@ -657,6 +666,7 @@ def _trigger_discovery_run_for_scope(
         "max_fk_candidates": req.max_fk_candidates,
         "sample_limit": req.sample_limit,
         "min_inclusion_ratio": req.min_inclusion_ratio,
+        "fetch_timeout_seconds": req.fetch_timeout_seconds,
         "probe_timeout_seconds": req.probe_timeout_seconds,
         "probe_concurrency": req.probe_concurrency,
     }

@@ -865,7 +865,7 @@ def test_query_history_sample_covers_all_buckets_with_row_byte_and_timeout_budge
     assert {row[2][:10] for row in rows} == {f"2026-11-{day}" for day in range(12, 19)}
     assert fetched.raw_row_count == len(rows) == 44
     assert request["limit"] == 50
-    assert request["timeout_seconds"] == 30
+    assert request["timeout_seconds"] == 90
     assert all(sum(len(cell.encode("utf-8")) for cell in row) <= 16_384 for row in rows)
     assert sum(len(cell.encode("utf-8")) for row in rows for cell in row) <= 819_200
 
@@ -945,10 +945,11 @@ def test_dtb_audit_sampling_prunes_each_partition_and_bounds_maximum_payload(
         **project_context.DISCOVERY_PRESETS["dtb_execute_query_audit"],
         "max_queries": 20_000,
         "probe_timeout_seconds": 9,
+        "fetch_timeout_seconds": 180,
     }
 
     async def execute(**kwargs):
-        assert kwargs["timeout_seconds"] == 9
+        assert kwargs["timeout_seconds"] == 180
         assert kwargs["limit"] == 20_000
         tree = discovery_executor.ensure_readonly_select_sql(kwargs["sql"])
         branches = [
@@ -1012,7 +1013,7 @@ def test_dtb_audit_sampling_prunes_each_partition_and_bounds_maximum_payload(
         ordered = sorted(partitions)
         assert all(a[1] < b[0] for a, b in pairwise(ordered))
         return discovery_executor.DiscoveryQueryResult(
-            "fixture", kwargs["sql"], ["sql_text"], [], 0, 0
+            "fixture", kwargs["sql"], ["sql_text", "exec_status"], [], 0, 0
         )
 
     monkeypatch.setenv("GATEWAY_AGENT_KEY", "fixture-history-key")
@@ -1027,3 +1028,84 @@ def test_dtb_audit_sampling_prunes_each_partition_and_bounds_maximum_payload(
     )
     assert fetched.raw_row_count == 0
     assert fetched.records == []
+
+
+@pytest.mark.parametrize(
+    ("columns", "missing"),
+    [(["exec_status"], "SQL 列"), (["sql_text"], "状态列")],
+)
+def test_query_history_requires_result_schema(monkeypatch, columns, missing):
+    from semantica_dataagent import discovery_executor, project_context
+
+    _stub_history_result(monkeypatch, columns, [])
+    with pytest.raises(discovery_executor.DiscoveryExecutionError) as exc:
+        asyncio.run(
+            discovery_executor.fetch_query_history(
+                owner_id="fixture",
+                config=project_context.DISCOVERY_PRESETS["doris_audit_log"],
+            )
+        )
+    assert exc.value.category == "schema"
+    assert missing in exc.value.detail
+
+
+def _stub_history_result(monkeypatch, columns, rows):
+    from semantica_dataagent import discovery_executor
+
+    timeouts = []
+
+    async def execute(**kwargs):
+        timeouts.append(kwargs["timeout_seconds"])
+        return discovery_executor.DiscoveryQueryResult(
+            audit_id="fixture",
+            sql=kwargs["sql"],
+            columns=columns,
+            rows=rows,
+            total_rows=len(rows),
+            elapsed_ms=0,
+        )
+
+    monkeypatch.setattr(
+        discovery_executor, "require_discovery_history_key", lambda: "fixture"
+    )
+    monkeypatch.setattr(
+        discovery_executor, "resolve_executor_plugin", lambda **_: (None, {})
+    )
+    monkeypatch.setattr(discovery_executor, "execute_readonly_dtb_query", execute)
+    return timeouts
+
+
+def test_query_history_filters_empty_statuses_and_counts_weighted_rows(monkeypatch):
+    from semantica_dataagent import discovery_executor, project_context
+
+    sql = "SELECT SUM(amount) FROM shop.dwd_orders"
+    _stub_history_result(
+        monkeypatch,
+        ["sql_text", "exec_status"],
+        [[sql, None], [sql, "  "], [sql, "FAIL"], [sql], [sql, "EOF"], [sql, "ok"]],
+    )
+    fetched = asyncio.run(
+        discovery_executor.fetch_query_history(
+            owner_id="fixture",
+            config=project_context.DISCOVERY_PRESETS["doris_audit_log"],
+        )
+    )
+
+    assert sum(sample.weight for sample in fetched.records) == 2
+    assert fetched.stage_counts["rows_after_status_filter"] == {"count": 2, "of": 6}
+    assert fetched.stage_counts["rows_discarded_by_status"] == {"count": 4, "of": 6}
+
+
+def test_query_history_legacy_snapshot_defaults_to_90_seconds(monkeypatch):
+    from semantica_dataagent import discovery_executor, project_context
+
+    timeouts = _stub_history_result(monkeypatch, ["sql_text", "exec_status"], [])
+    config = {
+        **project_context.DISCOVERY_PRESETS["doris_audit_log"],
+        "probe_timeout_seconds": 9,
+    }
+    asyncio.run(
+        discovery_executor.fetch_query_history(owner_id="fixture", config=config)
+    )
+
+    assert timeouts == [90]

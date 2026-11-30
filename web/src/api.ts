@@ -2391,6 +2391,8 @@ export interface components {
             dialect_column?: string | null;
             exclude_sources?: components["schemas"]["ExcludeSources"];
             extra_filters?: components["schemas"]["ExtraFilters"];
+            /** Fetch Timeout Seconds */
+            fetch_timeout_seconds?: number | null;
             /** Lookback Days */
             lookback_days?: number | null;
             /** Max Fk Candidates */
@@ -2434,6 +2436,8 @@ export interface components {
             dialect_column?: string | null;
             exclude_sources: components["schemas"]["ExcludeSources"];
             extra_filters: components["schemas"]["ExtraFilters"];
+            /** Fetch Timeout Seconds */
+            fetch_timeout_seconds: number;
             /** Lookback Days */
             lookback_days: number;
             /** Max Fk Candidates */
@@ -2618,6 +2622,10 @@ export interface components {
             queries_fetched: number;
             /** Seed Eval Drafts */
             seed_eval_drafts: boolean;
+            /** Stage Counts */
+            stage_counts?: {
+                [key: string]: components["schemas"]["DiscoveryStageCount"];
+            };
             /**
              * Started At
              * Format: date-time
@@ -2656,6 +2664,8 @@ export interface components {
              * @default false
              */
             enable_fk_probing: boolean;
+            /** Fetch Timeout Seconds */
+            fetch_timeout_seconds?: number | null;
             /**
              * Generate Eval Drafts
              * @default false
@@ -2799,6 +2809,10 @@ export interface components {
             queries_fetched: number;
             /** Seed Eval Drafts */
             seed_eval_drafts: boolean;
+            /** Stage Counts */
+            stage_counts?: {
+                [key: string]: components["schemas"]["DiscoveryStageCount"];
+            };
             /**
              * Started At
              * Format: date-time
@@ -2829,6 +2843,13 @@ export interface components {
              * @default 20
              */
             top_templates: number;
+        };
+        /** DiscoveryStageCount */
+        DiscoveryStageCount: {
+            /** Count */
+            count: number | "未知";
+            /** Of */
+            of: number | "未知";
         };
         /** DocumentLink */
         DocumentLink: {

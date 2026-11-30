@@ -1723,6 +1723,19 @@
           "extra_filters": {
             "$ref": "#/components/schemas/ExtraFilters"
           },
+          "fetch_timeout_seconds": {
+            "anyOf": [
+              {
+                "maximum": 300.0,
+                "minimum": 5.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetch Timeout Seconds"
+          },
           "lookback_days": {
             "anyOf": [
               {
@@ -1969,6 +1982,10 @@
           "extra_filters": {
             "$ref": "#/components/schemas/ExtraFilters"
           },
+          "fetch_timeout_seconds": {
+            "title": "Fetch Timeout Seconds",
+            "type": "integer"
+          },
           "lookback_days": {
             "title": "Lookback Days",
             "type": "integer"
@@ -2078,6 +2095,7 @@
           "max_fk_candidates",
           "sample_limit",
           "min_inclusion_ratio",
+          "fetch_timeout_seconds",
           "probe_timeout_seconds",
           "probe_concurrency"
         ],
@@ -2366,6 +2384,13 @@
             "title": "Seed Eval Drafts",
             "type": "boolean"
           },
+          "stage_counts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DiscoveryStageCount"
+            },
+            "title": "Stage Counts",
+            "type": "object"
+          },
           "started_at": {
             "format": "date-time",
             "title": "Started At",
@@ -2423,6 +2448,19 @@
             "default": false,
             "title": "Enable Fk Probing",
             "type": "boolean"
+          },
+          "fetch_timeout_seconds": {
+            "anyOf": [
+              {
+                "maximum": 300.0,
+                "minimum": 5.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fetch Timeout Seconds"
           },
           "generate_eval_drafts": {
             "default": false,
@@ -2759,6 +2797,13 @@
             "title": "Seed Eval Drafts",
             "type": "boolean"
           },
+          "stage_counts": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/DiscoveryStageCount"
+            },
+            "title": "Stage Counts",
+            "type": "object"
+          },
           "started_at": {
             "format": "date-time",
             "title": "Started At",
@@ -2807,6 +2852,41 @@
           "created_at"
         ],
         "title": "DiscoveryRunView",
+        "type": "object"
+      },
+      "DiscoveryStageCount": {
+        "additionalProperties": false,
+        "properties": {
+          "count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "const": "未知",
+                "type": "string"
+              }
+            ],
+            "title": "Count"
+          },
+          "of": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "const": "未知",
+                "type": "string"
+              }
+            ],
+            "title": "Of"
+          }
+        },
+        "required": [
+          "count",
+          "of"
+        ],
+        "title": "DiscoveryStageCount",
         "type": "object"
       },
       "DocumentLink": {
