@@ -44,6 +44,7 @@ from .discovery_executor import (
     DiscoveryAuthenticationError,
     DiscoveryExecutionError,
     DiscoveryHistoryKeyMissingError,
+    DiscoveryStageCount,
 )
 from .fk_probing import FkCandidate, FkProbeOutcome
 from .mcp_context import bind_mcp_context
@@ -145,6 +146,7 @@ def serialize_run(
         "generate_eval_drafts": generate_eval_drafts,
         "top_templates": top_templates,
         "config_snapshot": snapshot,
+        "stage_counts": run_stats.get("stage_counts", {}),
         "queries_fetched": int(row.queries_fetched or 0),
         "templates_clustered": int(row.templates_clustered or 0),
         "templates_synthesized": int(run_stats.get("templates_synthesized", 0) or 0),
@@ -994,16 +996,45 @@ def _build_run_summary(
     duplicates_skipped: int,
     l1_rejected: int,
     candidates_passed: int,
+    fk_candidates_recalled: int | None,
     historical_ticket_proposals_created: int,
+    stage_counts: Mapping[str, DiscoveryStageCount],
+    min_frequency: int,
+    success_statuses: Sequence[str],
     llm_error: str | None,
 ) -> str:
     parts: list[str] = []
+    if stage_counts.get("rows_fetched", {}).get("count") == 0:
+        parts.append("取回 0 行")
+    elif stage_counts.get("rows_after_status_filter", {}).get("count") == 0:
+        status = stage_counts["rows_after_status_filter"]
+        statuses_text = "、".join(success_statuses)
+        parts.append(
+            f"状态过滤后 0 条（取回 {status['of']} 行，成功状态为 {statuses_text}）"
+        )
+    elif templates_clustered == 0 and "unparseable_rows" in stage_counts:
+        unparseable = stage_counts["unparseable_rows"]
+        non_project = stage_counts["non_project_rows"]
+        if unparseable["count"] == unparseable["of"] and unparseable["of"] != 0:
+            parts.append(
+                f"可解析 SQL 为 0 条（不可解析 {unparseable['count']}/{unparseable['of']} 条）"
+            )
+        elif non_project["count"] == non_project["of"] and non_project["of"] != 0:
+            parts.append(
+                f"非项目表 100%（{non_project['count']}/{non_project['of']} 条）"
+            )
+        else:
+            parts.append(f"过频次门槛后 0 个模板（最小频次 {min_frequency}）")
     if templates_clustered > 0:
         parts.append(
             f"已聚类 {templates_clustered} 个高频 SQL 模板（归纳前 {templates_synthesized} 个）"
         )
     if candidates_passed > 0:
         parts.append(f"验证通过 {candidates_passed} 对外键关系")
+    elif fk_candidates_recalled == 0:
+        parts.append("召回 0 对外键候选")
+    elif fk_candidates_recalled is not None:
+        parts.append(f"验证通过 0 对外键关系（召回 {fk_candidates_recalled} 对候选）")
     parts.append(f"生成 {proposals_created} 条待审批纠错提案")
     if historical_ticket_proposals_created:
         parts.append(
@@ -1138,7 +1169,10 @@ async def _execute_discovery_run_async(
     llm_error: str | None = None
     had_partial_error = False
     partial_reasons: list[str] = []
+    stage_counts: dict[str, DiscoveryStageCount] = {}
+    min_frequency = project_context.DEFAULT_DISCOVERY_MIN_FREQUENCY
 
+    catalog_error = None
     try:
         tables = (
             knowledge.describe(summary=False)
@@ -1152,7 +1186,19 @@ async def _execute_discovery_run_async(
             project_id,
             exc_info=True,
         )
-        tables = []
+        catalog_error = "读取项目知识库目录失败"
+    else:
+        if not tables:
+            catalog_error = "当前项目暂无已构建物理表，请先构建知识库"
+    if catalog_error is not None:
+        _update_run_fields(
+            run_id,
+            status="failed",
+            error=catalog_error,
+            finished_at=datetime.now(UTC),
+            run_stats={"summary": catalog_error},
+        )
+        return
 
     # Stage 1: Query history fetch & deterministic literal scrubbing / template clustering
     mining_result: QueryHistoryMiningResult | None = None
@@ -1167,14 +1213,31 @@ async def _execute_discovery_run_async(
                 trigger_type=trigger_type,
             )
             queries_fetched = fetched.raw_row_count
+            min_frequency = max(1, int(cfg.get("min_frequency", min_frequency)))
             mining_result = query_history_miner.mine_query_history(
                 fetched.records,
                 sample_size=fetched.raw_row_count,
                 tables=tables,
                 project_id=project_id,
-                min_frequency=int(cfg.get("min_frequency", 3)),
+                min_frequency=min_frequency,
                 enable_llm=False,
             )
+            stats = mining_result.stats
+            stage_counts = {
+                **fetched.stage_counts,
+                "unparseable_rows": {
+                    "count": stats["skipped_unparseable"],
+                    "of": stats["total_records"],
+                },
+                "non_project_rows": {
+                    "count": stats["skipped_non_project_tables"],
+                    "of": stats["total_records"] - stats["skipped_unparseable"],
+                },
+                "templates_after_frequency_filter": {
+                    "count": stats["retained_templates"],
+                    "of": stats["total_clusters"],
+                },
+            }
             templates_clustered = len(mining_result.templates)
             top_clusters = (
                 list(mining_result.templates[:top_n]) if mine_query_history_flag else []
@@ -1184,7 +1247,10 @@ async def _execute_discovery_run_async(
                 run_id,
                 queries_fetched=queries_fetched,
                 templates_clustered=templates_clustered,
-                run_stats={"templates_synthesized": templates_synthesized},
+                run_stats={
+                    "templates_synthesized": templates_synthesized,
+                    "stage_counts": stage_counts,
+                },
             )
         except (DiscoveryAuthenticationError, DiscoveryHistoryKeyMissingError) as exc:
             err_msg = _scrub_error_summary(exc.detail)
@@ -1201,7 +1267,10 @@ async def _execute_discovery_run_async(
         except DiscoveryExecutionError as exc:
             had_partial_error = True
             partial_reasons.append(exc.detail)
-            if not probe_relationships_flag:
+            if (
+                exc.category in {"schema", "permission_denied"}
+                or not probe_relationships_flag
+            ):
                 err_msg = _scrub_error_summary(exc.detail)
                 _update_run_fields(
                     run_id,
@@ -1681,7 +1750,13 @@ async def _execute_discovery_run_async(
         duplicates_skipped=duplicates_skipped,
         l1_rejected=l1_rejected,
         candidates_passed=candidates_passed,
+        fk_candidates_recalled=candidates_recalled
+        if probe_relationships_flag and max_fk > 0
+        else None,
         historical_ticket_proposals_created=historical_ticket_proposals_created,
+        stage_counts=stage_counts,
+        min_frequency=min_frequency,
+        success_statuses=cfg.get("success_statuses") or (),
         llm_error=llm_error,
     )
 

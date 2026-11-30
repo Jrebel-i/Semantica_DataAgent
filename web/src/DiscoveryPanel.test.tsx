@@ -72,6 +72,7 @@ const baseConfig = {
   max_fk_candidates: 20,
   sample_limit: 1000,
   min_inclusion_ratio: 0.8,
+  fetch_timeout_seconds: 90,
   probe_timeout_seconds: 30,
   probe_concurrency: 2,
   provider_id: null as string | null,
@@ -332,6 +333,14 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
       .value,
   ).toBe("SUCCESS, SUCCEEDED, FINISHED");
 
+  const fetchTimeout = screen.getByLabelText(
+    "取数超时（秒）",
+  ) as HTMLInputElement;
+  expect(fetchTimeout.value).toBe("90");
+  expect(fetchTimeout.min).toBe("5");
+  expect(fetchTimeout.max).toBe("300");
+  fireEvent.change(fetchTimeout, { target: { value: "135" } });
+
   // Custom edit + provider/model + save
   fireEvent.change(screen.getByLabelText("回溯天数"), {
     target: { value: "14" },
@@ -353,6 +362,8 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
           (r.body as Record<string, unknown>)?.preset ===
             "dtb_tracking_table" &&
           (r.body as Record<string, unknown>)?.lookback_days === 14 &&
+          (r.body as Record<string, unknown>)?.fetch_timeout_seconds === 135 &&
+          (r.body as Record<string, unknown>)?.probe_timeout_seconds === 30 &&
           (r.body as Record<string, unknown>)?.provider_id === "prov-1" &&
           (r.body as Record<string, unknown>)?.model === "gpt-4.1-mini",
       ),
@@ -387,6 +398,14 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
   fireEvent.change(screen.getByLabelText("本次覆盖：单次探活候选上限"), {
     target: { value: "8" },
   });
+  const fetchOverride = screen.getByLabelText(
+    "本次覆盖：取数超时（秒）",
+  ) as HTMLInputElement;
+  expect(fetchOverride.placeholder).toBe("135");
+  fireEvent.change(fetchOverride, { target: { value: "180" } });
+  fireEvent.change(screen.getByLabelText("本次覆盖：单条探活超时（秒）"), {
+    target: { value: "11" },
+  });
   fireEvent.click(screen.getByRole("button", { name: "触发知识发现运行" }));
 
   await waitFor(() =>
@@ -401,7 +420,9 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
           (r.body as Record<string, unknown>)?.top_templates === 15 &&
           (r.body as Record<string, unknown>)?.provider_id === "prov-1" &&
           (r.body as Record<string, unknown>)?.model === "gpt-4.1" &&
-          (r.body as Record<string, unknown>)?.max_fk_candidates === 8,
+          (r.body as Record<string, unknown>)?.max_fk_candidates === 8 &&
+          (r.body as Record<string, unknown>)?.fetch_timeout_seconds === 180 &&
+          (r.body as Record<string, unknown>)?.probe_timeout_seconds === 11,
       ),
     ).toBe(true),
   );
