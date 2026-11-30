@@ -120,6 +120,70 @@ def _matches_candidate_table(table: str, refs: set[str]) -> bool:
     )
 
 
+def _frequency(
+    evidence: Mapping[str, Any], legacy_key: str
+) -> tuple[int, int | None] | None:
+    if "query_history_sample" in evidence:
+        sample = evidence["query_history_sample"]
+        if isinstance(sample, Mapping):
+            matches, size = sample.get("matches"), sample.get("size")
+            if (
+                type(matches) is int
+                and type(size) is int
+                and size > 0
+                and 0 <= matches <= size
+            ):
+                return matches, size
+        return None
+
+    count = evidence.get(legacy_key)
+    return (count, None) if type(count) is int and count >= 0 else None
+
+
+def _history_frequency(
+    evidence: Mapping[str, Any], clusters: Sequence[Mapping[str, Any]]
+) -> tuple[int, int | None] | None:
+    if "query_history_sample" in evidence or "query_history_frequency" in evidence:
+        return _frequency(evidence, "query_history_frequency")
+    if not clusters:
+        return None
+
+    first = _frequency(clusters[0], "execution_count")
+    if first is None:
+        return None
+    matches, size = first
+    for cluster in clusters[1:]:
+        frequency = _frequency(cluster, "execution_count")
+        if frequency is None or frequency[1] != size:
+            return None
+        matches += frequency[0]
+    return (matches, size) if size is None or matches <= size else None
+
+
+def _frequency_grew(
+    previous: tuple[int, int | None] | None,
+    current: tuple[int, int | None] | None,
+) -> bool:
+    if previous is None or current is None:
+        return False
+    old_matches, old_size = previous
+    new_matches, new_size = current
+    if old_size == new_size:
+        return new_matches - old_matches >= 5 and new_matches * 2 >= old_matches * 3
+    if old_size is None or new_size is None:
+        # A legacy count has no denominator for comparison with a sampled frequency.
+        return False
+
+    # Require five additional hits when both rates are projected onto the smaller
+    # sample. A larger sample alone cannot make a smaller rate increase significant.
+    old_scaled = old_matches * new_size
+    new_scaled = new_matches * old_size
+    return (
+        new_scaled - old_scaled >= 5 * max(old_size, new_size)
+        and new_scaled * 2 >= old_scaled * 3
+    )
+
+
 def _has_new_evidence(
     previous: Mapping[str, Any],
     current: Mapping[str, Any],
@@ -127,7 +191,10 @@ def _has_new_evidence(
 ) -> bool:
     previous_clusters = _clusters(previous)
     current_clusters = _clusters(current)
-    raw_cluster_batch = "query_history_frequency" not in current
+    raw_cluster_batch = (
+        "query_history_sample" not in current
+        and "query_history_frequency" not in current
+    )
     if raw_cluster_batch and current_clusters and structured_patch:
         refs = _candidate_tables(structured_patch)
         relevant = [
@@ -174,18 +241,10 @@ def _has_new_evidence(
     if previous_callers and current_callers > previous_callers:
         return True
 
-    old_frequency = _count(previous.get("query_history_frequency"))
-    new_frequency = _count(current.get("query_history_frequency"))
-    if "query_history_frequency" not in current:
-        new_frequency = sum(
-            _count(cluster.get("execution_count")) for cluster in frequency_clusters
-        )
-    if "query_history_frequency" not in previous:
-        old_frequency = sum(
-            _count(cluster.get("execution_count")) for cluster in previous_clusters
-        )
-    # Require both a five-execution increase and a 50% relative increase.
-    return new_frequency - old_frequency >= 5 and new_frequency * 2 >= old_frequency * 3
+    return _frequency_grew(
+        _history_frequency(previous, previous_clusters),
+        _history_frequency(current, frequency_clusters),
+    )
 
 
 def blocks_retry(

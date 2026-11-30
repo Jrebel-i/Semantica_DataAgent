@@ -1596,19 +1596,22 @@ async def _execute_discovery_run_async(
             target_ref = f"historical_ticket:{tpl.fingerprint[:12]}"
             candidate_sql, eval_dialect = _render_synthetic_eval_sql(tpl, tables)
             question, caliber = _build_eval_draft_question(tpl)
+            sample = (
+                {"matches": tpl.execution_count, "size": tpl.sample_size}
+                if tpl.sample_size is not None
+                else None
+            )
             evidence = {
                 "run_id": run_id,
                 "candidate_kind": "historical_ticket",
                 "fingerprint": tpl.fingerprint,
                 "tables": list(tpl.tables),
                 "dialect": eval_dialect,
-                "query_history_sample": {
-                    "matches": tpl.execution_count,
-                    "size": tpl.sample_size,
-                },
                 "distinct_callers": tpl.distinct_callers,
                 "probing_status": "not_applicable",
             }
+            if sample is not None:
+                evidence["query_history_sample"] = sample
             ok, err = eval_questions.validate_sql_if_available(
                 candidate_sql, eval_dialect, project_id
             )
@@ -1634,11 +1637,10 @@ async def _execute_discovery_run_async(
                     fallback_title=question,
                     fallback_caliber=caliber,
                     requester=actor_requester,
+                    query_history_sample=sample,
                 )
             )
             merged_ev = {**evidence, **(ticket_ev or {})}
-            # The historical ticket writer still returns the legacy count.
-            merged_ev.pop("query_history_frequency", None)
             if decision == "proposed" and prop_id:
                 historical_ticket_proposals_created += 1
                 proposals_created += 1

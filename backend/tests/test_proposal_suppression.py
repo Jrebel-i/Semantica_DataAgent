@@ -8,9 +8,6 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
-from test_historical_tickets import _configure
-from test_knowledge_synthesizer import _mock_warehouse_graph
-
 from semantica_dataagent import (
     corrections,
     eval_questions,
@@ -24,6 +21,8 @@ from semantica_dataagent.auth import Requester
 from semantica_dataagent.db import CorrectionProposal, Token, digest, sessions
 from semantica_dataagent.mcp_context import bind_mcp_context
 from semantica_dataagent.project_api import create_project_record
+from test_historical_tickets import _configure
+from test_knowledge_synthesizer import _mock_warehouse_graph
 
 TITLE = "每日退款金额统计"
 SQL = "SELECT SUM(amount) FROM shop.refunds"
@@ -73,7 +72,6 @@ def _retry(
             tpl=SimpleNamespace(
                 fingerprint="refund-template",
                 tables=tables,
-                execution_count=frequency,
                 distinct_callers=callers,
             ),
             candidate_sql=SQL,
@@ -81,6 +79,7 @@ def _retry(
             fallback_title=TITLE,
             fallback_caliber="仅统计已完成退款。",
             requester=requester,
+            query_history_sample={"matches": frequency, "size": 100},
         )
         return proposal_id if decision == "proposed" else None
 
@@ -156,7 +155,12 @@ def test_same_evidence_adds_zero_pending_after_review(proposals, path, action):
         _review(client, project, original, "approve")
     reviewed = _review(client, project, original, action)
     assert reviewed["status"] == {"reject": "rejected", "revert": "reverted"}[action]
-    assert reviewed["evidence"]["trigger_evidence"]["query_history_frequency"] == 10
+    evidence = reviewed["evidence"]["trigger_evidence"]
+    if path == "ticket":
+        assert evidence["query_history_sample"] == {"matches": 10, "size": 100}
+        assert "query_history_frequency" not in evidence
+    else:
+        assert evidence["query_history_frequency"] == 10
     if action == "revert":
         assert reviewed["revert_commit_sha"]
         assert reviewed["reverted_at"]
@@ -376,7 +380,8 @@ def test_discovery_ticket_retry_matches_rejected_synthesis_sql(proposals):
     _review(client, project, created["proposal_id"], "reject")
     _retry("ticket", project, requester)
     assert _pending(project) == 0
-    assert _retry("ticket", project, requester, frequency=15)
+    assert _retry("ticket", project, requester, frequency=15) is None
+    assert _retry("ticket", project, requester, callers=3)
 
 
 @pytest.mark.parametrize("explicit_project", [False, True])
@@ -522,4 +527,110 @@ def test_cooldown_archived_project_is_read_only(proposals):
     assert (
         client.get("/api/v1/settings", params={"project": project}).json()[COOLDOWN_KEY]
         == "7"
+    )
+
+
+@pytest.mark.parametrize(
+    "previous,current,blocked",
+    [
+        ({"matches": 10, "size": 100}, {"matches": 15, "size": 100}, False),
+        ({"matches": 10, "size": 100}, {"matches": 14, "size": 100}, True),
+        ({"matches": 20, "size": 200}, {"matches": 15, "size": 100}, False),
+        ({"matches": 10, "size": 100}, {"matches": 30, "size": 300}, True),
+        ({"matches": 1, "size": 100}, {"matches": 5, "size": 200}, True),
+        ({"matches": 40, "size": 100}, {"matches": 100, "size": 200}, True),
+        ({"matches": 0, "size": 100}, {"matches": 5, "size": 100}, False),
+        ({"matches": 10}, {"matches": 50, "size": 100}, True),
+    ],
+    ids=[
+        "equal-threshold",
+        "equal-below",
+        "unequal-growth",
+        "unequal-flat",
+        "unequal-below-absolute",
+        "unequal-below-relative",
+        "zero-known",
+        "size-missing",
+    ],
+)
+def test_sample_frequency_cooldown(previous, current, blocked):
+    proposal = CorrectionProposal(
+        status="rejected",
+        gate_report=json.dumps(
+            {"discovery_evidence": {"query_history_sample": previous}}
+        ),
+    )
+    assert (
+        proposal_suppression.blocks_retry(proposal, {"query_history_sample": current})
+        is blocked
+    )
+
+
+@pytest.mark.parametrize(
+    "previous,current,blocked",
+    [
+        ({"query_history_frequency": 10}, {"query_history_frequency": 15}, False),
+        ({"query_history_frequency": 10}, {"query_history_frequency": 14}, True),
+        (
+            {"query_history_frequency": 10},
+            {"query_history_sample": {"matches": 40, "size": 100}},
+            True,
+        ),
+        (
+            {"query_history_sample": {"matches": 10, "size": 100}},
+            {"query_history_frequency": 40},
+            True,
+        ),
+        ({"tables": ["shop.refunds"]}, {"query_history_frequency": 40}, True),
+        ({"query_history_frequency": 10}, {"tables": ["shop.refunds"]}, True),
+    ],
+    ids=[
+        "legacy-growth",
+        "legacy-below",
+        "legacy-to-sample",
+        "sample-to-legacy",
+        "previous-missing",
+        "current-missing",
+    ],
+)
+def test_legacy_or_missing_frequency_cooldown(previous, current, blocked):
+    same_table = {"tables": ["shop.refunds"]}
+    proposal = CorrectionProposal(
+        status="rejected",
+        gate_report=json.dumps({"discovery_evidence": {**same_table, **previous}}),
+    )
+    assert (
+        proposal_suppression.blocks_retry(proposal, {**same_table, **current})
+        is blocked
+    )
+
+
+@pytest.mark.parametrize("matches,blocked", [(15, False), (14, True)])
+def test_raw_sample_clusters_compare_only_candidate_tables(matches, blocked):
+    previous = {
+        "query_history_sample": {"matches": 10, "size": 100},
+        "sql_clusters": [{"fingerprint": "refund", "tables": ["shop.refunds"]}],
+        "tables": ["shop.refunds"],
+    }
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    current = {
+        "sql_clusters": [
+            {
+                "fingerprint": "refund",
+                "tables": ["shop.refunds"],
+                "query_history_sample": {"matches": matches, "size": 100},
+            },
+            {
+                "fingerprint": "sales",
+                "tables": ["shop.sales"],
+                "query_history_sample": {"matches": 40, "size": 100},
+            },
+        ]
+    }
+    patch = {"metrics": {"refund": {"tables": ["shop.refunds"]}}}
+    assert (
+        proposal_suppression.blocks_retry(proposal, current, structured_patch=patch)
+        is blocked
     )

@@ -1302,12 +1302,16 @@ def test_discovery_run_summary_counts_pending_historical_ticket_proposals(
     assert "待确认评测草稿" not in detail["summary"]
 
 
+@pytest.mark.parametrize(
+    "with_holdout", [True, False], ids=["holdout", "sample-evidence"]
+)
 def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
-    env, monkeypatch: pytest.MonkeyPatch
+    env, monkeypatch: pytest.MonkeyPatch, with_holdout: bool
 ):
     from semantica_dataagent import (
         eval_questions,
         knowledge,
+        knowledge_synthesizer,
         sql_validation,
     )
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
@@ -1331,18 +1335,26 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
         ),
     )
 
-    # Seed one existing holdout question matching query #2's scrubbed template!
-    eval_questions.upsert_eval_question(
-        "default",
-        question="已存在的留出集问题",
-        caliber="已确认留出集口径",
-        reference_sql="SELECT COUNT(order_id) FROM shop.dwd_orders WHERE dt = '2026-11-10'",
-        dialect="doris",
-        split="holdout",
-        answer_confirmed=True,
-        source="manual",
-        created_by=owner_id,
-    )
+    ticket_prompts = []
+
+    def capture_ticket_prompt(_provider, _prompt, payload):
+        ticket_prompts.append(payload)
+
+    monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", capture_ticket_prompt)
+
+    if with_holdout:
+        # Seed one existing holdout question matching query #2's scrubbed template!
+        eval_questions.upsert_eval_question(
+            "default",
+            question="已存在的留出集问题",
+            caliber="已确认留出集口径",
+            reference_sql="SELECT COUNT(order_id) FROM shop.dwd_orders WHERE dt = '2026-11-10'",
+            dialect="doris",
+            split="holdout",
+            answer_confirmed=True,
+            source="manual",
+            created_by=owner_id,
+        )
 
     history_rows = [
         # Template 1: valid single-table query with partition filter -> should be seeded
@@ -1471,9 +1483,16 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
             "size": 9,
         }
         assert "query_history_frequency" not in candidate["evidence"]
-    assert detail["eval_drafts_created"] == 1
+    assert ticket_prompts
+    for payload in ticket_prompts:
+        assert payload["discovery_evidence"].get("query_history_sample") == {
+            "matches": 3,
+            "size": 9,
+        }
+        assert "query_history_frequency" not in payload["discovery_evidence"]
+        assert "抽样 3/9 条" in payload["user_notes"]
+        assert "执行频次" not in payload["user_notes"]
     decisions = {c["decision"] for c in ticket_cands}
-    assert decisions == {"proposed", "deduplicated", "rejected"}
 
     # Benchmark eval questions MUST remain untouched (still only the manual holdout item)
     admin_eval_list = client.get(
@@ -1481,7 +1500,7 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
         headers=_headers(admin_token),
     )
     assert admin_eval_list.status_code == 200
-    assert len(admin_eval_list.json()) == 1
+    assert len(admin_eval_list.json()) == int(with_holdout)
 
     # Stage 3 creates pending historical-ticket CorrectionProposal (NOT eval_question)
     corr_list = client.get(
@@ -1495,12 +1514,27 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
     )
     assert corr_list.status_code == 200
     props = corr_list.json()
-    assert len(props) == 1
-    assert props[0]["status"] == "pending"
-    assert props[0]["source"] == "discovery"
-    assert props[0]["destination_kind"] == "historical_ticket"
-    assert "/historical-tickets/" in props[0]["target"]
-    assert "paid" not in props[0]["patch"]
+    assert props
+    for prop in props:
+        for evidence in (
+            prop["gate_report"].get("discovery_evidence", {}),
+            prop["evidence"]["trigger_evidence"],
+        ):
+            assert evidence.get("query_history_sample") == {"matches": 3, "size": 9}
+            assert "query_history_frequency" not in evidence
+        assert prop["status"] == "pending"
+        assert prop["source"] == "discovery"
+        assert prop["destination_kind"] == "historical_ticket"
+        assert "/historical-tickets/" in prop["target"]
+        assert "paid" not in prop["patch"]
+    expected_drafts = 1 if with_holdout else 2
+    assert detail["eval_drafts_created"] == expected_drafts
+    assert len(props) == expected_drafts
+    assert decisions == (
+        {"proposed", "deduplicated", "rejected"}
+        if with_holdout
+        else {"proposed", "rejected"}
+    )
 
 
 def test_crash_recovery_in_independent_subprocess_and_project_deletion_cascade(
