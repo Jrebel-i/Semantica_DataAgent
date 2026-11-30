@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { EvolutionPage } from "./EvolutionPage";
 import { DiscoveryPage } from "./DiscoveryPage";
+import { DEFAULT_DISCOVERY_CONFIG } from "./DiscoveryPanel";
 import { getMessages } from "./i18n";
 
 beforeEach(() => {
@@ -77,8 +78,69 @@ const baseConfig = {
   probe_concurrency: 2,
   provider_id: null as string | null,
   model: null as string | null,
+  schedule_cron: null,
+  schedule_enabled: false,
+  timezone: "Asia/Shanghai",
   presets: presetsPayload,
 };
+
+test("the default discovery configuration has scheduling disabled in Asia/Shanghai", () => {
+  expect(DEFAULT_DISCOVERY_CONFIG).toMatchObject({
+    schedule_enabled: false,
+    timezone: "Asia/Shanghai",
+  });
+});
+
+test("saving the lookback period leaves the project's enabled discovery schedule untouched", async () => {
+  const path = "/api/v1/projects/default/discovery-config";
+  const config = {
+    ...baseConfig,
+    extra_filters: [],
+    exclude_sources: [],
+    schedule_cron: "0 3 * * *",
+    schedule_enabled: true,
+    timezone: "America/New_York",
+  };
+  const save = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (url === "/api/v1/projects") return Response.json(projects);
+      if (url === "/api/v1/providers") return Response.json([]);
+      if (url === "/api/v1/me/dtb-token") {
+        return Response.json({ configured: true });
+      }
+      if (url === path && init?.method === "PUT") {
+        const payload = JSON.parse(String(init.body));
+        save(payload);
+        return Response.json({ ...config, ...payload });
+      }
+      if (url === path) return Response.json(config);
+      if (url === "/api/v1/projects/default/discovery/runs") {
+        return Response.json([]);
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }),
+  );
+
+  render(<DiscoveryPage token="token" messages={getMessages("zh")} />);
+  const saveButton = (await screen.findByRole("button", {
+    name: "保存发现配置",
+  })) as HTMLButtonElement;
+  await waitFor(() => expect(saveButton.disabled).toBe(false));
+  fireEvent.change(screen.getByLabelText("回溯天数"), {
+    target: { value: "14" },
+  });
+  fireEvent.click(saveButton);
+  await screen.findByText("冷启动发现配置已保存");
+
+  expect(save).toHaveBeenCalledTimes(1);
+  const [payload] = save.mock.calls[0];
+  expect(payload).toMatchObject({ lookback_days: 14 });
+  expect(payload).not.toHaveProperty("schedule_cron");
+  expect(payload).not.toHaveProperty("schedule_enabled");
+  expect(payload).not.toHaveProperty("timezone");
+});
 
 const projects = [
   {

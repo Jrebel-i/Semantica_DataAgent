@@ -7,7 +7,11 @@ import { getMessages, type Messages } from "./i18n";
 import type { Project } from "./ProjectSelector";
 
 type DiscoveryConfig = components["schemas"]["DiscoveryConfigView"];
-type DiscoveryConfigUpdate = components["schemas"]["DiscoveryConfigUpdate"];
+// The PUT endpoint preserves schedule settings when these fields are omitted.
+type DiscoveryConfigUpdate = Omit<
+  components["schemas"]["DiscoveryConfigUpdate"],
+  "schedule_cron" | "schedule_enabled" | "timezone"
+>;
 type DiscoveryPresetTemplate = components["schemas"]["DiscoveryPresetTemplate"];
 type DiscoveryHistoryCheck = components["schemas"]["DiscoveryHistoryCheckView"];
 type DiscoveryRun = components["schemas"]["DiscoveryRunView"];
@@ -66,7 +70,7 @@ export const FALLBACK_DISCOVERY_PRESETS: Record<
   },
 };
 
-const DEFAULT_DISCOVERY_CONFIG: DiscoveryConfig = {
+export const DEFAULT_DISCOVERY_CONFIG: DiscoveryConfig = {
   ...FALLBACK_DISCOVERY_PRESETS.doris_audit_log,
   lookback_days: 7,
   max_queries: 5000,
@@ -79,6 +83,8 @@ const DEFAULT_DISCOVERY_CONFIG: DiscoveryConfig = {
   probe_concurrency: 2,
   provider_id: null,
   model: null,
+  schedule_enabled: false,
+  timezone: "Asia/Shanghai",
   presets: FALLBACK_DISCOVERY_PRESETS,
 };
 
