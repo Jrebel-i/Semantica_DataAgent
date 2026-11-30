@@ -398,6 +398,9 @@ export function EvolutionPage({
     [plugins, config.trace_source_plugin],
   );
 
+  const usesGlobalLangfuse =
+    config.global_langfuse_configured && !config.trace_source_plugin;
+
   const activeSchema = (activePlugin?.parameters_schema ?? {
     type: "object",
     properties: {},
@@ -596,10 +599,9 @@ export function EvolutionPage({
                   {formatDateTime(config.last_triggered_at)}
                 </Tag>
               )}
-              {config.global_langfuse_configured &&
-                !config.trace_source_plugin && (
-                  <Tag color="green">{t.evolutionGlobalLangfuseBadge}</Tag>
-                )}
+              {usesGlobalLangfuse && (
+                <Tag color="green">{t.evolutionGlobalLangfuseBadge}</Tag>
+              )}
               {config.capture_content_enabled !== null && (
                 <Tag
                   color={config.capture_content_enabled ? "green" : undefined}
@@ -613,7 +615,8 @@ export function EvolutionPage({
           </div>
 
           {config.capture_content_enabled === false &&
-            config.trace_source_plugin === "langfuse" && (
+            (config.trace_source_plugin === "langfuse" ||
+              usesGlobalLangfuse) && (
               <Alert
                 type="info"
                 showIcon

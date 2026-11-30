@@ -109,11 +109,13 @@ const captureHintEn =
 function renderCaptureStatus({
   captureEnabled,
   traceSource = "langfuse",
+  globalLangfuseConfigured = false,
   isSystemAdmin = false,
   language = "zh",
 }: {
   captureEnabled?: boolean;
-  traceSource?: string;
+  traceSource?: string | null;
+  globalLangfuseConfigured?: boolean;
   isSystemAdmin?: boolean;
   language?: "zh" | "en";
 }) {
@@ -146,7 +148,7 @@ function renderCaptureStatus({
       last_trace_timestamp: null,
       last_triggered_at: null,
       next_run_at: null,
-      global_langfuse_configured: false,
+      global_langfuse_configured: globalLangfuseConfigured,
       capture_content_enabled: captureEnabled,
     },
     "/api/v1/projects/default/evolution/runs": [],
@@ -200,10 +202,49 @@ test("shows enabled content capture without guidance or a settings link", async 
   expect(screen.queryByRole("link", { name: "前往插件设置" })).toBeNull();
 });
 
+test("shows global Langfuse capture guidance to a project admin without a settings link", async () => {
+  renderCaptureStatus({
+    captureEnabled: false,
+    traceSource: null,
+    globalLangfuseConfigured: true,
+  });
+
+  expect(await screen.findByText(captureHintZh)).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "前往插件设置" })).toBeNull();
+});
+
+test("shows global Langfuse capture guidance and the settings link to a system admin", async () => {
+  renderCaptureStatus({
+    captureEnabled: false,
+    traceSource: null,
+    globalLangfuseConfigured: true,
+    isSystemAdmin: true,
+  });
+
+  expect(await screen.findByText(captureHintZh)).toBeTruthy();
+  expect(
+    screen.getByRole("link", { name: "前往插件设置" }).getAttribute("href"),
+  ).toBe("/plugins");
+});
+
+test("shows capture status without guidance when no trace source is configured", async () => {
+  renderCaptureStatus({
+    captureEnabled: false,
+    traceSource: null,
+    globalLangfuseConfigured: false,
+    isSystemAdmin: true,
+  });
+
+  expect(await screen.findByText("全局内容采集：已关闭")).toBeTruthy();
+  expect(screen.queryByText(captureHintZh)).toBeNull();
+  expect(screen.queryByRole("link", { name: "前往插件设置" })).toBeNull();
+});
+
 test("shows capture status without Langfuse guidance for a different trace source", async () => {
   renderCaptureStatus({
     captureEnabled: false,
     traceSource: "other-trace-source",
+    globalLangfuseConfigured: true,
     isSystemAdmin: true,
   });
 
