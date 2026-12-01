@@ -5,13 +5,17 @@ from .relationships import link_table_documents
 from .stage_contract import StageResult
 
 
+def _vector_text(section: str, content: str) -> str:
+    return f"{section}\n{content}" if section else content
+
+
 def vector_texts(records) -> list[str]:
     """Return embedding texts for all non-index document chunks."""
     texts = []
     for r in records:
         if r.kind == "document" and r.data.get("path") != "index.md":
             for part in chunks(r.data["content"]):
-                texts.append(part["content"])
+                texts.append(_vector_text(" / ".join(part["section"]), part["content"]))
     return texts
 
 
@@ -82,7 +86,7 @@ def write(records, generation, storage):
         batch = parts[offset : offset + 4]
         storage.add_vectors(
             [part["ref"] for part in batch],
-            [part["content"] for part in batch],
+            [_vector_text(part["section"], part["content"]) for part in batch],
             [{"scope": "docs", **part} for part in batch],
         )
     return StageResult(
