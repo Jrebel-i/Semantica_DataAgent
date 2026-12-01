@@ -27,6 +27,7 @@ COUNTS = {
     "maps_to_edge": 5,
     "has_metric_edge": 4,
     "concept_dangling_maps_to": 1,
+    "concept_duplicate_maps_to": 0,
     "metric_definition_orphan": 0,
 }
 

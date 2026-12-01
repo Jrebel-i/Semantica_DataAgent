@@ -101,9 +101,13 @@ def test_writes_ontology_nodes_and_validated_edges_with_provenance():
             "maps_to_edge": 2,
             "has_metric_edge": 1,
             "concept_dangling_maps_to": 1,
+            "concept_duplicate_maps_to": 1,
             "metric_definition_orphan": 0,
         },
-        warnings=[f"concept {CONCEPT} maps_to 指向不存在的端点 {MISSING}"],
+        warnings=[
+            f"concept {CONCEPT} maps_to 重复指向 {FIELD}，保留首条映射",
+            f"concept {CONCEPT} maps_to 指向不存在的端点 {MISSING}",
+        ],
     )
     assert all(params["generation"] == GENERATION for _, params in storage.calls)
     assert storage.params_for("CREATE (n:SDAEntity:SDAConcept)")["rows"] == [
@@ -147,13 +151,17 @@ def test_writes_ontology_nodes_and_validated_edges_with_provenance():
     ]
 
 
-def test_limits_dangling_warnings_and_keeps_orphan_and_unlinked_metrics():
-    storage = RecordingStorage()
+def test_limits_mapping_warnings_and_keeps_orphan_and_unlinked_metrics():
+    storage = RecordingStorage([FIELD])
     refs = [f"field:db.orders.missing_{i}" for i in range(23)]
     records = [
         Record(
             "concept",
-            {"ref": CONCEPT, "name": "订单", "maps_to": [{"ref": ref} for ref in refs]},
+            {
+                "ref": CONCEPT,
+                "name": "订单",
+                "maps_to": [{"ref": ref} for ref in [*refs, FIELD, FIELD, FIELD]],
+            },
         ),
         Record(
             "metric_definition",
@@ -173,18 +181,20 @@ def test_limits_dangling_warnings_and_keeps_orphan_and_unlinked_metrics():
     result = _stage()(records, GENERATION, storage)
 
     assert result.counts["concept_dangling_maps_to"] == 23
+    assert result.counts["concept_duplicate_maps_to"] == 2
     assert result.counts["metric_definition_orphan"] == 1
     assert result.counts["metric_definition"] == 2
-    assert result.counts["maps_to_edge"] == result.counts["has_metric_edge"] == 0
+    assert result.counts["maps_to_edge"] == 1
+    assert result.counts["has_metric_edge"] == 0
     assert result.warnings == [
         *(f"concept {CONCEPT} maps_to 指向不存在的端点 {ref}" for ref in refs[:20]),
-        "concept maps_to 另有 3 条",
+        "concept maps_to 另有 5 条",
         f"metric_definition {METRIC} concept_ref 指向不存在的概念 concept:absent",
     ]
     assert (
         len(storage.params_for("CREATE (n:SDAEntity:SDAMetricDefinition)")["rows"]) == 2
     )
-    assert all(":MAPS_TO" not in q and ":HAS_METRIC" not in q for q, _ in storage.calls)
+    assert all(":HAS_METRIC" not in q for q, _ in storage.calls)
 
 
 @pytest.mark.parametrize(

@@ -4,6 +4,7 @@ import fnmatch
 import json
 
 from .db import Setting, sessions
+from .refs import bounded_ref
 
 DEFAULT_FILTERS = {
     "database_include": [],
@@ -20,6 +21,8 @@ def get_filters():
 
 
 def filter_records(records, rules):
+    from .knowledge import reference
+
     def allowed(value, include, exclude):
         return (
             not include
@@ -27,6 +30,7 @@ def filter_records(records, rules):
         ) and not any(fnmatch.fnmatchcase(value, pattern) for pattern in exclude)
 
     kept = []
+    filtered_targets = set()
     for record in records:
         data = record.data
         ok = True
@@ -53,4 +57,33 @@ def filter_records(records, rules):
             )
         if ok:
             kept.append(record)
+        elif record.kind in {"table", "field"}:
+            filtered_targets.add(reference(record.kind, data))
+
+    if filtered_targets:
+        # A missing target alone is not evidence that a database filter removed it.
+        filtered_concepts = {
+            record.data["ref"]
+            for record in kept
+            if record.kind == "concept"
+            and (maps_to := record.data.get("maps_to"))
+            and all(
+                bounded_ref(mapping["ref"]) in filtered_targets for mapping in maps_to
+            )
+        }
+        if filtered_concepts:
+            kept = [
+                record
+                for record in kept
+                if not (
+                    (
+                        record.kind == "concept"
+                        and record.data["ref"] in filtered_concepts
+                    )
+                    or (
+                        record.kind == "metric_definition"
+                        and record.data.get("concept_ref") in filtered_concepts
+                    )
+                )
+            ]
     return kept, len(records) - len(kept)

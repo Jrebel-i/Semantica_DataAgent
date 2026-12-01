@@ -945,6 +945,7 @@ def apply_overrides_detailed(
     # Overlay explicit RELATES_TO relationships
     rel_index_by_key: dict[tuple[str, str, str, str, str, str, str], int] = {}
     concepts_by_ref: dict[str, Record] = {}
+    metrics_by_ref: dict[str, Record] = {}
     for idx, rec in enumerate(copied):
         if rec.kind == "relationship":
             d = rec.data
@@ -960,6 +961,8 @@ def apply_overrides_detailed(
             rel_index_by_key[rkey] = idx
         elif rec.kind == "concept":
             concepts_by_ref[rec.data["ref"]] = rec
+        elif rec.kind == "metric_definition":
+            metrics_by_ref[rec.data["ref"]] = rec
 
     for key, entry in doc["relationships"].items():
         rel_errors, from_key, to_key = _validate_relationship_entry(
@@ -1022,6 +1025,10 @@ def apply_overrides_detailed(
     # Overlay confirmed metrics as a searchable document linked to tables
     valid_metrics: dict[str, dict[str, Any]] = {}
     for key, entry in doc["metrics"].items():
+        if "concept_ref" in entry and "dialect" not in entry:
+            existing = metrics_by_ref.get(f"metric:{key}")
+            if existing is not None:
+                entry = {**entry, "dialect": existing.data["dialect"]}
         metric_errors = _validate_metric_entry(
             key, entry, schema_index, check_schema=True
         )
@@ -1096,15 +1103,17 @@ def apply_overrides_detailed(
             for attr in ("name", "expression", "dialect", "filters", "grain")
             if attr in entry
         }
+        ref = f"metric:{key}"
+        metric_data.update(ref=ref, concept_ref=concept_ref, source="overrides")
+        existing = metrics_by_ref.get(ref)
+        if existing is not None:
+            existing.data.update(metric_data)
+            _attach_override_source(existing)
+            continue
         copied.append(
             Record(
                 "metric_definition",
-                {
-                    **metric_data,
-                    "ref": f"metric:{key}",
-                    "concept_ref": concept_ref,
-                    "source": "overrides",
-                },
+                metric_data,
                 OVERRIDE_RELATIVE_PATH,
                 source_key=OVERRIDE_RELATIVE_PATH,
                 source_files=(OVERRIDE_RELATIVE_PATH,),

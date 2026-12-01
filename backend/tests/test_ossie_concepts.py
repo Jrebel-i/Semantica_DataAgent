@@ -9,8 +9,10 @@ from pathlib import Path
 import pytest
 import yaml
 from cryptography.fernet import Fernet
+
 from semantica_dataagent import knowledge, ossie_source, semantic_overrides
-from semantica_dataagent.canonical import _load_schema_and_validator
+from semantica_dataagent.canonical import Record, _load_schema_and_validator
+from semantica_dataagent.filters import DEFAULT_FILTERS, filter_records
 
 
 def _dataset(name, source, **properties):
@@ -51,6 +53,69 @@ def _refs(result, kind):
 
 def _suffix(*names):
     return hashlib.sha256("\0".join(names).encode()).hexdigest()[:8]
+
+
+@pytest.mark.parametrize(
+    "database_rules",
+    [
+        pytest.param({"database_include": ["d*"]}, id="include"),
+        pytest.param({"database_exclude": ["op*"]}, id="exclude"),
+    ],
+)
+def test_database_filters_remove_only_ontology_with_all_targets_filtered(
+    tmp_path, database_rules
+):
+    fixture = Path(__file__).parent / "e2e" / "fixtures" / "issue_425" / "ossie"
+    shutil.copytree(fixture, tmp_path / "ossie")
+    _model(
+        tmp_path,
+        "computed.yaml",
+        "computed",
+        [
+            _dataset(
+                "orders",
+                "ops.orders",
+                fields=[{"name": "doubled", "expression": {"sql": "id * 2"}}],
+                metrics=[_metric("count", "Hive")],
+            )
+        ],
+    )
+    records = ossie_source.OssieAdapter().read(tmp_path, {}).records
+    sales = next(r for r in records if r.data.get("ref") == "concept:sales__orders")
+    sales.data["maps_to"].append({"ref": "field:retail.ops.orders.id"})
+    unresolved = Record(
+        "concept",
+        {
+            "ref": "concept:unresolved",
+            "name": "待补充",
+            "maps_to": [
+                {"ref": "field:retail.ops.orders.id"},
+                {"ref": "field:retail.ops.orders.missing"},
+            ],
+        },
+    )
+    records.append(unresolved)
+
+    kept, count = filter_records(records, {**DEFAULT_FILTERS, **database_rules})
+
+    assert {r.data["ref"] for r in kept if r.kind == "concept"} == {
+        "concept:computed__orders",
+        "concept:sales__orders",
+        "concept:sales_____1d4d4e85",
+        "concept:unresolved",
+    }
+    assert {r.data["ref"] for r in kept if r.kind == "metric_definition"} == {
+        "metric:computed__orders__count",
+        "metric:sales__orders__count",
+        "metric:sales______total_4b4e7a71",
+    }
+    assert count == 5  # two tables, one field, one concept and its metric
+    assert sales in kept and sales.data["maps_to"] == [
+        {"ref": "field:retail.dw.orders.id"},
+        {"ref": "field:retail.ops.orders.id"},
+    ]
+    assert unresolved in kept
+    knowledge.validate_records(kept)
 
 
 def test_datasets_emit_concepts_linked_to_canonical_fields(tmp_path):
