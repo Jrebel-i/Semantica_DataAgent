@@ -1,12 +1,16 @@
 """Append ontology nodes and relationships to the generation being built."""
 
+from .refs import bounded_ref
 from .stage_contract import WRITE_BATCH_SIZE, StageResult
 
-_DANGLING_WARNING_LIMIT = 20
+_WARNING_LIMIT = 20
 
 
 def _mapping_rows(mappings, generation, storage):
-    refs = sorted({mapping["ref"] for _, mapping in mappings})
+    target_refs = {
+        mapping["ref"]: bounded_ref(mapping["ref"]) for _, mapping in mappings
+    }
+    refs = sorted(set(target_refs.values()))
     found = set()
     for offset in range(0, len(refs), WRITE_BATCH_SIZE):
         found.update(
@@ -26,18 +30,18 @@ def _mapping_rows(mappings, generation, storage):
     warnings = []
     dangling = 0
     for concept_ref, mapping in mappings:
-        target_ref = mapping["ref"]
+        target_ref = target_refs[mapping["ref"]]
         if target_ref not in found:
             dangling += 1
-            if len(warnings) < _DANGLING_WARNING_LIMIT:
+            if len(warnings) < _WARNING_LIMIT:
                 warnings.append(
-                    f"concept {concept_ref} maps_to 指向不存在的端点 {target_ref}"
+                    f"concept {concept_ref} maps_to 指向不存在的端点 {mapping['ref']}"
                 )
             continue
         key = (concept_ref, target_ref)
         if key not in rows:
             rows[key] = {
-                "concept_ref": concept_ref,
+                "concept_ref": bounded_ref(concept_ref),
                 "target_ref": target_ref,
                 "properties": {
                     attr: mapping[attr]
@@ -69,6 +73,7 @@ def write(records, generation, storage):
         nodes = concepts if record.kind == "concept" else metrics
         if ref in concepts or ref in metrics:
             raise ValueError(f"Duplicate ontology ref: {ref}")
+        row["ref"] = bounded_ref(ref)
         mappings.extend((ref, mapping) for mapping in row.pop("maps_to", ()))
         nodes[ref] = row
     if not concepts and not metrics:
@@ -81,13 +86,21 @@ def write(records, generation, storage):
         concept_ref = metric.get("concept_ref")
         if concept_ref is None:
             continue
+        metric["concept_ref"] = bounded_ref(concept_ref)
         if concept_ref in concepts:
-            has_metric.append({"concept_ref": concept_ref, "metric_ref": ref})
+            has_metric.append(
+                {"concept_ref": metric["concept_ref"], "metric_ref": metric["ref"]}
+            )
         else:
             orphans += 1
-            warnings.append(
-                f"metric_definition {ref} concept_ref 指向不存在的概念 {concept_ref}"
-            )
+            if orphans <= _WARNING_LIMIT:
+                warnings.append(
+                    f"metric_definition {ref} concept_ref 指向不存在的概念 {concept_ref}"
+                )
+    if orphans > _WARNING_LIMIT:
+        warnings.append(
+            f"metric_definition concept_ref 另有 {orphans - _WARNING_LIMIT} 条"
+        )
 
     if concepts:
         storage.execute(
