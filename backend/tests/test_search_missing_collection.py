@@ -3,13 +3,22 @@
 import logging
 
 import pytest
-from pymilvus.exceptions import MilvusException
+from pymilvus.exceptions import ErrorCode, MilvusException
 
 from semantica_dataagent import knowledge
 from semantica_dataagent.storage_errors import StorageUnavailable
 
 QUERY = "orders-quarantine-9f1c"
 ITEM = {"ref": "table:shop.orders", "name": "orders"}
+GRAPH_ITEM = {"ref": "field:shop.orders.id", "name": "id"}
+COLLECTION = "sda_fixed"
+
+
+def missing_collection(collection):
+    return MilvusException(
+        code=ErrorCode.COLLECTION_NOT_FOUND,
+        message=f"collection not found[collection={collection}]",
+    )
 
 
 def prepare_search(monkeypatch, generation, uri):
@@ -20,10 +29,11 @@ def prepare_search(monkeypatch, generation, uri):
     )
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
+    monkeypatch.setattr(knowledge, "collection_name", lambda _values: COLLECTION)
 
     def execute(_store, _query, params):
         if "seeds" in params:
-            return []
+            return [{"seed_ref": ITEM["ref"], "item": dict(GRAPH_ITEM)}]
         return [{"source": "exact", "item": dict(ITEM)}]
 
     monkeypatch.setattr(knowledge, "execute", execute)
@@ -39,74 +49,63 @@ def warning_text(caplog):
     return "\n".join(record.getMessage() for record in records)
 
 
-def test_load_collection_missing_collection_degrades_to_lexical(monkeypatch, caplog):
-    generation = "missing-at-load"
-    collection = f"sda_{generation}"
-    prepare_search(monkeypatch, generation, "http://missing-load:19530")
-
-    class MissingCollectionClient:
-        def __init__(self, **kwargs):
-            pass
-
-        def load_collection(self, name):
-            raise MilvusException(
-                code=100,
-                message=f"collection not found[collection={name}]",
-            )
-
-        def close(self):
-            pass
-
-    monkeypatch.setattr(knowledge, "MilvusClient", MissingCollectionClient)
-
-    with caplog.at_level(logging.WARNING, logger=knowledge.__name__):
-        results = knowledge.search(QUERY, "all", 10)
-
-    assert [result["ref"] for result in results] == [ITEM["ref"]]
-    assert results[0]["name"] == ITEM["name"]
-    assert "exact" in results[0]["sources"]
+def assert_degraded_results(results, caplog, generation):
+    refs = [result["ref"] for result in results]
+    assert ITEM["ref"] in refs
+    assert GRAPH_ITEM["ref"] in refs
+    lexical = next(result for result in results if result["ref"] == ITEM["ref"])
+    assert lexical["name"] == ITEM["name"]
+    assert "exact" in lexical["sources"]
     text = warning_text(caplog)
-    assert collection in text
+    assert COLLECTION in text
     assert generation in text
     assert QUERY not in text
 
 
-def test_search_missing_collection_degrades_to_lexical(monkeypatch, caplog):
-    generation = "missing-at-search"
-    collection = f"sda_{generation}"
-    prepare_search(monkeypatch, generation, "http://missing-search:19530")
+@pytest.mark.parametrize("phase", ["load", "search"])
+def test_missing_collection_degrades_only_vector_side(monkeypatch, caplog, phase):
+    generation = f"missing_at_{phase}"
+    prepare_search(monkeypatch, generation, f"http://missing-{phase}:19530")
 
-    class MissingCollectionVectors:
-        def search(self, **kwargs):
-            raise MilvusException(
-                code=100,
-                message=f"collection not found[collection={kwargs['collection_name']}]",
-            )
+    if phase == "load":
 
-    monkeypatch.setattr(knowledge, "read_vectors", lambda _: MissingCollectionVectors())
+        class MissingCollectionClient:
+            def __init__(self, **kwargs):
+                pass
+
+            def load_collection(self, name):
+                raise missing_collection(name)
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(knowledge, "MilvusClient", MissingCollectionClient)
+    else:
+
+        class MissingCollectionClient:
+            def search(self, **kwargs):
+                raise missing_collection(kwargs["collection_name"])
+
+        monkeypatch.setattr(
+            knowledge, "read_vectors", lambda _: MissingCollectionClient()
+        )
 
     with caplog.at_level(logging.WARNING, logger=knowledge.__name__):
         results = knowledge.search(QUERY, "all", 10)
 
-    assert [result["ref"] for result in results] == [ITEM["ref"]]
-    assert results[0]["name"] == ITEM["name"]
-    assert "exact" in results[0]["sources"]
-    text = warning_text(caplog)
-    assert collection in text
-    assert generation in text
-    assert QUERY not in text
+    assert_degraded_results(results, caplog, generation)
 
 
 @pytest.mark.parametrize(
     ("code", "message"),
     [
-        (100, "permission denied"),
-        (7, "collection not found[collection=sda_other-error]"),
+        (ErrorCode.COLLECTION_NOT_FOUND, "permission denied"),
+        (7, "collection not found[collection=sda_fixed]"),
     ],
     ids=["missing-message", "missing-code"],
 )
 def test_other_milvus_errors_still_propagate(monkeypatch, code, message):
-    prepare_search(monkeypatch, "other-error", "http://other-error:19530")
+    prepare_search(monkeypatch, "other_error", "http://other-error:19530")
 
     class FailingVectors:
         def search(self, **kwargs):
@@ -138,22 +137,25 @@ def test_unreachable_milvus_still_raises_storage_unavailable(monkeypatch):
     assert str(caught.value) == "Milvus storage is unavailable"
 
 
+class CallableCodeException(MilvusException):
+    @property
+    def code(self):
+        return lambda: ErrorCode.COLLECTION_NOT_FOUND
+
+
 def test_collection_missing_accepts_callable_code(monkeypatch, caplog):
-    generation = "callable-code"
+    generation = "callable_code"
     prepare_search(monkeypatch, generation, "http://callable-code:19530")
 
     class CallableCodeVectors:
         def search(self, **kwargs):
-            exc = MilvusException(
+            raise CallableCodeException(
                 message=f"collection not found[collection={kwargs['collection_name']}]"
             )
-            exc._code = lambda: 100
-            raise exc
 
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: CallableCodeVectors())
 
     with caplog.at_level(logging.WARNING, logger=knowledge.__name__):
         results = knowledge.search(QUERY, "all", 10)
 
-    assert [result["ref"] for result in results] == [ITEM["ref"]]
-    assert generation in warning_text(caplog)
+    assert_degraded_results(results, caplog, generation)

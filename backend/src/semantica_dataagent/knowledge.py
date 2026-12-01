@@ -28,6 +28,7 @@ from pymilvus import MilvusClient, utility
 from pymilvus.client.types import Status
 from pymilvus.exceptions import (
     ConnectError,
+    ErrorCode,
     MilvusException,
     MilvusUnavailableException,
 )
@@ -544,7 +545,10 @@ def _milvus_unavailable(exc):
 
 
 def _collection_missing(exc):
-    if not isinstance(exc, MilvusException) or _milvus_code(exc) != 100:
+    if (
+        not isinstance(exc, MilvusException)
+        or _milvus_code(exc) != ErrorCode.COLLECTION_NOT_FOUND
+    ):
         return False
     message = getattr(exc, "message", "")
     return "collection not found" in str(message).lower()
