@@ -1093,11 +1093,13 @@ def _stage_name(stage):
 def _precompute_texts_for_selected(
     selected, all_records, *, touched_lineage: bool = False
 ) -> list[str]:
-    from . import document_stage, table_stage, task_stage
+    from . import concept_stage, document_stage, table_stage, task_stage
 
     texts: list[str] = []
     texts.extend(table_stage.vector_texts(selected))
     texts.extend(document_stage.vector_texts(selected))
+    # The ontology stage writes all concepts even when selected is incremental.
+    texts.extend(concept_stage.vector_texts(all_records))
     if touched_lineage or any(record.kind == "lineage" for record in selected):
         task_records = [r for r in all_records if r.kind == "task"]
     else:

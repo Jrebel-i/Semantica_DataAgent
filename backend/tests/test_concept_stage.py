@@ -5,7 +5,10 @@ from types import SimpleNamespace
 import pytest
 
 from semantica_dataagent.canonical import Record
-from semantica_dataagent.knowledge import _should_run_stage
+from semantica_dataagent.knowledge import (
+    _precompute_texts_for_selected,
+    _should_run_stage,
+)
 from semantica_dataagent.refs import bounded_ref
 from semantica_dataagent.stage_contract import StageResult
 from semantica_dataagent.stages import STAGES
@@ -27,6 +30,7 @@ class RecordingStorage:
     def __init__(self, endpoints=()):
         self.endpoints = set(endpoints)
         self.calls = []
+        self.vectors = []
 
     def execute(self, query, params):
         self.calls.append((" ".join(query.split()), params))
@@ -34,8 +38,8 @@ class RecordingStorage:
             return [{"ref": ref} for ref in params["refs"] if ref in self.endpoints]
         return []
 
-    def add_vectors(self, *args):
-        pytest.fail("ontology stage must not write vectors")
+    def add_vectors(self, refs, texts, metadata):
+        self.vectors.extend(zip(refs, texts, metadata, strict=True))
 
     def precompute_vectors(self, *args):
         pytest.fail("ontology stage must not precompute vectors")
@@ -222,6 +226,8 @@ def test_legacy_records_do_not_access_storage():
         == StageResult()
     )
     assert storage.calls == []
+    assert storage.vectors == []
+    assert _precompute_texts_for_selected([], []) == []
 
 
 def test_stage_runs_after_documents_and_uses_full_records_for_incremental_storage():
@@ -289,6 +295,9 @@ def test_long_refs_match_the_bounded_refs_used_by_the_graph():
         bounded_ref(metric_ref),
         bounded_ref(concept_ref),
     )
+    assert [
+        (ref, text, meta["scope"], meta["ref"]) for ref, text, meta in storage.vectors
+    ] == [(bounded_ref(concept_ref), "订单", "concepts", bounded_ref(concept_ref))]
     assert storage.params_for("CREATE (c)-[r:MAPS_TO]")["rows"] == [
         {
             "concept_ref": bounded_ref(concept_ref),
@@ -324,3 +333,54 @@ def test_limits_orphan_warnings_without_undercounting_metrics():
     )
     assert len(result.warnings) == 21
     assert result.warnings[-1] == "metric_definition concept_ref 另有 3 条"
+
+
+@pytest.mark.parametrize("synonyms", [["贸易", "交易"], ["交易", "贸易"]])
+def test_concept_embedding_text_is_deterministic(synonyms):
+    record = Record(
+        "concept",
+        {
+            "ref": CONCEPT,
+            "name": "订单",
+            "description": "零售订单",
+            "synonyms": synonyms,
+        },
+    )
+    storage = RecordingStorage()
+    _stage()([record], GENERATION, storage)
+
+    assert [text for _, text, _ in storage.vectors] == ["订单 零售订单 交易 贸易"]
+
+
+def test_incremental_precompute_matches_full_concept_snapshot():
+    changed = Record("concept", {"ref": CONCEPT, "name": "订单", "synonyms": ["交易"]})
+    unchanged = Record("concept", {"ref": "concept:returns", "name": "退货"})
+    metric = Record(
+        "metric_definition",
+        {"ref": METRIC, "name": "订单数", "expression": "COUNT(*)", "dialect": "hive"},
+    )
+    table = Record("table", {"name": "orders"})
+    selected = [table, changed, metric]
+    records = [*selected, unchanged]
+    storage = RecordingStorage()
+    storage.is_incremental = True
+    storage.all_records = records
+    _stage()(selected, GENERATION, storage)
+
+    budget = _precompute_texts_for_selected(selected, records)
+    assert budget == ["orders", "订单 交易", "退货"]
+    assert budget[1:] == [text for _, text, _ in storage.vectors]
+
+
+def test_precompute_without_concepts_keeps_legacy_texts():
+    table = Record("table", {"name": "orders", "comment": "Retail orders"})
+    metric = Record(
+        "metric_definition",
+        {"ref": METRIC, "name": "订单数", "expression": "COUNT(*)", "dialect": "hive"},
+    )
+    records = [table, metric]
+
+    assert _precompute_texts_for_selected(records, records) == ["orders Retail orders"]
+    storage = RecordingStorage()
+    _stage()(records, GENERATION, storage)
+    assert storage.vectors == []
