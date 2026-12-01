@@ -109,11 +109,17 @@ function installFetch(
   categories: unknown[] = [],
   detailFailure?: () => boolean,
   projectRows: ProjectRow[] = projects,
+  concepts?: (url: URL) => Response | Promise<Response>,
 ) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) => {
       if (url === "/api/v1/projects") return Response.json(projectRows);
+      if (url.startsWith("/api/v1/concepts"))
+        return (
+          concepts?.(new URL(url, "http://localhost")) ??
+          Response.json({ items: [], total: 0 })
+        );
       if (url.startsWith("/api/v1/categories"))
         return Response.json(categories);
       if (url.startsWith("/api/v1/tables?")) {
@@ -1511,4 +1517,353 @@ test("外键跳转的重名候选使用各自原始库名", async () => {
         new URL(url, "http://localhost").searchParams.get("catalog") === "hive",
     ),
   ).toBe(true);
+});
+
+const retailOrders = {
+  ref: "concept:retail-orders",
+  name: "零售订单",
+  source: "overrides",
+  maps_to_count: 3,
+  metric_count: 1,
+  synonyms: ["交易", "Retail Purchases", "零售交易", "业务订单", "商店订单"],
+};
+
+const ossieOrders = {
+  ...retailOrders,
+  ref: "concept:sales__orders",
+  name: "Sales Orders",
+  source: "ossie",
+  synonyms: [],
+};
+
+const retailDetail = {
+  ...retailOrders,
+  description: "订单统计口径",
+  maps_to: [
+    {
+      ref: "field:retail.dw.orders.id",
+      name: "retail.dw.orders.id",
+      is_primary: true,
+      description: "订单编号",
+      condition: "id IS NOT NULL",
+    },
+    {
+      ref: "field:wholesale.dw.orders.id",
+      name: "wholesale.dw.orders.id",
+      is_primary: false,
+    },
+    {
+      ref: "table:retail.dw.orders",
+      name: "retail.dw.orders",
+      is_primary: false,
+    },
+  ],
+  metrics: [
+    {
+      ref: "metric:retail-order-count",
+      name: "零售订单数",
+      expression: "COUNT(*)",
+      dialect: "hive",
+      grain: "order",
+    },
+  ],
+};
+
+function openConceptTree(root: HTMLElement) {
+  fireEvent.click(root);
+}
+
+async function switchKnowledgeProject(name: string) {
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "项目" }));
+  fireEvent.click(await screen.findByTitle(name));
+}
+
+test("业务术语展示只读详情，按 ref 跳转到表与字段，未匹配映射保留文本", async () => {
+  const orders = {
+    ...table("dw", "orders"),
+    catalog: "retail",
+    ref: "table:retail.dw.orders",
+    fields: [{ name: "id", type: "bigint", comment: "", partition: false }],
+  };
+  const category = {
+    ref: "category:metrics",
+    name: "指标文档",
+    documents: [{ ref: "document:metrics/sales.md", path: "metrics/sales.md" }],
+  };
+  installFetch([orders], [category], undefined, projects, (url) =>
+    url.pathname.endsWith("/concepts")
+      ? Response.json({
+          total: 4,
+          items: [
+            retailOrders,
+            ossieOrders,
+            {
+              ...ossieOrders,
+              ref: "concept:null",
+              name: "Unknown Orders",
+              source: null,
+            },
+            {
+              ...ossieOrders,
+              ref: "concept:discovery",
+              name: "Discovered Orders",
+              source: "discovery",
+            },
+          ],
+        })
+      : Response.json(retailDetail),
+  );
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  const detail = within(screen.getByRole("main"));
+  expect(
+    await detail.findByRole("heading", { name: "retail.dw.orders" }),
+  ).toBeTruthy();
+  openConceptTree(await screen.findByText("业务术语 (4)"));
+  const concept = await screen.findByRole("button", { name: /零售订单/ });
+  expect(within(concept).getByText("人工")).toBeTruthy();
+  expect(
+    within(screen.getByRole("button", { name: /Sales Orders/ })).getByText(
+      "Ossie 派生",
+    ),
+  ).toBeTruthy();
+  for (const name of [/Unknown Orders/, /Discovered Orders/]) {
+    expect(
+      within(screen.getByRole("button", { name })).getByText("其他"),
+    ).toBeTruthy();
+  }
+  fireEvent.click(concept);
+  expect(await detail.findByRole("heading", { name: "零售订单" })).toBeTruthy();
+  expect(concept.closest('[aria-selected="true"]')).toBeTruthy();
+  for (const text of [
+    "订单统计口径",
+    "人工",
+    "交易",
+    "映射字段",
+    "首选字段",
+    "映射说明",
+    "订单编号",
+    "id IS NOT NULL",
+    "关联指标",
+    "零售订单数",
+    "COUNT(*)",
+    "表达式",
+    "方言",
+    "hive",
+    "粒度",
+    "order",
+    "wholesale.dw.orders.id",
+  ]) {
+    expect(detail.getByText(text)).toBeTruthy();
+  }
+  expect(detail.queryByText("商店订单")).toBeNull();
+  fireEvent.click(detail.getByRole("button", { name: /展开/ }));
+  expect(detail.getByText("商店订单")).toBeTruthy();
+  fireEvent.click(detail.getByRole("button", { name: /收起/ }));
+  expect(detail.queryByText("商店订单")).toBeNull();
+  expect(
+    detail.queryByRole("button", { name: /wholesale|纠错|编辑/ }),
+  ).toBeNull();
+  expect(
+    detail.queryByRole("link", { name: "wholesale.dw.orders.id" }),
+  ).toBeNull();
+  expect(detail.queryByRole("textbox")).toBeNull();
+
+  fireEvent.click(detail.getByRole("button", { name: "retail.dw.orders.id" }));
+  expect(
+    await detail.findByRole("heading", { name: "retail.dw.orders" }),
+  ).toBeTruthy();
+  expect(
+    (await detail.findByRole("button", { name: "id" })).getAttribute(
+      "aria-expanded",
+    ),
+  ).toBe("true");
+  fireEvent.click(concept);
+  fireEvent.click(screen.getByText(/知识文档 \(1\)/));
+  fireEvent.click(screen.getByText("指标文档"));
+  const document = await screen.findByRole("button", {
+    name: "metrics/sales.md",
+  });
+  fireEvent.click(document);
+  expect(await detail.findByText("订单定义")).toBeTruthy();
+  fireEvent.click(concept);
+  expect(await detail.findByRole("heading", { name: "零售订单" })).toBeTruthy();
+  expect(detail.queryByText("订单定义")).toBeNull();
+  fireEvent.click(detail.getByRole("button", { name: "retail.dw.orders" }));
+  expect(
+    await detail.findByRole("heading", { name: "retail.dw.orders" }),
+  ).toBeTruthy();
+});
+
+test("搜索业务术语匹配名称和同义词，并显示当前匹配数", async () => {
+  installFetch([], [], undefined, projects, () =>
+    Response.json({ total: 2, items: [retailOrders, ossieOrders] }),
+  );
+  render(<KnowledgePage token="token" messages={getMessages("en")} />);
+  expect(await screen.findByText("Business Terms (2)")).toBeTruthy();
+  const search = screen.getByRole("textbox");
+  fireEvent.change(search, { target: { value: "  SALES ORDERS  " } });
+  expect(await screen.findByText("Business Terms (1)")).toBeTruthy();
+  expect(
+    within(screen.getByRole("button", { name: /Sales Orders/ })).getByText(
+      "Ossie",
+    ),
+  ).toBeTruthy();
+  fireEvent.change(search, { target: { value: "rEtAiL pUrChAsEs" } });
+  expect(
+    within(await screen.findByRole("button", { name: /零售订单/ })).getByText(
+      "Manual",
+    ),
+  ).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Sales Orders/ })).toBeNull();
+  fireEvent.change(search, { target: { value: "missing concept" } });
+  expect(await screen.findByText("Business Terms (0)")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /零售订单/ })).toBeNull();
+});
+
+test("文档型项目既不请求也不列出业务术语", async () => {
+  localStorage.setItem(PROJECT_STORAGE_KEY, "docs");
+  installFetch([], [], undefined, projects);
+  const fetcher = vi.mocked(fetch);
+  render(<KnowledgePage token="token" messages={getMessages("en")} />);
+  expect(await screen.findByText("Platform Docs")).toBeTruthy();
+  expect(screen.queryByText(/Business Terms/)).toBeNull();
+  expect(
+    fetcher.mock.calls.some(([url]) =>
+      String(url).includes("/api/v1/concepts"),
+    ),
+  ).toBe(false);
+});
+
+test.each([400, 500, "network"])(
+  "业务术语列表请求失败 (%s) 时表与文档仍可用",
+  async (failure) => {
+    const category = {
+      ref: "category:metrics",
+      name: "指标文档",
+      documents: [
+        { ref: "document:metrics/sales.md", path: "metrics/sales.md" },
+      ],
+    };
+    const request = vi.fn(() => {
+      if (failure === "network") return Promise.reject(new Error("network"));
+      return new Response("", { status: failure });
+    });
+    installFetch(
+      [table("app", "orders")],
+      [category],
+      undefined,
+      projects,
+      request,
+    );
+    render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+    expect(await screen.findByText("业务术语 (0)")).toBeTruthy();
+    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    fireEvent.click(await screen.findByRole("button", { name: "orders" }));
+    expect(
+      await screen.findByRole("heading", { name: "app.orders" }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByText(/知识文档 \(1\)/));
+    fireEvent.click(screen.getByText("指标文档"));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "metrics/sales.md" }),
+    );
+    expect(await screen.findByText("订单定义")).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  },
+);
+
+test("术语列表按 200 条追加，保留已加载术语", async () => {
+  const firstPage = [
+    retailOrders,
+    ...Array.from({ length: 199 }, (_, i) => ({
+      ...ossieOrders,
+      ref: `concept:term-${i}`,
+      name: `Term ${i}`,
+    })),
+  ];
+  const request = vi.fn((url: URL) =>
+    Response.json({
+      total: 201,
+      items: url.searchParams.get("page") === "2" ? [ossieOrders] : firstPage,
+    }),
+  );
+  installFetch([], [], undefined, projects, request);
+  render(<KnowledgePage token="token" messages={getMessages("en")} />);
+  openConceptTree(await screen.findByText("Business Terms (201)"));
+  fireEvent.click(await screen.findByRole("button", { name: "More (1)" }));
+  expect(
+    await screen.findByRole("button", { name: /Sales Orders/ }),
+  ).toBeTruthy();
+  expect(screen.getByRole("button", { name: /零售订单/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "More (1)" })).toBeNull();
+  expect(
+    request.mock.calls.map(([url]) => [
+      url.searchParams.get("page"),
+      url.searchParams.get("page_size"),
+    ]),
+  ).toEqual([
+    ["1", "200"],
+    ["2", "200"],
+  ]);
+});
+
+test("切换项目丢弃迟到的概念列表和详情，快速点击只展示最后选中的详情", async () => {
+  const oldList = deferredResponse();
+  const oldDetail = deferredResponse();
+  const secondDetail = deferredResponse();
+  const request = vi.fn((url: URL) => {
+    if (url.pathname.endsWith("/concepts")) {
+      return url.searchParams.get("project") === "default"
+        ? oldList.promise
+        : Response.json({ total: 2, items: [ossieOrders, retailOrders] });
+    }
+    return decodeURIComponent(url.pathname).endsWith(ossieOrders.ref)
+      ? oldDetail.promise
+      : secondDetail.promise;
+  });
+  installFetch(
+    [],
+    [],
+    undefined,
+    [...projects, project("retail", "Retail")],
+    request,
+  );
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  await waitFor(() => expect(request).toHaveBeenCalledTimes(1));
+  await switchKnowledgeProject("Retail");
+  openConceptTree(await screen.findByText("业务术语 (2)"));
+  await act(async () =>
+    oldList.resolve(Response.json({ total: 0, items: [] })),
+  );
+  expect(screen.getByText("业务术语 (2)")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /Sales Orders/ }));
+  fireEvent.click(screen.getByRole("button", { name: /零售订单/ }));
+  await act(async () => secondDetail.resolve(Response.json(retailDetail)));
+  expect(await screen.findByRole("heading", { name: "零售订单" })).toBeTruthy();
+  await act(async () =>
+    oldDetail.resolve(Response.json({ ...retailDetail, ...ossieOrders })),
+  );
+  expect(screen.getByRole("heading", { name: "零售订单" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Sales Orders" })).toBeNull();
+
+  await switchKnowledgeProject("业务数据");
+  expect(screen.queryByRole("heading", { name: "零售订单" })).toBeNull();
+  expect(await screen.findByText("业务术语 (0)")).toBeTruthy();
+});
+
+test("概念详情已移除时显示友好空态", async () => {
+  installFetch([], [], undefined, projects, (url) =>
+    url.pathname.endsWith("/concepts")
+      ? Response.json({ total: 1, items: [ossieOrders] })
+      : new Response("", { status: 404 }),
+  );
+  render(<KnowledgePage token="token" messages={getMessages("en")} />);
+  openConceptTree(await screen.findByText("Business Terms (1)"));
+  fireEvent.click(screen.getByRole("button", { name: /Sales Orders/ }));
+  expect(
+    await within(screen.getByRole("main")).findByText(
+      "Business term details are unavailable.",
+    ),
+  ).toBeTruthy();
 });
