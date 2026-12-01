@@ -86,6 +86,14 @@ WHITELIST = (
         ),
     ),
     Exemption(
+        query="MATCH (route:{} {name:$knowledge_v2})",
+        reason="全文索引读指针按索引名全局共享，与知识代无关。",
+    ),
+    Exemption(
+        query="MERGE (route:{} {name:$index})",
+        reason="全文索引升级发布全局读指针，与知识代无关。",
+    ),
+    Exemption(
         query="$batch_size",
         reason=(
             "delete_batches 模板：代条件由调用方传入的 match_query 提供；"

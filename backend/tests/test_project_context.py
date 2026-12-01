@@ -37,6 +37,8 @@ def test_unknown_explicit_project_is_rejected(tmp_path, monkeypatch):
 
 
 def test_default_project_derives_the_existing_storage_names():
+    from semantica_dataagent.knowledge_fulltext import INDEX_V1, INDEX_V2
+
     project = project_context.from_values(
         {
             "knowledge_generation": "demo",
@@ -49,7 +51,8 @@ def test_default_project_derives_the_existing_storage_names():
     assert project.project_id == "default"
     assert project.generation == "demo"
     assert project.collection_name() == "sda_demo"
-    assert project.index_name("knowledge") == "sda_knowledge"
+    assert INDEX_V1 == project.index_name("knowledge") == "sda_knowledge"
+    assert INDEX_V2 == project.index_name("knowledge_v2") == "sda_knowledge_v2"
     assert project.label("Table") == "SDATable"
     assert project.generation_retention == 4
     assert project.schedule_interval_seconds == 30
