@@ -208,6 +208,16 @@ def _assert_ossie(ctx, driver):
     return _published_properties(nodes)[SALES]
 
 
+def _assert_metric_nodes(ctx, nodes, generation, expected_refs):
+    refs = Counter(
+        props["ref"] for labels, props in nodes if "SDAMetricDefinition" in labels
+    )
+    ctx.require(
+        refs == Counter(expected_refs),
+        f"unexpected metric definition nodes in {generation}: {refs}",
+    )
+
+
 def _assert_api(ctx, driver, generation, graph_concepts):
     listing = _get(ctx)
     ctx.require(
@@ -321,6 +331,9 @@ def check_ontology_phase1(ctx):
             ossie_props = _assert_ossie(ctx, driver)
             _vector_ids(ctx, ctx.generation)
             baseline, base_gen = _edit(ctx, path, baseline_overrides)
+            _assert_metric_nodes(
+                ctx, _nodes(driver, base_gen), base_gen, OSSIE_METRICS.keys()
+            )
             baseline_search = _search(ctx)
             baseline_ids = _vector_ids(ctx, base_gen)
             doc = ("语义覆盖指标", "overrides/semantic_overrides/metrics.md")
@@ -364,6 +377,7 @@ def check_ontology_phase1(ctx):
             }
             _assert_maps(ctx, driver, merged_gen, maps)
             _assert_metrics(ctx, driver, merged_gen, {**OSSIE_METRICS, METRIC: CONCEPT})
+            _assert_metric_nodes(ctx, nodes, merged_gen, {*OSSIE_METRICS, METRIC})
             ctx.require(
                 any(
                     log["stage"] == "concept"

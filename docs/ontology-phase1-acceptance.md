@@ -11,7 +11,7 @@
 | 同 slug 的覆盖层优先 | 第 3 轮只给同义词、描述，核对合并后仅有一个节点，来源为 `overrides`，保留 Ossie 名称和原映射 | 是 |
 | 修改概念后随知识代原子切换 | 第 4 轮用同一 SQLite 读快照轮询构建状态和当前代指针，发布后比对两代 Neo4j 节点清单、旧代属性和映射，核对物理节点和边的代隔离 | 是 |
 | 旧项目无本体时照常构建 | `issue_426.py::check_ontology_build` 的 legacy 分支使用 `samples/demo`。见 `~/wt/sda/scratch/426/handoff-test.md` | 引用 |
-| 指标 Markdown 与检索维持原行为 | 第 2、3 轮复用同一 Ossie 输入，基线覆盖层省略 concepts 和 concept_ref。两种指标、粒度行和旧指标正文均核对，三个固定查询的 `scope=all` 结果集合相等且无本体条目，embedding 输入数相等。完全无本体的旧项目检索沿用 #426 | 是 |
+| 指标 Markdown 与检索维持原行为 | 第 2、3 轮复用同一 Ossie 输入，基线覆盖层省略 concepts 和 concept_ref。两种指标、粒度行和旧指标正文均核对，无 concept_ref 的指标只出现在 Markdown，三个固定查询的 `scope=all` 结果集合相等且无本体条目，embedding 输入数相等。完全无本体的旧项目检索沿用 #426 | 是 |
 | Ossie 多 dataset 对应概念数 | 第 1 轮在图中核对 3 个 dataset 对应 3 个 Ossie 概念，ANSI_SQL 指标只出现在 `sales.md`。派生哈希键引用 `issue_425.py::check_ossie_ontology_incremental_build` | 是 |
 | 计算字段无 MAPS_TO 边 | 第 1 轮精确匹配全部 3 条派生边及字段标签，目标集合排除 `doubled` | 是 |
 | 悬空映射只告警，构建成功 | 第 3 轮核对目标不存在的告警，并验证实际边集合。分段证据为 #426 | 是 |
