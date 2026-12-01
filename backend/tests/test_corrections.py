@@ -661,9 +661,6 @@ def test_full_build_applies_field_override_on_reimport(tmp_path, monkeypatch):
         "read_sources",
         lambda *args: ([original], {"fields.json": "hash"}, None, {}),
     )
-    monkeypatch.setattr(
-        knowledge, "filter_records", lambda records, filters: (records, 0)
-    )
     monkeypatch.setattr(knowledge, "validate_records", lambda records: None)
     monkeypatch.setattr(
         knowledge,
@@ -703,6 +700,120 @@ def test_full_build_applies_field_override_on_reimport(tmp_path, monkeypatch):
             assert build.status == "succeeded", build.error
     assert observed == ["corrected", "corrected"]
     assert original.data["comment"] == "exported"
+
+
+def test_full_build_filters_ontology_after_overrides(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    from test_build_queue import configure
+
+    from semantica_dataagent import (
+        knowledge,
+        relationships,
+        semantic_overrides,
+        stages,
+    )
+    from semantica_dataagent.canonical import Record
+    from semantica_dataagent.db import Build, sessions
+    from semantica_dataagent.semantic_overrides import OverrideApplyResult
+    from semantica_dataagent.stage_contract import StageResult, StorageHandles
+
+    configure(tmp_path, monkeypatch)
+    monkeypatch.setattr(
+        knowledge,
+        "settings",
+        lambda: {
+            "source_directory": str(tmp_path),
+            "knowledge_generation": "old",
+            "embedding_model": "test",
+            "embedding_url": "http://localhost",
+            "neo4j_uri": "bolt://localhost",
+            "neo4j_user": "neo4j",
+            "milvus_uri": "http://localhost",
+        },
+    )
+    monkeypatch.setattr(knowledge, "configured", lambda *args, **kwargs: [])
+    monkeypatch.setattr(
+        knowledge,
+        "get_filters",
+        lambda: {
+            "database_include": [],
+            "database_exclude": ["ops"],
+            "task_include": [],
+            "task_exclude": [],
+        },
+    )
+    excluded = Record(
+        "field", {"database": "ops", "table": "orders", "name": "id"}, "fields.json"
+    )
+    surviving = Record(
+        "field", {"database": "dw", "table": "orders", "name": "id"}, "fields.json"
+    )
+    concept = Record(
+        "concept",
+        {
+            "ref": "concept:orders",
+            "name": "订单",
+            "maps_to": [{"ref": "field:ops.orders.id"}],
+        },
+        "concepts.json",
+    )
+    monkeypatch.setattr(
+        knowledge,
+        "read_sources",
+        lambda *args: (
+            [excluded, surviving, concept],
+            {"fields.json": "hash", "concepts.json": "hash"},
+            None,
+            {},
+        ),
+    )
+
+    def apply_with_retargeted_mapping(records, *args, **kwargs):
+        concept_record = next(record for record in records if record.kind == "concept")
+        concept_record.data["maps_to"] = [{"ref": "field:dw.orders.id"}]
+        return OverrideApplyResult(records=records, applied_count=1)
+
+    monkeypatch.setattr(
+        semantic_overrides, "apply_overrides_detailed", apply_with_retargeted_mapping
+    )
+    monkeypatch.setattr(knowledge, "validate_records", lambda records: None)
+    monkeypatch.setattr(
+        knowledge,
+        "build_storage",
+        lambda values, stats=None: nullcontext(
+            StorageHandles("new", None, None, values)
+        ),
+    )
+    monkeypatch.setattr(knowledge, "read_graph", lambda values: None)
+    monkeypatch.setattr(knowledge, "read_vectors", lambda values: None)
+    monkeypatch.setattr(knowledge, "prune_generations", lambda values: None)
+    monkeypatch.setattr(knowledge, "delete_generation_data", lambda values: None)
+    monkeypatch.setattr(relationships, "reconcile", lambda *args: None)
+    observed = []
+
+    def stage(records, generation, storage):
+        observed.extend(
+            record.data["ref"] for record in records if record.kind == "concept"
+        )
+        return StageResult()
+
+    monkeypatch.setattr(stages, "STAGES", [stage])
+    with sessions().begin() as db:
+        build = Build(
+            status="running",
+            started_at="2026-01-01T00:00:00+00:00",
+            counts="{}",
+            build_type="full",
+        )
+        db.add(build)
+        db.flush()
+        build_id = build.id
+    knowledge.run_build(build_id)
+    with sessions()() as db:
+        build = db.get(Build, build_id)
+        assert build.status == "succeeded", build.error
+    assert observed == ["concept:orders"]
 
 
 def test_user_can_submit_table_correction_via_rest(client, monkeypatch):

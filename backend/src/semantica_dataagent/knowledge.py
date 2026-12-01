@@ -47,7 +47,7 @@ from .db import (
 )
 from .embedding_client import EmbeddingStats
 from .embedding_client import embed as embedding_embed
-from .filters import filter_records, get_filters
+from .filters import filter_ontology, filter_source_records, get_filters
 from .plugins import configured
 from .refs import bounded_ref
 from .stage_contract import delete_batches
@@ -1268,7 +1268,9 @@ def run_build(build_id):
             build.generation = generation
             build.config_hash = config_hash
         records, hashes, commit, adapter_stats = read_sources(values, plugins)
-        records, filtered = filter_records(records, filters)
+        source_count = len(records)
+        records, filtered_targets = filter_source_records(records, filters)
+        filtered = source_count - len(records)
         from . import table_stage
         from .semantic_overrides import apply_overrides_detailed
 
@@ -1282,6 +1284,8 @@ def run_build(build_id):
             stale_overrides = list(override_result.stale_overrides)
         else:
             records = table_stage.apply_overrides(records, project.project_id)
+        records, filtered_ontology_count = filter_ontology(records, filtered_targets)
+        filtered += filtered_ontology_count
         if stale_overrides:
             _record_log(
                 build_id,
@@ -1999,13 +2003,13 @@ def build_candidate_generation(
         plugins = configured(project.project_id, project_type=project.project_type)
         filters = get_filters()
         records, _, _, _ = read_sources(cand_values, plugins)
-        records, _ = filter_records(records, filters)
+        records, filtered_targets = filter_source_records(records, filters)
         override_result = apply_overrides_detailed(
             records,
             project.project_id,
             source_dir=work_source,
         )
-        records = override_result.records
+        records, _ = filter_ontology(override_result.records, filtered_targets)
         validate_records(records)
 
         with build_storage(cand_values, stats) as storage:

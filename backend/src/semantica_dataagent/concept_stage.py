@@ -29,6 +29,7 @@ def _mapping_rows(mappings, generation, storage):
     rows = {}
     warnings = []
     dangling = 0
+    duplicate = 0
     for concept_ref, mapping in mappings:
         target_ref = target_refs[mapping["ref"]]
         if target_ref not in found:
@@ -39,19 +40,25 @@ def _mapping_rows(mappings, generation, storage):
                 )
             continue
         key = (concept_ref, target_ref)
-        if key not in rows:
-            rows[key] = {
-                "concept_ref": bounded_ref(concept_ref),
-                "target_ref": target_ref,
-                "properties": {
-                    attr: mapping[attr]
-                    for attr in ("description", "is_primary", "condition")
-                    if mapping.get(attr) is not None
-                },
-            }
-    if dangling > len(warnings):
-        warnings.append(f"concept maps_to 另有 {dangling - len(warnings)} 条")
-    return list(rows.values()), dangling, warnings
+        if key in rows:
+            duplicate += 1
+            if len(warnings) < _WARNING_LIMIT:
+                warnings.append(
+                    f"concept {concept_ref} maps_to 重复指向 {mapping['ref']}，保留首条映射"
+                )
+            continue
+        rows[key] = {
+            "concept_ref": bounded_ref(concept_ref),
+            "target_ref": target_ref,
+            "properties": {
+                attr: mapping[attr]
+                for attr in ("description", "is_primary", "condition")
+                if mapping.get(attr) is not None
+            },
+        }
+    if omitted := dangling + duplicate - len(warnings):
+        warnings.append(f"concept maps_to 另有 {omitted} 条")
+    return list(rows.values()), dangling, duplicate, warnings
 
 
 def write(records, generation, storage):
@@ -79,7 +86,9 @@ def write(records, generation, storage):
     if not concepts and not metrics:
         return StageResult()
 
-    maps_to, dangling, warnings = _mapping_rows(mappings, generation, storage)
+    maps_to, dangling, duplicate, warnings = _mapping_rows(
+        mappings, generation, storage
+    )
     has_metric = []
     orphans = 0
     for ref, metric in metrics.items():
@@ -138,6 +147,7 @@ def write(records, generation, storage):
             "maps_to_edge": len(maps_to),
             "has_metric_edge": len(has_metric),
             "concept_dangling_maps_to": dangling,
+            "concept_duplicate_maps_to": duplicate,
             "metric_definition_orphan": orphans,
         },
         warnings=warnings,

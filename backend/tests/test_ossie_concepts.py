@@ -9,8 +9,16 @@ from pathlib import Path
 import pytest
 import yaml
 from cryptography.fernet import Fernet
+
 from semantica_dataagent import knowledge, ossie_source, semantic_overrides
-from semantica_dataagent.canonical import _load_schema_and_validator
+from semantica_dataagent.canonical import Record, _load_schema_and_validator
+from semantica_dataagent.filters import (
+    DEFAULT_FILTERS,
+    filter_ontology,
+    filter_records,
+    filter_source_records,
+)
+from semantica_dataagent.refs import MAX_REF_BYTES
 
 
 def _dataset(name, source, **properties):
@@ -51,6 +59,186 @@ def _refs(result, kind):
 
 def _suffix(*names):
     return hashlib.sha256("\0".join(names).encode()).hexdigest()[:8]
+
+
+@pytest.mark.parametrize(
+    "database_rules",
+    [
+        pytest.param({"database_include": ["d*"]}, id="include"),
+        pytest.param({"database_exclude": ["op*"]}, id="exclude"),
+    ],
+)
+def test_database_filters_remove_only_ontology_with_all_targets_filtered(
+    tmp_path, database_rules
+):
+    fixture = Path(__file__).parent / "e2e" / "fixtures" / "issue_425" / "ossie"
+    shutil.copytree(fixture, tmp_path / "ossie")
+    _model(
+        tmp_path,
+        "computed.yaml",
+        "computed",
+        [
+            _dataset(
+                "orders",
+                "ops.orders",
+                fields=[{"name": "doubled", "expression": {"sql": "id * 2"}}],
+                metrics=[_metric("count", "Hive")],
+            )
+        ],
+    )
+    records = ossie_source.OssieAdapter().read(tmp_path, {}).records
+    sales = next(r for r in records if r.data.get("ref") == "concept:sales__orders")
+    sales.data["maps_to"].append({"ref": "field:retail.ops.orders.id"})
+    unresolved = Record(
+        "concept",
+        {
+            "ref": "concept:unresolved",
+            "name": "待补充",
+            "maps_to": [
+                {"ref": "field:retail.ops.orders.id"},
+                {"ref": "field:retail.ops.orders.missing"},
+            ],
+        },
+    )
+    records.append(unresolved)
+
+    kept, count = filter_records(records, {**DEFAULT_FILTERS, **database_rules})
+
+    assert {r.data["ref"] for r in kept if r.kind == "concept"} == {
+        "concept:computed__orders",
+        "concept:sales__orders",
+        "concept:sales_____1d4d4e85",
+        "concept:unresolved",
+    }
+    assert {r.data["ref"] for r in kept if r.kind == "metric_definition"} == {
+        "metric:computed__orders__count",
+        "metric:sales__orders__count",
+        "metric:sales______total_4b4e7a71",
+    }
+    assert count == 5  # two tables, one field, one concept and its metric
+    assert sales in kept and sales.data["maps_to"] == [
+        {"ref": "field:retail.dw.orders.id"},
+        {"ref": "field:retail.ops.orders.id"},
+    ]
+    assert unresolved in kept
+    knowledge.validate_records(kept)
+
+
+def _filter_records_fixture():
+    return [
+        Record("table", {"database": "ops", "name": "orders"}),
+        Record("field", {"database": "ops", "table": "orders", "name": "id"}),
+        Record("table", {"database": "dw", "name": "orders"}),
+        Record("field", {"database": "dw", "table": "orders", "name": "id"}),
+        Record(
+            "concept",
+            {
+                "ref": "concept:retargeted",
+                "name": "改指向订单",
+                "maps_to": [{"ref": "field:dw.orders.id"}],
+            },
+        ),
+        Record(
+            "metric_definition",
+            {
+                "ref": "metric:retargeted",
+                "name": "订单数",
+                "expression": "COUNT(*)",
+                "dialect": "hive",
+                "concept_ref": "concept:retargeted",
+            },
+        ),
+        Record(
+            "concept",
+            {
+                "ref": "concept:excluded-only",
+                "name": "仅排除库",
+                "maps_to": [{"ref": "field:ops.orders.id"}],
+            },
+        ),
+        Record(
+            "metric_definition",
+            {
+                "ref": "metric:excluded-only",
+                "name": "排除库指标",
+                "expression": "COUNT(*)",
+                "dialect": "hive",
+                "concept_ref": "concept:excluded-only",
+            },
+        ),
+        Record("concept", {"ref": "concept:no-mappings", "name": "暂无映射"}),
+    ]
+
+
+def test_filter_source_records_returns_excluded_database_endpoints():
+    records = _filter_records_fixture()
+    kept, filtered_targets = filter_source_records(
+        records, {**DEFAULT_FILTERS, "database_exclude": ["ops"]}
+    )
+
+    assert filtered_targets == {"table:ops.orders", "field:ops.orders.id"}
+    assert {
+        record.data["database"] for record in kept if "database" in record.data
+    } == {"dw"}
+    assert {record.data["ref"] for record in kept if record.kind == "concept"} == {
+        "concept:retargeted",
+        "concept:excluded-only",
+        "concept:no-mappings",
+    }
+
+
+def test_filter_ontology_keeps_concept_retargeted_by_override():
+    records = _filter_records_fixture()
+    source_records, filtered_targets = filter_source_records(
+        records, {**DEFAULT_FILTERS, "database_exclude": ["ops"]}
+    )
+
+    kept, removed = filter_ontology(source_records, filtered_targets)
+
+    assert removed == 2
+    assert {record.data["ref"] for record in kept if "ref" in record.data} == {
+        "concept:retargeted",
+        "metric:retargeted",
+        "concept:no-mappings",
+    }
+
+
+def test_filter_records_composes_source_and_ontology_filters():
+    records = _filter_records_fixture()
+
+    kept, removed = filter_records(
+        records, {**DEFAULT_FILTERS, "database_exclude": ["ops"]}
+    )
+
+    assert removed == 4
+    assert {record.data["ref"] for record in kept if "ref" in record.data} == {
+        "concept:retargeted",
+        "metric:retargeted",
+        "concept:no-mappings",
+    }
+
+
+def test_database_exclude_removes_concept_with_unbounded_mapping_ref():
+    table_name = "orders_" + "a" * MAX_REF_BYTES
+    table = Record("table", {"database": "ops", "name": table_name})
+    field = Record("field", {"database": "ops", "table": table_name, "name": "id"})
+    full_ref = f"field:ops.{table_name}.id"
+    concept = Record(
+        "concept",
+        {
+            "ref": "concept:ops-orders",
+            "name": "订单",
+            "maps_to": [{"ref": full_ref}],
+        },
+    )
+    assert full_ref != knowledge.reference(field.kind, field.data)
+
+    kept, removed = filter_records(
+        [table, field, concept], {**DEFAULT_FILTERS, "database_exclude": ["ops"]}
+    )
+
+    assert kept == []
+    assert removed == 3
 
 
 def test_datasets_emit_concepts_linked_to_canonical_fields(tmp_path):

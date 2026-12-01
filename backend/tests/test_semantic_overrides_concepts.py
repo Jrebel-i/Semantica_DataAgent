@@ -8,6 +8,8 @@ import pytest
 import yaml
 from cryptography.fernet import Fernet
 from jsonschema import Draft202012Validator
+from test_semantic_overrides import _headers, _setup_override_project, client  # noqa: F401
+
 from semantica_dataagent import (
     knowledge,
     source_directory,
@@ -17,7 +19,6 @@ from semantica_dataagent import (
 )
 from semantica_dataagent.canonical import Record, _load_schema_and_validator
 from semantica_dataagent.db import CorrectionProposal, MetadataOverride, sessions
-from test_semantic_overrides import _headers, _setup_override_project, client  # noqa: F401
 
 SLUG = "flights__booking"
 REF = f"concept:{SLUG}"
@@ -323,6 +324,90 @@ def test_metric_can_link_to_existing_ossie_concept(source):
         "concept_ref": REF,
         "source": "overrides",
     }
+
+
+@pytest.mark.parametrize(
+    ("key", "concept_slug", "dialect"),
+    [
+        pytest.param(METRIC_KEY, SLUG, "hive", id="same-ref"),
+        pytest.param(METRIC_KEY, SLUG, None, id="inherited-dialect"),
+        pytest.param(METRIC_KEY, "missing", "hive", id="stale-concept"),
+        pytest.param("another-count", SLUG, "hive", id="different-ref"),
+    ],
+)
+def test_metric_override_merges_only_matching_ref_with_existing_concept(
+    source, key, concept_slug, dialect
+):
+    original_ref = "concept:flights__orders"
+    ossie_path = "ossie/flights.yaml"
+    base = Record(
+        "metric_definition",
+        {
+            "ref": METRIC_REF,
+            "name": "原指标",
+            "expression": "COUNT(id)",
+            "dialect": "spark",
+            "concept_ref": original_ref,
+            "grain": "日",
+            "filters": ["id IS NOT NULL"],
+            "source": "ossie",
+        },
+        ossie_path,
+        source_files=[ossie_path],
+    )
+    entry = {
+        "name": METRIC["name"],
+        "expression": METRIC["expression"],
+        "concept_ref": concept_slug,
+        "filters": [],
+    }
+    if dialect is not None:
+        entry["dialect"] = dialect
+    result = apply(
+        source,
+        {"metrics": {key: entry}},
+        [
+            Record("concept", {"ref": original_ref, "name": "航班订单"}),
+            Record("concept", {"ref": REF, "name": "航班预订"}),
+            base,
+        ],
+    )
+    metrics = [r for r in result.records if r.kind == "metric_definition"]
+    assert len(metrics) == (2 if key != METRIC_KEY else 1)
+    knowledge.validate_records(result.records)
+    for metric in metrics:
+        _load_schema_and_validator("metric_definition")[1].validate(metric.data)
+
+    if concept_slug == "missing":
+        assert metrics == [base]
+        assert result.stale_overrides == [
+            {
+                "kind": "metric",
+                "key": key,
+                "reason": "Concept concept:missing not found",
+            }
+        ]
+        return
+
+    assert result.stale_overrides == []
+    metric = next(r for r in metrics if r.data["ref"] == f"metric:{key}")
+    expected = {
+        **METRIC,
+        "dialect": dialect or "spark",
+        "ref": f"metric:{key}",
+        "concept_ref": REF,
+        "filters": [],
+        "source": "overrides",
+    }
+    if key == METRIC_KEY:
+        assert metric.data == {**expected, "grain": "日"}
+        assert metric.source_files == [ossie_path, overrides.OVERRIDE_RELATIVE_PATH]
+        assert base.data["concept_ref"] == original_ref
+        assert base.source_files == [ossie_path]
+    else:
+        assert metric.data == expected
+        assert list(metric.source_files) == [overrides.OVERRIDE_RELATIVE_PATH]
+        assert metrics[0] == base
 
 
 def test_metric_with_invalid_sql_cannot_generate_definition_or_markdown(source):
