@@ -1991,3 +1991,41 @@ def test_incremental_and_fallback_failure_preserve_published_graph(
         n for n in graph.nodes if n["props"].get("generation") == old_generation
     ] == old_nodes
     assert graph.rels == old_rels
+
+
+def test_deleted_ontology_refs_are_accounted_in_incremental_build(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent.knowledge import hash_difference
+    from semantica_dataagent.refs import bounded_ref
+
+    _setup_db(tmp_path, monkeypatch)
+    source = tmp_path / "source"
+    source.mkdir()
+    concept_ref = "concept:" + "booking" * 300
+    metric_ref = "metric:bookings"
+    concepts_path = source / "concepts.json"
+    metrics_path = source / "metric_definitions.json"
+    concepts_path.write_text(json.dumps([{"ref": concept_ref, "name": "航班预订"}]))
+    metrics_path.write_text(
+        json.dumps([{"ref": metric_ref, "expression": "COUNT(*)", "dialect": "hive"}])
+    )
+    base_settings = _wire_stores(
+        monkeypatch, source, _InMemoryGraph(), _InMemoryVectors()
+    )
+
+    full = _run_build(base_settings, "full")
+    assert full["status"] == "succeeded", full["error"]
+    assert set(full["entity_hashes"]) == {concept_ref, metric_ref}
+
+    concepts_path.unlink()
+    metrics_path.unlink()
+    inc = _run_build(base_settings, "incremental")
+    assert inc["status"] == "succeeded", inc["error"]
+    assert inc["build_type"] == "incremental"
+    assert hash_difference(full["entity_hashes"], inc["entity_hashes"])["deleted"] == {
+        concept_ref,
+        metric_ref,
+    }
+    assert inc["affected_files"]["entities"] == [concept_ref, metric_ref]
+    assert inc["affected_files"]["vector_ids"] == [bounded_ref(concept_ref), metric_ref]
