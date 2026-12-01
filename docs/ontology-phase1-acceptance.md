@@ -1,7 +1,7 @@
 # 本体层一期验收对照表
 
 范围为 [#421](https://github.com/Jrebel-i/Semantica_DataAgent/issues/421) 和 [#429](https://github.com/Jrebel-i/Semantica_DataAgent/issues/429)。
-现场后端证据为 [issue_429.py](../backend/tests/e2e/checks/issue_429.py) 的 `check_ontology_phase1`，变异后复跑日志见 `~/wt/sda/scratch/429/acceptance-final.log`。
+现场后端证据为 [issue_429.py](../backend/tests/e2e/checks/issue_429.py) 的 `check_ontology_phase1`，变异后复跑日志见 `~/wt/sda/scratch/429/acceptance-followup.log`。
 检查在测试集群 Neo4j、Milvus 和 embedding 上运行一轮全量、六轮增量。源目录使用 #425 夹具副本，覆盖定义取自 #426 和 #429。
 
 | #429 验收项 | 证据 | 本票复验 |
@@ -22,7 +22,7 @@
 | `pnpm --dir web check:types` | `~/wt/sda/scratch/429/types.log`，退出 0 | 是 |
 | 删除概念计入 `affected_files.entities` | 第 7 轮核对删除哈希、节点及 MAPS_TO 和 HAS_METRIC 边，指标 Markdown 保留。悬空指标节点保留项见下方预期失败 | 是，指标节点项 XFAIL |
 | 改名产生新哈希并更新节点 | 第 5、6 轮的 `entity_hashes` 仅 `concept:sales__orders` 改变，变更记账含该键，新代名称更新，旧代从代列表移除后，Neo4j 节点和 Milvus 集合均已清理 | 是 |
-| Milvus 无本体向量 | 枚举第 1–3 轮 Milvus 集合的主键，排除 `concept:` 和 `metric:` 前缀，第 2、3 轮主键集合完全相等 | 是 |
+| Milvus 无本体向量 | 逐轮枚举 Milvus 主键，排除 `concept:` 和 `metric:` 前缀。第 2–7 轮的主键集合完全相同 | 是 |
 | 概念 REST 与图一致 | 第 3 轮比对 `GET /api/v1/concepts` 的数量与 ref 集合，并按 #427 的图读取辅助函数核对 `retail-orders` 详情 | 是 |
 
 前端实跑共 2 个文件、68 个用例通过，日志为 `~/wt/sda/scratch/429/frontend.log`。

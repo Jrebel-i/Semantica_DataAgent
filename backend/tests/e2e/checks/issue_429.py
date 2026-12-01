@@ -185,6 +185,15 @@ def _vector_ids(ctx, generation):
     return ids
 
 
+def _assert_same_vectors(ctx, generation, baseline_ids):
+    actual = _vector_ids(ctx, generation)
+    ctx.require(
+        actual == baseline_ids,
+        f"vector IDs changed in {generation}: "
+        f"added={sorted(actual - baseline_ids)}, removed={sorted(baseline_ids - actual)}",
+    )
+
+
 def _assert_ossie(ctx, driver):
     nodes = _nodes(driver, ctx.generation)
     concepts = [props for labels, props in nodes if "SDAConcept" in labels]
@@ -412,10 +421,7 @@ def check_ontology_phase1(ctx):
                     if "SDAConcept" in labels
                 },
             )
-            ctx.require(
-                _vector_ids(ctx, merged_gen) == baseline_ids,
-                "overlay ontology changed vector IDs",
-            )
+            _assert_same_vectors(ctx, merged_gen, baseline_ids)
             ctx.require(
                 merged["counts"]["embedding_inputs"]
                 == baseline["counts"]["embedding_inputs"],
@@ -447,20 +453,24 @@ def check_ontology_phase1(ctx):
             )
             _assert_maps(ctx, driver, merged_gen, maps)
             _assert_isolated(ctx, driver, merged_gen, cleared_gen, old_graph)
+            _assert_same_vectors(ctx, cleared_gen, baseline_ids)
 
             del sales["maps_to"]
             del sales["description"]
             restored, restored_gen = _edit(ctx, path, overrides)
             _assert_maps(ctx, driver, restored_gen, maps)
+            _assert_same_vectors(ctx, restored_gen, baseline_ids)
 
             _set_retention(ctx, 1)
             sales["name"] = RENAMED
             renamed, renamed_gen = _edit(ctx, path, overrides)
             _assert_rename(ctx, driver, restored, renamed, restored_gen, renamed_gen)
+            _assert_same_vectors(ctx, renamed_gen, baseline_ids)
 
             del overrides["concepts"]["retail-orders"]
             deleted, deleted_gen = _edit(ctx, path, overrides)
             orphan_xfail = _assert_deletion(ctx, driver, deleted, deleted_gen)
+            _assert_same_vectors(ctx, deleted_gen, baseline_ids)
             ctx.require(
                 _metric_document(ctx, *doc) == actual_doc,
                 f"deleting {CONCEPT} changed the metrics Markdown",
