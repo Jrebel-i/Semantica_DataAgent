@@ -1,0 +1,308 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Tag } from "antd";
+import type { components } from "./api";
+import type { Messages } from "./i18n";
+import type { TableSummary } from "./tableDetail";
+
+type ConceptList = components["schemas"]["ConceptList"];
+type ConceptDetail = components["schemas"]["ConceptDetail"];
+
+const CONCEPT_PAGE_SIZE = 200;
+const SHOWN_SYNONYMS = 3;
+
+async function fetchConcepts<T>(
+  path: string,
+  params: URLSearchParams,
+  token: string,
+  signal: AbortSignal,
+): Promise<T> {
+  const response = await fetch(`/api/v1/concepts${path}?${params}`, {
+    headers: { Authorization: `Bearer ${token}` },
+    signal,
+  });
+  if (!response.ok) throw new Error(`concept request: ${response.status}`);
+  return response.json() as Promise<T>;
+}
+
+export function useKnowledgeConcepts(
+  token: string,
+  project: string,
+  needle: string,
+  enabled: boolean,
+) {
+  const request = useRef<AbortController | null>(null);
+  const [listing, setListing] = useState<
+    (ConceptList & { project: string; needle: string; page: number }) | null
+  >(null);
+  const [loading, setLoading] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
+  const current =
+    enabled && listing?.project === project && listing.needle === needle
+      ? listing
+      : null;
+
+  const loadPage = useCallback(
+    async (page: number, signal: AbortSignal) => {
+      const params = new URLSearchParams({
+        project,
+        page: String(page),
+        page_size: String(CONCEPT_PAGE_SIZE),
+      });
+      if (needle) params.set("name", needle);
+      setLoading(true);
+      setMoreFailed(false);
+      try {
+        const result = await fetchConcepts<ConceptList>(
+          "",
+          params,
+          token,
+          signal,
+        );
+        if (signal.aborted) return;
+        setListing((previous) => ({
+          project,
+          needle,
+          page,
+          total: result.total,
+          items:
+            page === 1 ||
+            previous?.project !== project ||
+            previous.needle !== needle
+              ? result.items
+              : [
+                  ...new Map(
+                    [...previous.items, ...result.items].map((item) => [
+                      item.ref,
+                      item,
+                    ]),
+                  ).values(),
+                ],
+        }));
+      } catch {
+        if (!signal.aborted && page > 1) setMoreFailed(true);
+      } finally {
+        if (!signal.aborted) setLoading(false);
+      }
+    },
+    [needle, project, token],
+  );
+
+  useEffect(() => {
+    setListing(null);
+    setMoreFailed(false);
+    setLoading(false);
+    if (!enabled) return;
+    const controller = new AbortController();
+    request.current = controller;
+    void loadPage(1, controller.signal);
+    return () => {
+      controller.abort();
+      request.current = null;
+    };
+  }, [enabled, loadPage]);
+
+  const page = current?.page;
+  const showMore = useCallback(() => {
+    if (page && request.current && !loading)
+      void loadPage(page + 1, request.current.signal);
+  }, [loadPage, loading, page]);
+
+  return {
+    items: current?.items,
+    total: current?.total ?? 0,
+    remaining: current
+      ? Math.max(0, current.total - current.page * CONCEPT_PAGE_SIZE)
+      : 0,
+    loading,
+    moreFailed,
+    showMore,
+  };
+}
+
+export function conceptSourceText(
+  source: ConceptDetail["source"],
+  t: Messages,
+) {
+  if (source === "overrides") return t.conceptSourceManual;
+  if (source === "ossie") return t.conceptSourceOssie;
+  return t.conceptSourceOther;
+}
+
+function mappingTarget(ref: string, tables: TableSummary[]) {
+  if (ref.startsWith("table:")) {
+    const table = tables.find((row) => row.ref === ref);
+    return table ? { table, field: undefined } : null;
+  }
+  if (!ref.startsWith("field:") || ref.includes("#")) return null;
+
+  // The backend escapes dots inside ref segments, so only the last dot
+  // separates the encoded field name from the exact parent table key.
+  const separator = ref.lastIndexOf(".");
+  if (separator < 0) return null;
+  const tableRef = `table:${ref.slice("field:".length, separator)}`;
+  const table = tables.find((row) => row.ref === tableRef);
+  if (!table) return null;
+  try {
+    const field = decodeURIComponent(ref.slice(separator + 1));
+    return field ? { table, field } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function KnowledgeConceptDetail({
+  conceptRef,
+  token,
+  project,
+  tables,
+  onSelectTable,
+  messages: t,
+}: {
+  conceptRef: string;
+  token: string;
+  project: string;
+  tables: TableSummary[];
+  onSelectTable: (table: TableSummary, field?: string) => void;
+  messages: Messages;
+}) {
+  const [detail, setDetail] = useState<ConceptDetail | null | undefined>();
+  const [allSynonyms, setAllSynonyms] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetchConcepts<ConceptDetail>(
+      `/${encodeURIComponent(conceptRef)}`,
+      new URLSearchParams({ project }),
+      token,
+      controller.signal,
+    )
+      .then((result) => {
+        if (!controller.signal.aborted) setDetail(result);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setDetail(null);
+      });
+    return () => controller.abort();
+  }, [conceptRef, project, token]);
+
+  if (detail === undefined)
+    return (
+      <div className="empty-state" role="status">
+        {t.loadingConcept}
+      </div>
+    );
+  if (detail === null)
+    return <div className="empty-state">{t.conceptDetailUnavailable}</div>;
+
+  const synonyms = detail.synonyms ?? [];
+
+  return (
+    <article className="knowledge-concept">
+      <header className="detail-header">
+        <div>
+          <h1 className="detail-title">{detail.name}</h1>
+          {detail.description && (
+            <p className="detail-subtitle">{detail.description}</p>
+          )}
+        </div>
+        <Tag>{conceptSourceText(detail.source, t)}</Tag>
+      </header>
+      {synonyms.length > 0 && (
+        <section className="detail-section">
+          <h2 className="detail-section-title">{t.conceptSynonyms}</h2>
+          <ul className="concept-synonyms">
+            {(allSynonyms ? synonyms : synonyms.slice(0, SHOWN_SYNONYMS)).map(
+              (synonym, index) => (
+                <li key={index}>{synonym}</li>
+              ),
+            )}
+          </ul>
+          {synonyms.length > SHOWN_SYNONYMS && (
+            <button
+              className="tree-doc-link concept-synonym-toggle"
+              type="button"
+              aria-expanded={allSynonyms}
+              onClick={() => setAllSynonyms(!allSynonyms)}
+            >
+              {allSynonyms ? t.collapseMessage : t.expandMessage}
+            </button>
+          )}
+        </section>
+      )}
+      <section className="detail-section">
+        <h2 className="detail-section-title">{t.conceptMappedFields}</h2>
+        {detail.maps_to.length === 0 ? (
+          <p className="muted">{t.conceptNoMappings}</p>
+        ) : (
+          <ul className="concept-items">
+            {detail.maps_to.map((mapping) => {
+              const target = mappingTarget(mapping.ref, tables);
+              return (
+                <li key={mapping.ref}>
+                  <div className="concept-item-heading">
+                    {target ? (
+                      <button
+                        className="concept-mapping-link"
+                        type="button"
+                        onClick={() =>
+                          onSelectTable(target.table, target.field)
+                        }
+                      >
+                        {mapping.name}
+                      </button>
+                    ) : (
+                      <strong>{mapping.name}</strong>
+                    )}
+                    {mapping.is_primary && <Tag>{t.conceptPreferredField}</Tag>}
+                  </div>
+                  {mapping.description && (
+                    <div>
+                      <span className="muted">{t.conceptMappingNote}</span>{" "}
+                      {mapping.description}
+                    </div>
+                  )}
+                  {mapping.condition && (
+                    <div>
+                      <span className="muted">{t.conceptCondition}</span>{" "}
+                      <code>{mapping.condition}</code>
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+      <section className="detail-section">
+        <h2 className="detail-section-title">{t.conceptMetrics}</h2>
+        {detail.metrics.length === 0 ? (
+          <p className="muted">{t.conceptNoMetrics}</p>
+        ) : (
+          <ul className="concept-items">
+            {detail.metrics.map((metric) => (
+              <li key={metric.ref}>
+                <strong>{metric.name}</strong>
+                <dl className="concept-metric-details">
+                  <dt>{t.conceptExpression}</dt>
+                  <dd>
+                    <pre className="concept-expression">
+                      <code>{metric.expression}</code>
+                    </pre>
+                  </dd>
+                  <dt>{t.conceptDialect}</dt>
+                  <dd>{metric.dialect}</dd>
+                  {metric.grain && (
+                    <>
+                      <dt>{t.conceptGrain}</dt>
+                      <dd>{metric.grain}</dd>
+                    </>
+                  )}
+                </dl>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+    </article>
+  );
+}

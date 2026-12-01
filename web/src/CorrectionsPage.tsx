@@ -286,6 +286,7 @@ function formatEvidenceTime(value: string | null | undefined): string {
 function discoveryKindText(kind: string | undefined, t: Messages): string {
   if (kind === "relationship") return t.discoveryKindRelationship;
   if (kind === "metric") return t.discoveryKindMetric;
+  if (kind === "concept") return t.discoveryKindConcept;
   if (kind === "filter_rule") return t.discoveryKindFilterRule;
   if (kind === "table") return t.discoveryKindTable;
   if (kind === "field") return t.discoveryKindField;
@@ -1404,7 +1405,12 @@ export function CorrectionsPage({
                   )}
                   <ProposalEvidenceCard proposal={selected} t={t} />
                   <DiffViewer
-                    diff={selected.diff}
+                    diff={
+                      selected.diff.trim() ||
+                      selected.structured_patch?.concepts === undefined
+                        ? selected.diff
+                        : JSON.stringify(selected.structured_patch, null, 2)
+                    }
                     messages={t}
                     title={safeDecodePath(selected.target)}
                     defaultMode="split"

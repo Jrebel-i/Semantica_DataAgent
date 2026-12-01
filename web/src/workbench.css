@@ -2391,6 +2391,96 @@ button.clarification-option-toggle:hover {
 .tree-doc-link:hover {
   color: var(--teal);
 }
+.tree-concept-link > span:first-child {
+  font-family: inherit;
+}
+
+.tree-concept-link .ant-tag {
+  flex: none;
+  margin-inline-end: 0;
+}
+
+.knowledge-concept {
+  overflow-wrap: anywhere;
+}
+
+.knowledge-concept .detail-header > div {
+  min-width: 0;
+}
+
+.concept-synonyms,
+.concept-items {
+  display: grid;
+  gap: var(--admin-space-8);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.concept-synonyms {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.concept-synonyms li,
+.concept-items > li {
+  min-width: 0;
+  padding: var(--admin-space-8) var(--admin-space-12);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+.concept-synonym-toggle {
+  width: fit-content;
+  margin-top: var(--admin-space-8);
+}
+
+.concept-item-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--admin-space-8);
+}
+
+.concept-mapping-link {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-align: left;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.concept-metric-details {
+  margin: var(--admin-space-8) 0 0;
+}
+
+.concept-metric-details dt {
+  color: var(--muted);
+}
+
+.concept-metric-details dd {
+  margin: 0 0 var(--admin-space-8);
+}
+
+.concept-expression {
+  margin: 0;
+  padding: var(--admin-space-8);
+  border-radius: var(--radius);
+  background: var(--sub);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.concept-expression code {
+  font: inherit;
+  user-select: text;
+}
 .correction-form {
   display: flex;
   flex-direction: column;
