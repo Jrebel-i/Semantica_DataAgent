@@ -216,7 +216,19 @@ def test_apply_creates_schema_valid_concept_from_yaml(source):
     _load_schema_and_validator("concept")[1].validate(concept.data)
 
 
-def test_apply_overlays_ossie_concept_and_clears_mappings(source):
+@pytest.mark.parametrize(
+    ("patch", "expected_mappings"),
+    [
+        pytest.param({}, [MAPPING], id="omitted"),
+        pytest.param({"maps_to": []}, [], id="clear"),
+        pytest.param(
+            {"maps_to": [{"ref": "table:flights.bookings"}]},
+            [{"ref": "table:flights.bookings"}],
+            id="replace",
+        ),
+    ],
+)
+def test_apply_overlays_ossie_concept_mappings(source, patch, expected_mappings):
     data = {
         "ref": REF,
         "source": "ossie",
@@ -226,9 +238,7 @@ def test_apply_overlays_ossie_concept_and_clears_mappings(source):
         "maps_to": [MAPPING],
     }
     base = Record("concept", data, "ossie/model.yaml", "flights", ("ossie/model.yaml",))
-    result = apply(
-        source, {"concepts": {SLUG: {"name": "航班预订", "maps_to": []}}}, [base]
-    )
+    result = apply(source, {"concepts": {SLUG: {"name": "航班预订", **patch}}}, [base])
     assert result.stale_overrides == []
     assert result.applied_count == 1
     (concept,) = result.records
@@ -236,7 +246,7 @@ def test_apply_overlays_ossie_concept_and_clears_mappings(source):
         **data,
         "name": "航班预订",
         "source": "overrides",
-        "maps_to": [],
+        "maps_to": expected_mappings,
     }
     assert set(concept.source_files) == {
         "ossie/model.yaml",
@@ -313,6 +323,17 @@ def test_metric_can_link_to_existing_ossie_concept(source):
         "concept_ref": REF,
         "source": "overrides",
     }
+
+
+def test_metric_with_invalid_sql_cannot_generate_definition_or_markdown(source):
+    base = Record("concept", {"ref": REF, "source": "ossie", "name": "航班预订"})
+    metric = {**METRIC, "concept_ref": SLUG, "expression": "SUM("}
+    result = apply(source, {"metrics": {METRIC_KEY: metric}}, [base])
+    assert [record.kind for record in result.records] == ["concept"]
+    assert result.applied_count == 0
+    (stale,) = result.stale_overrides
+    assert stale["kind"] == "metric" and stale["key"] == METRIC_KEY
+    assert "SQL" in stale["reason"]
 
 
 @pytest.mark.parametrize(
