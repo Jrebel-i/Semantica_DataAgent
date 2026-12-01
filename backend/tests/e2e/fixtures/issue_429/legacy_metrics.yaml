@@ -1,0 +1,6 @@
+legacy-order-ids:
+  name: 旧版订单编号数
+  description: 已有订单口径
+  expression: COUNT(id)
+  dialect: hive
+  table: retail.dw.orders
