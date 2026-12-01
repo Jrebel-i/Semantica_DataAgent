@@ -213,6 +213,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/concepts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Concepts */
+        get: operations["list_concepts_api_v1_concepts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/concepts/{ref}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Concept Detail */
+        get: operations["concept_detail_api_v1_concepts__ref__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/conversations": {
         parameters: {
             query?: never;
@@ -2295,6 +2329,74 @@ export interface components {
             name: string;
             /** Ref */
             ref: string;
+        };
+        /** ConceptDetail */
+        ConceptDetail: {
+            /** Description */
+            description?: string | null;
+            /** Maps To */
+            maps_to: components["schemas"]["ConceptMapping"][];
+            /** Metrics */
+            metrics: components["schemas"]["ConceptMetric"][];
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
+            /** Source */
+            source: ("overrides" | "ossie" | "discovery") | null;
+            /** Synonyms */
+            synonyms?: string[];
+        };
+        /** ConceptList */
+        ConceptList: {
+            /** Items */
+            items: components["schemas"]["ConceptSummary"][];
+            /** Total */
+            total: number;
+        };
+        /** ConceptMapping */
+        ConceptMapping: {
+            /** Condition */
+            condition?: string | null;
+            /** Description */
+            description?: string | null;
+            /**
+             * Is Primary
+             * @default false
+             */
+            is_primary: boolean;
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
+        };
+        /** ConceptMetric */
+        ConceptMetric: {
+            /** Dialect */
+            dialect: string;
+            /** Expression */
+            expression: string;
+            /** Grain */
+            grain?: string | null;
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
+        };
+        /** ConceptSummary */
+        ConceptSummary: {
+            /** Maps To Count */
+            maps_to_count: number;
+            /** Metric Count */
+            metric_count: number;
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
+            /** Source */
+            source: ("overrides" | "ossie" | "discovery") | null;
+            /** Synonyms */
+            synonyms?: string[];
         };
         /** ConversationDetail */
         ConversationDetail: {
@@ -5476,6 +5578,76 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_concepts_api_v1_concepts_get: {
+        parameters: {
+            query?: {
+                source?: ("overrides" | "ossie") | null;
+                name?: string | null;
+                page?: number;
+                page_size?: number;
+                project?: string | null;
+                project_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConceptList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    concept_detail_api_v1_concepts__ref__get: {
+        parameters: {
+            query?: {
+                project?: string | null;
+                project_id?: string | null;
+            };
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConceptDetail"];
                 };
             };
             /** @description Validation Error */

@@ -943,6 +943,7 @@ def build_detail(
         return build_view(row)
 
 
+from .concept_api import router as concept_router
 from .dimension_api import lookup_dim_values as _lookup_dim_values
 from .personal_settings import router as personal_settings_router
 from .query_api import execute_query as _execute_query
@@ -963,6 +964,7 @@ from .task_api import router as task_router
 app.include_router(query_router)
 app.include_router(personal_settings_router)
 app.include_router(table_router)
+app.include_router(concept_router)
 app.include_router(task_router)
 
 from .document_api import list_categories as _list_categories
