@@ -3980,6 +3980,8 @@ def test_discovery_run_records_failed_synthesis_batches(
     [
         "repeat",
         "merge",
+        "long-reason",
+        "newest-pending",
         "l1",
         "applying",
         "approved",
@@ -4005,7 +4007,7 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
     table_key = "shop.dwd_orders"
     field_key = f"{table_key}.amount"
 
-    def run(*, comment, table="dwd_orders", field=False):
+    def run(*, comment, table="dwd_orders", field=False, reason=None):
         patch = {
             "version": 1,
             "tables": {
@@ -4030,16 +4032,43 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
             owner_id=owner_id,
             llm_fn=lambda _: {
                 "proposals": [
-                    {"route": "override", "reason": comment, "structured_patch": patch}
+                    {
+                        "route": "override",
+                        "reason": reason if reason is not None else comment,
+                        "structured_patch": patch,
+                    }
                 ]
             },
         )
         return _wait_run_terminal(client, admin_token, run_id)
 
-    first = run(comment="订单明细表")
+    previous_head = "旧提案的关键说明"
+    incoming_head = "本次补充的关键说明"
+    fixed_id = "2e2a28395657401a82e19c679e914c2a"
+    if scenario == "merge":
+        propose = corrections.propose_in_project
+        with monkeypatch.context() as proposal_patch:
+            proposal_patch.setattr(
+                corrections,
+                "propose_in_project",
+                lambda *args, **kwargs: propose(*args, **kwargs, proposal_id=fixed_id),
+            )
+            first = run(comment="订单明细表")
+        assert first["proposal_ids"] == [fixed_id]
+    else:
+        first = run(
+            comment="订单明细表",
+            reason=previous_head + "旧" * 20000 if scenario == "long-reason" else None,
+        )
     assert first["status"] == "completed"
     assert first["proposals_created"] == 1
     prop_id = first["proposal_ids"][0]
+
+    def proposal_snapshot(row):
+        return {
+            column.key: getattr(row, column.key)
+            for column in CorrectionProposal.__table__.columns
+        }
 
     with sessions().begin() as db:
         row = db.get(CorrectionProposal, prop_id)
@@ -4061,11 +4090,20 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
                 "comment": "历史字段",
             }
             row.structured_patch = json.dumps(patch)
+        if scenario == "newest-pending":
+            older = CorrectionProposal(
+                **{
+                    **proposal_snapshot(row),
+                    "id": "older-overlapping-proposal",
+                    "created_at": row.created_at - timedelta(days=1),
+                    "reason": "较早的原始说明",
+                }
+            )
+            db.add(older)
         db.flush()
-        before = {
-            column.key: getattr(row, column.key)
-            for column in CorrectionProposal.__table__.columns
-        }
+        before = proposal_snapshot(row)
+        if scenario == "newest-pending":
+            older_before = proposal_snapshot(older)
 
     if scenario == "race":
         synthesize = knowledge_synthesizer.synthesize_proposals
@@ -4105,7 +4143,18 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
     second = run(
         comment="每笔交易的账务流水",
         table="dim_user" if scenario == "unrelated" else "dwd_orders",
-        field=scenario in {"merge", "l1", "applying", "approved", "race", "write-race"},
+        field=scenario
+        in {
+            "merge",
+            "long-reason",
+            "newest-pending",
+            "l1",
+            "applying",
+            "approved",
+            "race",
+            "write-race",
+        },
+        reason=incoming_head + "新" * 20000 if scenario == "long-reason" else None,
     )
     with sessions()() as db:
         stats = json.loads(db.get(DiscoveryRun, second["id"]).config_snapshot)[
@@ -4113,6 +4162,10 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
         ]
         row = db.get(CorrectionProposal, prop_id)
         after = {key: getattr(row, key) for key in before}
+        if scenario == "newest-pending":
+            older_after = proposal_snapshot(
+                db.get(CorrectionProposal, older_before["id"])
+            )
         proposals = db.query(CorrectionProposal).all()
         new_proposals = [
             json.loads(item.structured_patch)
@@ -4122,6 +4175,25 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
 
     assert len(second["candidates"]) == 1
     candidate = second["candidates"][0]
+    if scenario == "long-reason":
+        assert candidate["decision"] == "merged"
+        reason = after["reason"]
+        assert len(reason) == 20000
+        previous, note = reason.split("\n\n", 1)
+        assert len(previous) == 10000
+        assert previous.startswith(previous_head)
+        assert note.startswith(f"合并新增覆盖键 fields/{field_key}：{incoming_head}")
+        return
+
+    if scenario == "newest-pending":
+        assert second["merged_proposal_ids"] == [prop_id]
+        assert candidate["decision"] == "merged"
+        assert candidate["proposal_id"] == prop_id
+        assert field_key in json.loads(after["structured_patch"])["fields"]
+        assert older_after == older_before
+        assert len(proposals) == 2
+        return
+
     if scenario == "merge":
         assert second["proposals_created"] == second["duplicates_skipped"] == 0
         assert stats["proposals_merged"] == 1
@@ -4131,7 +4203,7 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
         assert "合并" in second["summary"]
         assert candidate["decision"] == "merged"
         assert candidate["proposal_id"] == prop_id
-        assert prop_id in candidate["reason"] and field_key in candidate["reason"]
+        assert candidate["reason"] == f"已合并至提案，新增覆盖键 fields/{field_key}"
         assert not new_proposals
         for key in before.keys() - {
             "patch",

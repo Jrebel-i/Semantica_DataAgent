@@ -1526,7 +1526,7 @@ async def _execute_discovery_run_async(
                         prop_id = merge_id
                         decision = "merged"
                         decision_reason = (
-                            f"已合并至提案 {prop_id}，新增覆盖键 "
+                            "已合并至提案，新增覆盖键 "
                             f"{knowledge_synthesizer.override_key_summary(added)}"
                         )
                         audit_target = cand.target
