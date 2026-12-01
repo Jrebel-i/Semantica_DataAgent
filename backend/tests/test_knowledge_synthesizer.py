@@ -6,6 +6,7 @@ import json
 import subprocess
 from pathlib import Path
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 
@@ -511,6 +512,71 @@ def test_synthesizer_resolves_default_and_override_providers_and_raises_when_mis
     assert out.is_new_file is True
     assert out.target == "document:knowledge/faq/guide.md"
     assert out.resolved_path == "knowledge/faq/guide.md"
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected"),
+    [(None, 16384), ("32768", 32768), ("invalid", 16384), ("0", 16384), ("-1", 16384)],
+)
+def test_anthropic_synthesis_request_max_tokens(monkeypatch, env_value, expected):
+    from semantica_dataagent import knowledge_synthesizer
+
+    if env_value is None:
+        monkeypatch.delenv("DATAAGENT_LLM_MAX_TOKENS", raising=False)
+    else:
+        monkeypatch.setenv("DATAAGENT_LLM_MAX_TOKENS", env_value)
+
+    def fake_post(url, *, json, **_kwargs):
+        assert url == "https://provider.example/v1/messages"
+        assert json["max_tokens"] == expected
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "content": [{"type": "text", "text": '{"proposals": []}'}],
+                "stop_reason": "end_turn",
+                "usage": {"output_tokens": 8},
+            },
+        )
+
+    monkeypatch.setattr(knowledge_synthesizer.httpx, "post", fake_post)
+    provider = {
+        "type": "anthropic-messages",
+        "base_url": "https://provider.example",
+        "model": "deepseek-v4.1-flash-0.4#claude",
+    }
+    assert knowledge_synthesizer.invoke_llm_json(provider, "Synthesize", {}) == {
+        "proposals": []
+    }
+
+
+@pytest.mark.parametrize("usage", [{"output_tokens": 8192}, None])
+def test_anthropic_synthesis_logs_truncated_json(monkeypatch, caplog, usage):
+    from semantica_dataagent import knowledge_synthesizer
+
+    response = {
+        "content": [{"type": "text", "text": '{"proposals": ['}],
+        "stop_reason": "max_tokens",
+    }
+    if usage is not None:
+        response["usage"] = usage
+
+    def fake_post(url, **_kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", url), json=response)
+
+    monkeypatch.setattr(knowledge_synthesizer.httpx, "post", fake_post)
+    provider = {
+        "type": "anthropic-messages",
+        "base_url": "https://provider.example",
+        "model": "deepseek-v4.1-flash-0.4#claude",
+    }
+
+    with caplog.at_level("WARNING", logger=knowledge_synthesizer.__name__):
+        assert knowledge_synthesizer.invoke_llm_json(provider, "Synthesize", {}) is None
+
+    assert "stop_reason=max_tokens" in caplog.text
+    if usage is not None:
+        assert "output_tokens=8192" in caplog.text
 
 
 def test_synthesizer_scrubs_evidence_without_json_bypass_or_crash(

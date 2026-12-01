@@ -60,6 +60,7 @@ _MAX_CONTEXT_TABLES = 20
 _MAX_CONTEXT_DOCS = 10
 _MAX_DOC_CHARS = 3000
 _LLM_TIMEOUT_SECONDS = 120.0
+_LLM_MAX_TOKENS = 16384
 _TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u4e00-\u9fff]{2,}", re.IGNORECASE)
 
 
@@ -305,6 +306,14 @@ def _build_system_prompt(allow_multi: bool) -> str:
     )
 
 
+def _llm_max_tokens() -> int:
+    try:
+        max_tokens = int(os.getenv("DATAAGENT_LLM_MAX_TOKENS", str(_LLM_MAX_TOKENS)))
+    except ValueError:
+        return _LLM_MAX_TOKENS
+    return max_tokens if max_tokens > 0 else _LLM_MAX_TOKENS
+
+
 def invoke_llm_json(
     provider_cfg: Mapping[str, Any] | None,
     system_prompt: str,
@@ -341,7 +350,7 @@ def invoke_llm_json(
             url = f"{base_url}/v1/messages"
             body: dict[str, Any] = {
                 "model": model,
-                "max_tokens": 8192,
+                "max_tokens": _llm_max_tokens(),
                 "system": system_prompt,
                 "messages": [{"role": "user", "content": user_payload}],
             }
@@ -397,7 +406,24 @@ def invoke_llm_json(
                 msg = choices[0].get("message")
                 if isinstance(msg, Mapping) and isinstance(msg.get("content"), str):
                     text = msg["content"]
-        return provider_probe.parse_json_object(text)
+        try:
+            return provider_probe.parse_json_object(text)
+        except (ValueError, TypeError):
+            if (
+                provider_type != "anthropic-messages"
+                or not provider_probe._response_truncated(provider_obj, data)
+            ):
+                raise
+            usage = data.get("usage")
+            output_tokens = (
+                usage.get("output_tokens") if isinstance(usage, Mapping) else None
+            )
+            logger.warning(
+                "Knowledge synthesizer could not parse JSON after reaching the output token limit "
+                "(stop_reason=max_tokens, output_tokens=%s)",
+                output_tokens,
+            )
+            return None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
         logger.warning("Knowledge synthesizer LLM call failed: %s", type(exc).__name__)
         return None
