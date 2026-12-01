@@ -21,7 +21,7 @@
 | 纠错页展示 concept 提案 diff | #428 浏览器对抗检查使用 concept 提案响应。本票限定运行 `CorrectionsPage.test.tsx` | 组件测试 |
 | `pnpm --dir web check:types` | `~/wt/sda/scratch/429/types.log`，退出 0 | 是 |
 | 删除概念计入 `affected_files.entities` | 第 7 轮核对删除哈希、节点及 MAPS_TO 和 HAS_METRIC 边，指标 Markdown 保留。悬空指标节点保留项见下方预期失败 | 是，指标节点项 XFAIL |
-| 改名产生新哈希并更新节点 | 第 5、6 轮的 `entity_hashes` 仅 `concept:sales__orders` 改变，变更记账含该键，新代名称更新，旧代按保留策略清理 | 是 |
+| 改名产生新哈希并更新节点 | 第 5、6 轮的 `entity_hashes` 仅 `concept:sales__orders` 改变，变更记账含该键，新代名称更新，旧代从代列表移除后，Neo4j 节点和 Milvus 集合均已清理 | 是 |
 | Milvus 无本体向量 | 枚举第 1–3 轮 Milvus 集合的主键，排除 `concept:` 和 `metric:` 前缀，第 2、3 轮主键集合完全相等 | 是 |
 | 概念 REST 与图一致 | 第 3 轮比对 `GET /api/v1/concepts` 的数量与 ref 集合，并按 #427 的图读取辅助函数核对 `retail-orders` 详情 | 是 |
 

@@ -260,9 +260,24 @@ def _assert_rename(ctx, driver, previous, build, old, new):
         f"renamed node missing in {new}: {props[SALES]}",
     )
     deadline = time.monotonic() + ctx.config.build_timeout
-    while _nodes(driver, old):
-        ctx.require(time.monotonic() < deadline, f"old ontology still present in {old}")
+    while any(
+        row["name"] == old for row in _get(ctx, "/api/v1/generations")["generations"]
+    ):
+        ctx.require(time.monotonic() < deadline, f"old generation still listed: {old}")
         time.sleep(ctx.config.poll_interval)
+    remaining = _graph(driver, old)
+    ctx.require(
+        not remaining,
+        f"retired generation {old} still has Neo4j nodes: {_inventory(remaining)}",
+    )
+    client = MilvusClient(uri=ctx.config.milvus_uri, timeout=30)
+    try:
+        ctx.require(
+            not client.has_collection(f"sda_{old}"),
+            f"retired generation {old} still has a Milvus collection",
+        )
+    finally:
+        client.close()
 
 
 def _assert_deletion(ctx, driver, build, generation):
