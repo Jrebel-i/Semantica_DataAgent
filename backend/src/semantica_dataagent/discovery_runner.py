@@ -702,48 +702,6 @@ def _build_synthesis_inputs(
             if len(relevant_filters) >= 25:
                 break
 
-    lines = [
-        f"冷启动数仓查询历史发现（共聚类 {total_clusters} 类高频脱敏 SQL 模板，取前 {len(top_clusters)} 类进行语义归纳）："
-    ]
-    for idx, cl in enumerate(cluster_summaries, start=1):
-        tbls = ", ".join(cl["tables"]) or "未知表"
-        sample = cl["query_history_sample"]
-        lines.append(
-            f"{idx}. [样本 {sample['matches']}/{sample['size']}，去重调用方 {cl['distinct_callers']} 人，表: {tbls}] "
-            f"SQL: {cl['template_sql']}"
-        )
-        if cl["filters"]:
-            flt_txt = "；".join(
-                f"{f['table']}.{f['column']}: {f['predicate']}"
-                for f in cl["filters"][:5]
-            )
-            lines.append(f"   高频过滤: {flt_txt}")
-        if cl["metrics"]:
-            met_txt = "；".join(
-                f"{m['key']}={m['expression']}" for m in cl["metrics"][:5]
-            )
-            lines.append(f"   聚合指标: {met_txt}")
-
-    if fk_probe_summaries:
-        lines.append(
-            f"\n数据探活已核验通过的外键候选（共 {len(fk_probe_summaries)} 对）："
-        )
-        for idx, fk in enumerate(fk_probe_summaries, start=1):
-            rate = fk["inclusion_rate"]
-            rate_str = f"{rate:.2%}" if isinstance(rate, (int, float)) else "N/A"
-            lines.append(
-                f"{idx}. {fk['from_table']}({', '.join(fk['from_columns'])}) -> "
-                f"{fk['to_table']}({', '.join(fk['to_columns'])}), "
-                f"inclusion_rate={rate_str}, join_hit={fk['join_hit']}, "
-                f"probed_partition={json.dumps(fk['probed_partition'], ensure_ascii=False)}"
-            )
-
-    lines.append(
-        "\n请结合现有表字段元数据与知识文档归纳高质量知识提案："
-        "单表/字段说明、默认过滤约束、外键关系与单一指标口径请路由至 overrides/semantic_overrides.yaml；"
-        "跨表业务口径与查询指南请优先合并进已有最匹配 Markdown 文档，无匹配时建议新建 Markdown 文档。"
-    )
-    description = "\n".join(lines)
     raw_evidence = {
         "run_id": run_id,
         "discovery_run_id": run_id,
@@ -757,7 +715,7 @@ def _build_synthesis_inputs(
         "fk_probe_evidence": fk_probe_summaries,
     }
     return (
-        description,
+        knowledge_synthesizer.describe_discovery_evidence(raw_evidence),
         raw_evidence,
         sql_blocks,
         cluster_summaries,
@@ -1200,6 +1158,7 @@ async def _execute_discovery_run_async(
     llm_error: str | None = None
     had_partial_error = False
     partial_reasons: list[str] = []
+    synthesis_batches: list[knowledge_synthesizer.SynthesisBatchReport] = []
     stage_counts: dict[str, DiscoveryStageCount] = {}
     min_frequency = project_context.DEFAULT_DISCOVERY_MIN_FREQUENCY
 
@@ -1437,6 +1396,7 @@ async def _execute_discovery_run_async(
                 allow_multi=True,
                 skip_duplicates=False,
                 llm_fn=llm_fn,
+                on_batch_report=synthesis_batches.append,
             )
             llm_used = True
         except knowledge_synthesizer.LLMUnavailableError as exc:
@@ -1472,6 +1432,7 @@ async def _execute_discovery_run_async(
                         "proposal_ids": [],
                         "llm_used": False,
                         "llm_error": final_err,
+                        "synthesis_batches": synthesis_batches,
                         "summary": final_err,
                     },
                 )
@@ -1481,6 +1442,12 @@ async def _execute_discovery_run_async(
                 f"大模型归纳不可用（已保留验证通过的外键探活证据）：{llm_error}"
             )
         else:
+            if synthesized:
+                partial_reasons.extend(
+                    f"知识合成第 {report['batch_index']} 批失败：{report['reason']}"
+                    for report in synthesis_batches
+                    if report["status"] == "failed"
+                )
             for cand in synthesized:
                 cand_kind = _candidate_kind_for_proposal(cand)
                 trigger_evidence, matched_fk_pairs = _enrich_proposal_evidence(
@@ -1769,10 +1736,9 @@ async def _execute_discovery_run_async(
     )
     if had_partial_error:
         final_status = "partial" if has_any_valid_progress else "failed"
-        final_error = _scrub_error_summary("; ".join(dict.fromkeys(partial_reasons)))
     else:
         final_status = "completed"
-        final_error = None
+    final_error = _scrub_error_summary("; ".join(dict.fromkeys(partial_reasons)))
 
     summary_text = _build_run_summary(
         templates_clustered=templates_clustered,
@@ -1813,6 +1779,7 @@ async def _execute_discovery_run_async(
             "proposal_ids": proposal_ids,
             "llm_used": llm_used,
             "llm_error": llm_error,
+            "synthesis_batches": synthesis_batches,
             "summary": summary_text,
         },
     )
