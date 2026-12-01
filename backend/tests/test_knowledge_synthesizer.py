@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import logging
 import subprocess
 from pathlib import Path
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 
@@ -511,6 +513,162 @@ def test_synthesizer_resolves_default_and_override_providers_and_raises_when_mis
     assert out.is_new_file is True
     assert out.target == "document:knowledge/faq/guide.md"
     assert out.resolved_path == "knowledge/faq/guide.md"
+
+
+@pytest.mark.parametrize(
+    ("env_value", "expected"),
+    [(None, 16384), ("32768", 32768), ("invalid", 16384), ("0", 16384), ("-1", 16384)],
+)
+def test_anthropic_synthesis_request_max_tokens(monkeypatch, env_value, expected):
+    from semantica_dataagent import knowledge_synthesizer
+
+    if env_value is None:
+        monkeypatch.delenv("DATAAGENT_LLM_MAX_TOKENS", raising=False)
+    else:
+        monkeypatch.setenv("DATAAGENT_LLM_MAX_TOKENS", env_value)
+
+    def fake_post(url, *, json, **_kwargs):
+        assert url == "https://provider.example/v1/messages"
+        assert json["max_tokens"] == expected
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "content": [{"type": "text", "text": '{"proposals": []}'}],
+                "stop_reason": "end_turn",
+                "usage": {"output_tokens": 8},
+            },
+        )
+
+    monkeypatch.setattr(knowledge_synthesizer.httpx, "post", fake_post)
+    provider = {
+        "type": "anthropic-messages",
+        "base_url": "https://provider.example",
+        "model": "deepseek-v4.1-flash-0.4#claude",
+    }
+    assert knowledge_synthesizer.invoke_llm_json(provider, "Synthesize", {}) == {
+        "proposals": []
+    }
+
+
+@pytest.mark.parametrize("usage", [{"output_tokens": 8192}, None])
+def test_anthropic_synthesis_logs_truncated_json(monkeypatch, caplog, usage):
+    from semantica_dataagent import knowledge_synthesizer
+
+    response = {
+        "content": [{"type": "text", "text": '{"proposals": ['}],
+        "stop_reason": "max_tokens",
+    }
+    if usage is not None:
+        response["usage"] = usage
+
+    def fake_post(url, **_kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", url), json=response)
+
+    monkeypatch.setattr(knowledge_synthesizer.httpx, "post", fake_post)
+    provider = {
+        "type": "anthropic-messages",
+        "base_url": "https://provider.example",
+        "model": "deepseek-v4.1-flash-0.4#claude",
+    }
+
+    with caplog.at_level("WARNING", logger=knowledge_synthesizer.__name__):
+        assert knowledge_synthesizer.invoke_llm_json(provider, "Synthesize", {}) is None
+
+    output_tokens = None if usage is None else usage["output_tokens"]
+    assert any(
+        record.name == knowledge_synthesizer.__name__
+        and record.levelno == logging.WARNING
+        and f"(stop_reason=max_tokens, output_tokens={output_tokens})"
+        in record.getMessage()
+        for record in caplog.records
+    )
+
+
+@pytest.mark.parametrize(
+    ("provider_type", "path", "response"),
+    [
+        pytest.param(
+            "anthropic-messages",
+            "/v1/messages",
+            {
+                "content": [{"type": "text", "text": '{"proposals": ['}],
+                "stop_reason": "end_turn",
+            },
+            id="anthropic-end-turn",
+        ),
+        pytest.param(
+            "openai-completions",
+            "/chat/completions",
+            {
+                "choices": [
+                    {
+                        "finish_reason": "length",
+                        "message": {"role": "assistant", "content": '{"proposals": ['},
+                    }
+                ],
+            },
+            id="openai-length",
+        ),
+    ],
+)
+def test_synthesis_logs_json_decode_error(
+    monkeypatch, caplog, provider_type, path, response
+):
+    from semantica_dataagent import knowledge_synthesizer
+
+    base_url = "https://provider.example"
+
+    def fake_post(url, **_kwargs):
+        assert url == base_url + path
+        return httpx.Response(200, request=httpx.Request("POST", url), json=response)
+
+    monkeypatch.setattr(knowledge_synthesizer.httpx, "post", fake_post)
+    provider = {"type": provider_type, "base_url": base_url, "model": "test-model"}
+
+    with caplog.at_level(logging.WARNING, logger=knowledge_synthesizer.__name__):
+        assert knowledge_synthesizer.invoke_llm_json(provider, "Synthesize", {}) is None
+
+    warnings = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == knowledge_synthesizer.__name__
+        and record.levelno == logging.WARNING
+    ]
+    assert "Knowledge synthesizer LLM call failed: JSONDecodeError" in warnings
+    assert all(
+        "stop_reason=max_tokens" not in record.getMessage() for record in caplog.records
+    )
+
+
+def test_anthropic_synthesis_parses_valid_json_at_token_limit(monkeypatch, caplog):
+    from semantica_dataagent import knowledge_synthesizer
+
+    expected = {"proposals": []}
+    response = {
+        "content": [{"type": "text", "text": json.dumps(expected)}],
+        "stop_reason": "max_tokens",
+    }
+
+    def fake_post(url, **_kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", url), json=response)
+
+    monkeypatch.setattr(knowledge_synthesizer.httpx, "post", fake_post)
+    provider = {
+        "type": "anthropic-messages",
+        "base_url": "https://provider.example",
+        "model": "test-model",
+    }
+
+    with caplog.at_level(logging.WARNING, logger=knowledge_synthesizer.__name__):
+        assert (
+            knowledge_synthesizer.invoke_llm_json(provider, "Synthesize", {})
+            == expected
+        )
+
+    assert all(
+        "stop_reason=max_tokens" not in record.getMessage() for record in caplog.records
+    )
 
 
 def test_synthesizer_scrubs_evidence_without_json_bypass_or_crash(
