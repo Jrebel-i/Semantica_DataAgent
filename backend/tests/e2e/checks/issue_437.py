@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 from threading import Event
 from unittest.mock import patch
+from uuid import uuid4
 
 from neo4j import GraphDatabase
 
@@ -25,13 +26,16 @@ REGRESSION_TERMS = {
     "docs": "撤销",
 }
 
+if __name__.startswith("_e2e_checks_") and not os.environ.get("SDA_E2E437_FIXTURE"):
+    raise RuntimeError("run tests/e2e/checks/issue_437.py as the fixture entry point")
+
 
 def _names(generation):
     return f"{generation}_knowledge_v1", f"{generation}_knowledge_v2"
 
 
-def _install_fixture(generation):
-    from semantica_dataagent import knowledge, knowledge_fulltext
+def _install_fixture(generation, upgrade_enabled):
+    from semantica_dataagent import document_stage, knowledge, knowledge_fulltext
 
     v1, v2 = _names(generation)
     knowledge_fulltext.INDEX_V1 = v1
@@ -40,6 +44,18 @@ def _install_fixture(generation):
     # Neo4j rejects duplicate schemas, even with distinct index names.
     knowledge_fulltext._LABELS += f"|{generation}_V2"
     execute = knowledge.execute
+    upgrade = knowledge_fulltext.upgrade
+    vector_text = document_stage._vector_text
+
+    def prepare_index(execute):
+        if upgrade_enabled.exists():
+            upgrade(execute)
+        else:
+            execute(_v1_ddl(generation, v1), {})
+            execute("CALL db.awaitIndex($index, 120)", {"index": v1})
+
+    def document_vector_text(section, content):
+        return vector_text(section, content) if upgrade_enabled.exists() else content
 
     def execute_owned_schema(store, query, parameters):
         if query.startswith(
@@ -53,11 +69,16 @@ def _install_fixture(generation):
             name = query.split()[3 if query.startswith("CREATE FULLTEXT") else 2]
             if name not in {v1, v2, v2 + "_route"}:
                 return []
-        if query.startswith("CALL db.awaitIndex(") and parameters.get("index") != v2:
+        if query.startswith("CALL db.awaitIndex(") and parameters.get("index") not in {
+            v1,
+            v2,
+        }:
             return []
         return execute(store, query, parameters)
 
     knowledge.execute = execute_owned_schema
+    knowledge_fulltext.upgrade = prepare_index
+    document_stage._vector_text = document_vector_text
 
 
 def _driver(runtime):
@@ -182,13 +203,16 @@ def _wait_build(ctx, build_id):
         time.sleep(ctx.config.poll_interval)
 
 
-def _create_v1(driver, generation, v1):
-    _run(
-        driver,
-        f"CREATE FULLTEXT INDEX {v1} FOR (n:SDATable|SDAField|SDATask|SDAChunk|{generation}_V1) "
+def _v1_ddl(generation, v1):
+    return (
+        f"CREATE FULLTEXT INDEX {v1} IF NOT EXISTS FOR (n:SDATable|SDAField|SDATask|SDAChunk|{generation}_V1) "
         "ON EACH [n.name, n.comment, n.description, n.content] "
-        "OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}",
+        "OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}"
     )
+
+
+def _create_v1(driver, generation, v1):
+    _run(driver, _v1_ddl(generation, v1))
     _run(driver, "CALL db.awaitIndex($index, 120)", index=v1)
 
 
@@ -256,19 +280,20 @@ def check_online_fulltext_upgrade(ctx):
         os.environ.get("SDA_E2E437_FIXTURE") == fixture, "missing fixture isolation"
     )
     v1, v2 = _names(fixture)
-    fresh = _section_hits(ctx)
+    upgrade_enabled = ctx.source_dir.parent / "upgrade-enabled"
     with _driver(ctx.runtime) as driver:
         initial = _indexes(driver)
+        if upgrade_enabled.exists():
+            ctx.require(
+                v1 not in initial and initial[v2]["state"] == "ONLINE",
+                "fresh build did not create V2 directly",
+            )
+            return {"fresh_document_hits": _section_hits(ctx)}
         ctx.require(
-            v1 not in initial and initial[v2]["state"] == "ONLINE",
-            "fresh build did not create V2 directly",
+            v2 not in initial and initial[v1]["state"] == "ONLINE",
+            "legacy build did not create a V1-only fixture",
         )
 
-        # The existing chunks already have their section property. Switch this
-        # fixture back to an old index before rebuilding the identical sources.
-        _create_v1(driver, fixture, v1)
-        _run(driver, f"MATCH (n:{fixture}_Route {{name:$name}}) DELETE n", name=v2)
-        _run(driver, f"DROP INDEX {v2}")
         concept = f"concept:{generation}"
         terms = ("e2e437conceptname", "e2e437conceptdescription", "e2e437conceptalias")
         _run(
@@ -288,6 +313,7 @@ def check_online_fulltext_upgrade(ctx):
             f"invalid body-only control: {body_only}",
         )
 
+        upgrade_enabled.touch()
         rebuilt, attempts = _upgrade_under_search(ctx, driver, v1, v2)
         ctx.require(
             _regression_hits(ctx) == before,
@@ -322,7 +348,12 @@ def check_online_fulltext_upgrade(ctx):
             v1 not in final and final[v2]["id"] == old_v2,
             "recovery did not retain the existing V2",
         )
-        for counts in (rebuilt, recovered, repeated):
+        ctx.require(
+            rebuilt["embedding_cache_hits"] > 0
+            and rebuilt["embedding_cache_misses"] > 0,
+            f"legacy rebuild should mix reused and newly embedded texts: {rebuilt}",
+        )
+        for counts in (recovered, repeated):
             ctx.require(
                 counts["embedding_cache_hits"] > 0
                 and counts["embedding_cache_misses"] == 0,
@@ -333,7 +364,6 @@ def check_online_fulltext_upgrade(ctx):
         "legacy_hits": before,
         "body_only_top_five": body_only,
         "section_top_five": section,
-        "fresh_document_hits": fresh,
         "rebuilt_document_hits": rebuilt_docs,
         "concept_terms": terms,
         "rebuild_cache": [
@@ -363,11 +393,16 @@ def main(argv=None):
     sys.path.insert(0, str(FIXTURE.parents[1]))
     import harness
 
+    args = list(argv or [])
+    fresh = "--fresh" in args
+    if fresh:
+        args.remove("--fresh")
+    generation = f"e2e437_{uuid4().hex[:16]}"
     config = harness.parse_args(
-        ["--generation-prefix", "e2e437_", "--checks", __file__, *(argv or [])]
+        ["--generation", generation, "--checks", __file__, *args]
     )
-    if not config.generation.startswith("e2e437_"):
-        raise ValueError("the fixture generation must start with e2e437_")
+    if config.generation != generation:
+        raise ValueError("the fixture entry point allocates its own generation")
     config.scratch.mkdir(parents=True, exist_ok=True)
     start_service = harness._start_service
     cleanup_neo4j = harness._cleanup_neo4j
@@ -378,12 +413,16 @@ def main(argv=None):
     ) as directory:
         root = Path(directory)
         source = root / "source"
+        upgrade_enabled = root / "upgrade-enabled"
+        if fresh:
+            upgrade_enabled.touch()
         _copy_sources(config.source_dir, source)
         (root / "sitecustomize.py").write_text(
             "import os, runpy\n"
+            "from pathlib import Path\n"
             "try:\n"
             f"    runpy.run_path({str(Path(__file__).resolve())!r})['_install_fixture']"
-            "(os.environ['SDA_E2E437_FIXTURE'])\n"
+            f"(os.environ['SDA_E2E437_FIXTURE'], Path({str(upgrade_enabled)!r}))\n"
             "except Exception:\n"
             "    import traceback\n"
             "    traceback.print_exc()\n"
@@ -394,6 +433,7 @@ def main(argv=None):
             nonlocal before
             snapshot = _snapshot(runtime)
             if any(name.startswith(config.generation) for name in snapshot):
+                runtime.password = ""
                 raise RuntimeError(
                     f"index fixture already present for {config.generation}"
                 )
