@@ -2418,7 +2418,7 @@ export interface components {
              * Decision
              * @enum {string}
              */
-            decision: "proposed" | "skipped" | "failed" | "deduplicated" | "rejected";
+            decision: "proposed" | "skipped" | "failed" | "deduplicated" | "rejected" | "merged";
             /** Eval Question Id */
             eval_question_id?: string | null;
             /** Evidence */
@@ -2683,6 +2683,8 @@ export interface components {
              * @default false
              */
             llm_used: boolean;
+            /** Merged Proposal Ids */
+            merged_proposal_ids?: string[];
             /** Mine Query History */
             mine_query_history: boolean;
             /** Probe Relationships */
@@ -2696,6 +2698,11 @@ export interface components {
              * @default 0
              */
             proposals_created: number;
+            /**
+             * Proposals Merged
+             * @default 0
+             */
+            proposals_merged: number;
             /**
              * Queries Fetched
              * @default 0
@@ -2870,6 +2877,8 @@ export interface components {
              * @default false
              */
             llm_used: boolean;
+            /** Merged Proposal Ids */
+            merged_proposal_ids?: string[];
             /** Mine Query History */
             mine_query_history: boolean;
             /** Probe Relationships */
@@ -2883,6 +2892,11 @@ export interface components {
              * @default 0
              */
             proposals_created: number;
+            /**
+             * Proposals Merged
+             * @default 0
+             */
+            proposals_merged: number;
             /**
              * Queries Fetched
              * @default 0

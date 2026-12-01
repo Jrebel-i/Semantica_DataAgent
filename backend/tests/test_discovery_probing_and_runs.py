@@ -2679,7 +2679,7 @@ def test_run_request_rejects_boolean_fetch_timeout(env, timeout):
     assert "整数参数不接受布尔值" in error["msg"]
 
 
-def test_verified_fk_not_dropped_when_llm_bundles_with_duplicate_override(
+def test_verified_fk_merged_when_llm_bundles_with_pending_override(
     env, monkeypatch: pytest.MonkeyPatch
 ):
     from semantica_dataagent import knowledge, knowledge_synthesizer
@@ -2893,18 +2893,22 @@ def test_verified_fk_not_dropped_when_llm_bundles_with_duplicate_override(
     detail = _wait_run_terminal(client, admin_token, resp.json()["id"])
     assert detail["status"] == "completed", detail
     assert detail["fk_candidates_verified"] == 1
-    assert detail["duplicates_skipped"] == 1
-    assert detail["proposals_created"] == 1
+    assert detail["duplicates_skipped"] == 0
+    assert detail["proposals_created"] == 0
+    assert detail["proposals_merged"] == 1
+    assert detail["merged_proposal_ids"] == ["pend-tbl-orders"]
 
     props = client.get("/api/v1/corrections", headers=_headers(admin_token)).json()
-    rel_props = [
-        p
-        for p in props
-        if p["source"] == "discovery" and p["target"].startswith("relationship:")
-    ]
-    assert len(rel_props) == 1
-    assert rel_props[0]["status"] == "pending"
-    assert rel_props[0]["evidence"]["trigger_evidence"]["inclusion_rate"] == 0.95
+    assert len(props) == 1
+    [proposal] = props
+    assert proposal["id"] == "pend-tbl-orders"
+    assert proposal["status"] == "pending"
+    assert (
+        "fk_shop_dwd_orders__shop_dim_user__user_id"
+        in (proposal["structured_patch"]["relationships"])
+    )
+    trigger = proposal["evidence"]["trigger_evidence"]
+    assert trigger["fk_probe_evidence"][0]["inclusion_rate"] == 0.95
 
 
 @pytest.mark.parametrize(
@@ -3969,3 +3973,239 @@ def test_discovery_run_records_failed_synthesis_batches(
     assert "fixture-history-key" not in diagnostics
     assert "fixture-personal" not in diagnostics
     assert all(sql[0] not in diagnostics for sql in calls)
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        "repeat",
+        "merge",
+        "l1",
+        "applying",
+        "approved",
+        "race",
+        "write-race",
+        "unrelated",
+        "cooldown",
+    ],
+)
+def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
+    from semantica_dataagent import (
+        corrections,
+        discovery_runner,
+        knowledge,
+        knowledge_synthesizer,
+    )
+    from semantica_dataagent.db import CorrectionProposal, DiscoveryRun, sessions
+
+    rows = [[_PROJECT_HISTORY_SQL, "EOF"]] * 3
+    client, admin_token, _ = _stub_discovery_history(env, monkeypatch, rows)
+    monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
+    owner_id = env[2]
+    table_key = "shop.dwd_orders"
+    field_key = f"{table_key}.amount"
+
+    def run(*, comment, table="dwd_orders", field=False):
+        patch = {
+            "version": 1,
+            "tables": {
+                f"shop.{table}": {"database": "shop", "name": table, "comment": comment}
+            },
+        }
+        if field:
+            patch["fields"] = {
+                field_key: {
+                    "database": "shop",
+                    "table": "dwd_orders",
+                    "name": "amount",
+                    "comment": "实付金额",
+                }
+            }
+
+        run_id = discovery_runner.create_discovery_run("default", owner_id=owner_id)[
+            "id"
+        ]
+        discovery_runner.execute_discovery_run(
+            run_id,
+            owner_id=owner_id,
+            llm_fn=lambda _: {
+                "proposals": [
+                    {"route": "override", "reason": comment, "structured_patch": patch}
+                ]
+            },
+        )
+        return _wait_run_terminal(client, admin_token, run_id)
+
+    first = run(comment="订单明细表")
+    assert first["status"] == "completed"
+    assert first["proposals_created"] == 1
+    prop_id = first["proposal_ids"][0]
+
+    with sessions().begin() as db:
+        row = db.get(CorrectionProposal, prop_id)
+        row.owner_id = "original-owner"
+        row.source = "manual"
+        row.conversation_id = "original-conversation"
+        if scenario in {"applying", "approved"}:
+            row.status = scenario
+        if scenario == "cooldown":
+            row.status = "rejected"
+            row.reviewed_at = datetime.now(UTC).replace(tzinfo=None)
+            row.gate_report = "{}"
+        if scenario == "l1":
+            patch = json.loads(row.structured_patch)
+            patch["fields"]["shop.dwd_orders.retired"] = {
+                "database": "shop",
+                "table": "dwd_orders",
+                "name": "retired",
+                "comment": "历史字段",
+            }
+            row.structured_patch = json.dumps(patch)
+        db.flush()
+        before = {
+            column.key: getattr(row, column.key)
+            for column in CorrectionProposal.__table__.columns
+        }
+
+    if scenario == "race":
+        synthesize = knowledge_synthesizer.synthesize_proposals
+
+        def approve_after_synthesis(**kwargs):
+            result = synthesize(**kwargs)
+            with sessions().begin() as db:
+                db.get(CorrectionProposal, prop_id).status = "approved"
+            return result
+
+        monkeypatch.setattr(
+            knowledge_synthesizer, "synthesize_proposals", approve_after_synthesis
+        )
+        before["status"] = "approved"
+
+    if scenario == "write-race":
+        original_gate = corrections.run_l1_gate
+
+        def finish_approval_during_l1(**kwargs):
+            report = original_gate(**kwargs)
+            with sessions().begin() as db:
+                db.get(CorrectionProposal, prop_id).status = "applying"
+            return report
+
+        monkeypatch.setattr(corrections, "run_l1_gate", finish_approval_during_l1)
+        before["status"] = "applying"
+
+    if scenario == "merge":
+        override = env[4] / "overrides" / "semantic_overrides.yaml"
+        override.parent.mkdir(exist_ok=True)
+        override.write_text(
+            "version: 1\ntables:\n  shop.dim_city:\n    database: shop\n"
+            "    name: dim_city\n    comment: 已发布的城市维表\n",
+            encoding="utf-8",
+        )
+
+    second = run(
+        comment="每笔交易的账务流水",
+        table="dim_user" if scenario == "unrelated" else "dwd_orders",
+        field=scenario in {"merge", "l1", "applying", "approved", "race", "write-race"},
+    )
+    with sessions()() as db:
+        stats = json.loads(db.get(DiscoveryRun, second["id"]).config_snapshot)[
+            "_run_stats"
+        ]
+        row = db.get(CorrectionProposal, prop_id)
+        after = {key: getattr(row, key) for key in before}
+        proposals = db.query(CorrectionProposal).all()
+        new_proposals = [
+            json.loads(item.structured_patch)
+            for item in proposals
+            if item.id != prop_id
+        ]
+
+    assert len(second["candidates"]) == 1
+    candidate = second["candidates"][0]
+    if scenario == "merge":
+        assert second["proposals_created"] == second["duplicates_skipped"] == 0
+        assert stats["proposals_merged"] == 1
+        assert stats["merged_proposal_ids"] == [prop_id]
+        assert second["proposals_merged"] == 1
+        assert second["merged_proposal_ids"] == [prop_id]
+        assert "合并" in second["summary"]
+        assert candidate["decision"] == "merged"
+        assert candidate["proposal_id"] == prop_id
+        assert prop_id in candidate["reason"] and field_key in candidate["reason"]
+        assert not new_proposals
+        for key in before.keys() - {
+            "patch",
+            "structured_patch",
+            "diff",
+            "reason",
+            "gate_report",
+        }:
+            assert after[key] == before[key], key
+        patch = json.loads(after["structured_patch"])
+        assert patch["tables"][table_key]["comment"] == "订单明细表"
+        assert field_key in patch["fields"]
+        assert patch["fields"][field_key]["comment"] == "实付金额"
+        assert field_key in after["patch"] and f"+  {field_key}:" in after["diff"]
+        assert "+  shop.dim_city:" not in after["diff"]
+        assert "合并" in after["reason"] and before["reason"] in after["reason"]
+        gate = json.loads(after["gate_report"])
+        assert gate["passed"]
+        evidence = gate["evidence"]["trigger_evidence"]
+        assert first["id"] in json.dumps(evidence)
+        assert second["id"] in json.dumps(evidence)
+
+        original_gate = corrections.run_l1_gate
+
+        def update_pending_while_approving(**kwargs):
+            report = original_gate(**kwargs)
+            with sessions().begin() as db:
+                current = db.get(CorrectionProposal, prop_id)
+                current.reason += "（并发更新）"
+            return report
+
+        with monkeypatch.context() as approval_patch:
+            approval_patch.setattr(
+                corrections, "run_l1_gate", update_pending_while_approving
+            )
+            stale_approval = client.post(
+                f"/api/v1/corrections/{prop_id}/approve", headers=_headers(admin_token)
+            )
+        assert stale_approval.status_code == 409
+        with sessions()() as db:
+            current = db.get(CorrectionProposal, prop_id)
+            assert current.status == "pending"
+            assert current.reason.endswith("（并发更新）")
+
+        approval = client.post(
+            f"/api/v1/corrections/{prop_id}/approve", headers=_headers(admin_token)
+        )
+        assert approval.status_code == 200, approval.text
+        assert approval.json()["status"] == "approved"
+        override = env[4] / "overrides" / "semantic_overrides.yaml"
+        assert field_key in override.read_text(encoding="utf-8")
+        return
+
+    assert after == before
+    if scenario in {"repeat", "l1", "race", "write-race"}:
+        assert not new_proposals
+        assert second["proposals_created"] == 0
+        assert stats.get("proposals_merged", 0) == 0
+        if scenario == "repeat":
+            assert candidate["decision"] == "deduplicated"
+            assert second["duplicates_skipped"] == 1
+        elif scenario == "l1":
+            assert candidate["decision"] == "rejected"
+            assert second["l1_rejected"] == 1
+            assert "retired" in candidate["reason"]
+        else:
+            assert candidate["decision"] == "failed"
+            assert second["status"] == "partial"
+        return
+
+    assert second["proposals_created"] == len(new_proposals) == 1
+    assert candidate["decision"] == "proposed"
+    if scenario == "applying":
+        assert not new_proposals[0]["tables"]
+        assert field_key in new_proposals[0]["fields"]
+    elif scenario == "unrelated":
+        assert "shop.dim_user" in new_proposals[0]["tables"]

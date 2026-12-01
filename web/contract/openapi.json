@@ -1666,7 +1666,8 @@
               "skipped",
               "failed",
               "deduplicated",
-              "rejected"
+              "rejected",
+              "merged"
             ],
             "title": "Decision",
             "type": "string"
@@ -2450,6 +2451,13 @@
             "title": "Llm Used",
             "type": "boolean"
           },
+          "merged_proposal_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Merged Proposal Ids",
+            "type": "array"
+          },
           "mine_query_history": {
             "title": "Mine Query History",
             "type": "boolean"
@@ -2472,6 +2480,11 @@
           "proposals_created": {
             "default": 0,
             "title": "Proposals Created",
+            "type": "integer"
+          },
+          "proposals_merged": {
+            "default": 0,
+            "title": "Proposals Merged",
             "type": "integer"
           },
           "queries_fetched": {
@@ -2863,6 +2876,13 @@
             "title": "Llm Used",
             "type": "boolean"
           },
+          "merged_proposal_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Merged Proposal Ids",
+            "type": "array"
+          },
           "mine_query_history": {
             "title": "Mine Query History",
             "type": "boolean"
@@ -2885,6 +2905,11 @@
           "proposals_created": {
             "default": 0,
             "title": "Proposals Created",
+            "type": "integer"
+          },
+          "proposals_merged": {
+            "default": 0,
+            "title": "Proposals Merged",
             "type": "integer"
           },
           "queries_fetched": {

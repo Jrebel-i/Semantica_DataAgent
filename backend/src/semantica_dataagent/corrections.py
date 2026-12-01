@@ -8,6 +8,7 @@ import logging
 import os
 import tempfile
 import uuid
+from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -37,7 +38,11 @@ from .db import (
 )
 from .knowledge_synthesizer import (
     LLMUnavailableError,
+    OverrideKey,
+    append_override_merge_reason,
     markdown_root_for_project,
+    merge_override_entries,
+    override_coverage,
     unified_diff_text,
 )
 from .mcp_context import bind_mcp_context, current_conversation_id, current_requester
@@ -47,6 +52,7 @@ from .semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
     GateReport,
     GateValidationError,
+    _current_schema_index,
     dump_overrides_yaml,
     legacy_target_to_patch,
     load_overrides_file,
@@ -1163,6 +1169,130 @@ def _merged_gate_report_json(
     return json.dumps(payload, ensure_ascii=False)
 
 
+def _pending_override_for_merge(
+    row: CorrectionProposal | None, project_id: str, proposal_id: str
+) -> CorrectionProposal:
+    if (
+        row is None
+        or row.project_id != project_id
+        or row.target_kind != "override"
+        or row.status != "pending"
+    ):
+        raise ValueError(f"提案 {proposal_id} 已不在待审批队列，无法合并")
+    return row
+
+
+def merge_into_pending_proposal(
+    project_id: str,
+    proposal_id: str,
+    *,
+    structured_patch: Mapping[str, Any],
+    new_keys: frozenset[OverrideKey],
+    reason: str,
+    trigger_evidence: Mapping[str, Any],
+) -> frozenset[OverrideKey]:
+    """Validate and atomically append uncovered entries to a pending override."""
+    with sessions()() as db:
+        row = _pending_override_for_merge(
+            db.get(CorrectionProposal, proposal_id), project_id, proposal_id
+        )
+        snapshot = (row.structured_patch, row.reason, row.gate_report)
+        target, source = row.target, row.source
+    stored_patch, previous_reason, previous_gate = snapshot
+    try:
+        base = normalize_structured_patch(json.loads(stored_patch or "{}"))
+        src_dir = project_context.source_directory_value(project_id)
+        if not src_dir:
+            raise ValueError(
+                "Structured overrides require a configured source_directory"
+            )
+        root = Path(src_dir)
+        yaml_path = override_file_path(root)
+        original = yaml_path.read_text(encoding="utf-8") if yaml_path.is_file() else ""
+        current, _ = load_overrides_file(root)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f"无法读取提案 {proposal_id} 或当前语义覆盖：{exc}") from exc
+
+    # Graph-backed validation runs outside the SQLite writer transaction.
+    index, _ = _current_schema_index(project_id)
+    _, still_new = override_coverage(structured_patch, base, index)
+    added = new_keys & still_new
+    if added:
+        merged = merge_override_entries(base, structured_patch, added)
+        patch = dump_overrides_yaml(merged)
+        reason = append_override_merge_reason(previous_reason, reason, added)
+        merged_yaml = dump_overrides_yaml(merge_overrides_doc(current, merged))
+        diff = _unified_diff(OVERRIDE_RELATIVE_PATH, original, merged_yaml)
+        if not diff:
+            raise ValueError("Correction does not change semantic_overrides.yaml")
+        report = run_l1_gate(
+            target=target,
+            patch=patch,
+            reason=reason,
+            structured_patch=merged,
+            target_kind="override",
+            project_id=project_id,
+            resolved_path=OVERRIDE_RELATIVE_PATH,
+        )
+        if not report.passed:
+            raise GateValidationError(report)
+
+        gate = json.loads(_merged_gate_report_json(previous_gate, report))
+        evidence = gate.get("evidence")
+        evidence = evidence if isinstance(evidence, dict) else {}
+        old_trigger = gate.get("provenance")
+        old_trigger = dict(old_trigger) if isinstance(old_trigger, dict) else {}
+        for previous in (
+            gate.get("discovery_evidence"),
+            evidence.get("trigger_evidence"),
+        ):
+            if isinstance(previous, dict):
+                old_trigger.update(previous)
+        incoming = dict(trigger_evidence)
+        trigger = {**incoming, **old_trigger}
+        # Preserve the original run and its scalar evidence, and keep a full
+        # snapshot of each contributing run for fields shared by both.
+        previous_merges = old_trigger.get("merged_trigger_evidence")
+        history = previous_merges if isinstance(previous_merges, list) else []
+        trigger["merged_trigger_evidence"] = [*history, incoming]
+        for key in ("sql_clusters", "fk_probe_evidence"):
+            old_items, new_items = old_trigger.get(key), incoming.get(key)
+            if isinstance(old_items, list) and isinstance(new_items, list):
+                trigger[key] = [
+                    *old_items,
+                    *(item for item in new_items if item not in old_items),
+                ]
+        gate["evidence"] = {
+            **evidence,
+            "source_type": source or "manual",
+            "summary_reason": reason,
+            "trigger_evidence": trigger,
+        }
+        gate["discovery_evidence"] = trigger
+
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = _pending_override_for_merge(
+            db.get(CorrectionProposal, proposal_id), project_id, proposal_id
+        )
+        if (row.structured_patch, row.reason, row.gate_report) != snapshot:
+            raise ValueError(f"提案 {proposal_id} 在校验期间已更新，无法合并")
+        if added:
+            row.structured_patch = json.dumps(merged, ensure_ascii=False)
+            row.patch = patch
+            row.diff = diff
+            row.reason = reason
+            row.gate_report = json.dumps(gate, ensure_ascii=False)
+    return added
+
+
+def _check_approval_snapshot(
+    row: CorrectionProposal, snapshot: tuple[str, str | None, str]
+) -> None:
+    if (row.patch, row.structured_patch, row.reason) != snapshot:
+        raise HTTPException(409, "提案内容已更新，请重新加载后审批")
+
+
 def _apply_proposal(
     proposal_id: str,
     *,
@@ -1178,6 +1308,7 @@ def _apply_proposal(
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = _pending(db, proposal_id, project_id)
+        approval_snapshot = (row.patch, row.structured_patch, row.reason)
         effective_patch = patch_override if patch_override is not None else row.patch
         try:
             effective_structured = _load_structured_from_row(
@@ -1234,6 +1365,7 @@ def _apply_proposal(
         with sessions().begin() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             row = _pending(db, proposal_id, project_id)
+            _check_approval_snapshot(row, approval_snapshot)
             override = db.get(MetadataOverride, (row.project_id, row.target))
             if override is None:
                 db.add(
@@ -1323,6 +1455,7 @@ def _apply_proposal(
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = _pending(db, proposal_id, project_id)
+        _check_approval_snapshot(row, approval_snapshot)
         row.source_directory = project.source_directory_value
         row.source_path = (
             doc_source_file if doc_source_file is not None else OVERRIDE_RELATIVE_PATH

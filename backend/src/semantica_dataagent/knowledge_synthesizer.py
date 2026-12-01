@@ -57,6 +57,8 @@ logger = logging.getLogger(__name__)
 
 TargetKind = Literal["document", "override"]
 ProposalSource = Literal["manual", "mcp", "evolution", "discovery"]
+OverrideKey = tuple[str, str]
+_OVERRIDE_SECTIONS = ("tables", "fields", "relationships", "metrics")
 
 _MAX_CONTEXT_TABLES = 20
 _MAX_CONTEXT_DOCS = 10
@@ -88,6 +90,9 @@ class DuplicateCheckResult:
     is_duplicate: bool
     duplicate_of: str | None = None
     reason: str | None = None
+    new_keys: frozenset[OverrideKey] | None = None
+    merge_proposal_id: str | None = None
+    merge_batch_index: int | None = None
 
 
 @dataclass(frozen=True)
@@ -111,6 +116,8 @@ class SynthesizedProposal:
     duplicate_of: str | None = None
     duplicate_reason: str | None = None
     evidence: dict[str, Any] = field(default_factory=dict)
+    merge_proposal_id: str | None = None
+    new_keys: frozenset[OverrideKey] | None = None
 
 
 def markdown_root_for_project(project_id: str) -> str:
@@ -1067,6 +1074,79 @@ def _override_matches_existing(
     return True
 
 
+def _override_coverage_tokens(
+    patch: Mapping[str, Any], schema_index: semantic_overrides._SchemaIndex | None
+) -> dict[OverrideKey, set[tuple[Any, ...]]]:
+    tokens = {}
+    for section in _OVERRIDE_SECTIONS:
+        entries = patch.get(section)
+        if not isinstance(entries, Mapping):
+            continue
+        for key, entry in entries.items():
+            if not isinstance(entry, Mapping):
+                continue
+            if section == "metrics":
+                identities = {("key", key)}
+                expr = _normalize_text_for_dup(str(entry.get("expression") or ""))
+                if expr:
+                    identities.add(("expression", expr))
+            else:
+                identity = (
+                    _norm_rel_pair(entry, schema_index)
+                    if section == "relationships"
+                    else _entry_identity(section, schema_index, key, entry)
+                )
+                identities = {identity} if identity is not None else set()
+            tokens[section, key] = {(section, *identity) for identity in identities}
+    return tokens
+
+
+def override_coverage(
+    candidate: Mapping[str, Any],
+    existing: Mapping[str, Any],
+    schema_index: semantic_overrides._SchemaIndex | None,
+) -> tuple[frozenset[OverrideKey], frozenset[OverrideKey]]:
+    """Return covered and new entries, addressed by section and candidate key."""
+    known = set().union(*_override_coverage_tokens(existing, schema_index).values())
+    tokens = _override_coverage_tokens(candidate, schema_index)
+    covered = frozenset(key for key, identities in tokens.items() if identities & known)
+    return covered, frozenset(tokens) - covered
+
+
+def select_override_entries(
+    patch: Mapping[str, Any], keys: frozenset[OverrideKey]
+) -> dict[str, Any]:
+    selected: dict[str, Any] = {"version": 1}
+    for section in _OVERRIDE_SECTIONS:
+        entries = patch.get(section) or {}
+        selected[section] = {
+            key: entry for key, entry in entries.items() if (section, key) in keys
+        }
+    return selected
+
+
+def merge_override_entries(
+    base: dict[str, Any], candidate: Mapping[str, Any], keys: frozenset[OverrideKey]
+) -> dict[str, Any]:
+    for section, key in sorted(keys):
+        if key in (base.get(section) or {}):
+            raise ValueError(f"语义覆盖键 {section}/{key} 已被不同对象使用")
+    return normalize_structured_patch(
+        merge_overrides_doc(base, select_override_entries(candidate, keys))
+    )
+
+
+def override_key_summary(keys: frozenset[OverrideKey]) -> str:
+    return "、".join(f"{section}/{key}" for section, key in sorted(keys))
+
+
+def append_override_merge_reason(
+    previous: str, incoming: str, keys: frozenset[OverrideKey]
+) -> str:
+    note = f"\n\n合并新增覆盖键 {override_key_summary(keys)}：{incoming}"[:10000]
+    return previous[: 20000 - len(note)] + note
+
+
 def _overrides_overlap(
     a: Mapping[str, Any],
     b: Mapping[str, Any],
@@ -1230,6 +1310,10 @@ def check_duplicate_candidate(
     norm_patch_fp = hashlib.sha256(
         _normalize_text_for_dup(patch).encode("utf-8")
     ).hexdigest()
+    covered_keys: frozenset[OverrideKey] = frozenset()
+    candidate_keys: frozenset[OverrideKey] = frozenset()
+    first_overlap_id = None
+    merge_proposal_id = None
     with sessions()() as db:
         proposals = proposal_suppression.duplicate_pool(
             db, project_id, ("pending", "applying", "reverting")
@@ -1256,6 +1340,24 @@ def check_duplicate_candidate(
                     )
                 except ValueError:
                     other_sp = None
+                if prop.status in {"pending", "applying"}:
+                    if isinstance(other_sp, Mapping):
+                        covered, new = override_coverage(
+                            structured_patch, other_sp, schema_index
+                        )
+                        if covered:
+                            covered_keys |= covered
+                            candidate_keys = covered | new
+                            first_overlap_id = first_overlap_id or prop.id
+                            if prop.status == "pending" and merge_proposal_id is None:
+                                merge_proposal_id = prop.id
+                            if covered_keys == candidate_keys:
+                                return DuplicateCheckResult(
+                                    True,
+                                    duplicate_of=f"pending_proposal:{first_overlap_id}",
+                                    reason=f"候选覆盖键已由待审批提案 {first_overlap_id} 等覆盖",
+                                )
+                    continue
                 if (
                     isinstance(other_sp, Mapping)
                     and _overrides_overlap(structured_patch, other_sp, schema_index)
@@ -1316,6 +1418,12 @@ def check_duplicate_candidate(
                         duplicate_of=duplicate_of,
                         reason=f"与{label}文档提案 {prop.id} 语义高度重复",
                     )
+    if covered_keys:
+        return DuplicateCheckResult(
+            False,
+            new_keys=candidate_keys - covered_keys,
+            merge_proposal_id=merge_proposal_id,
+        )
     return DuplicateCheckResult(False)
 
 
@@ -1595,6 +1703,30 @@ def _build_single_candidate(
         existing_docs=all_docs,
         raw_evidence=raw_evidence,
     )
+    if (
+        source_type == "discovery"
+        and gate_dict["passed"]
+        and structured_patch is not None
+        and dup.new_keys
+        and dup.merge_proposal_id is None
+    ):
+        # Applying proposals are immutable. Only submit the uncovered entries.
+        structured_patch = normalize_structured_patch(
+            select_override_entries(structured_patch, dup.new_keys)
+        )
+        raw_target = _derive_override_target(structured_patch) or raw_target
+        patch_text, diff = _render_override(
+            structured_patch, existing_overrides, original
+        )
+        gate_dict = run_l1_gate(
+            target=raw_target,
+            patch=patch_text,
+            reason=reason,
+            structured_patch=structured_patch,
+            target_kind="override",
+            project_id=project_id,
+        ).to_dict()
+
     gate_dict.setdefault("checks", []).append(
         {
             "name": "anti_duplication",
@@ -1626,6 +1758,81 @@ def _build_single_candidate(
         duplicate_of=dup.duplicate_of,
         duplicate_reason=dup.reason,
         evidence=evidence,
+        merge_proposal_id=dup.merge_proposal_id,
+        new_keys=dup.new_keys if dup.merge_proposal_id else None,
+    )
+
+
+def _render_override(
+    structured_patch: dict[str, Any],
+    existing_overrides: Mapping[str, Any],
+    original: str,
+) -> tuple[str, str]:
+    patch = dump_overrides_yaml(structured_patch)
+    merged = dump_overrides_yaml(
+        merge_overrides_doc(dict(existing_overrides), structured_patch)
+    )
+    return patch, unified_diff_text(OVERRIDE_RELATIVE_PATH, original, merged)
+
+
+def _merge_synthesized_overrides(
+    previous: SynthesizedProposal,
+    candidate: SynthesizedProposal,
+    keys: frozenset[OverrideKey],
+    *,
+    project_id: str,
+    existing_overrides: Mapping[str, Any],
+    original: str,
+) -> SynthesizedProposal:
+    assert previous.structured_patch is not None
+    assert candidate.structured_patch is not None
+    try:
+        structured = merge_override_entries(
+            previous.structured_patch, candidate.structured_patch, keys
+        )
+        patch, diff = _render_override(structured, existing_overrides, original)
+    except ValueError as exc:
+        return replace(candidate, gate_report={"passed": False, "errors": [str(exc)]})
+    reason = append_override_merge_reason(previous.reason, candidate.reason, keys)
+    gate = run_l1_gate(
+        target=previous.target,
+        patch=patch,
+        reason=reason,
+        structured_patch=structured,
+        target_kind="override",
+        project_id=project_id,
+    ).to_dict()
+    if not gate["passed"]:
+        return replace(candidate, gate_report=gate)
+
+    dup = check_duplicate_candidate(
+        project_id,
+        target=previous.target,
+        target_kind="override",
+        resolved_path=previous.resolved_path,
+        patch=patch,
+        structured_patch=structured,
+        reason=reason,
+        existing_overrides=existing_overrides,
+        raw_evidence=candidate.evidence.get("trigger_evidence"),
+    )
+    if dup.is_duplicate:
+        return replace(
+            candidate,
+            is_duplicate=True,
+            duplicate_of=dup.duplicate_of,
+            duplicate_reason=dup.reason,
+        )
+    gate["checks"].append({"name": "anti_duplication", "passed": True, "details": []})
+    return replace(
+        previous,
+        structured_patch=structured,
+        patch=patch,
+        diff=diff,
+        reason=reason,
+        gate_report=gate,
+        merge_proposal_id=dup.merge_proposal_id,
+        new_keys=dup.new_keys if dup.merge_proposal_id else None,
     )
 
 
@@ -1650,21 +1857,40 @@ def _check_intra_batch_duplicate(
     norm_patch = _normalize_text_for_dup(candidate.patch)
     norm_reason = _normalize_text_for_dup(candidate.reason)
     patch_fp = hashlib.sha256(norm_patch.encode("utf-8")).hexdigest()
-    for prev in accepted:
-        if (
-            candidate.target_kind == "override"
-            and prev.target_kind == "override"
-            and candidate.structured_patch is not None
-            and prev.structured_patch is not None
-            and _overrides_overlap(
+    if candidate.target_kind == "override" and candidate.structured_patch is not None:
+        covered_keys: frozenset[OverrideKey] = frozenset()
+        candidate_keys: frozenset[OverrideKey] = frozenset()
+        merge_index = None
+        for index, prev in enumerate(accepted):
+            if (
+                prev.target_kind != "override"
+                or not prev.structured_patch
+                or prev.is_duplicate
+                or prev.gate_report.get("passed") is False
+            ):
+                continue
+            covered, new = override_coverage(
                 candidate.structured_patch, prev.structured_patch, schema_index
             )
-        ):
+            if covered:
+                covered_keys |= covered
+                candidate_keys = covered | new
+                merge_index = index if merge_index is None else merge_index
+                if covered_keys == candidate_keys:
+                    target = accepted[merge_index].target
+                    return DuplicateCheckResult(
+                        True,
+                        duplicate_of=f"batch_proposal:{target}",
+                        reason=f"覆盖键已由同轮前序提案 {target} 等覆盖",
+                    )
+        if merge_index is not None:
             return DuplicateCheckResult(
-                True,
-                duplicate_of=f"batch_proposal:{prev.target}",
-                reason=f"与同批次前序提案 {prev.target} 的结构化覆盖重叠",
+                False,
+                new_keys=candidate_keys - covered_keys,
+                merge_batch_index=merge_index,
             )
+
+    for prev in accepted:
         if candidate.target_kind == "document" and prev.target_kind == "document":
             prev_norm_patch = _normalize_text_for_dup(prev.patch)
             prev_fp = hashlib.sha256(prev_norm_patch.encode("utf-8")).hexdigest()
@@ -2097,6 +2323,31 @@ def _synthesize_batch(
                 else None
             )
             batch_dup = _check_intra_batch_duplicate(candidate, results, schema_index)
+            if (
+                batch_dup.merge_batch_index is not None
+                and batch_dup.new_keys
+                and candidate.gate_report.get("passed")
+            ):
+                index = batch_dup.merge_batch_index
+                yaml_path = override_file_path(src_dir) if src_dir else None
+                original = (
+                    yaml_path.read_text(encoding="utf-8")
+                    if yaml_path and yaml_path.is_file()
+                    else ""
+                )
+                merged = _merge_synthesized_overrides(
+                    results[index],
+                    candidate,
+                    batch_dup.new_keys,
+                    project_id=project_id,
+                    existing_overrides=ctx_bundle["existing_overrides"],
+                    original=original,
+                )
+                if merged.gate_report.get("passed") and not merged.is_duplicate:
+                    results[index] = merged
+                    valid_count += 1
+                    continue
+                candidate = merged
             if batch_dup.is_duplicate:
                 updated_gate = dict(candidate.gate_report)
                 updated_checks = [
