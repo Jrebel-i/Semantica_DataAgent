@@ -155,6 +155,16 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 
 | 测试 | 失败摘要 | issue |
 | --- | --- | --- |
+| `backend/tests/test_incremental.py::test_run_build_full_and_incremental_relates_to_with_in_memory_stores` | 关系集合多出 `orders_customer` | #470 |
+| `backend/tests/test_incremental_integration.py::test_incremental_build_preserves_other_documents_and_removes_deleted` | `build_id` 前后同为 1 | #470 |
+| `backend/tests/test_incremental_integration.py::test_incremental_build_rebuilds_only_changed_task_and_edges` | `counts["task"]` 为 2，期望 1 | #470 |
+| `backend/tests/test_incremental_integration.py::test_dtb_incremental_rebuilds_tasks_from_the_task_file_only` | `counts["table"]` 为 9，期望 0 | #470 |
+| `backend/tests/test_discovery_probing_and_runs.py::test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup[holdout]` | `eval_drafts_created` 为 2，期望 1 | #470 |
+| `backend/tests/test_ossie_source.py::test_ossie_end_to_end_build_search_join_sql_override_and_corrections` | `assert 'ossie' in {}` | #470 |
+| `backend/tests/test_ossie_source.py::test_ossie_incremental_build_with_shared_table_models` | `d_year` 向量不应在 `vector_store.items` | #470 |
+| `backend/tests/test_issue_346.py::test_deleted_entity_drives_real_incremental_stage_dispatch[table/field]` | `assert not [False]` | #470 |
+| `backend/tests/test_knowledge_integration.py::test_build_and_retrieve_through_http` | `'weak' == 'strong'` | #470 |
+| `backend/tests/test_candidate_generation.py::test_candidate_generation_isolated_reuses_embedding_cache_and_tears_down` 与 `::test_orphan_candidate_cleanup_on_startup_and_project_deletion` | `KnowledgeGeneration` 无 `is_candidate` | #470 |
 
 ## 从 LESSONS 升级的规则
 
