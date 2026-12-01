@@ -51,6 +51,8 @@ from .refs import bounded_ref
 from .stage_contract import delete_batches
 from .storage_errors import StorageUnavailable
 
+_ONTOLOGY_KINDS = {"concept", "metric_definition"}
+
 
 def hash_difference(previous, current):
     old, new = set(previous), set(current)
@@ -70,6 +72,8 @@ def _entity_ref(record):
         return doc_ref(record.data["category"], record.data["path"])
     if record.kind == "task":
         return bounded_ref("task:" + quote(record.data["name"], safe=""))
+    if record.kind in _ONTOLOGY_KINDS:
+        return bounded_ref(record.data["ref"])
     return None
 
 
@@ -146,6 +150,8 @@ def _record_identifier(record) -> str:
         return str(data["name"])
     if record.kind == "document":
         return f"{data['category']}/{data['path']}"
+    if record.kind in _ONTOLOGY_KINDS:
+        return data["ref"]
     if record.kind == "relationship":
         from_full = ".".join(
             p
@@ -273,6 +279,20 @@ def compute_entity_hashes(records) -> dict[str, str]:
             hashes[f"document:{data['category']}/{data['path']}"] = _canonical_sha256(
                 _record_snapshot(record)
             )
+        elif record.kind in _ONTOLOGY_KINDS:
+            snapshot = _record_snapshot(record)
+            if record.kind == "concept":
+                # Aliases and mapping edges have no positional meaning.
+                concept = data.copy()
+                if "synonyms" in concept:
+                    concept["synonyms"] = sorted(concept["synonyms"])
+                if "maps_to" in concept:
+                    concept["maps_to"] = sorted(
+                        concept["maps_to"],
+                        key=lambda mapping: json.dumps(mapping, sort_keys=True),
+                    )
+                snapshot["data"] = concept
+            hashes[data["ref"]] = _canonical_sha256(snapshot)
         elif record.kind == "relationship":
             hashes[reference("relationship", data)] = _canonical_sha256(
                 _record_snapshot(record)
@@ -375,6 +395,9 @@ def select_incremental_records(
         elif record.kind == "document":
             if f"document:{data['category']}/{data['path']}" in touched_doc_keys:
                 selected.append(record)
+        elif record.kind in _ONTOLOGY_KINDS:
+            if data["ref"] in touched_entities:
+                selected.append(record)
         elif record.kind == "relationship":
             if reference("relationship", data) in touched_rel_refs:
                 selected.append(record)
@@ -391,6 +414,8 @@ def validate_records(records):
         "field": ("database", "table", "name"),
         "task": ("name",),
         "document": ("category", "path"),
+        "concept": ("ref",),
+        "metric_definition": ("ref",),
     }
     seen = {}
     for record in records:
@@ -734,6 +759,8 @@ def ensure_build_indexes(store):
     table = project_context.label("Table")
     task = project_context.label("Task")
     document = project_context.label("Document")
+    concept = project_context.label("Concept")
+    metric_definition = project_context.label("MetricDefinition")
     entity = project_context.label("Entity")
     category = project_context.label("Category")
     lineage = project_context.label("LineageTable")
@@ -772,6 +799,26 @@ def ensure_build_indexes(store):
             project_context.index_name("document_generation_ref"),
             document,
             ("generation", "ref"),
+        ),
+        (
+            project_context.index_name("concept_generation_ref"),
+            concept,
+            ("generation", "ref"),
+        ),
+        (
+            project_context.index_name("concept_generation_name"),
+            concept,
+            ("generation", "name"),
+        ),
+        (
+            project_context.index_name("metric_definition_generation_ref"),
+            metric_definition,
+            ("generation", "ref"),
+        ),
+        (
+            project_context.index_name("metric_definition_generation_name"),
+            metric_definition,
+            ("generation", "name"),
         ),
         (
             project_context.index_name("entity_generation_ref"),
@@ -1364,7 +1411,10 @@ def run_build(build_id):
             )
 
         def _base_counts():
-            base = dict.fromkeys(KINDS.values(), 0)
+            # Only selected ontology records add their kinds to the build counts.
+            base = dict.fromkeys(
+                (kind for kind in KINDS.values() if kind not in _ONTOLOGY_KINDS), 0
+            )
             base.update(
                 {
                     "embedding_inputs": 0,
@@ -1477,6 +1527,11 @@ def run_build(build_id):
                             ),
                             *touched_task_refs,
                             *touched_doc_refs,
+                            *(
+                                bounded_ref(k)
+                                for k in touched_entities
+                                if k.startswith(("concept:", "metric:"))
+                            ),
                         }
                     )
                     if touched_table_refs:
