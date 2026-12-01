@@ -1929,3 +1929,26 @@ test("映射到无 catalog 的表时，详情请求仍限定该 catalog", async 
     screen.queryByRole("heading", { name: "retail.dw.orders" }),
   ).toBeNull();
 });
+
+test("复制指标表达式保留服务端的换行和缩进", async () => {
+  const expression = "COUNT(*)\n  + COUNT(id)";
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  installFetch([], [], undefined, projects, (url) =>
+    url.pathname.endsWith("/concepts")
+      ? Response.json({ total: 1, items: [retailOrders] })
+      : Response.json({
+          ...retailDetail,
+          metrics: [{ ...retailDetail.metrics[0], expression }],
+        }),
+  );
+  render(<KnowledgePage token="token" messages={getMessages("en")} />);
+  await expandKnowledgeGroup("Business Terms (1)");
+  fireEvent.click(screen.getByRole("button", { name: /零售订单/ }));
+  const detail = within(screen.getByRole("main"));
+  fireEvent.click(
+    await detail.findByRole("button", { name: "Copy expression" }),
+  );
+  expect(await detail.findByText("Expression copied")).toBeTruthy();
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(expression);
+});

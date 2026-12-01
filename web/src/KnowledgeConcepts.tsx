@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Tag } from "antd";
+import { Button, Tag } from "antd";
+import { copyText } from "./chat/sse";
 import type { components } from "./api";
 import type { Messages } from "./i18n";
 import type { TableSummary } from "./tableDetail";
@@ -150,6 +151,42 @@ function mappingTarget(ref: string, tables: TableSummary[]) {
   }
 }
 
+function ConceptExpression({
+  expression,
+  messages: t,
+}: {
+  expression: string;
+  messages: Messages;
+}) {
+  const [notice, setNotice] = useState("");
+
+  async function copy() {
+    setNotice("");
+    try {
+      await copyText(expression);
+      setNotice(t.conceptExpressionCopied);
+    } catch {
+      setNotice(t.copyError);
+    }
+  }
+
+  return (
+    <>
+      <div className="concept-expression-actions">
+        <Button size="small" onClick={() => void copy()}>
+          {t.conceptCopyExpression}
+        </Button>
+        <span className="muted" role="status">
+          {notice}
+        </span>
+      </div>
+      <pre className="concept-expression">
+        <code>{expression}</code>
+      </pre>
+    </>
+  );
+}
+
 export function KnowledgeConceptDetail({
   conceptRef,
   token,
@@ -285,9 +322,10 @@ export function KnowledgeConceptDetail({
                 <dl className="concept-metric-details">
                   <dt>{t.conceptExpression}</dt>
                   <dd>
-                    <pre className="concept-expression">
-                      <code>{metric.expression}</code>
-                    </pre>
+                    <ConceptExpression
+                      expression={metric.expression}
+                      messages={t}
+                    />
                   </dd>
                   <dt>{t.conceptDialect}</dt>
                   <dd>{metric.dialect}</dd>

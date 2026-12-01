@@ -2467,6 +2467,14 @@ button.clarification-option-toggle:hover {
   margin: 0 0 var(--admin-space-8);
 }
 
+.concept-expression-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--admin-space-8);
+  margin-bottom: var(--admin-space-8);
+}
+
 .concept-expression {
   margin: 0;
   padding: var(--admin-space-8);
