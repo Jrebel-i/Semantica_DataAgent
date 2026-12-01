@@ -1,0 +1,181 @@
+"""Read-only ontology endpoints for warehouse projects."""
+
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, Field
+
+from . import knowledge
+from .auth import Requester, current_requester, current_user
+from .project_api import project_scope
+from .project_context import ProjectContext
+
+router = APIRouter()
+
+ConceptSourceFilter = Literal["overrides", "ossie"]
+
+
+class ConceptIdentity(BaseModel):
+    ref: str
+    name: str
+    synonyms: list[str] = Field(default_factory=list)
+    source: Literal["overrides", "ossie", "discovery"] | None
+
+
+class ConceptSummary(ConceptIdentity):
+    maps_to_count: int
+    metric_count: int
+
+
+class ConceptList(BaseModel):
+    items: list[ConceptSummary]
+    total: int
+
+
+class ConceptMapping(BaseModel):
+    ref: str
+    name: str
+    description: str | None = None
+    condition: str | None = None
+    is_primary: bool = False
+
+
+class ConceptMetric(BaseModel):
+    ref: str
+    name: str
+    expression: str
+    dialect: str
+    grain: str | None = None
+
+
+class ConceptDetail(ConceptIdentity):
+    description: str | None = None
+    maps_to: list[ConceptMapping]
+    metrics: list[ConceptMetric]
+
+
+def _warehouse_scope(
+    requester: Annotated[Requester, Depends(current_requester)],
+    project: Annotated[str | None, Query()] = None,
+    project_id: Annotated[str | None, Query()] = None,
+) -> ProjectContext:
+    if project is not None and project_id is not None and project != project_id:
+        raise HTTPException(status_code=422, detail="请只提供一种项目选择")
+    scope = project_scope(requester, project if project is not None else project_id)
+    if scope.project_type == "document":
+        raise HTTPException(status_code=400, detail="文档型项目不支持概念浏览")
+    return scope
+
+
+_FILTERED_CONCEPTS = """
+MATCH (c:SDAConcept {generation: $generation})
+WHERE ($source IS NULL OR c.source = $source)
+  AND ($name IS NULL OR toLower(c.name) CONTAINS $name
+       OR any(synonym IN coalesce(c.synonyms, []) WHERE toLower(synonym) CONTAINS $name))
+"""
+
+_LIST_CONCEPTS = (
+    _FILTERED_CONCEPTS
+    + """
+WITH c ORDER BY c.name, c.ref SKIP $offset LIMIT $limit
+OPTIONAL MATCH (c)-[:MAPS_TO]->(target {generation: $generation})
+WHERE target:SDAField OR target:SDATable
+WITH c, count(DISTINCT target) AS maps_to_count
+OPTIONAL MATCH (c)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
+RETURN c.ref AS ref, c.name AS name, coalesce(c.synonyms, []) AS synonyms,
+       c.source AS source, maps_to_count, count(DISTINCT metric) AS metric_count
+ORDER BY name, ref
+"""
+)
+
+_CONCEPT_DETAIL = """
+MATCH (c:SDAConcept {generation: $generation, ref: $ref})
+OPTIONAL MATCH (c)-[edge:MAPS_TO]->(target {generation: $generation})
+WHERE target:SDAField OR target:SDATable
+WITH c, collect(CASE WHEN target IS NOT NULL THEN {
+    target: target {.ref, .catalog, .database, .table, .name},
+    edge: properties(edge)
+} END) AS mappings
+OPTIONAL MATCH (c)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
+RETURN c {.ref, .name, .description, .synonyms, .source} AS concept, mappings,
+       collect(metric {.ref, .name, .expression, .dialect, .grain}) AS metrics
+"""
+
+
+@router.get("/api/v1/concepts", response_model=ConceptList)
+def list_concepts(
+    _: Annotated[str, Depends(current_user)],
+    scope: Annotated[ProjectContext, Depends(_warehouse_scope)],
+    source: ConceptSourceFilter | None = None,
+    name: str | None = None,
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+) -> ConceptList:
+    store = knowledge.read_graph(scope.values)
+    params = {
+        "generation": scope.generation,
+        "source": source,
+        "name": name.lower() if name is not None else None,
+    }
+    total = knowledge.execute(
+        store, _FILTERED_CONCEPTS + "RETURN count(c) AS total", params
+    )[0]["total"]
+    offset = (page - 1) * page_size
+    rows = (
+        knowledge.execute(
+            store, _LIST_CONCEPTS, {**params, "offset": offset, "limit": page_size}
+        )
+        if offset < total
+        else []
+    )
+    return ConceptList(
+        items=[ConceptSummary.model_validate(row) for row in rows], total=total
+    )
+
+
+def _mapping(row: dict) -> ConceptMapping:
+    target, edge = row["target"], row["edge"]
+    name = ".".join(
+        part
+        for key in ("catalog", "database", "table", "name")
+        if (part := target.get(key))
+    )
+    return ConceptMapping(ref=target["ref"], name=name, **edge)
+
+
+@router.get("/api/v1/concepts/{ref}", response_model=ConceptDetail)
+def concept_detail(
+    _: Annotated[str, Depends(current_user)],
+    scope: Annotated[ProjectContext, Depends(_warehouse_scope)],
+    ref: str,
+) -> ConceptDetail:
+    store = knowledge.read_graph(scope.values)
+    rows = knowledge.execute(
+        store, _CONCEPT_DETAIL, {"generation": scope.generation, "ref": ref}
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Concept not found")
+    row = rows[0]
+    concept = row["concept"]
+    metrics = [
+        ConceptMetric(
+            ref=metric["ref"],
+            name=metric["ref"] if metric.get("name") is None else metric["name"],
+            expression=metric["expression"],
+            dialect=metric["dialect"],
+            grain=metric.get("grain"),
+        )
+        for metric in row["metrics"]
+    ]
+    return ConceptDetail(
+        ref=concept["ref"],
+        name=concept["name"],
+        description=concept.get("description"),
+        synonyms=concept.get("synonyms") or [],
+        source=concept.get("source"),
+        maps_to=sorted(
+            (_mapping(mapping) for mapping in row["mappings"]),
+            key=lambda mapping: (not mapping.is_primary, mapping.ref),
+        ),
+        metrics=sorted(metrics, key=lambda metric: (metric.name, metric.ref)),
+    )
