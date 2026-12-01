@@ -23,6 +23,8 @@ KINDS = {
     "dimension_values": "dimension_value",
     "documents": "document",
     "relationships": "relationship",
+    "concepts": "concept",
+    "metric_definitions": "metric_definition",
 }
 SCHEMAS = Path(__file__).resolve().parent / "schemas" / "v2"
 if not SCHEMAS.exists():
