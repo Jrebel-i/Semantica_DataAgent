@@ -1,0 +1,387 @@
+"""Dataset ontology records emitted by the Ossie adapter (#425)."""
+
+import hashlib
+import json
+import shutil
+from dataclasses import asdict
+from pathlib import Path
+
+import pytest
+import yaml
+from cryptography.fernet import Fernet
+
+from semantica_dataagent import knowledge, ossie_source, semantic_overrides
+from semantica_dataagent.canonical import _load_schema_and_validator
+
+
+def _dataset(name, source, **properties):
+    return {"name": name, "source": source, **properties}
+
+
+def _metric(name, dialect):
+    expression = "COUNT(*)"
+    return {
+        "name": name,
+        "expression": (
+            {"sql": expression}
+            if dialect is None
+            else {"dialects": [{"dialect": dialect, "expression": expression}]}
+        ),
+    }
+
+
+def _model(root, filename, name, datasets, **properties):
+    path = root / "ossie" / filename
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(
+        yaml.safe_dump(
+            {"version": "0.3.0.dev0", "name": name, "datasets": datasets, **properties},
+            allow_unicode=True,
+        ),
+        encoding="utf-8",
+    )
+
+
+def _records(result, kind):
+    return [record for record in result.records if record.kind == kind]
+
+
+def _refs(result, kind):
+    return {record.data["ref"] for record in _records(result, kind)}
+
+
+def _suffix(*names):
+    return hashlib.sha256("\0".join(names).encode()).hexdigest()[:8]
+
+
+def test_datasets_emit_concepts_linked_to_canonical_fields(tmp_path):
+    fields = [
+        {"name": "code", "expression": {"sql": '"code.part"'}, "description": "标识"},
+        {"name": "amount", "expression": {"sql": "amount"}},
+        {"name": "calculated", "expression": {"sql": "amount * 2"}},
+    ]
+    _model(
+        tmp_path,
+        "sales.yaml",
+        "sales",
+        [
+            _dataset(
+                "orders",
+                "retail.dw.orders",
+                description="订单；汇总",
+                ai_context={
+                    "instructions": "汇总；按日",
+                    "synonyms": [" 订单量 ", "", "订单量", "交易"],
+                },
+                fields=fields,
+            ),
+            _dataset(
+                "refunds",
+                "dw.refunds",
+                fields=[{"name": "order_id", "expression": {"sql": "order_id"}}],
+            ),
+        ],
+        relationships=[
+            {
+                "name": "order_refunds",
+                "from": "orders",
+                "to": "refunds",
+                "from_columns": ["amount"],
+                "to_columns": ["order_id"],
+            }
+        ],
+    )
+    _model(tmp_path, "ops.yaml", "ops", [_dataset("orders", "ops.orders")])
+
+    result = ossie_source.OssieAdapter().read(tmp_path, {})
+    concepts = _records(result, "concept")
+    assert [r.data["ref"] for r in concepts] == [
+        "concept:ops__orders",
+        "concept:sales__orders",
+        "concept:sales__refunds",
+    ]
+    assert result.stats["concepts"] == 3
+    assert result.stats["metric_definitions"] == 0
+    assert "metric_definitions_skipped" not in result.stats
+    assert concepts[0].data == {
+        "ref": "concept:ops__orders",
+        "name": "orders",
+        "source": "ossie",
+        "maps_to": [],
+    }
+    orders = concepts[1]
+    assert orders.source_file == "ossie/sales.yaml"
+    assert orders.source_files == ("ossie/sales.yaml",)
+    assert orders.source_key is None
+    physical = {
+        r.data["name"]: knowledge.reference("field", r.data)
+        for r in _records(result, "field")
+        if r.data.get("catalog") == "retail"
+    }
+    assert physical == {
+        "amount": "field:retail.dw.orders.amount",
+        "code.part": "field:retail.dw.orders.code%2Epart",
+    }
+    assert orders.data == {
+        "ref": "concept:sales__orders",
+        "name": "orders",
+        "description": "订单；汇总；按日",
+        "synonyms": ["订单量", "交易"],
+        "source": "ossie",
+        "maps_to": [
+            {"ref": physical["amount"]},
+            {"ref": physical["code.part"], "description": "标识"},
+        ],
+    }
+    assert len(_records(result, "relationship")) == 1
+    kinds = [record.kind for record in result.records]
+    assert kinds == sorted(
+        kinds, key=["table", "field", "relationship", "concept", "document"].index
+    )
+    _, validator = _load_schema_and_validator("concept")
+    for concept in concepts:
+        validator.validate(concept.data)
+
+
+def test_lossy_refs_are_stable_when_datasets_and_files_change(tmp_path, monkeypatch):
+    datasets = [
+        _dataset("plain", "db.plain"),
+        _dataset("A.B 中", "db.mixed", metrics=[_metric("Count.All", None)]),
+        _dataset("中文", "db.chinese"),
+    ]
+    extra = _dataset("A/B 文", "db.extra")
+    _model(tmp_path, "zzz.yaml", "sales", datasets)
+    _model(tmp_path, "aaa.yaml", "-团队", [_dataset("plain", "db.other")])
+
+    adapter = ossie_source.OssieAdapter()
+    initial = adapter.read(tmp_path, {})
+    expected = {
+        "concept:sales__plain",
+        f"concept:sales__a_b____{_suffix('sales', 'A.B 中')}",
+        f"concept:sales_____{_suffix('sales', '中文')}",
+        f"concept:x-____plain_{_suffix('-团队', 'plain')}",
+    }
+    assert _refs(initial, "concept") == expected
+    for kind in ("concept", "metric_definition"):
+        _, validator = _load_schema_and_validator(kind)
+        for record in _records(initial, kind):
+            validator.validate(record.data)
+    metric_refs = _refs(initial, "metric_definition")
+    assert metric_refs == {
+        f"metric:sales__a_b_____count_all_{_suffix('sales', 'A.B 中', 'Count.All')}"
+    }
+
+    collect_files = ossie_source._collect_model_files
+    monkeypatch.setattr(
+        ossie_source,
+        "_collect_model_files",
+        lambda *args: list(reversed(collect_files(*args))),
+    )
+    _model(tmp_path, "zzz.yaml", "sales", [extra, *reversed(datasets)])
+    added = adapter.read(tmp_path, {})
+    assert _refs(added, "concept") == expected | {
+        f"concept:sales__a_b____{_suffix('sales', 'A/B 文')}",
+    }
+    assert _refs(added, "metric_definition") == metric_refs
+    _model(tmp_path, "zzz.yaml", "sales", list(reversed(datasets)))
+    removed = adapter.read(tmp_path, {})
+    assert _records(removed, "concept") == _records(initial, "concept")
+    assert _records(removed, "metric_definition") == _records(
+        initial, "metric_definition"
+    )
+
+
+def test_global_collisions_suffix_every_member_and_relink_metrics(
+    tmp_path, monkeypatch
+):
+    _model(
+        tmp_path,
+        "a.yaml",
+        "a",
+        [_dataset("b__c", "db.first", metrics=[_metric("m", None)])],
+    )
+    _model(
+        tmp_path,
+        "b.yaml",
+        "a__b",
+        [_dataset("c", "db.second", metrics=[_metric("m", None)])],
+    )
+
+    adapter = ossie_source.OssieAdapter()
+    result = adapter.read(tmp_path, {})
+    assert _refs(result, "concept") == {
+        f"concept:a__b__c_{_suffix('a', 'b__c')}",
+        f"concept:a__b__c_{_suffix('a__b', 'c')}",
+    }
+    assert {
+        r.data["ref"]: r.data["concept_ref"]
+        for r in _records(result, "metric_definition")
+    } == {
+        f"metric:a__b__c__m_{_suffix('a', 'b__c', 'm')}": f"concept:a__b__c_{_suffix('a', 'b__c')}",
+        f"metric:a__b__c__m_{_suffix('a__b', 'c', 'm')}": f"concept:a__b__c_{_suffix('a__b', 'c')}",
+    }
+    collect_files = ossie_source._collect_model_files
+    monkeypatch.setattr(
+        ossie_source,
+        "_collect_model_files",
+        lambda *args: list(reversed(collect_files(*args))),
+    )
+    reversed_result = adapter.read(tmp_path, {})
+    for kind in ("concept", "metric_definition"):
+        assert _records(reversed_result, kind) == _records(result, kind)
+
+
+def test_dataset_metrics_use_selected_expression_and_supported_dialect(tmp_path):
+    preferred = {
+        "name": "preferred",
+        "expression": {
+            "dialects": [
+                {"dialect": "Hive", "expression": "COUNT(*)"},
+                {"dialect": "OSSIE_SQL_2026", "expression": "SUM(amount)"},
+            ]
+        },
+    }
+    _model(
+        tmp_path,
+        "main.yaml",
+        "sales",
+        [
+            _dataset(
+                "orders",
+                "db.orders",
+                metrics=[
+                    _metric("standard", None),
+                    _metric("hive", "HiVe"),
+                    _metric("doris", "Doris"),
+                    _metric("spark", "SPARK"),
+                    _metric("ansi", "ANSI_SQL"),
+                    _metric("unknown", "other"),
+                    preferred,
+                ],
+            )
+        ],
+        metrics=[_metric("model_only", None)],
+    )
+
+    result = ossie_source.OssieAdapter().read(tmp_path, {})
+    metrics = _records(result, "metric_definition")
+    assert len(metrics) == 5
+    assert result.stats["metric_definitions"] == 5
+    assert result.stats["metric_definitions_skipped"] == 2
+    assert result.stats["metrics"] == 8
+    assert [
+        (r.data["name"], r.data["expression"], r.data["dialect"]) for r in metrics
+    ] == [
+        ("doris", "COUNT(*)", "doris"),
+        ("hive", "COUNT(*)", "hive"),
+        ("preferred", "SUM(amount)", "spark"),
+        ("spark", "COUNT(*)", "spark"),
+        ("standard", "COUNT(*)", "spark"),
+    ]
+    _, validator = _load_schema_and_validator("metric_definition")
+    for metric in metrics:
+        validator.validate(metric.data)
+        assert metric.data["ref"] == f"metric:sales__orders__{metric.data['name']}"
+        assert metric.data["concept_ref"] == "concept:sales__orders"
+        assert metric.data["source"] == "ossie"
+        assert metric.source_file == "ossie/main.yaml"
+        assert metric.source_files == ("ossie/main.yaml",)
+        assert metric.source_key is None
+    document = _records(result, "document")[0]
+    assert "model_only" in document.data["content"]
+    assert "ANSI_SQL" in document.data["content"]
+
+
+def test_ossie_concept_maps_survive_synonym_override_and_can_be_cleared(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent.cli import initialize
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    initialize()
+    _model(
+        tmp_path,
+        "main.yaml",
+        "sales",
+        [
+            _dataset(
+                "orders",
+                "db.orders",
+                fields=[{"name": "order_id", "expression": {"sql": "id"}}],
+                metrics=[_metric("count", None)],
+            )
+        ],
+    )
+    result = ossie_source.OssieAdapter().read(tmp_path, {})
+    assert _refs(result, "concept") == {"concept:sales__orders"}
+    original = _records(result, "concept")[0].data["maps_to"]
+    assert original == [{"ref": "field:db.orders.id"}]
+    path = semantic_overrides.override_file_path(tmp_path)
+    path.parent.mkdir()
+    override = {"synonyms": ["交易"]}
+    doc = {"version": 1, "concepts": {"sales__orders": override}}
+    for expected in (original, []):
+        path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+        records = semantic_overrides.apply_overrides_detailed(
+            result.records, source_dir=tmp_path
+        ).records
+        concept = next(r.data for r in records if r.kind == "concept")
+        assert concept["source"] == "overrides"
+        assert concept["synonyms"] == ["交易"]
+        assert concept["maps_to"] == expected
+        knowledge.validate_records(records)
+        assert {
+            "concept:sales__orders",
+            "metric:sales__orders__count",
+        } <= knowledge.compute_entity_hashes(records).keys()
+        override["maps_to"] = []
+
+
+def test_reports_both_names_and_files_if_suffix_still_collides(tmp_path):
+    # The plain ref in the second file occupies the suffixed ref from the first.
+    _model(tmp_path, "first.yaml", "a", [_dataset("b__c", "db.one")])
+    _model(
+        tmp_path,
+        "second.yaml",
+        "a__b",
+        [_dataset("c", "db.three"), _dataset(f"c_{_suffix('a', 'b__c')}", "db.two")],
+    )
+    with pytest.raises(ValueError, match="collision") as error:
+        ossie_source.OssieAdapter().read(tmp_path, {})
+    for expected in (
+        "ossie/first.yaml",
+        "ossie/second.yaml",
+        "'b__c'",
+        f"'c_{_suffix('a', 'b__c')}'",
+    ):
+        assert expected in str(error.value)
+
+
+def test_tpcds_legacy_records_and_hashes_match_archived_baseline(tmp_path):
+    # Digests from running the same fixture against git archive 0a53cdc.
+    expected = {
+        "table": "d03c02a70658f99f4e39cb29c26e7a4eabcfc9d4e66e1b033e14d6f1e9cf7b4b",
+        "field": "443e881f87951fd902093ebe607e702bdeb86512e143257e335a15679b1adc05",
+        "relationship": "5bd479c65c29fe37789350b10d2d62e4bbb0917995a31f588fb5d6c9d30c5ad6",
+        "document": "06f559fe7aabe052d863ca138288c9a8d5d977af70f940afc16c1fbc1a6b0db4",
+    }
+    models = tmp_path / "ossie"
+    models.mkdir()
+    fixture = Path(__file__).parent / "fixtures" / "ossie" / "tpcds_semantic_model.yaml"
+    shutil.copyfile(fixture, models / fixture.name)
+    result = ossie_source.OssieAdapter().read(tmp_path, {})
+
+    def digest(value):
+        payload = json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
+        return hashlib.sha256(payload).hexdigest()
+
+    for kind, expected_digest in expected.items():
+        assert (
+            digest([asdict(record) for record in _records(result, kind)])
+            == expected_digest
+        ), kind
+    assert (
+        digest(result.hashes)
+        == "471e27ce163068276df95830d44e129cbdc4b7fa14682c18202a5bcd09e5c754"
+    )
