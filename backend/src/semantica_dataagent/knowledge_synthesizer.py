@@ -8,11 +8,13 @@ import json
 import logging
 import os
 import re
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from difflib import SequenceMatcher
+from functools import cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 import httpx
 from cryptography.fernet import InvalidToken
@@ -1701,6 +1703,134 @@ def _check_intra_batch_duplicate(
     return DuplicateCheckResult(False)
 
 
+class SynthesisBatchReport(TypedDict):
+    batch_index: int
+    template_count: int
+    elapsed_seconds: float
+    status: Literal["completed", "failed"]
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class _SynthesisBatch:
+    description: str
+    evidence: Mapping[str, Any]
+    sql_blocks: Sequence[Mapping[str, Any]]
+    template_count: int
+
+
+class _BatchSynthesisError(LLMUnavailableError):
+    """LLM failure with a fixed message safe to include in diagnostics."""
+
+
+def describe_discovery_evidence(
+    evidence: Mapping[str, Any], *, batch: bool = False
+) -> str:
+    """Render the ordered template list and instructions from discovery evidence."""
+    cluster_summaries = evidence["sql_clusters"]
+    fk_probe_summaries = evidence["fk_probe_evidence"]
+    heading = (
+        f"冷启动数仓查询历史发现（共聚类 {evidence['templates_clustered']} 类高频脱敏 SQL 模板，"
+        f"{'本批' if batch else '取前'} {len(cluster_summaries)} 类进行语义归纳）："
+    )
+    lines = [heading]
+    for idx, cl in enumerate(cluster_summaries, start=1):
+        tbls = ", ".join(cl["tables"]) or "未知表"
+        sample = cl["query_history_sample"]
+        lines.append(
+            f"{idx}. [样本 {sample['matches']}/{sample['size']}，去重调用方 {cl['distinct_callers']} 人，表: {tbls}] "
+            f"SQL: {cl['template_sql']}"
+        )
+        if cl["filters"]:
+            flt_txt = "；".join(
+                f"{f['table']}.{f['column']}: {f['predicate']}"
+                for f in cl["filters"][:5]
+            )
+            lines.append(f"   高频过滤: {flt_txt}")
+        if cl["metrics"]:
+            met_txt = "；".join(
+                f"{m['key']}={m['expression']}" for m in cl["metrics"][:5]
+            )
+            lines.append(f"   聚合指标: {met_txt}")
+
+    if fk_probe_summaries:
+        lines.append(
+            f"\n数据探活已核验通过的外键候选（共 {len(fk_probe_summaries)} 对）："
+        )
+        for idx, fk in enumerate(fk_probe_summaries, start=1):
+            rate = fk["inclusion_rate"]
+            rate_str = f"{rate:.2%}" if isinstance(rate, (int, float)) else "N/A"
+            lines.append(
+                f"{idx}. {fk['from_table']}({', '.join(fk['from_columns'])}) -> "
+                f"{fk['to_table']}({', '.join(fk['to_columns'])}), "
+                f"inclusion_rate={rate_str}, join_hit={fk['join_hit']}, "
+                f"probed_partition={json.dumps(fk['probed_partition'], ensure_ascii=False)}"
+            )
+
+    lines.append(
+        "\n请结合现有表字段元数据与知识文档归纳高质量知识提案："
+        "单表/字段说明、默认过滤约束、外键关系与单一指标口径请路由至 overrides/semantic_overrides.yaml；"
+        "跨表业务口径与查询指南请优先合并进已有最匹配 Markdown 文档，无匹配时建议新建 Markdown 文档。"
+    )
+    return "\n".join(lines)
+
+
+def _synthesis_batch_size() -> int:
+    try:
+        return max(1, int(os.getenv("DATAAGENT_SYNTH_BATCH_SIZE", "1")))
+    except ValueError:
+        return 1
+
+
+def _discovery_template_batches(
+    description: str,
+    evidence: Mapping[str, Any],
+    sql_blocks: Sequence[Mapping[str, Any]],
+    *,
+    allow_multi: bool,
+) -> list[_SynthesisBatch]:
+    clusters = evidence.get("sql_clusters")
+    # Only discovery supplies one SQL block per cluster in the same order.
+    if not isinstance(clusters, list) or len(clusters) != len(sql_blocks):
+        return [_SynthesisBatch(description, evidence, sql_blocks, 0)]
+    size = _synthesis_batch_size()
+    if not allow_multi or len(clusters) <= size:
+        return [_SynthesisBatch(description, evidence, sql_blocks, len(clusters))]
+
+    batches = []
+    for start in range(0, len(clusters), size):
+        selected = clusters[start : start + size]
+        fingerprints = {cluster["fingerprint"] for cluster in selected}
+        batch_evidence = {
+            **evidence,
+            "sql_clusters": selected,
+            "templates_synthesized": len(selected),
+            # Run-wide probe evidence goes to the first batch. Discovery also
+            # has a deterministic path for verified FKs the LLM leaves uncovered.
+            "fk_probe_evidence": evidence.get("fk_probe_evidence", [])
+            if start == 0
+            else [],
+        }
+        for key in ("metrics_signals", "filter_rule_signals"):
+            signals = []
+            for signal in evidence.get(key, ()):
+                sources = [
+                    fp for fp in signal["source_fingerprints"] if fp in fingerprints
+                ]
+                if sources:
+                    signals.append({**signal, "source_fingerprints": sources})
+            batch_evidence[key] = signals
+        batches.append(
+            _SynthesisBatch(
+                describe_discovery_evidence(batch_evidence, batch=True),
+                batch_evidence,
+                sql_blocks[start : start + size],
+                len(selected),
+            )
+        )
+    return batches
+
+
 def synthesize_proposals(
     *,
     project_id: str,
@@ -1715,6 +1845,7 @@ def synthesize_proposals(
     allow_multi: bool = False,
     skip_duplicates: bool = False,
     llm_fn: Callable[[dict[str, Any]], dict[str, Any] | None] | None = None,
+    on_batch_report: Callable[[SynthesisBatchReport], None] | None = None,
 ) -> list[SynthesizedProposal]:
     """Synthesize one or more validated, deduplicated knowledge proposals using the configured LLM."""
     provider = resolve_llm_provider(
@@ -1723,11 +1854,109 @@ def synthesize_proposals(
         provider_id=provider_id,
         model=model,
     )
-    if provider is None and llm_fn is None:
+    caller = llm_fn or generate_with_llm
+    if provider is None and caller is generate_with_llm:
         raise LLMUnavailableError(
             "未配置可用的大模型提供方或模型，请先配置模型或切换为手工编辑"
         )
 
+    evidence = raw_evidence or {}
+    batches = (
+        _discovery_template_batches(
+            description, evidence, sql_blocks, allow_multi=allow_multi
+        )
+        if source_type == "discovery"
+        else [_SynthesisBatch(description, evidence, sql_blocks, 0)]
+    )
+    split = len(batches) > 1
+    results: list[SynthesizedProposal] = []
+    completed = False
+
+    @cache
+    def get_schema_index() -> semantic_overrides._SchemaIndex | None:
+        index, _ = _current_schema_index(project_id)
+        return index
+
+    for batch_index, batch in enumerate(batches, start=1):
+        started = time.monotonic()
+        reason = "知识合成发生内部错误"
+        try:
+            _synthesize_batch(
+                batch,
+                project_id=project_id,
+                source_type=source_type,
+                target=target,
+                category=category,
+                provider=provider,
+                allow_multi=allow_multi,
+                skip_duplicates=skip_duplicates,
+                caller=caller,
+                results=results,
+                get_schema_index=get_schema_index,
+            )
+        except LLMUnavailableError as exc:
+            reason = (
+                exc.message
+                if isinstance(exc, _BatchSynthesisError)
+                else "大模型未返回有效的知识候选"
+            )
+            if not split:
+                raise
+        else:
+            reason = None
+            completed = True
+        finally:
+            report: SynthesisBatchReport = {
+                "batch_index": batch_index,
+                "template_count": batch.template_count,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "status": "failed" if reason else "completed",
+                "reason": reason,
+            }
+            if reason:
+                logger.warning(
+                    "Knowledge synthesis batch %d (%d templates) failed after %.3fs: %s",
+                    batch_index,
+                    batch.template_count,
+                    report["elapsed_seconds"],
+                    reason,
+                )
+            else:
+                logger.info(
+                    "Knowledge synthesis batch %d (%d templates) completed in %.3fs",
+                    batch_index,
+                    batch.template_count,
+                    report["elapsed_seconds"],
+                )
+            if on_batch_report is not None:
+                on_batch_report(report)
+
+    if split and not completed:
+        raise LLMUnavailableError(
+            f"{len(batches)} 批知识合成均失败，请重试或切换为手工编辑"
+        )
+    return results
+
+
+def _synthesize_batch(
+    batch: _SynthesisBatch,
+    *,
+    project_id: str,
+    source_type: ProposalSource,
+    target: str | None,
+    category: str | None,
+    provider: dict[str, Any] | None,
+    allow_multi: bool,
+    skip_duplicates: bool,
+    caller: Callable[[dict[str, Any]], dict[str, Any] | None],
+    results: list[SynthesizedProposal],
+    get_schema_index: Callable[[], semantic_overrides._SchemaIndex | None],
+) -> None:
+    description, raw_evidence, sql_blocks = (
+        batch.description,
+        batch.evidence,
+        batch.sql_blocks,
+    )
     clean_target = (
         target.strip() if isinstance(target, str) and target.strip() else None
     )
@@ -1766,11 +1995,7 @@ def synthesize_proposals(
             "content": str(explicit_node.get("content") or ""),
         }
 
-    if provider is None and llm_fn is not None:
-        # Allow unit tests injecting a custom llm_fn stub without seeding Provider rows.
-        pass
-
-    scrubbed_evidence = _scrub_json_value(dict(raw_evidence or {}))
+    scrubbed_evidence = _scrub_json_value(raw_evidence)
     llm_context: dict[str, Any] = {
         "project_id": project_id,
         "project_type": ctx_bundle["project_type"],
@@ -1810,14 +2035,9 @@ def synthesize_proposals(
         "provider": provider,
     }
 
-    caller = llm_fn or generate_with_llm
-    if caller is generate_with_llm and provider is None:
-        raise LLMUnavailableError(
-            "未配置可用的大模型提供方或模型，请先配置模型或切换为手工编辑"
-        )
     raw_output = caller(llm_context)
     if not isinstance(raw_output, Mapping):
-        raise LLMUnavailableError(
+        raise _BatchSynthesisError(
             "大模型调用失败或未返回有效结构化结果，请重试或切换为手工编辑"
         )
 
@@ -1830,17 +2050,14 @@ def synthesize_proposals(
         raw_items = [raw_output]
 
     if not raw_items:
-        raise LLMUnavailableError("大模型未返回可用的知识提案，请重试或切换为手工编辑")
+        raise _BatchSynthesisError("大模型未返回可用的知识提案，请重试或切换为手工编辑")
 
     default_ref_sql: str | None = None
     if sql_blocks and isinstance(sql_blocks[-1], Mapping):
         default_ref_sql = str(sql_blocks[-1].get("sql") or "").strip() or None
 
-    results: list[SynthesizedProposal] = []
     valid_count = 0
-    batch_errors: list[Exception] = []
-    batch_schema_index: semantic_overrides._SchemaIndex | None = None
-    batch_schema_loaded = False
+    first_error: Exception | None = None
     for item in raw_items:
         try:
             candidate = _build_single_candidate(
@@ -1859,27 +2076,27 @@ def synthesize_proposals(
                 existing_overrides=ctx_bundle["existing_overrides"],
                 default_reference_sql=default_ref_sql,
                 source_type=source_type,
-                raw_evidence=raw_evidence or {},
+                raw_evidence=raw_evidence,
                 description_hint=description,
             )
         except (LLMUnavailableError, ValueError, KeyError, TypeError) as exc:
             if not allow_multi:
                 raise
-            logger.warning("Skipping malformed batch synthesis item: %s", exc)
-            batch_errors.append(exc)
+            logger.warning(
+                "Skipping malformed knowledge synthesis item: %s", type(exc).__name__
+            )
+            if first_error is None:
+                first_error = exc
             continue
 
         if not candidate.is_duplicate and results:
-            if (
-                candidate.target_kind == "override"
+            schema_index = (
+                get_schema_index()
+                if candidate.target_kind == "override"
                 and candidate.structured_patch is not None
-                and not batch_schema_loaded
-            ):
-                batch_schema_index, _ = _current_schema_index(project_id)
-                batch_schema_loaded = True
-            batch_dup = _check_intra_batch_duplicate(
-                candidate, results, batch_schema_index
+                else None
             )
+            batch_dup = _check_intra_batch_duplicate(candidate, results, schema_index)
             if batch_dup.is_duplicate:
                 updated_gate = dict(candidate.gate_report)
                 updated_checks = [
@@ -1911,12 +2128,10 @@ def synthesize_proposals(
         results.append(candidate)
         if not allow_multi:
             break
-    if valid_count == 0 and batch_errors:
-        first_err = batch_errors[0]
-        if isinstance(first_err, LLMUnavailableError):
-            raise first_err
-        raise LLMUnavailableError(str(first_err))
-    return results
+    if valid_count == 0 and first_error is not None:
+        if isinstance(first_error, LLMUnavailableError):
+            raise first_error
+        raise LLMUnavailableError(str(first_error))
 
 
 def synthesize_knowledge(

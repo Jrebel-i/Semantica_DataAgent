@@ -2118,6 +2118,7 @@ def test_discovery_default_fk_probing_false_skips_probes_and_synthesizes_overrid
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
 
     client, admin_token, owner_id, _, source_dir = env
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "2")
     _enable_dtb_executor()
 
     # Seed existing Markdown doc and LLM provider
@@ -3460,13 +3461,12 @@ print(len(claimed))
 
 
 def test_discovery_schedule_failed_insert_rolls_back_slot(discovery_schedule_db):
-    from sqlalchemy import text
-
     from semantica_dataagent.db import DiscoveryRun, ProjectDiscoveryConfig, sessions
     from semantica_dataagent.discovery_runner import (
         DiscoveryConflictError,
         create_discovery_run,
     )
+    from sqlalchemy import text
 
     with sessions().begin() as db:
         db.execute(
@@ -3891,3 +3891,81 @@ def test_discovery_scheduler_resets_inherited_condition_after_fork():
     finally:
         release.set()
         holder.join(timeout=5)
+
+
+@pytest.mark.parametrize(
+    "all_empty", [False, True], ids=["partial-success", "all-empty"]
+)
+def test_discovery_run_records_failed_synthesis_batches(
+    env, monkeypatch, caplog, all_empty
+):
+    from semantica_dataagent import knowledge, knowledge_synthesizer
+    from semantica_dataagent.db import DiscoveryRun, sessions
+    from semantica_dataagent.discovery_runner import (
+        create_discovery_run,
+        execute_discovery_run,
+    )
+
+    history = [
+        _PROJECT_HISTORY_SQL,
+        "SELECT COUNT(*) FROM shop.dim_user",
+        "SELECT COUNT(*) FROM shop.dim_city",
+    ]
+    rows = [[sql, "EOF"] for sql in history for _ in range(3)]
+    client, admin_token, _ = _stub_discovery_history(env, monkeypatch, rows)
+    owner_id = env[2]
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "1")
+    monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
+    calls = []
+
+    def llm(ctx):
+        calls.append(ctx["sql"])
+        if all_empty:
+            return {"proposals": []}
+        if len(calls) == 2:
+            return None
+        return {
+            "proposals": [
+                {
+                    "route": "new_document",
+                    "new_doc_path": f"knowledge/guides/history_{len(calls)}.md",
+                    "reason": "补充查询指南",
+                    "patch": "# 查询指南\n\n" + ctx["sql"][0] + "\n",
+                },
+            ],
+        }
+
+    run_id = create_discovery_run("default", owner_id=owner_id)["id"]
+    with caplog.at_level("INFO", logger=knowledge_synthesizer.__name__):
+        execute_discovery_run(run_id, owner_id=owner_id, llm_fn=llm)
+
+    run = _wait_run_terminal(client, admin_token, run_id)
+    assert run["status"] == ("failed" if all_empty else "completed")
+    assert run["proposals_created"] == (0 if all_empty else 2)
+    assert run["llm_used"] is not all_empty
+    assert [len(sql) for sql in calls] == [1, 1, 1]
+    with sessions()() as db:
+        stats = json.loads(db.get(DiscoveryRun, run_id).config_snapshot)["_run_stats"]
+    reports = stats["synthesis_batches"]
+    assert [report["batch_index"] for report in reports] == [1, 2, 3]
+    assert [report["template_count"] for report in reports] == [1, 1, 1]
+    assert [report["status"] for report in reports] == (
+        ["failed"] * 3 if all_empty else ["completed", "failed", "completed"]
+    )
+    assert all(report["elapsed_seconds"] >= 0 for report in reports)
+    assert reports[1]["reason"]
+    if all_empty:
+        assert "3 批知识合成均失败" in run["error"]
+    else:
+        assert "第 2 批" in run["error"]
+        assert reports[1]["reason"] in run["error"]
+    logs = "\n".join(
+        record.getMessage()
+        for record in caplog.records
+        if record.name == knowledge_synthesizer.__name__
+    )
+    assert reports[1]["reason"] in logs
+    diagnostics = f"{logs}\n{reports}\n{run['error']}"
+    assert "fixture-history-key" not in diagnostics
+    assert "fixture-personal" not in diagnostics
+    assert all(sql[0] not in diagnostics for sql in calls)

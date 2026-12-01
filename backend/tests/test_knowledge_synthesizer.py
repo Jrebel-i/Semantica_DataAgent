@@ -927,3 +927,315 @@ def test_corrupt_discovery_filters_only_block_query_history(tmp_path, monkeypatc
     )
     assert resolved is not None
     assert (resolved["id"], resolved["model"]) == ("system-model", "system-model")
+
+
+@pytest.fixture
+def discovery_synthesis(tmp_path, monkeypatch):
+    from semantica_dataagent.discovery_runner import _build_synthesis_inputs
+    from semantica_dataagent.fk_probing import FkCandidate, FkProbeOutcome
+    from semantica_dataagent.query_history_miner import QueryTemplateCluster
+
+    _setup_env(tmp_path, monkeypatch)
+    _seed_project("projbatch", source_dir=tmp_path / "src")
+    _mock_warehouse_graph(monkeypatch, [], [])
+    clusters = [
+        QueryTemplateCluster(
+            fingerprint=f"fixture-{i}",
+            template_sql=f"SELECT COUNT(*) FROM shop.orders_{i} WHERE dt = ?",
+            tables=[f"shop.orders_{i}"],
+            execution_count=3,
+            sample_size=18,
+            distinct_callers=2,
+        )
+        for i in range(6)
+    ]
+
+    probe = FkProbeOutcome(
+        candidate=FkCandidate(
+            from_table="shop.orders_0",
+            from_catalog=None,
+            from_database="shop",
+            from_table_name="orders_0",
+            from_columns=["user_id"],
+            to_table="shop.dim_user",
+            to_catalog=None,
+            to_database="shop",
+            to_table_name="dim_user",
+            to_columns=["id"],
+        ),
+        decision="passed",
+        probing_status="passed",
+        overlap_ratio=1.0,
+        join_matched=True,
+    )
+
+    def inputs(count):
+        description, evidence, sql_blocks, *_ = _build_synthesis_inputs(
+            run_id="fixture-run",
+            top_clusters=clusters[:count],
+            total_clusters=len(clusters),
+            top_n=count,
+            history_sample_size=18,
+            mining_result=None,
+            passed_outcomes=[probe],
+            enable_fk_probing=True,
+        )
+        shared = {
+            "source_fingerprints": ["fixture-0", "fixture-1"],
+            "expression": "COUNT(*)",
+        }
+        for key in ("metrics_signals", "filter_rule_signals"):
+            evidence[key] = [
+                shared,
+                {"source_fingerprints": ["fixture-2"], "expression": "SUM(amount)"},
+            ]
+        return {
+            "project_id": "projbatch",
+            "source_type": "discovery",
+            "description": description,
+            "raw_evidence": evidence,
+            "sql_blocks": sql_blocks,
+            "allow_multi": True,
+        }
+
+    return inputs
+
+
+def _discovery_document(cluster, *, extra=""):
+    slug = cluster["fingerprint"]
+    return {
+        "route": "new_document",
+        "new_doc_path": f"knowledge/guides/{slug}.md",
+        "reason": f"记录 `{cluster['tables'][0]}` 的订单统计查询",
+        "patch": f"# 订单统计\n\n查询 `{cluster['tables'][0]}` 的订单量。\n{extra}",
+    }
+
+
+@pytest.mark.parametrize(
+    ("setting", "sizes"),
+    [
+        (None, [1, 1, 1]),
+        ("1", [1, 1, 1]),
+        ("2", [2, 1]),
+        ("3", [3]),
+        ("9", [3]),
+        ("invalid", [1, 1, 1]),
+        ("", [1, 1, 1]),
+        ("0", [1, 1, 1]),
+        ("-1", [1, 1, 1]),
+    ],
+)
+def test_discovery_synthesis_batch_size(
+    discovery_synthesis, monkeypatch, setting, sizes
+):
+    from semantica_dataagent import knowledge_synthesizer
+
+    if setting is None:
+        monkeypatch.delenv("DATAAGENT_SYNTH_BATCH_SIZE", raising=False)
+    else:
+        monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", setting)
+    inputs = discovery_synthesis(3)
+    calls = []
+
+    def llm(ctx):
+        calls.append(ctx)
+        return {
+            "proposals": [
+                _discovery_document(c) for c in ctx["evidence"]["sql_clusters"]
+            ]
+        }
+
+    results = knowledge_synthesizer.synthesize_proposals(**inputs, llm_fn=llm)
+    assert [len(call["sql"]) for call in calls] == sizes
+    assert [result.target for result in results] == [
+        f"document:knowledge/guides/fixture-{i}.md" for i in range(3)
+    ]
+    if len(sizes) == 1:
+        assert calls[0]["description"] == inputs["description"]
+        assert calls[0]["evidence"] == inputs["raw_evidence"]
+        assert all(r.reference_sql == calls[0]["sql"][-1] for r in results)
+    else:
+        for index, call in enumerate(calls):
+            evidence = call["evidence"]
+            assert len(evidence["fk_probe_evidence"]) == (1 if index == 0 else 0)
+            assert ("数据探活已核验通过" in call["description"]) == (index == 0)
+            clusters = evidence["sql_clusters"]
+            fingerprints = {cluster["fingerprint"] for cluster in clusters}
+            assert evidence["templates_synthesized"] == len(clusters)
+            assert call["sql"] == [cluster["template_sql"] for cluster in clusters]
+            assert "请结合现有表字段元数据" in call["description"]
+            for block in inputs["sql_blocks"]:
+                assert (block["sql"] in call["description"]) == (
+                    block["sql"] in call["sql"]
+                )
+            for key in ("metrics_signals", "filter_rule_signals"):
+                assert {
+                    fp
+                    for signal in evidence[key]
+                    for fp in signal["source_fingerprints"]
+                } == fingerprints
+        assert all(r.reference_sql in r.caliber for r in results)
+
+
+def test_discovery_synthesis_single_proposal_keeps_all_templates(
+    discovery_synthesis, monkeypatch
+):
+    from semantica_dataagent import knowledge_synthesizer
+
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "1")
+    inputs = discovery_synthesis(3)
+    inputs["allow_multi"] = False
+    calls = []
+
+    def llm(ctx):
+        calls.append(ctx)
+        return {
+            "proposals": [
+                _discovery_document(c) for c in ctx["evidence"]["sql_clusters"]
+            ]
+        }
+
+    (result,) = knowledge_synthesizer.synthesize_proposals(**inputs, llm_fn=llm)
+    (call,) = calls
+    assert call["sql"] == [block["sql"] for block in inputs["sql_blocks"]]
+    assert call["description"] == inputs["description"]
+    assert call["evidence"] == inputs["raw_evidence"]
+    assert result.target == "document:knowledge/guides/fixture-0.md"
+
+
+@pytest.mark.parametrize(
+    "response",
+    [None, ["bad shape"], {"proposals": []}, {"proposals": [{"route": "override"}]}],
+)
+def test_discovery_synthesis_continues_after_failed_batch(
+    discovery_synthesis, monkeypatch, response
+):
+    from semantica_dataagent import knowledge_synthesizer
+
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "1")
+
+    def llm(ctx):
+        cluster = ctx["evidence"]["sql_clusters"][0]
+        if cluster["fingerprint"] == "fixture-1":
+            return response
+        return {"proposals": [_discovery_document(cluster)]}
+
+    results = knowledge_synthesizer.synthesize_proposals(
+        **discovery_synthesis(3), llm_fn=llm
+    )
+    assert [result.target for result in results] == [
+        "document:knowledge/guides/fixture-0.md",
+        "document:knowledge/guides/fixture-2.md",
+    ]
+
+
+@pytest.mark.parametrize("response", [None, {"proposals": []}])
+def test_discovery_synthesis_raises_after_all_batches_fail(
+    discovery_synthesis, monkeypatch, response
+):
+    from semantica_dataagent import knowledge_synthesizer
+
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "1")
+    calls = []
+
+    def llm(ctx):
+        calls.append(ctx)
+        return response
+
+    with pytest.raises(knowledge_synthesizer.LLMUnavailableError):
+        knowledge_synthesizer.synthesize_proposals(
+            **discovery_synthesis(3), llm_fn=llm, skip_duplicates=True
+        )
+    assert [len(call["sql"]) for call in calls] == [1, 1, 1]
+
+
+@pytest.mark.parametrize("skip_duplicates", [False, True])
+def test_discovery_synthesis_checks_duplicates_across_batches(
+    discovery_synthesis, monkeypatch, skip_duplicates
+):
+    from semantica_dataagent import knowledge_synthesizer
+
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "1")
+    inputs = discovery_synthesis(2)
+    proposal = _discovery_document(inputs["raw_evidence"]["sql_clusters"][0])
+    calls = []
+
+    def llm(ctx):
+        calls.append(ctx)
+        return {"proposals": [proposal]}
+
+    results = knowledge_synthesizer.synthesize_proposals(
+        **inputs, llm_fn=llm, skip_duplicates=skip_duplicates
+    )
+    assert [result.is_duplicate for result in results] == (
+        [False] if skip_duplicates else [False, True]
+    )
+    assert len(calls) == 2
+    if not skip_duplicates:
+        assert results[1].duplicate_reason
+        assert any(
+            c["name"] == "anti_duplication" and c["passed"] is False
+            for c in results[1].gate_report["checks"]
+        )
+
+
+def test_discovery_synthesis_six_templates_with_limited_output(
+    discovery_synthesis, monkeypatch
+):
+    from semantica_dataagent import knowledge_synthesizer
+
+    monkeypatch.setenv("DATAAGENT_LLM_MAX_TOKENS", "8192")
+    monkeypatch.setattr(
+        knowledge_synthesizer,
+        "resolve_llm_provider",
+        lambda *_, **__: {
+            "type": "anthropic-messages",
+            "base_url": "https://provider.example",
+            "model": "fixture-model",
+        },
+    )
+    token_usage = []
+
+    json_codec = json
+
+    def fake_post(url, *, json, **_kwargs):
+        context = json_codec.loads(json["messages"][0]["content"])
+        clusters = context["evidence"]["sql_clusters"]
+        text = json_codec.dumps(
+            {
+                "proposals": [
+                    _discovery_document(
+                        c, extra="COUNT orders by day and status.\n" * 210
+                    )
+                    for c in clusters
+                ]
+            }
+        )
+        budget = json["max_tokens"]
+        assert budget == 8192
+        # Four output characters per simulated token, with a real Anthropic response envelope.
+        actual = (len(text) + 3) // 4
+        token_usage.append(actual)
+        return httpx.Response(
+            200,
+            request=httpx.Request("POST", url),
+            json={
+                "content": [{"type": "text", "text": text[: budget * 4]}],
+                "stop_reason": "max_tokens" if actual > budget else "end_turn",
+                "usage": {"output_tokens": min(actual, budget)},
+            },
+        )
+
+    monkeypatch.setattr(knowledge_synthesizer.httpx, "post", fake_post)
+    inputs = discovery_synthesis(6)
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "6")
+    with pytest.raises(knowledge_synthesizer.LLMUnavailableError):
+        knowledge_synthesizer.synthesize_proposals(**inputs)
+    assert len(token_usage) == 1 and token_usage[0] > 8192
+
+    monkeypatch.delenv("DATAAGENT_SYNTH_BATCH_SIZE")
+    results = knowledge_synthesizer.synthesize_proposals(**inputs)
+    assert len(results) == 6
+    assert all(r.gate_report["passed"] and not r.is_duplicate for r in results)
+    assert len(token_usage) == 7
+    assert all(usage < 8192 for usage in token_usage[1:])
