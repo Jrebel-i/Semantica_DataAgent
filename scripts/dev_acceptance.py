@@ -54,7 +54,7 @@ RUN_COUNTS = (
     "duplicates_skipped", "l1_rejected", "eval_drafts_created", "traces_fetched", "trace_total",
     "no_content_count", "conversations_after_filter", "proposals_generated",
 )
-PROPOSAL_STATUSES = {"pending", "applying", "approved", "auto_applied", "rejected", "reverted", "failed"}
+PROPOSAL_STATUSES = {"pending", "applying", "approved", "auto_applied", "rejected", "reverting", "reverted", "failed"}
 # fmt: on
 SOURCES = {"manual", "feedback", "mcp", "discovery", "evolution"}
 TARGETS = {"document", "override", "ossie"}

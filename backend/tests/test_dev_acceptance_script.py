@@ -14,13 +14,15 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "dev_acceptance.py"
 PROJECT = "/api/v1/projects/default"
 CORRECTIONS = "/api/v1/corrections"
 TOKEN = "test-bearer-from-fake-response"
+FREE_TEXT = "虚构自由文本"
 PATCH = "仅用于检测泄漏的虚构补丁正文"
 PENDING = "e11e1dab3a4b4976ae0525e5fe667b83"
 
 
 @pytest.fixture
-def api(tmp_path):
+def api(tmp_path, request):
     requests = []
+    redirect_target = getattr(request, "param", None)
     configs = {
         f"{PROJECT}/discovery-config": {"lookback_days": 7},
         f"{PROJECT}/evolution/config": {"enabled": True},
@@ -36,7 +38,7 @@ def api(tmp_path):
         },
         {
             "id": "2325ee8c63c04795a679d5774a7ff2d13",
-            "status": "rejected",
+            "status": "reverting",
             "source": "discovery",
         },
         {
@@ -55,13 +57,24 @@ def api(tmp_path):
 
         def do_GET(self):
             path = urlsplit(self.path).path
-            if path == CORRECTIONS:
+            requests.append(("GET", path, None))
+            if path == CORRECTIONS and redirect_target is not None:
+                self.send_response(302)
+                self.send_header("Location", redirect_target)
+                self.end_headers()
+            elif path in (CORRECTIONS, redirect_target):
                 self.respond(200, proposals)
             elif path in configs:
                 self.respond(200, configs[path])
             elif path.endswith("/discovery/runs/test-run"):
                 self.respond(
-                    200, {"id": "test-run", "status": "completed", "summary": TOKEN}
+                    200,
+                    {
+                        "id": "test-run",
+                        "status": "completed",
+                        "summary": TOKEN,
+                        "error": FREE_TEXT,
+                    },
                 )
             else:
                 self.respond(404, {"detail": TOKEN})
@@ -115,11 +128,23 @@ def api(tmp_path):
             thread.join()
 
 
-def test_token_is_not_printed(api):
+def test_run_omits_token_and_free_text(api):
     cli, _, _ = api
     result = cli("run", "discovery")
     assert result.returncode == 0, result.stderr
-    assert TOKEN not in result.stdout + result.stderr
+    output = result.stdout + result.stderr
+    assert TOKEN not in output
+    assert FREE_TEXT not in output
+    assert "[详情已省略]" in output
+
+
+def test_snapshot_refuses_config_with_token(api, tmp_path):
+    cli, _, configs = api
+    configs[f"{PROJECT}/discovery-config"]["preset"] = TOKEN
+    snapshot = tmp_path / "with-token.json"
+    result = cli("snapshot", "--out", str(snapshot))
+    assert result.returncode != 0
+    assert not snapshot.exists()
 
 
 @pytest.mark.parametrize("confirmed", [False, True])
@@ -133,7 +158,7 @@ def test_restore_requires_confirmation_and_replays_snapshot(api, tmp_path, confi
     configs[f"{PROJECT}/evolution/config"] = {"enabled": False}
     args = ["--yes"] if confirmed else []
     result = cli("restore", "--from", str(snapshot), *args)
-    assert requests == (
+    assert [entry for entry in requests if entry[0] != "GET"] == (
         [
             ("PUT", f"{PROJECT}/discovery-config", original["discovery-config"]),
             ("PUT", f"{PROJECT}/evolution/config", original["evolution-config"]),
@@ -152,7 +177,7 @@ def test_reject_requires_confirmation_and_checks_status_and_source(api, confirme
     cli, requests, _ = api
     args = ["--yes"] if confirmed else []
     result = cli("proposals", "--source", "discovery", "--reject-all-pending", *args)
-    assert requests == (
+    assert [entry for entry in requests if entry[0] != "GET"] == (
         [("POST", f"{CORRECTIONS}/{PENDING}/reject", None)] if confirmed else []
     )
     assert (result.returncode == 0) == confirmed, result.stderr
@@ -164,3 +189,18 @@ def test_proposals_omits_patch(api):
     assert result.returncode == 0, result.stderr
     assert PENDING[:8] in result.stdout
     assert PATCH not in result.stdout + result.stderr
+
+
+def test_proposals_shows_reverting_status(api):
+    cli, _, _ = api
+    result = cli("proposals", "--status", "reverting")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout)["status"] == "reverting"
+
+
+@pytest.mark.parametrize("api", ["/redirected-corrections"], indirect=True)
+def test_proposals_does_not_follow_redirect(api):
+    cli, requests, _ = api
+    result = cli("proposals")
+    assert requests == [("GET", CORRECTIONS, None)]
+    assert result.returncode != 0
