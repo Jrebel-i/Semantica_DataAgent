@@ -1,0 +1,15 @@
+version: 0.3.0.dev0
+name: ops
+datasets:
+  - name: orders
+    source: retail.ops.orders
+    fields:
+      - name: id
+        expression:
+          sql: id
+    metrics:
+      - name: count
+        expression:
+          dialects:
+            - dialect: Hive
+              expression: COUNT(*)
