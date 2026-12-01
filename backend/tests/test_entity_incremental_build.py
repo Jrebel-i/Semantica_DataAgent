@@ -2002,6 +2002,11 @@ def test_deleted_ontology_refs_are_accounted_in_incremental_build(
     _setup_db(tmp_path, monkeypatch)
     source = tmp_path / "source"
     source.mkdir()
+    (source / "tables.json").write_text(
+        json.dumps(
+            [{"database": "shop", "name": "bookings", "comment": "航班预订记录"}]
+        )
+    )
     concept_ref = "concept:" + "booking" * 300
     metric_ref = "metric:bookings"
     concepts_path = source / "concepts.json"
@@ -2016,7 +2021,11 @@ def test_deleted_ontology_refs_are_accounted_in_incremental_build(
 
     full = _run_build(base_settings, "full")
     assert full["status"] == "succeeded", full["error"]
-    assert set(full["entity_hashes"]) == {concept_ref, metric_ref}
+    assert set(full["entity_hashes"]) == {
+        "table:shop.bookings",
+        concept_ref,
+        metric_ref,
+    }
 
     concepts_path.unlink()
     metrics_path.unlink()
