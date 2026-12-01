@@ -3,6 +3,7 @@
 import fcntl
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -50,6 +51,8 @@ from .plugins import configured
 from .refs import bounded_ref
 from .stage_contract import delete_batches
 from .storage_errors import StorageUnavailable
+
+logger = logging.getLogger(__name__)
 
 _ONTOLOGY_KINDS = {"concept", "metric_definition"}
 
@@ -511,6 +514,14 @@ _GRPC_UNAVAILABLE = {
 }
 
 
+def _milvus_code(exc):
+    code = getattr(exc, "code", None)
+    if callable(code):
+        with suppress(Exception):
+            code = code()
+    return code
+
+
 def _milvus_unavailable(exc):
     if isinstance(
         exc,
@@ -523,16 +534,20 @@ def _milvus_unavailable(exc):
     ):
         return True
     if isinstance(exc, MilvusException):
-        code = getattr(exc, "code", None)
-        if callable(code):
-            with suppress(Exception):
-                code = code()
+        code = _milvus_code(exc)
         if code == Status.CONNECT_FAILED or code in _GRPC_UNAVAILABLE:
             return True
     if isinstance(exc, grpc.RpcError):
         with suppress(Exception):
             return exc.code() in _GRPC_UNAVAILABLE
     return False
+
+
+def _collection_missing(exc):
+    if not isinstance(exc, MilvusException) or _milvus_code(exc) != 100:
+        return False
+    message = getattr(exc, "message", "")
+    return "collection not found" in str(message).lower()
 
 
 def _unavailable(exc):
@@ -2358,9 +2373,9 @@ def search(query, scope, top_k, category=None, project_id=None):
             predicate += ' and metadata["category"] == ' + json.dumps(
                 category, ensure_ascii=False
             )
-        client = read_vectors(values)
-        _count_round_trip("milvus")
         try:
+            client = read_vectors(values)
+            _count_round_trip("milvus")
             hits = client.search(
                 collection_name=collection_name(values),
                 data=[vector.tolist()],
@@ -2370,6 +2385,14 @@ def search(query, scope, top_k, category=None, project_id=None):
                 search_params={"metric_type": "COSINE"},
             )
         except Exception as exc:
+            if _collection_missing(exc):
+                logger.warning(
+                    "Vector search degraded: Milvus collection %s for generation %s "
+                    "does not exist",
+                    collection_name(values),
+                    generation,
+                )
+                return []
             if not _unavailable(exc):
                 raise
             raise StorageUnavailable("Milvus storage is unavailable") from exc
