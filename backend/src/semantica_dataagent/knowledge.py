@@ -1411,7 +1411,10 @@ def run_build(build_id):
             )
 
         def _base_counts():
-            base = dict.fromkeys(KINDS.values(), 0)
+            # Only selected ontology records add their kinds to the build counts.
+            base = dict.fromkeys(
+                (kind for kind in KINDS.values() if kind not in _ONTOLOGY_KINDS), 0
+            )
             base.update(
                 {
                     "embedding_inputs": 0,
