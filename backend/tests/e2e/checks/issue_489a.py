@@ -13,8 +13,8 @@ OPS_METRIC = "metric:ops__orders__count"
 
 def check_metric_overlay_and_database_filter(ctx):
     ctx.require(
-        ctx.config.generation.startswith("e2e489a_"),
-        "use --generation-prefix e2e489a_ with a disposable issue_425 fixture copy",
+        ctx.config.generation.startswith("e2e489"),
+        "use an e2e489-prefixed generation with a disposable issue_425 fixture copy",
     )
     path = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
     ctx.require(

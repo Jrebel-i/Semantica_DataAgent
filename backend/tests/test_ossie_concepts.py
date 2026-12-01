@@ -18,6 +18,7 @@ from semantica_dataagent.filters import (
     filter_records,
     filter_source_records,
 )
+from semantica_dataagent.refs import MAX_REF_BYTES
 
 
 def _dataset(name, source, **properties):
@@ -215,6 +216,29 @@ def test_filter_records_composes_source_and_ontology_filters():
         "metric:retargeted",
         "concept:no-mappings",
     }
+
+
+def test_database_exclude_removes_concept_with_unbounded_mapping_ref():
+    table_name = "orders_" + "a" * MAX_REF_BYTES
+    table = Record("table", {"database": "ops", "name": table_name})
+    field = Record("field", {"database": "ops", "table": table_name, "name": "id"})
+    full_ref = f"field:ops.{table_name}.id"
+    concept = Record(
+        "concept",
+        {
+            "ref": "concept:ops-orders",
+            "name": "订单",
+            "maps_to": [{"ref": full_ref}],
+        },
+    )
+    assert full_ref != knowledge.reference(field.kind, field.data)
+
+    kept, removed = filter_records(
+        [table, field, concept], {**DEFAULT_FILTERS, "database_exclude": ["ops"]}
+    )
+
+    assert kept == []
+    assert removed == 3
 
 
 def test_datasets_emit_concepts_linked_to_canonical_fields(tmp_path):
