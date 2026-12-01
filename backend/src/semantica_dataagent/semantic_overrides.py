@@ -28,7 +28,9 @@ OVERRIDE_METRICS_DOC_PATH = "overrides/semantic_overrides/metrics.md"
 OVERRIDE_METRICS_CATEGORY = "语义覆盖指标"
 LEGACY_MIGRATION_AUTHOR = "系统迁移"
 
-_SECTION_KEYS = ("tables", "fields", "relationships", "metrics")
+_SECTION_KEYS = ("tables", "fields", "relationships", "metrics", "concepts")
+_SLUG_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_METRIC_DEFINITION_DIALECTS = frozenset({"hive", "spark", "doris"})
 
 _DIALECT_MAP: dict[str | None, str | None] = {
     None: None,
@@ -319,13 +321,7 @@ def _override_validator() -> Draft202012Validator:
 
 def empty_overrides_doc() -> dict[str, Any]:
     """Return an empty version-1 structured semantic overrides document."""
-    return {
-        "version": 1,
-        "tables": {},
-        "fields": {},
-        "relationships": {},
-        "metrics": {},
-    }
+    return {"version": 1, **{section: {} for section in _SECTION_KEYS}}
 
 
 def validate_override_document(doc: Any) -> list[str]:
@@ -367,7 +363,7 @@ def normalize_structured_patch(patch: dict[str, Any]) -> dict[str, Any]:
     if not any(normalized[s] for s in _SECTION_KEYS):
         raise ValueError(
             "structured_patch must declare at least one entry in "
-            "tables, fields, relationships, or metrics"
+            "tables, fields, relationships, metrics, or concepts"
         )
     return normalized
 
@@ -400,18 +396,11 @@ def dump_overrides_yaml(doc: dict[str, Any]) -> str:
 
 def merge_overrides_doc(base: dict[str, Any], patch: dict[str, Any]) -> dict[str, Any]:
     """Merge a validated structured patch on top of an existing override document."""
-    base_norm = normalize_override_document(base)
+    merged = normalize_override_document(base)
     patch_norm = normalize_structured_patch(patch)
-    merged = {
-        "version": 1,
-        "tables": {k: dict(v) for k, v in base_norm["tables"].items()},
-        "fields": {k: dict(v) for k, v in base_norm["fields"].items()},
-        "relationships": {k: dict(v) for k, v in base_norm["relationships"].items()},
-        "metrics": {k: dict(v) for k, v in base_norm["metrics"].items()},
-    }
     for section in _SECTION_KEYS:
         for key, entry in patch_norm[section].items():
-            if section in {"tables", "fields"} and key in merged[section]:
+            if section in {"tables", "fields", "concepts"} and key in merged[section]:
                 merged[section][key].update(entry)
             else:
                 merged[section][key] = dict(entry)
@@ -821,6 +810,8 @@ def _render_metrics_markdown(metrics: dict[str, dict[str, Any]]) -> str:
             lines.append("- 同义词：" + "、".join(str(s) for s in metric["synonyms"]))
         if metric.get("instructions"):
             lines.append(f"- 使用约束：{metric['instructions']}")
+        if metric.get("grain"):
+            lines.append(f"- 粒度：{metric['grain']}")
         lines.append("")
     return "\n".join(lines).strip() + "\n"
 
@@ -953,6 +944,7 @@ def apply_overrides_detailed(
 
     # Overlay explicit RELATES_TO relationships
     rel_index_by_key: dict[tuple[str, str, str, str, str, str, str], int] = {}
+    concepts_by_ref: dict[str, Record] = {}
     for idx, rec in enumerate(copied):
         if rec.kind == "relationship":
             d = rec.data
@@ -966,6 +958,8 @@ def apply_overrides_detailed(
                 d["name"],
             )
             rel_index_by_key[rkey] = idx
+        elif rec.kind == "concept":
+            concepts_by_ref[rec.data["ref"]] = rec
 
     for key, entry in doc["relationships"].items():
         rel_errors, from_key, to_key = _validate_relationship_entry(
@@ -1057,6 +1051,63 @@ def apply_overrides_detailed(
                 OVERRIDE_RELATIVE_PATH,
                 source_key=f"overrides/__derived__/{OVERRIDE_METRICS_CATEGORY}/metrics.md",
                 source_files=[OVERRIDE_RELATIVE_PATH],
+            )
+        )
+
+    for slug, entry in doc["concepts"].items():
+        ref = f"concept:{slug}"
+        existing = concepts_by_ref.get(ref)
+        if existing is not None:
+            existing.data.update(entry, source="overrides")
+            _attach_override_source(existing)
+        elif "name" in entry:
+            concept = Record(
+                "concept",
+                {"ref": ref, **entry, "source": "overrides"},
+                OVERRIDE_RELATIVE_PATH,
+                source_key=OVERRIDE_RELATIVE_PATH,
+                source_files=(OVERRIDE_RELATIVE_PATH,),
+            )
+            copied.append(concept)
+            concepts_by_ref[ref] = concept
+        else:
+            stale_overrides.append(
+                {"kind": "concept", "key": slug, "reason": f"{ref}: missing name"}
+            )
+            continue
+        applied_count += 1
+
+    for key, entry in valid_metrics.items():
+        if "concept_ref" not in entry:
+            continue
+        concept_ref = f"concept:{entry['concept_ref']}"
+        reason = None
+        if not _SLUG_PATTERN.fullmatch(key):
+            reason = f"Metric key '{key}' must be an ASCII slug"
+        elif entry.get("dialect") not in _METRIC_DEFINITION_DIALECTS:
+            reason = "方言暂不支持生成指标定义"
+        elif concept_ref not in concepts_by_ref:
+            reason = f"Concept {concept_ref} not found"
+        if reason:
+            stale_overrides.append({"kind": "metric", "key": key, "reason": reason})
+            continue
+        metric_data = {
+            attr: entry[attr]
+            for attr in ("name", "expression", "dialect", "filters", "grain")
+            if attr in entry
+        }
+        copied.append(
+            Record(
+                "metric_definition",
+                {
+                    **metric_data,
+                    "ref": f"metric:{key}",
+                    "concept_ref": concept_ref,
+                    "source": "overrides",
+                },
+                OVERRIDE_RELATIVE_PATH,
+                source_key=OVERRIDE_RELATIVE_PATH,
+                source_files=(OVERRIDE_RELATIVE_PATH,),
             )
         )
 
@@ -1251,8 +1302,10 @@ def run_l1_gate(
         )
         errors.extend(schema_errors)
 
-    # Physical existence + sqlglot check
-    if normalized_patch is not None:
+    # Concept mappings are verified by L2. Only the other sections need the graph here.
+    if normalized_patch is not None and any(
+        normalized_patch[section] for section in _SECTION_KEYS if section != "concepts"
+    ):
         schema_index, graph_err = _current_schema_index(project_id)
         if schema_index is None or not schema_index.tables:
             # Structured patches require target physical tables/columns in current generation
@@ -1413,23 +1466,14 @@ def migrate_legacy_metadata_overrides(project_id: str | None = None) -> str | No
             )
             return None
 
-        existing_doc, _ = load_overrides_file(root)
+        merged, _ = load_overrides_file(root)
         existing_table_keys = {
-            _table_entry_keys(entry) for entry in existing_doc["tables"].values()
+            _table_entry_keys(entry) for entry in merged["tables"].values()
         }
         existing_field_keys = {
-            _field_entry_keys(entry) for entry in existing_doc["fields"].values()
+            _field_entry_keys(entry) for entry in merged["fields"].values()
         }
 
-        merged = {
-            "version": 1,
-            "tables": {k: dict(v) for k, v in existing_doc["tables"].items()},
-            "fields": {k: dict(v) for k, v in existing_doc["fields"].items()},
-            "relationships": {
-                k: dict(v) for k, v in existing_doc["relationships"].items()
-            },
-            "metrics": {k: dict(v) for k, v in existing_doc["metrics"].items()},
-        }
         added = False
         migrated_targets: list[str] = []
         for row in rows:

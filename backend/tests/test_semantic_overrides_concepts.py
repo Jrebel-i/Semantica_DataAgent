@@ -1,5 +1,6 @@
 """Ontology records and compatibility at the semantic overrides boundaries (#424)."""
 
+import json
 from copy import deepcopy
 
 import pytest
@@ -14,7 +15,7 @@ from semantica_dataagent import (
     semantic_overrides as overrides,
 )
 from semantica_dataagent.canonical import Record, _load_schema_and_validator
-from semantica_dataagent.db import MetadataOverride, sessions
+from semantica_dataagent.db import CorrectionProposal, MetadataOverride, sessions
 from test_semantic_overrides import _headers, _setup_override_project, client  # noqa: F401
 
 SLUG = "flights__booking"
@@ -519,3 +520,35 @@ def test_plain_comment_edit_cannot_discard_concepts(client, monkeypatch):  # noq
     )
     assert response.status_code == 422, response.text
     assert "Edited patch for a structured override" in response.text
+
+
+def test_pending_table_override_does_not_hide_a_new_concept(source):
+    from semantica_dataagent.knowledge_synthesizer import check_duplicate_candidate
+
+    pending = {"tables": legacy_sections()["tables"]}
+    with sessions().begin() as db:
+        db.add(
+            CorrectionProposal(
+                owner_id="test-owner",
+                target_kind="override",
+                target="table:shop.orders",
+                patch=yaml.safe_dump(pending),
+                original="",
+                diff="",
+                reason="更新表注释",
+                structured_patch=json.dumps(pending),
+            )
+        )
+    candidate = {**pending, "concepts": {SLUG: {"name": "航班预订"}}}
+    result = check_duplicate_candidate(
+        "default",
+        target="table:shop.orders",
+        target_kind="override",
+        resolved_path=overrides.OVERRIDE_RELATIVE_PATH,
+        patch=yaml.safe_dump(candidate),
+        structured_patch=candidate,
+        reason="更新表注释并新增业务术语",
+        existing_overrides={},
+    )
+    assert not result.is_duplicate
+    assert result.merge_proposal_id is None

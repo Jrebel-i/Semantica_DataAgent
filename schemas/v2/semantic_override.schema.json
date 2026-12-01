@@ -24,6 +24,11 @@
     "metrics": {
       "type": "object",
       "additionalProperties": { "$ref": "#/$defs/MetricOverride" }
+    },
+    "concepts": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/$defs/Slug" },
+      "additionalProperties": { "$ref": "#/$defs/ConceptOverride" }
     }
   },
   "additionalProperties": false,
@@ -36,6 +41,34 @@
     "StringList": {
       "type": "array",
       "items": { "$ref": "#/$defs/NonEmptyString" }
+    },
+    "Slug": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "not": { "pattern": "\\n" }
+    },
+    "ConceptOverride": {
+      "type": "object",
+      "properties": {
+        "name": { "$ref": "#/$defs/NonEmptyString" },
+        "description": { "type": "string" },
+        "synonyms": { "$ref": "#/$defs/StringList" },
+        "maps_to": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "ref": { "$ref": "#/$defs/NonEmptyString" },
+              "description": { "type": "string" },
+              "is_primary": { "type": "boolean" },
+              "condition": { "type": "string" }
+            },
+            "required": ["ref"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
     },
     "TableOverride": {
       "type": "object",
@@ -118,6 +151,8 @@
           "type": "string",
           "enum": ["hive", "spark", "doris", "OSSIE_SQL_2026", "ANSI_SQL"]
         },
+        "concept_ref": { "$ref": "#/$defs/Slug" },
+        "grain": { "type": "string" },
         "table": { "$ref": "#/$defs/NonEmptyString" },
         "tables": {
           "type": "array",
