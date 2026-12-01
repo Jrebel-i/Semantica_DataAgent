@@ -916,7 +916,10 @@ def _proposal_duplicates_existing_relationship(
     rels = cand.structured_patch.get("relationships")
     if not isinstance(rels, Mapping) or not rels:
         return False
-    if any(cand.structured_patch.get(sec) for sec in ("tables", "fields", "metrics")):
+    if any(
+        cand.structured_patch.get(sec)
+        for sec in ("tables", "fields", "metrics", "concepts")
+    ):
         return False
     pairs = [
         _rel_entry_pair(entry) for entry in rels.values() if isinstance(entry, Mapping)

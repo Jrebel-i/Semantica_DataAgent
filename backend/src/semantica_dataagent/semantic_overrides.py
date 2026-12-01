@@ -330,7 +330,7 @@ def validate_override_document(doc: Any) -> list[str]:
         return ["Semantic overrides root must be a mapping object"]
     errors: list[str] = []
     for err in sorted(
-        _override_validator().iter_errors(doc), key=lambda e: list(e.path)
+        _override_validator().iter_errors(doc), key=lambda e: tuple(map(str, e.path))
     ):
         loc = ".".join(str(p) for p in err.path) or "<root>"
         errors.append(f"{loc}: {err.message}")

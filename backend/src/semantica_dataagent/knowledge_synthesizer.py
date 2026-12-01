@@ -1026,10 +1026,7 @@ def _override_matches_existing(
         if mkey not in exist_metrics:
             return False
         em = exist_metrics[mkey]
-        if any(
-            attr in mentry and mentry[attr] != em.get(attr)
-            for attr in ("concept_ref", "grain")
-        ):
+        if any(mentry.get(attr) != em.get(attr) for attr in ("concept_ref", "grain")):
             return False
         if _normalize_text_for_dup(
             str(mentry.get("expression") or "")
@@ -1167,7 +1164,8 @@ def _overrides_overlap(
         b, sort_keys=True, ensure_ascii=False
     ):
         return True
-    if a.get("concepts") or b.get("concepts"):
+    if a.get("concepts"):
+        # The legacy overlap checks cannot cover changes to incoming concepts.
         return False
     for r_a in (a.get("relationships") or {}).values():
         if isinstance(r_a, Mapping):

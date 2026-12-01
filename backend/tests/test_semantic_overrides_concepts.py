@@ -2,6 +2,7 @@
 
 import json
 from copy import deepcopy
+from dataclasses import replace
 
 import pytest
 import yaml
@@ -76,6 +77,7 @@ def test_schema_accepts_partial_concepts_and_metric_link():
         {"flight booking": {}},
         {"booking\n": {}},
         {42: {}},
+        {42: {"source": "ossie"}, SLUG: {"maps_to": [{"ref": ""}]}},
         {SLUG: {"source": "ossie"}},
         {SLUG: {"maps_to": [{"description": "缺引用"}]}},
         {SLUG: {"maps_to": [{"ref": " "}]}},
@@ -463,13 +465,23 @@ def test_sqlite_migration_preserves_all_existing_yaml_sections(client, concepts)
 
 
 @pytest.mark.parametrize(
-    "patch",
+    ("existing", "patch"),
     [
-        {"concepts": {SLUG: {"synonyms": []}}},
-        {"metrics": {METRIC_KEY: {**METRIC, "concept_ref": SLUG, "grain": "日"}}},
+        (
+            {"concepts": {SLUG: {"name": "航班预订", "synonyms": ["订位"]}}},
+            {"concepts": {SLUG: {"synonyms": []}}},
+        ),
+        (
+            {"metrics": {METRIC_KEY: METRIC}},
+            {"metrics": {METRIC_KEY: {**METRIC, "concept_ref": SLUG, "grain": "日"}}},
+        ),
+        (
+            {"metrics": {METRIC_KEY: {**METRIC, "concept_ref": SLUG, "grain": "日"}}},
+            {"metrics": {METRIC_KEY: METRIC}},
+        ),
     ],
 )
-def test_duplicate_detection_preserves_ontology_changes(source, patch):
+def test_duplicate_detection_preserves_ontology_changes(source, existing, patch):
     from semantica_dataagent.knowledge_synthesizer import check_duplicate_candidate
 
     options = {
@@ -482,10 +494,7 @@ def test_duplicate_detection_preserves_ontology_changes(source, patch):
     }
     changed = check_duplicate_candidate(
         "default",
-        existing_overrides={
-            "concepts": {SLUG: {"name": "航班预订", "synonyms": ["订位"]}},
-            "metrics": {METRIC_KEY: METRIC},
-        },
+        existing_overrides=existing,
         **options,
     )
     assert not changed.is_duplicate
@@ -552,3 +561,68 @@ def test_pending_table_override_does_not_hide_a_new_concept(source):
     )
     assert not result.is_duplicate
     assert result.merge_proposal_id is None
+
+
+@pytest.mark.parametrize("incoming_concept", [True, False])
+def test_cooldown_checks_the_incoming_concept_change(source, incoming_concept):
+    from semantica_dataagent.knowledge_synthesizer import check_duplicate_candidate
+
+    metric_patch = {"metrics": {METRIC_KEY: METRIC}}
+    mixed_patch = {**metric_patch, "concepts": {SLUG: {"name": "航班预订"}}}
+    earlier, incoming = (
+        (metric_patch, mixed_patch) if incoming_concept else (mixed_patch, metric_patch)
+    )
+    with sessions().begin() as db:
+        db.add(
+            CorrectionProposal(
+                owner_id="test-owner",
+                target_kind="override",
+                target=METRIC_REF,
+                patch=yaml.safe_dump(earlier),
+                original="",
+                diff="",
+                reason="调整指标",
+                status="rejected",
+                structured_patch=json.dumps(earlier),
+            )
+        )
+    result = check_duplicate_candidate(
+        "default",
+        target=METRIC_REF,
+        target_kind="override",
+        resolved_path=overrides.OVERRIDE_RELATIVE_PATH,
+        patch=yaml.safe_dump(incoming),
+        structured_patch=incoming,
+        reason="更新指标覆盖",
+        existing_overrides={},
+    )
+    assert result.is_duplicate is not incoming_concept
+
+
+def test_discovery_does_not_treat_a_mixed_patch_as_relationship_only():
+    from semantica_dataagent.discovery_runner import (
+        _proposal_duplicates_existing_relationship,
+        _rel_entry_pair,
+    )
+    from semantica_dataagent.knowledge_synthesizer import SynthesizedProposal
+
+    relationships = legacy_sections()["relationships"]
+    patch = {"relationships": relationships}
+    candidate = SynthesizedProposal(
+        target="relationship:orders_to_orders",
+        target_kind="override",
+        resolved_path=overrides.OVERRIDE_RELATIVE_PATH,
+        is_new_file=False,
+        patch=yaml.safe_dump(patch),
+        structured_patch=patch,
+        diff="",
+        reason="更新订单关联",
+        gate_report={"passed": True},
+        used_llm=False,
+    )
+    pair = _rel_entry_pair(relationships["orders_to_orders"])
+    assert pair is not None
+    assert _proposal_duplicates_existing_relationship(candidate, {pair})
+    mixed = {**patch, "concepts": {SLUG: {"name": "航班预订"}}}
+    candidate = replace(candidate, patch=yaml.safe_dump(mixed), structured_patch=mixed)
+    assert not _proposal_duplicates_existing_relationship(candidate, {pair})
