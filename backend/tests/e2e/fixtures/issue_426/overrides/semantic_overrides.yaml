@@ -1,0 +1,22 @@
+version: 1
+concepts:
+  retail-orders:
+    name: 零售订单
+    description: 订单统计口径
+    synonyms: [交易]
+    maps_to:
+      - ref: field:retail.dw.orders.id
+        description: 订单编号
+        is_primary: true
+        condition: id IS NOT NULL
+      - ref: field:retail.dw.orders.missing
+      - ref: table:retail.ops.orders
+        is_primary: false
+metrics:
+  retail-order-count:
+    name: 零售订单数
+    expression: COUNT(*)
+    dialect: hive
+    concept_ref: retail-orders
+    filters: [id IS NOT NULL]
+    grain: order
