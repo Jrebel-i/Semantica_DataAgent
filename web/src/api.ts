@@ -1209,6 +1209,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/rerank": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Project Rerank */
+        get: operations["get_project_rerank_api_v1_projects__project_id__rerank_get"];
+        /** Put Project Rerank */
+        put: operations["put_project_rerank_api_v1_projects__project_id__rerank_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/restore": {
         parameters: {
             query?: never;
@@ -3985,6 +4003,29 @@ export interface components {
              * @enum {string}
              */
             role: "admin" | "member";
+        };
+        /** ProjectRerankUpdate */
+        ProjectRerankUpdate: {
+            /** Enabled */
+            enabled: boolean;
+        };
+        /** ProjectRerankView */
+        ProjectRerankView: {
+            /** Enabled */
+            enabled: boolean;
+            /** Platform Configured */
+            platform_configured: boolean;
+            /** Project Id */
+            project_id: string;
+            /**
+             * Project Type
+             * @enum {string}
+             */
+            project_type: "warehouse" | "document";
+            /** Reason */
+            reason?: string | null;
+            /** Supported */
+            supported: boolean;
         };
         /** ProjectScheduleUpdate */
         ProjectScheduleUpdate: {
@@ -8350,6 +8391,112 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    get_project_rerank_api_v1_projects__project_id__rerank_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectRerankView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_project_rerank_api_v1_projects__project_id__rerank_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectRerankUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectRerankView"];
+                };
+            };
+            /** @description Not authenticated */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project admin required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project is archived or deleting */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Project type or platform rerank configuration invalid */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rerank service protocol validation failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Rerank service unavailable or timed out */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

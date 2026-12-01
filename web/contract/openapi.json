@@ -5989,6 +5989,68 @@
         "title": "ProjectMemberView",
         "type": "object"
       },
+      "ProjectRerankUpdate": {
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "title": "ProjectRerankUpdate",
+        "type": "object"
+      },
+      "ProjectRerankView": {
+        "properties": {
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "platform_configured": {
+            "title": "Platform Configured",
+            "type": "boolean"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "project_type": {
+            "enum": [
+              "warehouse",
+              "document"
+            ],
+            "title": "Project Type",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "supported": {
+            "title": "Supported",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "project_id",
+          "project_type",
+          "enabled",
+          "supported",
+          "platform_configured"
+        ],
+        "title": "ProjectRerankView",
+        "type": "object"
+      },
       "ProjectScheduleUpdate": {
         "additionalProperties": false,
         "properties": {
@@ -14700,6 +14762,113 @@
           }
         ],
         "summary": "Trigger Pull Instance"
+      }
+    },
+    "/api/v1/projects/{project_id}/rerank": {
+      "get": {
+        "operationId": "get_project_rerank_api_v1_projects__project_id__rerank_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectRerankView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Project Rerank"
+      },
+      "put": {
+        "operationId": "put_project_rerank_api_v1_projects__project_id__rerank_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProjectRerankUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectRerankView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Not authenticated"
+          },
+          "403": {
+            "description": "Project admin required"
+          },
+          "404": {
+            "description": "Project not found"
+          },
+          "409": {
+            "description": "Project is archived or deleting"
+          },
+          "422": {
+            "description": "Project type or platform rerank configuration invalid"
+          },
+          "502": {
+            "description": "Rerank service protocol validation failed"
+          },
+          "503": {
+            "description": "Rerank service unavailable or timed out"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Project Rerank"
       }
     },
     "/api/v1/projects/{project_id}/restore": {
