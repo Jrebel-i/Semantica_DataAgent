@@ -523,7 +523,7 @@ DiscoveryCandidateKind = Literal[
     "eval_draft",
 ]
 DiscoveryCandidateDecision = Literal[
-    "proposed", "skipped", "failed", "deduplicated", "rejected"
+    "proposed", "skipped", "failed", "deduplicated", "rejected", "merged"
 ]
 
 
@@ -625,6 +625,8 @@ class DiscoveryRunView(BaseModel):
     candidates_skipped: int = 0
     candidates_failed: int = 0
     proposals_created: int = 0
+    proposals_merged: int = 0
+    merged_proposal_ids: list[str] = Field(default_factory=list)
     duplicates_skipped: int = 0
     l1_rejected: int = 0
     eval_drafts_created: int = 0

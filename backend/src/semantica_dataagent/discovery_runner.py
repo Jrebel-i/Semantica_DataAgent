@@ -161,6 +161,8 @@ def serialize_run(
         "candidates_skipped": int(row.candidates_skipped or 0),
         "candidates_failed": int(row.candidates_failed or 0),
         "proposals_created": int(row.proposals_created or 0),
+        "proposals_merged": int(run_stats.get("proposals_merged", 0) or 0),
+        "merged_proposal_ids": list(run_stats.get("merged_proposal_ids") or ()),
         "duplicates_skipped": int(run_stats.get("duplicates_skipped", 0) or 0),
         "l1_rejected": int(run_stats.get("l1_rejected", 0) or 0),
         "eval_drafts_created": int(row.eval_drafts_created or 0),
@@ -375,6 +377,8 @@ def create_discovery_run(
             effective_cfg["model"] = clean_model
         effective_cfg["_run_stats"] = {
             "templates_synthesized": 0,
+            "proposals_merged": 0,
+            "merged_proposal_ids": [],
             "duplicates_skipped": 0,
             "l1_rejected": 0,
             "proposal_ids": [],
@@ -430,7 +434,9 @@ def _record_candidate(
                 target=target[:500],
                 evidence_json=json.dumps(dict(evidence), ensure_ascii=False),
                 decision=decision,
-                reason=_scrub_error_summary(reason, limit=300),
+                reason=_scrub_error_summary(
+                    reason, limit=20000 if decision == "merged" else 300
+                ),
                 proposal_id=proposal_id,
                 eval_question_id=eval_question_id,
                 created_at=datetime.now(UTC),
@@ -974,6 +980,7 @@ def _build_run_summary(
     templates_clustered: int,
     templates_synthesized: int,
     proposals_created: int,
+    proposals_merged: int,
     duplicates_skipped: int,
     l1_rejected: int,
     candidates_passed: int,
@@ -1021,6 +1028,8 @@ def _build_run_summary(
         parts.append(
             f"其中 {historical_ticket_proposals_created} 条为待审批历史工单提案"
         )
+    if proposals_merged:
+        parts.append(f"合并 {proposals_merged} 条候选至既有待审批提案")
     if duplicates_skipped:
         parts.append(f"跳过 {duplicates_skipped} 条重复提案")
     if l1_rejected:
@@ -1150,6 +1159,8 @@ async def _execute_discovery_run_async(
     candidates_skipped = 0
     candidates_failed = 0
     proposals_created = 0
+    proposals_merged = 0
+    merged_proposal_ids: list[str] = []
     duplicates_skipped = 0
     l1_rejected = 0
     historical_ticket_proposals_created = 0
@@ -1495,13 +1506,41 @@ async def _execute_discovery_run_async(
                     )
                     continue
 
+                merge_id = cand.merge_proposal_id
                 try:
-                    created = _submit_synthesized_proposal(
-                        project_id=project_id,
-                        actor_requester=actor_requester,
-                        cand=cand,
-                        trigger_evidence=trigger_evidence,
-                    )
+                    if merge_id:
+                        if cand.structured_patch is None or not cand.new_keys:
+                            raise ValueError(f"提案 {merge_id} 缺少可合并的覆盖键")
+                        added = corrections.merge_into_pending_proposal(
+                            project_id,
+                            merge_id,
+                            structured_patch=cand.structured_patch,
+                            new_keys=cand.new_keys,
+                            reason=cand.reason,
+                            trigger_evidence=trigger_evidence,
+                        )
+                        if not added:
+                            raise ValueError(
+                                f"提案 {merge_id} 已覆盖候选新增键 (does not change)"
+                            )
+                        prop_id = merge_id
+                        decision = "merged"
+                        decision_reason = (
+                            "已合并至提案，新增覆盖键 "
+                            f"{knowledge_synthesizer.override_key_summary(added)}"
+                        )
+                        audit_target = cand.target
+                    else:
+                        created = _submit_synthesized_proposal(
+                            project_id=project_id,
+                            actor_requester=actor_requester,
+                            cand=cand,
+                            trigger_evidence=trigger_evidence,
+                        )
+                        prop_id = str(created["proposal_id"])
+                        decision = "proposed"
+                        decision_reason = None
+                        audit_target = str(created.get("target") or cand.target)
                 except GateValidationError as exc:
                     l1_rejected += 1
                     _record_candidate(
@@ -1542,9 +1581,13 @@ async def _execute_discovery_run_async(
                             reason=msg,
                         )
                 else:
-                    proposals_created += 1
-                    prop_id = str(created["proposal_id"])
-                    proposal_ids.append(prop_id)
+                    if decision == "merged":
+                        proposals_merged += 1
+                        if prop_id not in merged_proposal_ids:
+                            merged_proposal_ids.append(prop_id)
+                    else:
+                        proposals_created += 1
+                        proposal_ids.append(prop_id)
                     covered_fk_pairs.update(matched_fk_pairs)
                     if isinstance(cand.structured_patch, Mapping):
                         for rel_entry in (
@@ -1558,9 +1601,10 @@ async def _execute_discovery_run_async(
                         run_id=run_id,
                         project_id=project_id,
                         candidate_kind=cand_kind,
-                        target=str(created.get("target") or cand.target),
+                        target=audit_target,
                         evidence=trigger_evidence,
-                        decision="proposed",
+                        decision=decision,
+                        reason=decision_reason,
                         proposal_id=prop_id,
                     )
 
@@ -1729,6 +1773,7 @@ async def _execute_discovery_run_async(
 
     has_any_valid_progress = (
         proposals_created > 0
+        or proposals_merged > 0
         or candidates_passed > 0
         or candidates_skipped > 0
         or (candidates_probed > candidates_failed)
@@ -1744,6 +1789,7 @@ async def _execute_discovery_run_async(
         templates_clustered=templates_clustered,
         templates_synthesized=templates_synthesized,
         proposals_created=proposals_created,
+        proposals_merged=proposals_merged,
         duplicates_skipped=duplicates_skipped,
         l1_rejected=l1_rejected,
         candidates_passed=candidates_passed,
@@ -1774,6 +1820,8 @@ async def _execute_discovery_run_async(
         finished_at=datetime.now(UTC),
         run_stats={
             "templates_synthesized": templates_synthesized,
+            "proposals_merged": proposals_merged,
+            "merged_proposal_ids": merged_proposal_ids,
             "duplicates_skipped": duplicates_skipped,
             "l1_rejected": l1_rejected,
             "proposal_ids": proposal_ids,

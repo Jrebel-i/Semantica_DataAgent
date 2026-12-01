@@ -189,6 +189,8 @@ function candidateDecisionMeta(
 ): { label: string; color: string } {
   if (decision === "proposed")
     return { label: t.discoveryDecisionProposed, color: "green" };
+  if (decision === "merged")
+    return { label: t.discoveryDecisionMerged, color: "green" };
   if (decision === "skipped")
     return { label: t.discoveryDecisionSkipped, color: "orange" };
   if (decision === "failed")

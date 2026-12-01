@@ -1239,3 +1239,184 @@ def test_discovery_synthesis_six_templates_with_limited_output(
     assert all(r.gate_report["passed"] and not r.is_duplicate for r in results)
     assert len(token_usage) == 7
     assert all(usage < 8192 for usage in token_usage[1:])
+
+
+@pytest.mark.parametrize("batch_size", [1, 2])
+def test_discovery_synthesis_merges_override_coverage(
+    discovery_synthesis, monkeypatch, batch_size
+):
+    from semantica_dataagent import knowledge_synthesizer
+
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", str(batch_size))
+    _mock_warehouse_graph(
+        monkeypatch,
+        [],
+        [{"database": "shop", "name": "orders_0", "fields": [{"name": "amount"}]}],
+    )
+    inputs = discovery_synthesis(2)
+    key = "shop.orders_0"
+    field_key = f"{key}.amount"
+
+    def item(comment, *, add_field):
+        patch = {
+            "tables": {
+                key: {"database": "shop", "name": "orders_0", "comment": comment}
+            }
+        }
+        if add_field:
+            patch["fields"] = {
+                field_key: {
+                    "database": "shop",
+                    "table": "orders_0",
+                    "name": "amount",
+                    "comment": "实付金额",
+                }
+            }
+        return {"route": "override", "reason": comment, "structured_patch": patch}
+
+    items = [
+        item("订单明细表", add_field=False),
+        item("每笔交易的账务流水", add_field=True),
+    ]
+    results = knowledge_synthesizer.synthesize_proposals(
+        **inputs,
+        llm_fn=lambda _: {
+            "proposals": items[:2] if batch_size == 2 else [items.pop(0)]
+        },
+    )
+    assert len(results) == 1
+    proposal = results[0]
+    assert not proposal.is_duplicate
+    assert proposal.gate_report["passed"]
+    assert proposal.structured_patch["tables"][key]["comment"] == "订单明细表"
+    assert proposal.structured_patch["fields"][field_key]["comment"] == "实付金额"
+    assert field_key in proposal.patch and field_key in proposal.diff
+    assert "合并" in proposal.reason
+
+
+def test_pending_coverage_uses_all_matching_proposals(tmp_path, monkeypatch):
+    from semantica_dataagent import knowledge_synthesizer
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    _setup_env(tmp_path, monkeypatch)
+    src = tmp_path / "src"
+    _seed_project("coverage", source_dir=src)
+    _mock_warehouse_graph(
+        monkeypatch,
+        [],
+        [
+            {
+                "catalog": "hive",
+                "database": "shop",
+                "name": "orders",
+                "fields": [{"name": "amount"}, {"name": "user_id"}],
+            },
+            {
+                "catalog": "hive",
+                "database": "shop",
+                "name": "users",
+                "fields": [{"name": "id"}],
+            },
+        ],
+    )
+    relation = {
+        "name": "orders_to_users",
+        "from_database": "shop",
+        "from_table": "orders",
+        "from_columns": ["user_id"],
+        "to_database": "shop",
+        "to_table": "users",
+        "to_columns": ["id"],
+    }
+    metric = {
+        "name": "gross",
+        "expression": "SUM(amount)",
+        "dialect": "doris",
+        "tables": ["shop.orders"],
+    }
+    patches = {
+        "table": {
+            "tables": {
+                "hive.shop.orders": {
+                    "catalog": "hive",
+                    "database": "shop",
+                    "name": "orders",
+                    "comment": "订单明细",
+                }
+            },
+        },
+        "join": {"relationships": {"orders_to_users": relation}},
+        "metric": {"metrics": {"gross": metric}},
+    }
+    with sessions().begin() as db:
+        for prop_id, patch in patches.items():
+            db.add(
+                CorrectionProposal(
+                    id=prop_id,
+                    project_id="coverage",
+                    owner_id="fixture",
+                    target="table:shop.orders",
+                    target_kind="override",
+                    status="pending",
+                    patch="",
+                    original="",
+                    diff="",
+                    reason="原始说明",
+                    structured_patch=json.dumps(patch),
+                )
+            )
+
+    candidate = {
+        "tables": {
+            "shop.orders": {
+                "database": "shop",
+                "name": "orders",
+                "comment": "每笔交易的账务流水",
+            }
+        },
+        "relationships": {
+            "users_to_orders": {
+                **relation,
+                "name": "users_to_orders",
+                "from_table": "users",
+                "from_columns": ["id"],
+                "to_table": "orders",
+                "to_columns": ["user_id"],
+            }
+        },
+        "metrics": {
+            "revenue": {**metric, "name": "revenue", "expression": "sum(amount)"}
+        },
+    }
+
+    def check():
+        return knowledge_synthesizer.check_duplicate_candidate(
+            "coverage",
+            target="table:shop.orders",
+            target_kind="override",
+            resolved_path="overrides/semantic_overrides.yaml",
+            patch="",
+            structured_patch=candidate,
+            reason="补充说明",
+        )
+
+    covered = check()
+    assert covered.is_duplicate
+    assert covered.duplicate_of in {
+        "pending_proposal:table",
+        "pending_proposal:join",
+        "pending_proposal:metric",
+    }
+
+    candidate["fields"] = {
+        "shop.orders.amount": {
+            "database": "shop",
+            "table": "orders",
+            "name": "amount",
+            "comment": "实付金额",
+        }
+    }
+    partial = check()
+    assert not partial.is_duplicate
+    assert partial.merge_proposal_id in patches
+    assert partial.new_keys == {("fields", "shop.orders.amount")}
