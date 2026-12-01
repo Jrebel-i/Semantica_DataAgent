@@ -16,6 +16,11 @@ SALES = "concept:sales__orders"
 OPS = "concept:ops__orders"
 EVENTS = "concept:sales_____1d4d4e85"
 MISSING = "field:retail.dw.orders.missing"
+OSSIE_MAPS = {
+    (SALES, "field:retail.dw.orders.id"): {},
+    (OPS, "field:retail.ops.orders.id"): {},
+    (EVENTS, "field:retail.dw.order_events.amount"): {},
+}
 COUNTS = {
     "concept": 4,
     "metric_definition": 4,
@@ -65,7 +70,40 @@ def _published_properties(nodes):
     }
 
 
+def _assert_maps(ctx, driver, generation, maps):
+    rows = _edges(driver, generation, "MAPS_TO")
+    ctx.require(
+        len(rows) == len(maps)
+        and {(row["source"], row["target"]): row["properties"] for row in rows} == maps,
+        f"wrong mappings (including missing and calculated field exclusions): {rows}",
+    )
+    for row in rows:
+        label = "SDAField" if row["target"].startswith("field:") else "SDATable"
+        ctx.require(
+            set(row["labels"]) == {"SDAEntity", label}
+            and row["target_generation"] == generation,
+            f"wrong mapping endpoint: {row}",
+        )
+
+
+def _assert_metrics(ctx, driver, generation, expected_metrics):
+    rows = _edges(driver, generation, "HAS_METRIC")
+    ctx.require(
+        len(rows) == len(expected_metrics)
+        and {row["target"]: row["source"] for row in rows} == expected_metrics
+        and all(
+            set(row["labels"]) == {"SDAEntity", "SDAMetricDefinition"}
+            and row["target_generation"] == generation
+            and not row["properties"]
+            for row in rows
+        ),
+        f"wrong metric edges: {rows}",
+    )
+
+
 def _check_ossie(ctx, driver):
+    # The first build has no old physical endpoints to satisfy L2.
+    _assert_maps(ctx, driver, ctx.generation, OSSIE_MAPS)
     path = ctx.source_dir / OVERRIDE
     ctx.require(not path.exists(), "use a disposable copy of the issue_425 fixture")
     ctx.rest.put(
@@ -170,40 +208,11 @@ def _check_ossie(ctx, driver):
                 "is_primary": True,
             },
             (CONCEPT, "table:retail.ops.orders"): {"is_primary": False},
-            (SALES, "field:retail.dw.orders.id"): {},
-            (OPS, "field:retail.ops.orders.id"): {},
-            (EVENTS, "field:retail.dw.order_events.amount"): {},
+            **OSSIE_MAPS,
         }
 
-        def assert_edges(new_generation, maps):
-            rows = _edges(driver, new_generation, "MAPS_TO")
-            ctx.require(
-                len(rows) == len(maps)
-                and {(row["source"], row["target"]): row["properties"] for row in rows}
-                == maps,
-                f"wrong mappings (including missing and calculated field exclusions): {rows}",
-            )
-            for row in rows:
-                label = "SDAField" if row["target"].startswith("field:") else "SDATable"
-                ctx.require(
-                    set(row["labels"]) == {"SDAEntity", label}
-                    and row["target_generation"] == new_generation,
-                    f"wrong mapping endpoint: {row}",
-                )
-            rows = _edges(driver, new_generation, "HAS_METRIC")
-            ctx.require(
-                len(rows) == len(expected_metrics)
-                and {row["target"]: row["source"] for row in rows} == expected_metrics
-                and all(
-                    set(row["labels"]) == {"SDAEntity", "SDAMetricDefinition"}
-                    and row["target_generation"] == new_generation
-                    and not row["properties"]
-                    for row in rows
-                ),
-                f"wrong metric edges: {rows}",
-            )
-
-        assert_edges(generation, expected_maps)
+        _assert_maps(ctx, driver, generation, expected_maps)
+        _assert_metrics(ctx, driver, generation, expected_metrics)
         response = ctx.rest.get("/api/v1/tables")
         response.raise_for_status()
         tables = response.json()
@@ -236,14 +245,8 @@ def _check_ossie(ctx, driver):
             len(new_nodes) == len(nodes) and _published_properties(new_nodes) == props,
             f"unexpected ontology changes in the new generation: {new_nodes}",
         )
-        assert_edges(
-            new_generation,
-            {
-                pair: attrs
-                for pair, attrs in expected_maps.items()
-                if pair[0] != CONCEPT
-            },
-        )
+        _assert_maps(ctx, driver, new_generation, OSSIE_MAPS)
+        _assert_metrics(ctx, driver, new_generation, expected_metrics)
         ctx.require(
             edited["counts"].get("concept_dangling_maps_to") == 0
             and not any(log["message"] == message for log in edited["logs"]),

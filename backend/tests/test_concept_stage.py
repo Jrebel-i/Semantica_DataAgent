@@ -6,6 +6,7 @@ import pytest
 
 from semantica_dataagent.canonical import Record
 from semantica_dataagent.knowledge import _should_run_stage
+from semantica_dataagent.refs import bounded_ref
 from semantica_dataagent.stage_contract import StageResult
 from semantica_dataagent.stages import STAGES
 
@@ -69,7 +70,7 @@ def test_writes_ontology_nodes_and_validated_edges_with_provenance():
                     "condition": "id > 0",
                 },
                 {"ref": FIELD, "description": "重复映射"},
-                {"ref": TABLE},
+                {"ref": TABLE, "description": None},
                 {"ref": MISSING},
             ],
         },
@@ -242,3 +243,74 @@ def test_stage_runs_after_documents_and_uses_full_records_for_incremental_storag
     assert all(
         "refs" not in params and ":MAPS_TO" not in q for q, params in storage.calls
     )
+
+
+def test_long_refs_match_the_bounded_refs_used_by_the_graph():
+    concept_ref = "concept:" + "orders-" * 1000
+    metric_ref = "metric:" + "count-" * 1000
+    field_ref = FIELD + "id" * 1100
+    storage = RecordingStorage([bounded_ref(field_ref)])
+    records = [
+        Record(
+            "concept",
+            {"ref": concept_ref, "name": "订单", "maps_to": [{"ref": field_ref}]},
+        ),
+        Record(
+            "metric_definition",
+            {
+                "ref": metric_ref,
+                "expression": "COUNT(*)",
+                "dialect": "hive",
+                "concept_ref": concept_ref,
+            },
+        ),
+    ]
+
+    result = _stage()(records, GENERATION, storage)
+
+    assert result.counts["maps_to_edge"] == result.counts["has_metric_edge"] == 1
+    assert storage.params_for("CREATE (n:SDAEntity:SDAConcept)")["rows"][0][
+        "ref"
+    ] == bounded_ref(concept_ref)
+    metric_row = storage.params_for("CREATE (n:SDAEntity:SDAMetricDefinition)")["rows"][
+        0
+    ]
+    assert (metric_row["ref"], metric_row["concept_ref"]) == (
+        bounded_ref(metric_ref),
+        bounded_ref(concept_ref),
+    )
+    assert storage.params_for("CREATE (c)-[r:MAPS_TO]")["rows"] == [
+        {
+            "concept_ref": bounded_ref(concept_ref),
+            "target_ref": bounded_ref(field_ref),
+            "properties": {},
+        }
+    ]
+    assert storage.params_for("CREATE (c)-[:HAS_METRIC]")["rows"] == [
+        {"concept_ref": bounded_ref(concept_ref), "metric_ref": bounded_ref(metric_ref)}
+    ]
+
+
+def test_limits_orphan_warnings_without_undercounting_metrics():
+    records = [
+        Record(
+            "metric_definition",
+            {
+                "ref": f"metric:count-{i}",
+                "expression": "COUNT(*)",
+                "dialect": "hive",
+                "concept_ref": "concept:absent",
+            },
+        )
+        for i in range(23)
+    ]
+
+    result = _stage()(records, GENERATION, RecordingStorage())
+
+    assert (
+        result.counts["metric_definition"]
+        == result.counts["metric_definition_orphan"]
+        == 23
+    )
+    assert len(result.warnings) == 21
+    assert result.warnings[-1] == "metric_definition concept_ref 另有 3 条"
