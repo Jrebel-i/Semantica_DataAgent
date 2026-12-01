@@ -107,6 +107,12 @@ def test_schema_requires_fields(kind, record, missing):
             id="concept-ref-start",
         ),
         pytest.param(
+            "concept",
+            {**CONCEPT, "ref": CONCEPT["ref"] + "\n"},
+            "not",
+            id="concept-ref-trailing-newline",
+        ),
+        pytest.param(
             "concept", {**CONCEPT, "name": ""}, "minLength", id="concept-empty-name"
         ),
         pytest.param(
@@ -165,6 +171,18 @@ def test_schema_requires_fields(kind, record, missing):
             {**METRIC, "concept_ref": "flights"},
             "pattern",
             id="metric-concept-ref",
+        ),
+        pytest.param(
+            "metric_definition",
+            {**METRIC, "ref": METRIC["ref"] + "\n"},
+            "not",
+            id="metric-ref-trailing-newline",
+        ),
+        pytest.param(
+            "metric_definition",
+            {**METRIC, "concept_ref": CONCEPT["ref"] + "\n"},
+            "not",
+            id="metric-concept-ref-trailing-newline",
         ),
         pytest.param(
             "metric_definition",

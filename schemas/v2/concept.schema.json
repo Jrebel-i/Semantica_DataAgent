@@ -6,7 +6,10 @@
   "properties": {
     "ref": {
       "type": "string",
-      "pattern": "^concept:[a-z0-9][a-z0-9_-]*$"
+      "pattern": "^concept:[a-z0-9][a-z0-9_-]*$",
+      "not": {
+        "pattern": "\\n"
+      }
     },
     "name": {
       "type": "string",
