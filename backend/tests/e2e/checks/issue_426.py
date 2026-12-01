@@ -217,14 +217,14 @@ def _check_ossie(ctx, driver):
         response.raise_for_status()
         tables = response.json()
         expected_tables = {
-            "table:retail.dw.orders": ["field:retail.dw.orders.id"],
-            "table:retail.ops.orders": ["field:retail.ops.orders.id"],
-            "table:retail.dw.order_events": ["field:retail.dw.order_events.amount"],
+            "table:retail.dw.orders": ["id"],
+            "table:retail.ops.orders": ["id"],
+            "table:retail.dw.order_events": ["amount"],
         }
         ctx.require(
             len(tables) == len(expected_tables)
             and {
-                table["ref"]: [field["ref"] for field in table["fields"]]
+                table["ref"]: [field["name"] for field in table["fields"]]
                 for table in tables
             }
             == expected_tables,
