@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/metric_definition.schema.json",
+  "title": "metric_definition",
+  "type": "object",
+  "properties": {
+    "ref": {
+      "type": "string",
+      "pattern": "^metric:[a-z0-9][a-z0-9_-]*$",
+      "not": {
+        "pattern": "\\n"
+      }
+    },
+    "expression": {
+      "type": "string",
+      "minLength": 1
+    },
+    "dialect": {
+      "type": "string",
+      "enum": ["hive", "spark", "doris"]
+    },
+    "name": {
+      "type": "string"
+    },
+    "concept_ref": {
+      "type": "string",
+      "pattern": "^concept:[a-z0-9][a-z0-9_-]*$",
+      "not": {
+        "pattern": "\\n"
+      }
+    },
+    "filters": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "grain": {
+      "type": "string"
+    },
+    "source": {
+      "type": "string",
+      "enum": ["overrides", "ossie", "discovery"]
+    }
+  },
+  "required": ["ref", "expression", "dialect"],
+  "additionalProperties": false
+}
