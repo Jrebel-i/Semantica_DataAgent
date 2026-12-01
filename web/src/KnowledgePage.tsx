@@ -881,7 +881,9 @@ export function KnowledgePage({
                   ? unfilteredTables.value
                   : tables
               }
-              onSelectTable={setSelected}
+              onSelectTable={(table, field) =>
+                setSelected({ ...table, catalog: table.catalog ?? "" }, field)
+              }
               messages={messages}
             />
           ) : selected ? (

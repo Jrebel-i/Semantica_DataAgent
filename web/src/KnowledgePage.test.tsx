@@ -1877,3 +1877,55 @@ test("概念详情已移除时显示友好空态", async () => {
     ),
   ).toBeTruthy();
 });
+
+test("映射到无 catalog 的表时，详情请求仍限定该 catalog", async () => {
+  const orders = table("dw", "orders");
+  const sibling = {
+    ...orders,
+    catalog: "retail",
+    ref: "table:retail.dw.orders",
+  };
+  installFetch([], [], undefined, projects, (url) =>
+    url.pathname.endsWith("/concepts")
+      ? Response.json({ total: 1, items: [retailOrders] })
+      : Response.json({
+          ...retailDetail,
+          maps_to: [{ ref: orders.ref, name: "dw.orders", is_primary: false }],
+        }),
+  );
+  const baseFetch = vi.mocked(fetch).getMockImplementation()!;
+  const exactRequests: (string | null)[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/tables")
+        return Response.json([sibling, orders]);
+      if (url.pathname === "/api/v1/tables/dw/orders") {
+        const catalog = url.searchParams.get("catalog");
+        exactRequests.push(catalog);
+        // The unqualified table disappeared after loading the summaries.
+        return catalog === ""
+          ? new Response("", { status: 404 })
+          : Response.json(sibling);
+      }
+      return baseFetch(input);
+    }),
+  );
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  await screen.findByText("日期分区");
+  await expandKnowledgeGroup("业务术语 (1)");
+  fireEvent.click(screen.getByRole("button", { name: /零售订单/ }));
+  fireEvent.click(
+    await within(screen.getByRole("main")).findByRole("button", {
+      name: "dw.orders",
+    }),
+  );
+  expect(
+    await screen.findByText(getMessages("zh").tableDetailError),
+  ).toBeTruthy();
+  expect(exactRequests).toEqual(["retail", ""]);
+  expect(
+    screen.queryByRole("heading", { name: "retail.dw.orders" }),
+  ).toBeNull();
+});
