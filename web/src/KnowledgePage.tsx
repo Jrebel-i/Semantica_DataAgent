@@ -6,6 +6,11 @@ import { CorrectionDraftDrawer } from "./chat/CorrectionDraftDrawer";
 import { TaskLineage, type TableLineage } from "./TaskLineage";
 import type { Messages } from "./i18n";
 import { ColumnLineage } from "./ColumnLineage";
+import {
+  conceptSourceText,
+  KnowledgeConceptDetail,
+  useKnowledgeConcepts,
+} from "./KnowledgeConcepts";
 import { DimensionStatus } from "./DimensionStatus";
 import { Markdown } from "./Markdown";
 import { downloadOssieModel, exportErrorMessage } from "./ossieExport";
@@ -74,10 +79,24 @@ export function KnowledgePage({
 }) {
   const [project, setProject] = useState(storedProject);
   const { projects, loaded: projectsLoaded } = useProjects(token);
-  const warehouse =
-    projects.find((row) => row.id === project)?.type !== "document";
+  const projectType = projects.find((row) => row.id === project)?.type;
+  const warehouse = projectType !== "document";
+  const showConcepts = projectsLoaded && projectType === "warehouse";
+  const [search, setSearch] = useState("");
+  const needle = search.trim().toLowerCase();
+  const {
+    items: conceptItems,
+    total: conceptTotal,
+    remaining: conceptRemaining,
+    loading: conceptsLoading,
+    moreFailed: conceptMoreFailed,
+    showMore: showMoreConcepts,
+  } = useKnowledgeConcepts(token, project, needle, showConcepts);
   const [tables, setTables] = useState<TableSummary[]>([]);
   const [hasAnyTables, setHasAnyTables] = useState(false);
+  const [unfilteredTables, setUnfilteredTables] = useState<ProjectBound<
+    TableSummary[]
+  > | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [selection, setSelection] = useState<ProjectBound<TableSummary> | null>(
     null,
@@ -87,8 +106,35 @@ export function KnowledgePage({
   const selected = selection?.project === project ? selection.value : null;
   const readingDoc =
     readingDocState?.project === project ? readingDocState.value : null;
-  const setSelected = (table: TableSummary | null) =>
+  const [conceptSelection, setConceptSelection] =
+    useState<ProjectBound<string> | null>(null);
+  const conceptRef =
+    showConcepts && conceptSelection?.project === project
+      ? conceptSelection.value
+      : null;
+  const treeSelection = selected?.ref ?? readingDoc?.ref ?? conceptRef;
+  const navigation = useRef(0);
+
+  function setSelected(table: TableSummary | null, field?: string) {
+    if (table) {
+      navigation.current += 1;
+      autoSelect.current = false;
+      setConceptSelection(null);
+      setReadingDocState(null);
+      if (field) setExpandedColumn(`${table.database}.${table.name}.${field}`);
+    }
     setSelection(table ? { project, value: table } : null);
+  }
+
+  function selectConcept(ref: string) {
+    navigation.current += 1;
+    autoSelect.current = false;
+    setSelected(null);
+    setReadingDocState(null);
+    setConceptSelection({ project, value: ref });
+    setExpandedColumn("");
+    setCorrectionTarget(null);
+  }
   const setReadingDoc = (document: Document | null) =>
     setReadingDocState(document ? { project, value: document } : null);
   const [detail, setDetail] = useState<TableDetail | null>(null);
@@ -104,7 +150,6 @@ export function KnowledgePage({
   const [expandedColumn, setExpandedColumn] = useState("");
   const [lineage, setLineage] = useState<TableLineage | null>(null);
   const [database, setDatabase] = useState("");
-  const [search, setSearch] = useState("");
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
   const [tableLimits, setTableLimits] = useState<Record<string, number>>({});
   const [treeHeight, setTreeHeight] = useState(0);
@@ -132,11 +177,13 @@ export function KnowledgePage({
     projectGeneration.current += 1;
     autoSelect.current = false;
     setTables([]);
+    setUnfilteredTables(null);
     setHasAnyTables(false);
     setCategories([]);
     setTableCandidates(null);
     setSelected(null);
     setReadingDoc(null);
+    setConceptSelection(null);
     setDetail(null);
     setLinkedDocument(null);
     setLineage(null);
@@ -189,13 +236,13 @@ export function KnowledgePage({
           return;
         setTables(data);
         if (!search.trim() && !database) {
+          setUnfilteredTables({ project, value: data });
           setHasAnyTables(data.length > 0);
         } else if (data.length > 0) {
           setHasAnyTables(true);
         }
         setError(false);
         if (autoSelect.current && !readingDoc && data.length > 0) {
-          autoSelect.current = false;
           setSelected(data[0]);
         }
       })
@@ -294,8 +341,7 @@ export function KnowledgePage({
 
   useEffect(() => {
     const container = treeScrollRef.current;
-    const key = selected?.ref ?? readingDoc?.ref;
-    if (!container || !key) return;
+    if (!container || !treeSelection) return;
     const frame = requestAnimationFrame(() => {
       const row =
         container
@@ -307,10 +353,12 @@ export function KnowledgePage({
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [selected?.ref, readingDoc?.ref, tables.length, categories.length]);
+  }, [treeSelection, tables.length, categories.length]);
 
   async function openDocument(path: string) {
     const generation = projectGeneration.current;
+    const selection = ++navigation.current;
+    autoSelect.current = false;
     try {
       const response = await fetch(
         `/api/v1/document?${new URLSearchParams({ doc_id: path, project })}`,
@@ -318,14 +366,23 @@ export function KnowledgePage({
       );
       if (!response.ok) throw new Error();
       const document = (await response.json()) as Document;
-      if (generation !== projectGeneration.current) return;
+      if (
+        generation !== projectGeneration.current ||
+        selection !== navigation.current
+      )
+        return;
+      setConceptSelection(null);
       setShowRawDoc(false);
       setProposalStatus("");
       setReadingDoc(document);
       setSelected(null);
       setError(false);
     } catch {
-      if (generation === projectGeneration.current) setError(true);
+      if (
+        generation === projectGeneration.current &&
+        selection === navigation.current
+      )
+        setError(true);
     }
   }
 
@@ -354,13 +411,11 @@ export function KnowledgePage({
     );
     if (matching.length === 1) {
       setSelected(matching[0]);
-      setReadingDoc(null);
       return;
     }
     const defaults = matching.filter((row) => !row.catalog);
     if (matching.length > 1 && defaults.length === 1) {
       setSelected(defaults[0]);
-      setReadingDoc(null);
       return;
     }
     const parts = name.split(".");
@@ -380,6 +435,7 @@ export function KnowledgePage({
       return;
     }
     const generation = projectGeneration.current;
+    const selection = ++navigation.current;
     try {
       const row = await loadTableDetail(
         token,
@@ -388,21 +444,26 @@ export function KnowledgePage({
         project,
         parts.length >= 3 ? parts[0] : undefined,
       );
-      if (generation !== projectGeneration.current) return;
+      if (
+        generation !== projectGeneration.current ||
+        selection !== navigation.current
+      )
+        return;
       setSelected(summaryFromDetail(row));
-      setReadingDoc(null);
       setError(false);
     } catch (error) {
       if (
-        generation === projectGeneration.current &&
-        error instanceof AmbiguousTableError
+        generation !== projectGeneration.current ||
+        selection !== navigation.current
       )
+        return;
+      if (error instanceof AmbiguousTableError)
         setTableCandidates({
           database: databaseName,
           name: tableName,
           candidates: error.candidates,
         });
-      else if (generation === projectGeneration.current) setError(true);
+      else setError(true);
     }
   }
 
@@ -410,6 +471,7 @@ export function KnowledgePage({
     if (!tableCandidates) return;
     const { database, name } = candidate;
     const generation = projectGeneration.current;
+    const selection = ++navigation.current;
     const catalog = candidate.catalog;
     try {
       const row = await loadTableDetail(
@@ -419,16 +481,22 @@ export function KnowledgePage({
         project,
         catalog,
       );
-      if (generation !== projectGeneration.current) return;
+      if (
+        generation !== projectGeneration.current ||
+        selection !== navigation.current
+      )
+        return;
       setTableCandidates(null);
       setSelected({ ...summaryFromDetail(row), catalog: row.catalog ?? "" });
-      setReadingDoc(null);
     } catch {
-      if (generation === projectGeneration.current) setDetailError(true);
+      if (
+        generation === projectGeneration.current &&
+        selection === navigation.current
+      )
+        setDetailError(true);
     }
   }
 
-  const needle = search.trim().toLowerCase();
   const visibleTables = useMemo(
     () =>
       tables.filter(
@@ -556,6 +624,7 @@ export function KnowledgePage({
   useEffect(() => {
     if (needle) {
       const keys = warehouse ? ["group:tables", "group:docs"] : ["group:docs"];
+      if (showConcepts) keys.push("group:concepts");
       if (warehouse) {
         for (const layer of tableLayers) {
           keys.push(`layer:${layer.id}`);
@@ -569,7 +638,14 @@ export function KnowledgePage({
       setExpandedKeys(defaultExpandedKeys);
     }
     previousSearch.current = needle;
-  }, [defaultExpandedKeys, needle, tableLayers, visibleCategories, warehouse]);
+  }, [
+    defaultExpandedKeys,
+    needle,
+    showConcepts,
+    tableLayers,
+    visibleCategories,
+    warehouse,
+  ]);
 
   useEffect(() => {
     const node = treeScrollRef.current;
@@ -600,10 +676,7 @@ export function KnowledgePage({
                   type="button"
                   className="tree-table-link"
                   aria-label={row.name}
-                  onClick={() => {
-                    setSelected(row);
-                    setReadingDoc(null);
-                  }}
+                  onClick={() => setSelected(row)}
                 >
                   <span className="tree-table-name" title={row.name}>
                     {row.name}
@@ -683,9 +756,59 @@ export function KnowledgePage({
         children: tableChildren,
       });
     }
+    if (showConcepts) {
+      const children: TreeDataNode[] = (conceptItems ?? []).map((item) => ({
+        key: item.ref,
+        isLeaf: true,
+        title: (
+          <button
+            type="button"
+            className="tree-table-link tree-concept-link"
+            onClick={() => selectConcept(item.ref)}
+          >
+            <span className="tree-table-name" title={item.name}>
+              {item.name}
+            </span>
+            <Tag>{conceptSourceText(item.source, messages)}</Tag>
+          </button>
+        ),
+      }));
+      if (conceptRemaining > 0) {
+        children.push({
+          key: "more:concepts",
+          isLeaf: true,
+          title: (
+            <button
+              type="button"
+              className="tree-doc-link"
+              disabled={conceptsLoading}
+              onClick={showMoreConcepts}
+            >
+              {conceptMoreFailed
+                ? messages.conceptMoreUnavailable
+                : messages.showMore}{" "}
+              ({conceptRemaining})
+            </button>
+          ),
+        });
+      }
+      groups.push({
+        key: "group:concepts",
+        isLeaf: false,
+        title: `${messages.knowledgeBusinessTerms} (${conceptTotal})`,
+        children,
+      });
+    }
     return groups;
   }, [
+    conceptItems,
+    conceptTotal,
+    conceptRemaining,
+    conceptsLoading,
+    conceptMoreFailed,
+    showMoreConcepts,
     messages,
+    showConcepts,
     tableLayers,
     tableLimits,
     visibleCategories,
@@ -741,19 +864,29 @@ export function KnowledgePage({
               expandedKeys={expandedKeys}
               onExpand={(keys) => setExpandedKeys(keys.map(String))}
               height={treeHeight || undefined}
-              selectedKeys={
-                selected?.ref
-                  ? [selected.ref]
-                  : readingDoc?.ref
-                    ? [readingDoc.ref]
-                    : []
-              }
+              selectedKeys={treeSelection ? [treeSelection] : []}
               treeData={treeData}
             />
           </div>
         </aside>
         <main className="knowledge-detail">
-          {selected ? (
+          {conceptRef ? (
+            <KnowledgeConceptDetail
+              key={JSON.stringify([project, conceptRef])}
+              conceptRef={conceptRef}
+              token={token}
+              project={project}
+              tables={
+                unfilteredTables?.project === project
+                  ? unfilteredTables.value
+                  : tables
+              }
+              onSelectTable={(table, field) =>
+                setSelected({ ...table, catalog: table.catalog ?? "" }, field)
+              }
+              messages={messages}
+            />
+          ) : selected ? (
             <>
               <div className="detail-header">
                 <div>
