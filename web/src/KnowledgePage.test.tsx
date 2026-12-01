@@ -1744,7 +1744,7 @@ test("文档型项目既不请求也不列出业务术语", async () => {
 });
 
 test.each([400, 500, "network"])(
-  "业务术语列表请求失败 (%s) 时表与文档仍可用",
+  "业务术语首页请求失败 (%s) 可重试，表与文档仍可用",
   async (failure) => {
     const category = {
       ref: "category:metrics",
@@ -1753,7 +1753,9 @@ test.each([400, 500, "network"])(
         { ref: "document:metrics/sales.md", path: "metrics/sales.md" },
       ],
     };
-    const request = vi.fn(() => {
+    const request = vi.fn((url: URL) => {
+      if (url.searchParams.get("page") === "1" && request.mock.calls.length > 1)
+        return Response.json({ total: 1, items: [ossieOrders] });
       if (typeof failure !== "number")
         return Promise.reject(new Error("network"));
       return new Response("", { status: failure });
@@ -1766,8 +1768,7 @@ test.each([400, 500, "network"])(
       request,
     );
     render(<KnowledgePage token="token" messages={getMessages("zh")} />);
-    await expandKnowledgeGroup("业务术语 (0)");
-    await waitFor(() => expect(request).toHaveBeenCalledOnce());
+    expect(await screen.findByText("业务术语加载失败，请重试")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "orders" }));
     expect(
       await screen.findByRole("heading", { name: "app.orders" }),
@@ -1778,7 +1779,193 @@ test.each([400, 500, "network"])(
       await screen.findByRole("button", { name: "metrics/sales.md" }),
     );
     expect(await screen.findByText("订单定义")).toBeTruthy();
-    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^重\s*试$/ }));
+    await expandKnowledgeGroup("业务术语 (1)");
+    expect(
+      await screen.findByRole("button", { name: /Sales Orders/ }),
+    ).toBeTruthy();
+    expect(screen.queryByText("业务术语加载失败，请重试")).toBeNull();
+  },
+);
+
+test("搜索业务术语的首页失败后以相同关键词重试", async () => {
+  const pendingSearch = deferredResponse();
+  const request = vi.fn((url: URL) => {
+    const name = url.searchParams.get("name");
+    if (name === "stale") return pendingSearch.promise;
+    if (name === "sales orders" && request.mock.calls.length === 3)
+      return new Response("", { status: 500 });
+    return Response.json({ total: 1, items: [ossieOrders] });
+  });
+  installFetch([], [], undefined, projects, request);
+  render(<KnowledgePage token="token" messages={getMessages("en")} />);
+  expect(await screen.findByText("Business Terms (1)")).toBeTruthy();
+  const search = screen.getByRole("textbox", { name: "Search knowledge" });
+  fireEvent.change(search, { target: { value: "stale" } });
+  fireEvent.change(search, { target: { value: "  Sales Orders  " } });
+  expect(
+    await screen.findByText("Could not load business terms. Try again"),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(
+    await screen.findByRole("button", { name: /Sales Orders/ }),
+  ).toBeTruthy();
+  await act(async () =>
+    pendingSearch.resolve(new Response("", { status: 500 })),
+  );
+  expect(
+    screen.queryByText("Could not load business terms. Try again"),
+  ).toBeNull();
+  expect(
+    request.mock.calls.map(([url]) => [
+      url.searchParams.get("name"),
+      url.searchParams.get("page"),
+    ]),
+  ).toEqual([
+    [null, "1"],
+    ["stale", "1"],
+    ["sales orders", "1"],
+    ["sales orders", "1"],
+  ]);
+});
+
+test("切换项目清空知识搜索，按完整 ref 链接映射字段", async () => {
+  const orders = {
+    ...table("dw", "orders"),
+    catalog: "retail",
+    ref: "table:retail.dw.orders",
+    fields: [{ name: "id", type: "bigint", comment: "", partition: false }],
+  };
+  const sameName = {
+    ...orders,
+    catalog: "other",
+    ref: "table:other.dw.orders",
+  };
+  installFetch(
+    (id) => (id === "retail" ? [sameName, orders] : [table("dw", "legacy")]),
+    [],
+    undefined,
+    [...projects, project("retail", "Retail")],
+    (url) => {
+      if (!url.pathname.endsWith("/concepts"))
+        return Response.json(retailDetail);
+      return Response.json(
+        url.searchParams.get("project") === "retail" &&
+          !url.searchParams.has("name")
+          ? { total: 1, items: [retailOrders] }
+          : { total: 0, items: [] },
+      );
+    },
+  );
+  const fetcher = vi.mocked(fetch);
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  expect(
+    await screen.findByRole("heading", { name: "dw.legacy" }),
+  ).toBeTruthy();
+  const search = screen.getByRole<HTMLInputElement>("textbox", {
+    name: "搜索知识",
+  });
+  fireEvent.change(search, { target: { value: "legacy" } });
+  await waitFor(() =>
+    expect(
+      projectRequests(fetcher, "default").some(
+        (url) =>
+          url.startsWith("/api/v1/tables?") &&
+          new URL(url, "http://localhost").searchParams.get("search") ===
+            "legacy",
+      ),
+    ).toBe(true),
+  );
+  await switchKnowledgeProject("Retail");
+  await waitFor(() => {
+    const firstRequest = projectRequests(fetcher, "retail").find((url) =>
+      url.startsWith("/api/v1/tables?"),
+    );
+    expect(firstRequest).toBeDefined();
+    expect(
+      new URL(firstRequest!, "http://localhost").searchParams.has("search"),
+    ).toBe(false);
+  });
+  expect(search.value).toBe("");
+  await expandKnowledgeGroup("业务术语 (1)");
+  fireEvent.click(await screen.findByRole("button", { name: /零售订单/ }));
+  const detail = within(screen.getByRole("main"));
+  fireEvent.click(
+    await detail.findByRole("button", { name: "retail.dw.orders.id" }),
+  );
+  expect(
+    await detail.findByRole("heading", { name: "retail.dw.orders" }),
+  ).toBeTruthy();
+  expect(detail.queryByRole("heading", { name: "other.dw.orders" })).toBeNull();
+});
+
+test.each(["表", "概念"])(
+  "离开关联文档所属表，切换到%s后忽略迟到响应",
+  async (destination) => {
+    const pendingDocument = deferredResponse();
+    const orders = {
+      ...table("dwd", "orders"),
+      documents: [
+        {
+          ref: "document:metrics/sales.md",
+          path: "metrics/sales.md",
+          category: "metrics",
+        },
+      ],
+    };
+    installFetch(
+      [orders, table("dwd", "returns")],
+      [],
+      undefined,
+      projects,
+      (url) =>
+        url.pathname.endsWith("/concepts")
+          ? Response.json({ total: 1, items: [retailOrders] })
+          : Response.json(retailDetail),
+    );
+    const fetcher = vi.mocked(fetch);
+    const mockFetch = fetcher.getMockImplementation()!;
+    fetcher.mockImplementation((url, options) =>
+      String(url).startsWith("/api/v1/document?")
+        ? pendingDocument.promise
+        : mockFetch(url, options),
+    );
+    render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "metrics/sales.md" }),
+    );
+    expect(
+      projectRequests(fetcher, "default").some((url) =>
+        url.startsWith("/api/v1/document?"),
+      ),
+    ).toBe(true);
+
+    const detail = within(screen.getByRole("main"));
+    if (destination === "表") {
+      fireEvent.click(screen.getByRole("button", { name: "returns" }));
+      expect(await detail.findByText("日期分区")).toBeTruthy();
+    } else {
+      await expandKnowledgeGroup("业务术语 (1)");
+      fireEvent.click(await screen.findByRole("button", { name: /零售订单/ }));
+      expect(
+        await detail.findByRole("heading", { name: "零售订单" }),
+      ).toBeTruthy();
+    }
+    await act(async () =>
+      pendingDocument.resolve(
+        destination === "表"
+          ? Response.json({
+              path: "metrics/sales.md",
+              category: "metrics",
+              content: "迟到的关联文档内容",
+              start_line: 1,
+              generated: false,
+            })
+          : new Response("", { status: 500 }),
+      ),
+    );
+    expect(detail.queryByText("迟到的关联文档内容")).toBeNull();
+    expect(screen.queryByText("无法获取状态")).toBeNull();
   },
 );
 

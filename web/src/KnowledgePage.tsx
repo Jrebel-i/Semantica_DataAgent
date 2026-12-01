@@ -1,4 +1,11 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Alert, Button, Input, Table, Tag, Tree, Typography } from "antd";
 import type { TreeDataNode } from "antd";
 import type { paths } from "./api";
@@ -83,13 +90,24 @@ export function KnowledgePage({
   const warehouse = projectType !== "document";
   const showConcepts = projectsLoaded && projectType === "warehouse";
   const [search, setSearch] = useState("");
+  const changeProject = useCallback(
+    (next: string) => {
+      if (next === project) return;
+      // Reset before the new project's request effects read the search.
+      setSearch("");
+      setProject(next);
+    },
+    [project],
+  );
   const needle = search.trim().toLowerCase();
   const {
     items: conceptItems,
     total: conceptTotal,
     remaining: conceptRemaining,
     loading: conceptsLoading,
+    firstPageFailed: conceptFirstPageFailed,
     moreFailed: conceptMoreFailed,
+    retryFirstPage: retryConcepts,
     showMore: showMoreConcepts,
   } = useKnowledgeConcepts(token, project, needle, showConcepts);
   const [tables, setTables] = useState<TableSummary[]>([]);
@@ -175,6 +193,7 @@ export function KnowledgePage({
     if (previousProject.current === project) return;
     previousProject.current = project;
     projectGeneration.current += 1;
+    previousSearch.current = "";
     autoSelect.current = false;
     setTables([]);
     setUnfilteredTables(null);
@@ -388,6 +407,7 @@ export function KnowledgePage({
 
   async function openLinkedDocument(ref: string) {
     const generation = projectGeneration.current;
+    const selection = ++navigation.current;
     try {
       const response = await fetch(
         `/api/v1/document?${new URLSearchParams({ doc_id: ref, project })}`,
@@ -395,11 +415,19 @@ export function KnowledgePage({
       );
       if (!response.ok) throw new Error();
       const document = (await response.json()) as Document;
-      if (generation !== projectGeneration.current) return;
+      if (
+        generation !== projectGeneration.current ||
+        selection !== navigation.current
+      )
+        return;
       setLinkedDocument(document);
       setError(false);
     } catch {
-      if (generation === projectGeneration.current) setError(true);
+      if (
+        generation === projectGeneration.current &&
+        selection === navigation.current
+      )
+        setError(true);
     }
   }
 
@@ -795,7 +823,9 @@ export function KnowledgePage({
       groups.push({
         key: "group:concepts",
         isLeaf: false,
-        title: `${messages.knowledgeBusinessTerms} (${conceptTotal})`,
+        title: conceptFirstPageFailed
+          ? messages.knowledgeBusinessTerms
+          : `${messages.knowledgeBusinessTerms} (${conceptTotal})`,
         children,
       });
     }
@@ -805,6 +835,7 @@ export function KnowledgePage({
     conceptTotal,
     conceptRemaining,
     conceptsLoading,
+    conceptFirstPageFailed,
     conceptMoreFailed,
     showMoreConcepts,
     messages,
@@ -826,7 +857,7 @@ export function KnowledgePage({
             <ProjectSelector
               token={token}
               value={project}
-              onChange={setProject}
+              onChange={changeProject}
               messages={messages}
               includeMemberProjects
             />
@@ -855,6 +886,17 @@ export function KnowledgePage({
               >
                 {messages.exportOssie}
               </Button>
+            )}
+            {showConcepts && conceptFirstPageFailed && (
+              <Alert
+                type="error"
+                title={messages.conceptListUnavailable}
+                action={
+                  <Button size="small" onClick={retryConcepts}>
+                    {messages.retry}
+                  </Button>
+                }
+              />
             )}
           </div>
           <div className="knowledge-tree-scroll" ref={treeScrollRef}>
