@@ -102,6 +102,18 @@ class _MultiCollectionFakeGraph:
             return {"success": True, "records": [{"deleted": deleted}]}
         if "RETURN count(*) AS deleted" in q:
             return {"success": True, "records": [{"deleted": 0}]}
+        for label in ("SDAConcept", "SDAMetricDefinition"):
+            if f"CREATE (n:SDAEntity:{label}) SET n = row" in q:
+                for row in params["rows"]:
+                    self.nodes.append(
+                        {
+                            "id": self._next_id,
+                            "labels": {"SDAEntity", label},
+                            "props": {**row, "generation": gen},
+                        }
+                    )
+                    self._next_id += 1
+                return {"success": True, "records": []}
         if "CREATE (n:SDAEntity:SDATable) SET n = row" in q:
             for row in params["rows"]:
                 self.nodes.append(
@@ -515,6 +527,69 @@ def _write_project_sources(src_dir: Path) -> None:
         ),
         encoding="utf-8",
     )
+
+
+def test_candidate_generation_writes_and_cleans_ontology(tmp_path, monkeypatch):
+    graph_store = _MultiCollectionFakeGraph()
+    _install_fake_stores(monkeypatch, graph_store, _MultiCollectionFakeMilvus())
+    monkeypatch.setattr(
+        knowledge,
+        "embed",
+        lambda values, texts, stats: [[1.0, 0.0, 0.0, 0.0] for _ in texts],
+    )
+    client, admin_token = _setup_client(tmp_path, monkeypatch)
+    source = tmp_path / "candidate-source"
+    source.mkdir()
+    (source / "tables.json").write_text(
+        json.dumps([{"database": "shop", "name": "orders", "comment": "订单表"}]),
+        encoding="utf-8",
+    )
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    with client:
+        response = client.put(
+            "/api/v1/settings",
+            headers=headers,
+            json={"values": {"milvus_uri": "http://127.0.0.1:19530"}},
+        )
+        assert response.status_code == 200, response.text
+        response = client.put(
+            "/api/v1/plugins/source/canonical",
+            headers=headers,
+            json={"enabled": True, "parameters": {}},
+        )
+        assert response.status_code == 200, response.text
+        with knowledge.candidate_generation(
+            candidate_source_dir=source,
+            overlay_files={
+                "concepts.json": json.dumps(
+                    [{"ref": "concept:refund", "name": "退款"}]
+                ),
+                "metric_definitions.json": json.dumps(
+                    [
+                        {
+                            "ref": "metric:refund",
+                            "concept_ref": "concept:refund",
+                            "expression": "COUNT(*)",
+                            "dialect": "hive",
+                        }
+                    ]
+                ),
+            },
+        ) as candidate:
+            assert {
+                n["props"]["ref"]: (n["labels"], n["props"]["generation"])
+                for n in graph_store.nodes
+                if n["labels"] & {"SDAConcept", "SDAMetricDefinition"}
+            } == {
+                "concept:refund": ({"SDAEntity", "SDAConcept"}, candidate.generation),
+                "metric:refund": (
+                    {"SDAEntity", "SDAMetricDefinition"},
+                    candidate.generation,
+                ),
+            }, "candidate build must write ontology nodes to the candidate generation"
+            assert candidate.embedding_counts is not None
+            assert candidate.embedding_counts["embedding_inputs"] == 1
+        assert not graph_store.nodes
 
 
 def test_candidate_generation_isolated_reuses_embedding_cache_and_tears_down(
