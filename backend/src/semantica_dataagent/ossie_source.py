@@ -27,12 +27,7 @@ MODEL_EXTENSIONS = {".yaml", ".yml", ".json"}
 
 _SLUG_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _SLUG_CHARACTER = re.compile(r"[^a-z0-9_-]")
-_METRIC_DIALECTS = {
-    "ossie_sql_2026": "spark",
-    "hive": "hive",
-    "spark": "spark",
-    "doris": "doris",
-}
+_METRIC_DIALECTS = {"hive", "spark", "doris"}
 
 DATATYPE_MAP: dict[str, str] = {
     "String": "string",
@@ -921,8 +916,8 @@ def _derive_dataset_records(
 
     for metric in dataset.get("metrics") or []:
         expression, dialect = _select_expression(metric["expression"])
-        canonical_dialect = _METRIC_DIALECTS.get(dialect.lower())
-        if canonical_dialect is None:
+        canonical_dialect = "spark" if dialect == "OSSIE_SQL_2026" else dialect.lower()
+        if canonical_dialect not in _METRIC_DIALECTS:
             stats["metric_definitions_skipped"] += 1
             continue
         candidates[(*names, metric["name"])] = Record(

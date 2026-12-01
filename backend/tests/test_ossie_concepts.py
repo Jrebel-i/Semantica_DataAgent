@@ -255,6 +255,7 @@ def test_dataset_metrics_use_selected_expression_and_supported_dialect(tmp_path)
                     _metric("spark", "SPARK"),
                     _metric("ansi", "ANSI_SQL"),
                     _metric("unknown", "other"),
+                    _metric("nonstandard_ossie", "ossie_sql_2026"),
                     preferred,
                 ],
             )
@@ -266,8 +267,8 @@ def test_dataset_metrics_use_selected_expression_and_supported_dialect(tmp_path)
     metrics = _records(result, "metric_definition")
     assert len(metrics) == 5
     assert result.stats["metric_definitions"] == 5
-    assert result.stats["metric_definitions_skipped"] == 2
-    assert result.stats["metrics"] == 8
+    assert result.stats["metric_definitions_skipped"] == 3
+    assert result.stats["metrics"] == 9
     assert [
         (r.data["name"], r.data["expression"], r.data["dialect"]) for r in metrics
     ] == [

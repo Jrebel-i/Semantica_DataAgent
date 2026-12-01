@@ -1,4 +1,4 @@
-"""Verify Ossie ontology hashes across REST full and incremental builds."""
+"""Verify REST build ontology hashes using a disposable copy of the Ossie fixture."""
 
 import hashlib
 
@@ -17,7 +17,7 @@ def check_ossie_ontology_incremental_build(ctx):
     override_path = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
     ctx.require(
         model_path.is_file() and not override_path.exists(),
-        "use the issue_425 Ossie fixture without overrides",
+        "use a disposable copy of the issue_425 Ossie fixture without overrides",
     )
     original_model = model_path.read_bytes()
     model = yaml.safe_load(original_model)
