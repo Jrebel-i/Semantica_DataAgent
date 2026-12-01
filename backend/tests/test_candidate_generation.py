@@ -531,7 +531,8 @@ def _write_project_sources(src_dir: Path) -> None:
 
 def test_candidate_generation_writes_and_cleans_ontology(tmp_path, monkeypatch):
     graph_store = _MultiCollectionFakeGraph()
-    _install_fake_stores(monkeypatch, graph_store, _MultiCollectionFakeMilvus())
+    milvus_hub = _MultiCollectionFakeMilvus()
+    _install_fake_stores(monkeypatch, graph_store, milvus_hub)
     monkeypatch.setattr(
         knowledge,
         "embed",
@@ -588,8 +589,14 @@ def test_candidate_generation_writes_and_cleans_ontology(tmp_path, monkeypatch):
                 ),
             }, "candidate build must write ontology nodes to the candidate generation"
             assert candidate.embedding_counts is not None
-            assert candidate.embedding_counts["embedding_inputs"] == 1
+            assert candidate.embedding_counts["embedding_inputs"] == 2
+            vectors = milvus_hub.collections[f"sda_{candidate.generation}"]
+            assert {ref: meta["scope"] for ref, meta in vectors.items()} == {
+                "table:shop.orders": "tables",
+                "concept:refund": "concepts",
+            }
         assert not graph_store.nodes
+        assert not milvus_hub.collections
 
 
 def test_candidate_generation_isolated_reuses_embedding_cache_and_tears_down(
