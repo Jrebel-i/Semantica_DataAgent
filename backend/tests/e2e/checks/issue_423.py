@@ -28,7 +28,7 @@ def _build(ctx, build_type):
 
 def _build_accounting(ctx, build_id):
     # BuildView exposes counts, while hash keys and affected refs are persisted internally.
-    uri = (ctx.work_dir / "app.db").as_uri() + "?mode=ro"
+    uri = ctx.runtime.db_path.as_uri() + "?mode=ro"
     with closing(sqlite3.connect(uri, uri=True)) as db:
         hashes, affected = db.execute(
             "SELECT entity_hashes, affected_files FROM builds WHERE id = ?", (build_id,)
@@ -44,6 +44,11 @@ def check_ontology_build_and_deletion(ctx):
         "use a disposable copy of a legacy source, without ontology files",
     )
     ctx.require(ctx.build["status"] == "succeeded", f"legacy build: {ctx.build}")
+    kinds = {"concept", "metric_definition"}
+    ctx.require(
+        kinds.isdisjoint(ctx.build["counts"]),
+        f"legacy project published ontology counts: {ctx.build['counts']}",
+    )
     legacy_hashes, _ = _build_accounting(ctx, ctx.build_id)
     ctx.require(
         any(ref.startswith("table:") for ref in legacy_hashes),
@@ -60,7 +65,7 @@ def check_ontology_build_and_deletion(ctx):
         )
         full = _build(ctx, "full")
         counts = full["counts"]
-        for kind in ("concept", "metric_definition"):
+        for kind in sorted(kinds):
             ctx.require(counts.get(kind) == 1, f"missing {kind} in counts: {counts}")
         hashes, _ = _build_accounting(ctx, full["id"])
         ctx.require(
@@ -74,6 +79,10 @@ def check_ontology_build_and_deletion(ctx):
         concepts.unlink()
         metrics.unlink()
         incremental = _build(ctx, "incremental")
+        ctx.require(
+            kinds.isdisjoint(incremental["counts"]),
+            f"ontology counts remain after deletion: {incremental['counts']}",
+        )
         hashes, affected = _build_accounting(ctx, incremental["id"])
         ctx.require(hashes == legacy_hashes, "deletion did not restore legacy hashes")
         for key in ("entities", "vector_ids"):

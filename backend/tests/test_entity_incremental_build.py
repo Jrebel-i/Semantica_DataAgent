@@ -2038,3 +2038,4 @@ def test_deleted_ontology_refs_are_accounted_in_incremental_build(
     }
     assert inc["affected_files"]["entities"] == [concept_ref, metric_ref]
     assert inc["affected_files"]["vector_ids"] == [bounded_ref(concept_ref), metric_ref]
+    assert {"concept", "metric_definition"}.isdisjoint(inc["counts"])
