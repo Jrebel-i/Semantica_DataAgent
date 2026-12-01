@@ -1,5 +1,6 @@
 """Exercise the concept REST contract on a real graph built from Ossie and overrides."""
 
+import json
 from urllib.parse import quote
 
 import yaml
@@ -202,6 +203,63 @@ def _check_ontology(ctx, driver):
             path.parent.rmdir()
 
 
+def _check_canonical(ctx):
+    concepts = ctx.source_dir / "concepts.json"
+    metrics = ctx.source_dir / "metric_definitions.json"
+    ctx.require(
+        not concepts.exists() and not metrics.exists(),
+        "use a disposable copy of samples/demo",
+    )
+    metric = {
+        "ref": "metric:unnamed",
+        "expression": "COUNT(*)",
+        "dialect": "hive",
+    }
+    try:
+        concepts.write_text(
+            json.dumps([{"ref": CONCEPT, "name": "Orders"}]), encoding="utf-8"
+        )
+        metrics.write_text(
+            json.dumps([{**metric, "concept_ref": CONCEPT}]), encoding="utf-8"
+        )
+        _build(ctx, "full")
+        listing = _get(ctx)
+        ctx.require(
+            listing
+            == {
+                "total": 1,
+                "items": [
+                    {
+                        "ref": CONCEPT,
+                        "name": "Orders",
+                        "source": None,
+                        "synonyms": [],
+                        "maps_to_count": 0,
+                        "metric_count": 1,
+                    }
+                ],
+            },
+            f"canonical concept without a source must remain readable: {listing}",
+        )
+        detail = _get(ctx, f"{CONCEPTS}/{CONCEPT}")
+        ctx.require(
+            detail
+            == {
+                "ref": CONCEPT,
+                "name": "Orders",
+                "source": None,
+                "synonyms": [],
+                "description": None,
+                "maps_to": [],
+                "metrics": [{**metric, "name": metric["ref"], "grain": None}],
+            },
+            f"canonical detail with an unnamed metric must remain readable: {detail}",
+        )
+    finally:
+        concepts.unlink(missing_ok=True)
+        metrics.unlink(missing_ok=True)
+
+
 def check_concept_api(ctx):
     if not (ctx.source_dir / "ossie" / "sales.yaml").is_file():
         listing = _get(ctx)
@@ -209,6 +267,7 @@ def check_concept_api(ctx):
             listing == {"items": [], "total": 0}, f"wrong legacy listing: {listing}"
         )
         _check_documents(ctx)
+        _check_canonical(ctx)
         return {"legacy_generation": ctx.generation}
 
     with GraphDatabase.driver(

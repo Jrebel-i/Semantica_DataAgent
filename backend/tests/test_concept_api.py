@@ -136,7 +136,7 @@ def api(client, monkeypatch):  # noqa: F811 - imported pytest fixture
                             },
                             "edge": {},
                         },
-                    ],
+                    ][::-1],
                     "metrics": [
                         DETAIL["metrics"][0],
                         {
@@ -144,7 +144,7 @@ def api(client, monkeypatch):  # noqa: F811 - imported pytest fixture
                             for key, value in DETAIL["metrics"][1].items()
                             if key != "grain"
                         },
-                    ],
+                    ][::-1],
                 }
             ]
 
@@ -243,6 +243,20 @@ def test_concepts_require_project_access(api, path):
     assert response.status_code == 404
     assert response.json() == {"detail": "Project not found"}
 
+    token = http.post(
+        "/api/v1/tokens",
+        json={"name": "Nonmember", "role": "user", "projects": []},
+        headers=headers,
+    )
+    assert token.status_code == 201, token.text
+    nonmember = http.get(
+        path,
+        params={"project_id": "default"},
+        headers={"Authorization": f"Bearer {token.json()['token']}"},
+    )
+    assert nonmember.status_code == 404
+    assert nonmember.json() == response.json()
+
 
 def test_document_project_is_unsupported(api, monkeypatch):
     from semantica_dataagent import knowledge
@@ -309,3 +323,27 @@ def test_concepts_preserve_canonical_source(api, monkeypatch, stored_source):
         "maps_to": [],
         "metrics": [],
     }
+
+
+def test_concept_detail_uses_ref_for_unnamed_metric(api, monkeypatch):
+    from semantica_dataagent import knowledge
+
+    http, headers = api
+    metric = {"ref": "metric:unnamed", "expression": "COUNT(*)", "dialect": "hive"}
+    monkeypatch.setattr(
+        knowledge,
+        "execute",
+        lambda *_: [
+            {
+                "concept": {"ref": ORDERS, "name": "Orders"},
+                "mappings": [],
+                "metrics": [metric, DETAIL["metrics"][0]],
+            }
+        ],
+    )
+    response = http.get(f"{CONCEPTS}/{ORDERS}", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["metrics"] == [
+        DETAIL["metrics"][0],
+        {**metric, "name": "metric:unnamed", "grain": None},
+    ]
