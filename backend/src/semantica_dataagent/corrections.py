@@ -1097,7 +1097,9 @@ def _load_structured_from_row(
 def _is_plain_legacy_comment(target: str, structured: dict[str, Any] | None) -> bool:
     if not target.startswith(("table:", "field:")) or structured is None:
         return False
-    if structured.get("relationships") or structured.get("metrics"):
+    if any(
+        structured.get(section) for section in ("relationships", "metrics", "concepts")
+    ):
         return False
     tables = structured.get("tables") or {}
     fields = structured.get("fields") or {}

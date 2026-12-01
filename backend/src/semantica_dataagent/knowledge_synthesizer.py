@@ -968,6 +968,9 @@ def _override_matches_existing(
     candidate: Mapping[str, Any],
     schema_index: semantic_overrides._SchemaIndex | None = None,
 ) -> bool:
+    if candidate.get("concepts"):
+        # The merged-YAML comparison already checks exact matches for concepts.
+        return False
     for section in ("tables", "fields"):
         cand_sec = candidate.get(section) or {}
         exist_sec = existing_doc.get(section) or {}
@@ -1023,6 +1026,8 @@ def _override_matches_existing(
         if mkey not in exist_metrics:
             return False
         em = exist_metrics[mkey]
+        if any(mentry.get(attr) != em.get(attr) for attr in ("concept_ref", "grain")):
+            return False
         if _normalize_text_for_dup(
             str(mentry.get("expression") or "")
         ) != _normalize_text_for_dup(str(em.get("expression") or "")):
@@ -1107,6 +1112,9 @@ def override_coverage(
     schema_index: semantic_overrides._SchemaIndex | None,
 ) -> tuple[frozenset[OverrideKey], frozenset[OverrideKey]]:
     """Return covered and new entries, addressed by section and candidate key."""
+    if candidate.get("concepts"):
+        # Partial proposal merging only selects the four legacy sections.
+        return frozenset(), frozenset()
     known = set().union(*_override_coverage_tokens(existing, schema_index).values())
     tokens = _override_coverage_tokens(candidate, schema_index)
     covered = frozenset(key for key, identities in tokens.items() if identities & known)
@@ -1156,6 +1164,9 @@ def _overrides_overlap(
         b, sort_keys=True, ensure_ascii=False
     ):
         return True
+    if a.get("concepts"):
+        # The legacy overlap checks cannot cover changes to incoming concepts.
+        return False
     for r_a in (a.get("relationships") or {}).values():
         if isinstance(r_a, Mapping):
             pair_a = _norm_rel_pair(r_a, schema_index)

@@ -1,0 +1,649 @@
+"""Ontology records and compatibility at the semantic overrides boundaries (#424)."""
+
+import json
+from copy import deepcopy
+from dataclasses import replace
+
+import pytest
+import yaml
+from cryptography.fernet import Fernet
+from jsonschema import Draft202012Validator
+from semantica_dataagent import (
+    knowledge,
+    source_directory,
+)
+from semantica_dataagent import (
+    semantic_overrides as overrides,
+)
+from semantica_dataagent.canonical import Record, _load_schema_and_validator
+from semantica_dataagent.db import CorrectionProposal, MetadataOverride, sessions
+from test_semantic_overrides import _headers, _setup_override_project, client  # noqa: F401
+
+SLUG = "flights__booking"
+REF = f"concept:{SLUG}"
+METRIC_KEY = "booking-count"
+METRIC_REF = f"metric:{METRIC_KEY}"
+MAPPING = {
+    "ref": "field:flights.bookings.id",
+    "description": "预订标识",
+    "is_primary": True,
+    "condition": "id IS NOT NULL",
+}
+METRIC = {"name": "预订数", "expression": "COUNT(*)", "dialect": "hive"}
+LEGACY_MARKDOWN = (
+    "# 已确认业务指标（语义覆盖层）\n\n"
+    "## 预订数\n"
+    "- 计算表达式：`COUNT(*)`\n"
+    "- 方言：hive\n"
+)
+
+
+@pytest.fixture
+def source(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    from semantica_dataagent.cli import initialize
+
+    initialize()
+    return tmp_path
+
+
+def apply(source, doc, records=()):
+    path = overrides.override_file_path(source)
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+    return overrides.apply_overrides_detailed(list(records), source_dir=source)
+
+
+def test_schema_accepts_partial_concepts_and_metric_link():
+    schema = overrides.load_override_schema()
+    Draft202012Validator.check_schema(schema)
+    assert (
+        overrides.validate_override_document(
+            {
+                "concepts": {SLUG: {"maps_to": [MAPPING]}, "another": {}},
+                "metrics": {METRIC_KEY: {**METRIC, "concept_ref": SLUG, "grain": "日"}},
+            }
+        )
+        == []
+    )
+
+
+@pytest.mark.parametrize(
+    "concepts",
+    [
+        {"Flight": {}},
+        {"预订": {}},
+        {"flight booking": {}},
+        {"booking\n": {}},
+        {42: {}},
+        {42: {"source": "ossie"}, SLUG: {"maps_to": [{"ref": ""}]}},
+        {SLUG: {"source": "ossie"}},
+        {SLUG: {"maps_to": [{"description": "缺引用"}]}},
+        {SLUG: {"maps_to": [{"ref": " "}]}},
+        {SLUG: {"maps_to": [{"ref": "references", "extra": True}]}},
+        {SLUG: {"synonyms": "预订"}},
+    ],
+)
+def test_schema_rejects_invalid_concepts(concepts):
+    assert overrides.validate_override_document({"concepts": concepts})
+
+
+@pytest.mark.parametrize("ref", ["concept:booking", "Booking", "预订", "booking\n"])
+def test_schema_rejects_metric_concept_refs_that_are_not_slugs(ref):
+    assert overrides.validate_override_document(
+        {"metrics": {METRIC_KEY: {**METRIC, "concept_ref": ref}}}
+    )
+
+
+def test_l1_concept_patch_validates_without_a_physical_generation(source):
+    def gate(entry):
+        return overrides.run_l1_gate(
+            target=REF,
+            patch="",
+            reason="更新业务术语",
+            structured_patch={"concepts": {SLUG: entry}},
+            target_kind="override",
+            project_id="default",
+        )
+
+    report = gate({"maps_to": [MAPPING]})
+    assert report.passed, report.errors
+    report = gate({"maps_to": [{"ref": ""}]})
+    assert not report.passed
+    assert any(
+        check["name"] == "json_schema" and not check["passed"]
+        for check in report.checks
+    )
+
+
+@pytest.mark.parametrize(
+    ("patch", "expected"),
+    [
+        ({"name": "预订"}, {"name": "预订"}),
+        ({"maps_to": [], "synonyms": []}, {"maps_to": [], "synonyms": []}),
+        (
+            {"maps_to": [{"ref": "table:flights.bookings"}], "description": ""},
+            {"maps_to": [{"ref": "table:flights.bookings"}], "description": ""},
+        ),
+        ({"synonyms": ["订位"]}, {"synonyms": ["订位"]}),
+    ],
+)
+def test_merge_preserves_omitted_concept_keys_and_replaces_explicit_values(
+    patch, expected
+):
+    entry = {"description": "原口径", "synonyms": ["原名"], "maps_to": [MAPPING]}
+    base = {"concepts": {SLUG: entry}}
+    result = overrides.merge_overrides_doc(base, {"concepts": {SLUG: patch}})
+    assert result["concepts"] == {SLUG: {**entry, **expected}}
+
+
+def legacy_sections():
+    return {
+        "tables": {
+            "shop.orders": {
+                "database": "shop",
+                "name": "orders",
+                "comment": "YAML表注释",
+            },
+        },
+        "fields": {
+            "shop.orders.amount": {
+                "database": "shop",
+                "table": "orders",
+                "name": "amount",
+                "comment": "YAML字段注释",
+            },
+        },
+        "relationships": {
+            "orders_to_orders": {
+                "name": "orders_to_orders",
+                "from_database": "shop",
+                "from_table": "orders",
+                "from_columns": ["amount"],
+                "to_database": "shop",
+                "to_table": "orders",
+                "to_columns": ["amount"],
+                "description": "原描述",
+            },
+        },
+        "metrics": {METRIC_KEY: {**METRIC, "description": "原定义"}},
+    }
+
+
+def test_merge_and_dump_preserve_concepts_and_legacy_section_semantics():
+    base = {**legacy_sections(), "concepts": {SLUG: {"name": "航班预订"}}}
+    patch = deepcopy(legacy_sections())
+    patch["tables"]["shop.orders"] = {
+        "database": "shop",
+        "name": "orders",
+        "synonyms": ["订单"],
+    }
+    patch["fields"]["shop.orders.amount"] = {
+        "database": "shop",
+        "table": "orders",
+        "name": "amount",
+        "instructions": "单位为元",
+    }
+    patch["relationships"]["orders_to_orders"].pop("description")
+    patch["metrics"][METRIC_KEY].pop("description")
+    expected = deepcopy(patch)
+    expected["tables"]["shop.orders"]["comment"] = "YAML表注释"
+    expected["fields"]["shop.orders.amount"]["comment"] = "YAML字段注释"
+    merged = overrides.merge_overrides_doc(base, patch)
+    dumped = overrides.dump_overrides_yaml(merged)
+    assert "航班预订" in dumped
+    assert yaml.safe_load(dumped) == {
+        "version": 1,
+        **expected,
+        "concepts": base["concepts"],
+    }
+    assert list(yaml.safe_load(dumped)) == ["version", *base]
+    assert overrides.dump_overrides_yaml(yaml.safe_load(dumped)) == dumped
+
+
+def test_apply_creates_schema_valid_concept_from_yaml(source):
+    entry = {"name": "航班预订", "maps_to": [MAPPING]}
+    result = apply(source, {"concepts": {SLUG: entry}})
+    assert result.stale_overrides == []
+    assert result.applied_count == 1
+    (concept,) = result.records
+    path = overrides.OVERRIDE_RELATIVE_PATH
+    assert concept.kind == "concept"
+    assert concept.data == {"ref": REF, "source": "overrides", **entry}
+    assert concept.source_file == concept.source_key == path
+    assert list(concept.source_files) == [path]
+    _load_schema_and_validator("concept")[1].validate(concept.data)
+
+
+@pytest.mark.parametrize(
+    ("patch", "expected_mappings"),
+    [
+        pytest.param({}, [MAPPING], id="omitted"),
+        pytest.param({"maps_to": []}, [], id="clear"),
+        pytest.param(
+            {"maps_to": [{"ref": "table:flights.bookings"}]},
+            [{"ref": "table:flights.bookings"}],
+            id="replace",
+        ),
+    ],
+)
+def test_apply_overlays_ossie_concept_mappings(source, patch, expected_mappings):
+    data = {
+        "ref": REF,
+        "source": "ossie",
+        "name": "预订",
+        "description": "原说明",
+        "synonyms": ["订票"],
+        "maps_to": [MAPPING],
+    }
+    base = Record("concept", data, "ossie/model.yaml", "flights", ("ossie/model.yaml",))
+    result = apply(source, {"concepts": {SLUG: {"name": "航班预订", **patch}}}, [base])
+    assert result.stale_overrides == []
+    assert result.applied_count == 1
+    (concept,) = result.records
+    assert concept.data == {
+        **data,
+        "name": "航班预订",
+        "source": "overrides",
+        "maps_to": expected_mappings,
+    }
+    assert set(concept.source_files) == {
+        "ossie/model.yaml",
+        overrides.OVERRIDE_RELATIVE_PATH,
+    }
+    assert (concept.source_file, concept.source_key) == (
+        base.source_file,
+        base.source_key,
+    )
+    assert base.data["maps_to"] == [MAPPING] and base.data["source"] == "ossie"
+    _load_schema_and_validator("concept")[1].validate(concept.data)
+
+
+def test_apply_new_concept_without_name_is_stale(source):
+    result = apply(source, {"concepts": {SLUG: {"synonyms": []}}})
+    assert result.records == []
+    assert result.applied_count == 0
+    (stale,) = result.stale_overrides
+    assert stale["kind"] == "concept" and stale["key"] == SLUG
+    assert "name" in stale["reason"]
+
+
+def test_metric_with_link_creates_schema_valid_record_at_incremental_seam(source):
+    result = apply(
+        source,
+        {
+            "concepts": {SLUG: {"name": "航班预订"}},
+            "metrics": {
+                METRIC_KEY: {
+                    **METRIC,
+                    "concept_ref": SLUG,
+                    "grain": "日",
+                    "filters": ["1 = 1"],
+                },
+            },
+        },
+    )
+    assert result.stale_overrides == []
+    assert result.applied_count == 2
+    (metric,) = (r for r in result.records if r.kind == "metric_definition")
+    assert metric.data == {
+        **METRIC,
+        "ref": METRIC_REF,
+        "concept_ref": REF,
+        "grain": "日",
+        "filters": ["1 = 1"],
+        "source": "overrides",
+    }
+    _load_schema_and_validator("metric_definition")[1].validate(metric.data)
+    (document,) = (r for r in result.records if r.kind == "document")
+    assert (
+        document.data["content"]
+        == LEGACY_MARKDOWN + "- 固定过滤条件：`1 = 1`\n- 粒度：日\n"
+    )
+    assert knowledge.validate_records(result.records) is None
+    assert {REF, METRIC_REF} <= knowledge.compute_entity_hashes(result.records).keys()
+    (concept,) = knowledge.select_incremental_records(result.records, {REF})
+    assert concept.kind == "concept" and concept.data["ref"] == REF
+    assert knowledge.select_incremental_records(result.records, {METRIC_REF}) == [
+        metric
+    ]
+
+
+def test_metric_can_link_to_existing_ossie_concept(source):
+    base = Record("concept", {"ref": REF, "source": "ossie", "name": "航班预订"})
+    result = apply(
+        source, {"metrics": {METRIC_KEY: {**METRIC, "concept_ref": SLUG}}}, [base]
+    )
+    assert result.stale_overrides == []
+    (metric,) = (r for r in result.records if r.kind == "metric_definition")
+    assert metric.data == {
+        **METRIC,
+        "ref": METRIC_REF,
+        "concept_ref": REF,
+        "source": "overrides",
+    }
+
+
+def test_metric_with_invalid_sql_cannot_generate_definition_or_markdown(source):
+    base = Record("concept", {"ref": REF, "source": "ossie", "name": "航班预订"})
+    metric = {**METRIC, "concept_ref": SLUG, "expression": "SUM("}
+    result = apply(source, {"metrics": {METRIC_KEY: metric}}, [base])
+    assert [record.kind for record in result.records] == ["concept"]
+    assert result.applied_count == 0
+    (stale,) = result.stale_overrides
+    assert stale["kind"] == "metric" and stale["key"] == METRIC_KEY
+    assert "SQL" in stale["reason"]
+
+
+@pytest.mark.parametrize(
+    ("key", "dialect", "concepts", "reason"),
+    [
+        (
+            METRIC_KEY,
+            "ANSI_SQL",
+            {SLUG: {"name": "航班预订"}},
+            "方言暂不支持生成指标定义",
+        ),
+        (
+            METRIC_KEY,
+            "OSSIE_SQL_2026",
+            {SLUG: {"name": "航班预订"}},
+            "方言暂不支持生成指标定义",
+        ),
+        (METRIC_KEY, None, {SLUG: {"name": "航班预订"}}, "方言暂不支持生成指标定义"),
+        (METRIC_KEY, "hive", {}, REF),
+        ("Booking count", "hive", {SLUG: {"name": "航班预订"}}, "slug"),
+    ],
+)
+def test_invalid_metric_definition_keeps_searchable_markdown(
+    source, key, dialect, concepts, reason
+):
+    entry = {
+        "name": METRIC["name"],
+        "expression": METRIC["expression"],
+        "concept_ref": SLUG,
+    }
+    if dialect is not None:
+        entry["dialect"] = dialect
+    result = apply(source, {"concepts": concepts, "metrics": {key: entry}})
+    assert all(r.kind != "metric_definition" for r in result.records)
+    (stale,) = result.stale_overrides
+    assert stale["kind"] == "metric" and stale["key"] == key
+    assert reason in stale["reason"]
+    (document,) = (r for r in result.records if r.kind == "document")
+    expected = LEGACY_MARKDOWN.replace(
+        "- 方言：hive\n", f"- 方言：{dialect}\n" if dialect else ""
+    )
+    assert document.data["content"].encode() == expected.encode()
+
+
+def test_legacy_overrides_match_baseline_records_counts_and_markdown(source):
+    # Same uncatalogued override and two table records as the existing #341 fixture.
+    records = [
+        Record(
+            "table",
+            {
+                "catalog": cat,
+                "database": "shop",
+                "name": "orders",
+                "comment": "original",
+            },
+            "tables.json",
+        )
+        for cat in ("hive", "internal")
+    ]
+    result = apply(
+        source,
+        {
+            "tables": {
+                "shop.orders": {
+                    "database": "shop",
+                    "name": "orders",
+                    "comment": "legacy",
+                },
+                "shop.missing": {
+                    "database": "shop",
+                    "name": "missing",
+                    "comment": "stale",
+                },
+            },
+            "metrics": {METRIC_KEY: METRIC},
+        },
+        records,
+    )
+    path = overrides.OVERRIDE_RELATIVE_PATH
+    assert result.records == [
+        *(
+            Record(r.kind, {**r.data, "comment": "legacy"}, "tables.json", None, [path])
+            for r in records
+        ),
+        Record(
+            "document",
+            {
+                "category": "语义覆盖指标",
+                "path": "overrides/semantic_overrides/metrics.md",
+                "title": "已确认业务指标（语义覆盖层）",
+                "content": LEGACY_MARKDOWN,
+                "generated": True,
+            },
+            path,
+            "overrides/__derived__/语义覆盖指标/metrics.md",
+            [path],
+        ),
+    ]
+    assert result.records[-1].data["content"].encode() == LEGACY_MARKDOWN.encode()
+    assert result.stale_overrides == [
+        {
+            "kind": "table",
+            "key": "shop.missing",
+            "reason": "Table shop.missing not found",
+        },
+    ]
+    assert result.applied_count == 3
+
+
+@pytest.mark.parametrize(
+    "concepts", [{}, {"concepts": {SLUG: {"name": "航班预订", "maps_to": []}}}]
+)
+def test_sqlite_migration_preserves_all_existing_yaml_sections(client, concepts):  # noqa: F811
+    from semantica_dataagent import project_context
+
+    c, admin = client
+    response = c.post(
+        "/api/v1/projects",
+        headers=_headers(admin),
+        json={"name": "Migrate Proj", "type": "warehouse"},
+    )
+    response.raise_for_status()
+    project_id = response.json()["id"]
+    with sessions().begin() as db:
+        db.add(
+            MetadataOverride(
+                project_id=project_id,
+                target="field:shop.orders.currency",
+                comment="交易币种",
+            )
+        )
+    src = project_context.project_source_directory(project_id)
+    doc = {"version": 1, **legacy_sections(), **concepts}
+    with source_directory.repository(src) as root:
+        path = overrides.override_file_path(root)
+        path.parent.mkdir()
+        path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+        source_directory.git(root, "add", overrides.OVERRIDE_RELATIVE_PATH)
+        source_directory.git(root, "commit", "-m", "已有覆盖层", author="tester")
+
+    assert overrides.migrate_legacy_metadata_overrides(project_id)
+    doc["fields"]["shop.orders.currency"] = {
+        "database": "shop",
+        "table": "orders",
+        "name": "currency",
+        "comment": "交易币种",
+    }
+    assert yaml.safe_load(path.read_text(encoding="utf-8")) == doc
+    assert overrides.migrate_legacy_metadata_overrides(project_id) is None
+
+
+@pytest.mark.parametrize(
+    ("existing", "patch"),
+    [
+        (
+            {"concepts": {SLUG: {"name": "航班预订", "synonyms": ["订位"]}}},
+            {"concepts": {SLUG: {"synonyms": []}}},
+        ),
+        (
+            {"metrics": {METRIC_KEY: METRIC}},
+            {"metrics": {METRIC_KEY: {**METRIC, "concept_ref": SLUG, "grain": "日"}}},
+        ),
+        (
+            {"metrics": {METRIC_KEY: {**METRIC, "concept_ref": SLUG, "grain": "日"}}},
+            {"metrics": {METRIC_KEY: METRIC}},
+        ),
+    ],
+)
+def test_duplicate_detection_preserves_ontology_changes(source, existing, patch):
+    from semantica_dataagent.knowledge_synthesizer import check_duplicate_candidate
+
+    options = {
+        "target": REF,
+        "target_kind": "override",
+        "resolved_path": overrides.OVERRIDE_RELATIVE_PATH,
+        "patch": yaml.safe_dump(patch, allow_unicode=True),
+        "structured_patch": patch,
+        "reason": "更新业务术语口径",
+    }
+    changed = check_duplicate_candidate(
+        "default",
+        existing_overrides=existing,
+        **options,
+    )
+    assert not changed.is_duplicate
+    same = check_duplicate_candidate("default", existing_overrides=patch, **options)
+    assert same.is_duplicate
+
+
+def test_plain_comment_edit_cannot_discard_concepts(client, monkeypatch):  # noqa: F811
+    c, admin = client
+    headers = _headers(admin)
+    project_id, _ = _setup_override_project(c, headers, monkeypatch)
+    created = c.post(
+        "/api/v1/corrections",
+        headers=headers,
+        params={"project": project_id},
+        json={
+            "target": "table:shop.orders",
+            "target_kind": "override",
+            "reason": "更新表注释与业务术语",
+            "structured_patch": {
+                "tables": legacy_sections()["tables"],
+                "concepts": {SLUG: {"name": "航班预订"}},
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    response = c.post(
+        f"/api/v1/corrections/{created.json()['id']}/approve",
+        headers=headers,
+        params={"project": project_id},
+        json={"patch": "表注释"},
+    )
+    assert response.status_code == 422, response.text
+    assert "Edited patch for a structured override" in response.text
+
+
+def test_pending_table_override_does_not_hide_a_new_concept(source):
+    from semantica_dataagent.knowledge_synthesizer import check_duplicate_candidate
+
+    pending = {"tables": legacy_sections()["tables"]}
+    with sessions().begin() as db:
+        db.add(
+            CorrectionProposal(
+                owner_id="test-owner",
+                target_kind="override",
+                target="table:shop.orders",
+                patch=yaml.safe_dump(pending),
+                original="",
+                diff="",
+                reason="更新表注释",
+                structured_patch=json.dumps(pending),
+            )
+        )
+    candidate = {**pending, "concepts": {SLUG: {"name": "航班预订"}}}
+    result = check_duplicate_candidate(
+        "default",
+        target="table:shop.orders",
+        target_kind="override",
+        resolved_path=overrides.OVERRIDE_RELATIVE_PATH,
+        patch=yaml.safe_dump(candidate),
+        structured_patch=candidate,
+        reason="更新表注释并新增业务术语",
+        existing_overrides={},
+    )
+    assert not result.is_duplicate
+    assert result.merge_proposal_id is None
+
+
+@pytest.mark.parametrize("incoming_concept", [True, False])
+def test_cooldown_checks_the_incoming_concept_change(source, incoming_concept):
+    from semantica_dataagent.knowledge_synthesizer import check_duplicate_candidate
+
+    metric_patch = {"metrics": {METRIC_KEY: METRIC}}
+    mixed_patch = {**metric_patch, "concepts": {SLUG: {"name": "航班预订"}}}
+    earlier, incoming = (
+        (metric_patch, mixed_patch) if incoming_concept else (mixed_patch, metric_patch)
+    )
+    with sessions().begin() as db:
+        db.add(
+            CorrectionProposal(
+                owner_id="test-owner",
+                target_kind="override",
+                target=METRIC_REF,
+                patch=yaml.safe_dump(earlier),
+                original="",
+                diff="",
+                reason="调整指标",
+                status="rejected",
+                structured_patch=json.dumps(earlier),
+            )
+        )
+    result = check_duplicate_candidate(
+        "default",
+        target=METRIC_REF,
+        target_kind="override",
+        resolved_path=overrides.OVERRIDE_RELATIVE_PATH,
+        patch=yaml.safe_dump(incoming),
+        structured_patch=incoming,
+        reason="更新指标覆盖",
+        existing_overrides={},
+    )
+    assert result.is_duplicate is not incoming_concept
+
+
+def test_discovery_does_not_treat_a_mixed_patch_as_relationship_only():
+    from semantica_dataagent.discovery_runner import (
+        _proposal_duplicates_existing_relationship,
+        _rel_entry_pair,
+    )
+    from semantica_dataagent.knowledge_synthesizer import SynthesizedProposal
+
+    relationships = legacy_sections()["relationships"]
+    patch = {"relationships": relationships}
+    candidate = SynthesizedProposal(
+        target="relationship:orders_to_orders",
+        target_kind="override",
+        resolved_path=overrides.OVERRIDE_RELATIVE_PATH,
+        is_new_file=False,
+        patch=yaml.safe_dump(patch),
+        structured_patch=patch,
+        diff="",
+        reason="更新订单关联",
+        gate_report={"passed": True},
+        used_llm=False,
+    )
+    pair = _rel_entry_pair(relationships["orders_to_orders"])
+    assert pair is not None
+    assert _proposal_duplicates_existing_relationship(candidate, {pair})
+    mixed = {**patch, "concepts": {SLUG: {"name": "航班预订"}}}
+    candidate = replace(candidate, patch=yaml.safe_dump(mixed), structured_patch=mixed)
+    assert not _proposal_duplicates_existing_relationship(candidate, {pair})
