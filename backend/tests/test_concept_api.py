@@ -195,7 +195,13 @@ def test_list_concepts(api, params, indexes, total):
 
 @pytest.mark.parametrize(
     "params",
-    [{"source": "other"}, {"page": 0}, {"page_size": 0}, {"page_size": 201}],
+    [
+        {"source": "other"},
+        {"source": "discovery"},
+        {"page": 0},
+        {"page_size": 0},
+        {"page_size": 201},
+    ],
 )
 def test_list_rejects_invalid_parameters(api, params):
     http, headers = api
@@ -269,3 +275,37 @@ def test_archived_project_uses_shared_scope(api):
         response = http.get(path, params={"project": "default"}, headers=headers)
         assert response.status_code == 409, response.text
         assert response.json() == {"detail": "项目已归档"}
+
+
+@pytest.mark.parametrize("stored_source", [None, "discovery"])
+def test_concepts_preserve_canonical_source(api, monkeypatch, stored_source):
+    from semantica_dataagent import knowledge
+
+    http, headers = api
+    concept = {"ref": ORDERS, "name": "Orders"}
+    if stored_source is not None:
+        concept["source"] = stored_source
+    summary = {
+        **concept,
+        "source": stored_source,
+        "maps_to_count": 0,
+        "metric_count": 0,
+    }
+
+    def execute(_store, _query, params):
+        if "ref" in params:
+            return [{"concept": concept, "mappings": [], "metrics": []}]
+        return [summary] if "limit" in params else [{"total": 1}]
+
+    monkeypatch.setattr(knowledge, "execute", execute)
+    listing = http.get(CONCEPTS, headers=headers)
+    assert listing.json() == {"total": 1, "items": [{**summary, "synonyms": []}]}
+    detail = http.get(f"{CONCEPTS}/{ORDERS}", headers=headers)
+    assert detail.json() == {
+        **concept,
+        "source": stored_source,
+        "description": None,
+        "synonyms": [],
+        "maps_to": [],
+        "metrics": [],
+    }
