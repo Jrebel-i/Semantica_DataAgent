@@ -2,7 +2,7 @@
 
 import yaml
 from checks.issue_423 import _build
-from checks.issue_426 import _current_generation, _nodes
+from checks.issue_426 import _current_generation, _edges, _nodes
 from neo4j import GraphDatabase
 
 SALES = "concept:sales__orders"
@@ -108,7 +108,41 @@ def check_metric_overlay_and_database_filter(ctx):
                 ),
                 f"excluded dataset produced a dangling warning: {filtered['logs']}",
             )
-        return {"overlay_build": overlaid["id"], "filtered_build": filtered["id"]}
+
+            overrides = yaml.safe_load(path.read_bytes())
+            surviving_target = "field:retail.dw.orders.id"
+            overrides["concepts"] = {
+                "ops__orders": {"maps_to": [{"ref": surviving_target}]},
+                "excluded-only": {
+                    "name": "仅排除库",
+                    "maps_to": [{"ref": "field:retail.ops.orders.id"}],
+                },
+            }
+            path.write_text(
+                yaml.safe_dump(overrides, allow_unicode=True), encoding="utf-8"
+            )
+            retargeted = _build(ctx, "full")
+            generation = _current_generation(ctx)
+            reintroduced = {node["ref"]: node for _, node in _nodes(driver, generation)}
+            ctx.require(
+                reintroduced.keys() == before and reintroduced[OPS]["name"] == "orders",
+                f"filter failed to honor the final concept mappings: {reintroduced.keys()}",
+            )
+            ops_targets = {
+                edge["target"]
+                for edge in _edges(driver, generation, "MAPS_TO")
+                if edge["source"] == OPS
+            }
+            ctx.require(
+                ops_targets == {surviving_target}
+                and retargeted["counts"].get("concept_dangling_maps_to") == 0,
+                f"expected a surviving mapping for {OPS}, found {ops_targets}",
+            )
+        return {
+            "overlay_build": overlaid["id"],
+            "filtered_build": filtered["id"],
+            "retargeted_build": retargeted["id"],
+        }
     finally:
         path.unlink(missing_ok=True)
         if created_directory:

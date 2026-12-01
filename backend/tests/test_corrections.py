@@ -661,9 +661,6 @@ def test_full_build_applies_field_override_on_reimport(tmp_path, monkeypatch):
         "read_sources",
         lambda *args: ([original], {"fields.json": "hash"}, None, {}),
     )
-    monkeypatch.setattr(
-        knowledge, "filter_records", lambda records, filters: (records, 0)
-    )
     monkeypatch.setattr(knowledge, "validate_records", lambda records: None)
     monkeypatch.setattr(
         knowledge,
