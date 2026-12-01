@@ -102,6 +102,18 @@ class _MultiCollectionFakeGraph:
             return {"success": True, "records": [{"deleted": deleted}]}
         if "RETURN count(*) AS deleted" in q:
             return {"success": True, "records": [{"deleted": 0}]}
+        for label in ("SDAConcept", "SDAMetricDefinition"):
+            if f"CREATE (n:SDAEntity:{label}) SET n = row" in q:
+                for row in params["rows"]:
+                    self.nodes.append(
+                        {
+                            "id": self._next_id,
+                            "labels": {"SDAEntity", label},
+                            "props": {**row, "generation": gen},
+                        }
+                    )
+                    self._next_id += 1
+                return {"success": True, "records": []}
         if "CREATE (n:SDAEntity:SDATable) SET n = row" in q:
             for row in params["rows"]:
                 self.nodes.append(
@@ -607,10 +619,38 @@ def test_candidate_generation_isolated_reuses_embedding_cache_and_tears_down(
             with knowledge.candidate_generation(
                 project_id,
                 overlay_files={
-                    "knowledge/metrics/refund.md": "# 退款口径\n\n退款金额扣减口径说明_CANDIDATE_ONLY。\n"
+                    "knowledge/metrics/refund.md": "# 退款口径\n\n退款金额扣减口径说明_CANDIDATE_ONLY。\n",
+                    "concepts.json": json.dumps(
+                        [{"ref": "concept:refund", "name": "退款"}], ensure_ascii=False
+                    ),
+                    "metric_definitions.json": json.dumps(
+                        [
+                            {
+                                "ref": "metric:refund",
+                                "concept_ref": "concept:refund",
+                                "expression": "COUNT(*)",
+                                "dialect": "hive",
+                            }
+                        ]
+                    ),
                 },
             ) as cand:
                 assert cand.generation != formal_gen
+                ontology = {
+                    n["props"]["ref"]: (n["labels"], n["props"]["generation"])
+                    for n in graph_store.nodes
+                    if n["labels"] & {"SDAConcept", "SDAMetricDefinition"}
+                }
+                assert ontology == {
+                    "concept:refund": ({"SDAEntity", "SDAConcept"}, cand.generation),
+                    "metric:refund": (
+                        {"SDAEntity", "SDAMetricDefinition"},
+                        cand.generation,
+                    ),
+                }, (
+                    "candidate build must write ontology nodes only to the candidate generation"
+                )
+
                 # 1. Real source_directory untouched
                 assert not (src_dir / "knowledge" / "metrics" / "refund.md").exists()
                 assert (src_dir / "knowledge" / "metrics" / "gmv.md").read_text(

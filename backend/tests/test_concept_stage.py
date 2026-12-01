@@ -1,0 +1,244 @@
+"""Ontology stage contract tests, with Cypher execution covered by issue_426 e2e."""
+
+from types import SimpleNamespace
+
+import pytest
+
+from semantica_dataagent.canonical import Record
+from semantica_dataagent.knowledge import _should_run_stage
+from semantica_dataagent.stage_contract import StageResult
+from semantica_dataagent.stages import STAGES
+
+GENERATION = "new_generation"
+CONCEPT = "concept:orders"
+FIELD = "field:retail.dw.orders.id"
+TABLE = "table:retail.dw.orders"
+MISSING = "field:retail.dw.orders.removed"
+METRIC = "metric:order-count"
+
+
+class RecordingStorage:
+    build_id = 17
+    generation = "old_generation"
+    is_incremental = False
+    all_records = None
+
+    def __init__(self, endpoints=()):
+        self.endpoints = set(endpoints)
+        self.calls = []
+
+    def execute(self, query, params):
+        self.calls.append((" ".join(query.split()), params))
+        if "refs" in params and params["generation"] == GENERATION:
+            return [{"ref": ref} for ref in params["refs"] if ref in self.endpoints]
+        return []
+
+    def add_vectors(self, *args):
+        pytest.fail("ontology stage must not write vectors")
+
+    def precompute_vectors(self, *args):
+        pytest.fail("ontology stage must not precompute vectors")
+
+    def params_for(self, clause):
+        matches = [params for query, params in self.calls if clause in query]
+        assert len(matches) == 1, (clause, self.calls)
+        return matches[0]
+
+
+def _stage():
+    stage = next((s for s in STAGES if s.__module__.endswith(".concept_stage")), None)
+    assert stage is not None, "STAGES must write ontology records"
+    return stage
+
+
+def test_writes_ontology_nodes_and_validated_edges_with_provenance():
+    storage = RecordingStorage([FIELD, TABLE])
+    concept = Record(
+        "concept",
+        {
+            "ref": CONCEPT,
+            "name": "订单",
+            "description": "零售订单",
+            "synonyms": ["交易"],
+            "source": "ossie",
+            "maps_to": [
+                {
+                    "ref": FIELD,
+                    "description": "编号",
+                    "is_primary": False,
+                    "condition": "id > 0",
+                },
+                {"ref": FIELD, "description": "重复映射"},
+                {"ref": TABLE},
+                {"ref": MISSING},
+            ],
+        },
+        "ossie/sales.yaml",
+        "ossie/sales.yaml#orders",
+        ("ossie/sales.yaml",),
+    )
+    metric = Record(
+        "metric_definition",
+        {
+            "ref": METRIC,
+            "name": "订单数",
+            "expression": "COUNT(*)",
+            "dialect": "hive",
+            "concept_ref": CONCEPT,
+            "filters": ["id > 0"],
+            "grain": "order",
+            "source": "overrides",
+        },
+        "overrides/semantic_overrides.yaml",
+    )
+    result = _stage()([concept, metric], GENERATION, storage)
+
+    assert result == StageResult(
+        counts={
+            "concept": 1,
+            "metric_definition": 1,
+            "maps_to_edge": 2,
+            "has_metric_edge": 1,
+            "concept_dangling_maps_to": 1,
+            "metric_definition_orphan": 0,
+        },
+        warnings=[f"concept {CONCEPT} maps_to 指向不存在的端点 {MISSING}"],
+    )
+    assert all(params["generation"] == GENERATION for _, params in storage.calls)
+    assert storage.params_for("CREATE (n:SDAEntity:SDAConcept)")["rows"] == [
+        {
+            "ref": CONCEPT,
+            "name": "订单",
+            "description": "零售订单",
+            "synonyms": ["交易"],
+            "source": "ossie",
+            "source_file": "ossie/sales.yaml",
+            "source_key": "ossie/sales.yaml#orders",
+            "source_files": ["ossie/sales.yaml"],
+            "build_id": 17,
+        }
+    ]
+    assert storage.params_for("CREATE (n:SDAEntity:SDAMetricDefinition)")["rows"] == [
+        {
+            **metric.data,
+            "source_file": metric.source_file,
+            "source_key": metric.source_file,
+            "source_files": [],
+            "build_id": 17,
+        }
+    ]
+    lookup = storage.params_for("n:SDAField OR n:SDATable")
+    assert set(lookup["refs"]) == {FIELD, TABLE, MISSING}
+    assert storage.params_for("CREATE (c)-[r:MAPS_TO]")["rows"] == [
+        {
+            "concept_ref": CONCEPT,
+            "target_ref": FIELD,
+            "properties": {
+                "description": "编号",
+                "is_primary": False,
+                "condition": "id > 0",
+            },
+        },
+        {"concept_ref": CONCEPT, "target_ref": TABLE, "properties": {}},
+    ]
+    assert storage.params_for("CREATE (c)-[:HAS_METRIC]")["rows"] == [
+        {"concept_ref": CONCEPT, "metric_ref": METRIC},
+    ]
+
+
+def test_limits_dangling_warnings_and_keeps_orphan_and_unlinked_metrics():
+    storage = RecordingStorage()
+    refs = [f"field:db.orders.missing_{i}" for i in range(23)]
+    records = [
+        Record(
+            "concept",
+            {"ref": CONCEPT, "name": "订单", "maps_to": [{"ref": ref} for ref in refs]},
+        ),
+        Record(
+            "metric_definition",
+            {
+                "ref": METRIC,
+                "expression": "COUNT(*)",
+                "dialect": "hive",
+                "concept_ref": "concept:absent",
+            },
+        ),
+        Record(
+            "metric_definition",
+            {"ref": "metric:unlinked", "expression": "SUM(id)", "dialect": "doris"},
+        ),
+    ]
+
+    result = _stage()(records, GENERATION, storage)
+
+    assert result.counts["concept_dangling_maps_to"] == 23
+    assert result.counts["metric_definition_orphan"] == 1
+    assert result.counts["metric_definition"] == 2
+    assert result.counts["maps_to_edge"] == result.counts["has_metric_edge"] == 0
+    assert result.warnings == [
+        *(f"concept {CONCEPT} maps_to 指向不存在的端点 {ref}" for ref in refs[:20]),
+        "concept maps_to 另有 3 条",
+        f"metric_definition {METRIC} concept_ref 指向不存在的概念 concept:absent",
+    ]
+    assert (
+        len(storage.params_for("CREATE (n:SDAEntity:SDAMetricDefinition)")["rows"]) == 2
+    )
+    assert all(":MAPS_TO" not in q and ":HAS_METRIC" not in q for q, _ in storage.calls)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        Record("concept", {"ref": CONCEPT, "name": "订单"}),
+        Record(
+            "metric_definition",
+            {"ref": METRIC, "expression": "COUNT(*)", "dialect": "hive"},
+        ),
+    ],
+)
+def test_duplicate_refs_fail_before_any_write(record):
+    storage = RecordingStorage()
+    stage = _stage()
+    with pytest.raises(ValueError, match=record.data["ref"]):
+        stage([record, record], GENERATION, storage)
+    assert not storage.calls
+
+
+def test_legacy_records_do_not_access_storage():
+    storage = RecordingStorage()
+    assert (
+        _stage()([Record("table", {"name": "orders"})], GENERATION, storage)
+        == StageResult()
+    )
+    assert storage.calls == []
+
+
+def test_stage_runs_after_documents_and_uses_full_records_for_incremental_storage():
+    stage = _stage()
+    modules = [writer.__module__.rsplit(".", 1)[-1] for writer in STAGES]
+    assert modules.index("table_stage") < modules.index("concept_stage")
+    assert modules[
+        modules.index("document_stage") + 1 : modules.index("task_stage")
+    ] == ["concept_stage"]
+    assert _should_run_stage(stage, [], SimpleNamespace(is_incremental=True))
+
+    storage = RecordingStorage()
+    storage.is_incremental = True
+    storage.all_records = [
+        Record("concept", {"ref": CONCEPT, "name": "订单", "maps_to": []}),
+        Record(
+            "metric_definition",
+            {
+                "ref": METRIC,
+                "expression": "COUNT(*)",
+                "dialect": "hive",
+                "concept_ref": CONCEPT,
+            },
+        ),
+    ]
+    result = stage([], GENERATION, storage)
+    assert result.counts["concept"] == result.counts["has_metric_edge"] == 1
+    assert result.counts["maps_to_edge"] == 0
+    assert all(
+        "refs" not in params and ":MAPS_TO" not in q for q, params in storage.calls
+    )
