@@ -1,0 +1,60 @@
+project: default
+generation: demo_v1
+notes: "基于 samples/demo/knowledge 合成演示文档的段落级评测最小样例（不含真实业务数据）。"
+questions:
+  - id: doc01
+    question: "支付销售额是否扣除当日退款？"
+    notes: "单答案样例（不限定 category，默认 top_k=5）。"
+    acceptable_passages:
+      - doc_id: "document:metrics/definitions/sales.md"
+        ref: "document:metrics/definitions/sales.md#chunk-6"
+        content_hash: "725d96922193906c2c7ab70ed2c03f95137cc3078e5769df296420f8b46c1098"
+  - id: doc02
+    question: "支付销售额按什么时间归属，与下单销售额有什么区别？"
+    category: metrics
+    notes: "多可接受段落样例（metrics 分类过滤）。"
+    acceptable_passages:
+      - doc_id: "document:metrics/definitions/sales.md"
+        ref: "document:metrics/definitions/sales.md#chunk-4"
+        content_hash: "4a8f6417fe0858fadfecd15b00f6ddcf75dd673977214367a8ffc63a4eb1f342"
+      - doc_id: "document:metrics/sales_order.md"
+        ref: "document:metrics/sales_order.md#chunk-4"
+        content_hash: "c8f050f14ab364e8127cb62456bd0dcb881aa1a259401c758899ec5323f64989"
+  - id: doc03
+    question: "退货和退款是否是同一个业务流程？"
+    category: operations
+    notes: "分类过滤样例（operations）。"
+    acceptable_passages:
+      - doc_id: "document:operations/returns.md"
+        ref: "document:operations/returns.md#chunk-2"
+        content_hash: "5b929cc2da73f0b44680bef5c34f0ac9fbf04ee41a93ce9c6be3879d985dd535"
+  - id: doc04
+    question: "跨币种支付销售额如何处理币种和内部测试订单？"
+    category: metrics
+    notes: "未召回样例（用于验证未命中时 candidate_coverage 与 Hit@5）。"
+    acceptable_passages:
+      - doc_id: "document:metrics/definitions/sales.md"
+        ref: "document:metrics/definitions/sales.md#chunk-8"
+        content_hash: "f7ced15f61a42bfbf51bded09463c54ad50a6c8751c046db6f6d77ed876639dd"
+  - id: doc05
+    question: "统计订单数时应该如何去重，已取消订单怎么处理？"
+    category: metrics
+    top_k: 6
+    notes: "已召回但排名 > 5 样例（top_k=6，第 6 位命中，区分 candidate_coverage 与 Hit@5）。"
+    acceptable_passages:
+      - doc_id: "document:metrics/orders.md"
+        ref: "document:metrics/orders.md#chunk-2"
+        content_hash: "9ce9e64a58e0ed91551bd999b80a911a3fccaebafdd8bbffa3906c313e48bf7f"
+  - id: doc06
+    question: "shop.orders 表有哪些常用字段？"
+    category: operations
+    top_k: 3
+    notes: "top_k < 5 样例（单独统计，不计入 Hit@5 与主 MRR 分母）。"
+    acceptable_passages:
+      - doc_id: "document:operations/dictionaries/shop.orders.md"
+        ref: "document:operations/dictionaries/shop.orders.md#chunk-4"
+        content_hash: "a560cb0037d33b05904ef6fccb0c81eae9ea36e54c34a2bfa9fa2fd95b0a93d7"
+  - id: doc07
+    question: "跨境订单的清关关税按哪张表的字段计算？"
+    notes: "无答案样例（acceptable_passages 为空数组 []，单独统计，不计入可回答分母）。"
+    acceptable_passages: []

@@ -1,0 +1,529 @@
+{
+  "dataset_sha256": "2119d664a9a2a320d6d79e680f43114d7b5714e5de976d65aea2733209ac1959",
+  "default_top_k": 5,
+  "generation": "demo_v1",
+  "project": "default",
+  "questions": [
+    {
+      "candidates": [
+        {
+          "category": "metrics",
+          "content": "销售额按支付金额统计。",
+          "content_hash": "856955d297fce5fb3c7146ac0e4359fb683ed63a011883040754d804a09bb52d",
+          "doc_id": "document:metrics/sales.md",
+          "path": "sales.md",
+          "ref": "document:metrics/sales.md#chunk-2",
+          "score": 0.0328,
+          "section": "sales.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "全额退款从净支付销售额中扣除。部分退款按实际退款金额扣除，退款发生日与支付日不同。",
+          "content_hash": "725d96922193906c2c7ab70ed2c03f95137cc3078e5769df296420f8b46c1098",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-6",
+          "score": 0.0315,
+          "section": "支付销售额 / 计算口径 / 退款处理",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "按支付成功时间归属日期，汇总支付金额；未支付和支付失败订单不计入。",
+          "content_hash": "4a8f6417fe0858fadfecd15b00f6ddcf75dd673977214367a8ffc63a4eb1f342",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-4",
+          "score": 0.029,
+          "section": "支付销售额 / 计算口径",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "支付销售额按支付成功时间统计，两种同名销售额不可直接混用。分析需求不明确时应先澄清。",
+          "content_hash": "c8f050f14ab364e8127cb62456bd0dcb881aa1a259401c758899ec5323f64989",
+          "doc_id": "document:metrics/sales_order.md",
+          "path": "sales_order.md",
+          "ref": "document:metrics/sales_order.md#chunk-4",
+          "score": 0.027,
+          "section": "下单销售额 / 与支付口径的区别",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "退货与退款是不同流程。",
+          "content_hash": "5b929cc2da73f0b44680bef5c34f0ac9fbf04ee41a93ce9c6be3879d985dd535",
+          "doc_id": "document:operations/returns.md",
+          "path": "returns.md",
+          "ref": "document:operations/returns.md#chunk-2",
+          "score": 0.025,
+          "section": "returns.md",
+          "sources": [
+            "fulltext"
+          ]
+        }
+      ],
+      "category": null,
+      "duration_ms": 0,
+      "id": "doc01",
+      "question": "支付销售额是否扣除当日退款？",
+      "retrieval_error": null,
+      "top_k": 5
+    },
+    {
+      "candidates": [
+        {
+          "category": "metrics",
+          "content": "支付销售额按支付成功时间统计，两种同名销售额不可直接混用。分析需求不明确时应先澄清。",
+          "content_hash": "c8f050f14ab364e8127cb62456bd0dcb881aa1a259401c758899ec5323f64989",
+          "doc_id": "document:metrics/sales_order.md",
+          "path": "sales_order.md",
+          "ref": "document:metrics/sales_order.md#chunk-4",
+          "score": 0.033,
+          "section": "下单销售额 / 与支付口径的区别",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "下单销售额按订单创建时间汇总订单应付金额，包含尚未支付的订单。",
+          "content_hash": "258b23cf77a19e93c86d027767a24df56c71947d5b44c6f97609c4828e1e82e2",
+          "doc_id": "document:metrics/sales_order.md",
+          "path": "sales_order.md",
+          "ref": "document:metrics/sales_order.md#chunk-2",
+          "score": 0.031,
+          "section": "下单销售额",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "按支付成功时间归属日期，汇总支付金额；未支付和支付失败订单不计入。",
+          "content_hash": "4a8f6417fe0858fadfecd15b00f6ddcf75dd673977214367a8ffc63a4eb1f342",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-4",
+          "score": 0.0295,
+          "section": "支付销售额 / 计算口径",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "支付销售额衡量客户在统计期内完成支付的商品金额，适合观察实际成交规模。",
+          "content_hash": "2bb2e39243d69bac6f9e69b030a421aa3cc0c5d2972017a97b2ce22e37814198",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-2",
+          "score": 0.026,
+          "section": "支付销售额",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "按订单编号去重统计已创建订单。取消订单是否纳入需要按业务问题明确。",
+          "content_hash": "9ce9e64a58e0ed91551bd999b80a911a3fccaebafdd8bbffa3906c313e48bf7f",
+          "doc_id": "document:metrics/orders.md",
+          "path": "orders.md",
+          "ref": "document:metrics/orders.md#chunk-2",
+          "score": 0.024,
+          "section": "订单数",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": "metrics",
+      "duration_ms": 0,
+      "id": "doc02",
+      "question": "支付销售额按什么时间归属，与下单销售额有什么区别？",
+      "retrieval_error": null,
+      "top_k": 5
+    },
+    {
+      "candidates": [
+        {
+          "category": "operations",
+          "content": "退货与退款是不同流程。",
+          "content_hash": "5b929cc2da73f0b44680bef5c34f0ac9fbf04ee41a93ce9c6be3879d985dd535",
+          "doc_id": "document:operations/returns.md",
+          "path": "returns.md",
+          "ref": "document:operations/returns.md#chunk-2",
+          "score": 0.0325,
+          "section": "returns.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "发货时间记录物流状态。",
+          "content_hash": "3d37360f462ee0d13dad32ec5ff24c7ab0aae9fa28dd2ddfa4d2480a3d8962b2",
+          "doc_id": "document:operations/shipping.md",
+          "path": "shipping.md",
+          "ref": "document:operations/shipping.md#chunk-2",
+          "score": 0.028,
+          "section": "shipping.md",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "顾客按注册账号统计。",
+          "content_hash": "816513c7cc3b5edc3d040e4302a37ab662e41c32252ee08b238adf1a8832ca76",
+          "doc_id": "document:operations/customers.md",
+          "path": "customers.md",
+          "ref": "document:operations/customers.md#chunk-2",
+          "score": 0.024,
+          "section": "customers.md",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "商品以商品编号识别。",
+          "content_hash": "7d6bfdf61d2dac7520a767393bbf931941eaf1e4e7a4a3b5f366f1391febf7a0",
+          "doc_id": "document:operations/products.md",
+          "path": "products.md",
+          "ref": "document:operations/products.md#chunk-2",
+          "score": 0.022,
+          "section": "products.md",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "shop.orders 保存交易订单，订单编号用于关联订单明细。",
+          "content_hash": "ffdac07645b995049d79f06817ba32025e2233384ce190cde3a5d2b2257d01ee",
+          "doc_id": "document:operations/dictionaries/shop.orders.md",
+          "path": "dictionaries/shop.orders.md",
+          "ref": "document:operations/dictionaries/shop.orders.md#chunk-2",
+          "score": 0.02,
+          "section": "订单表字段字典",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": "operations",
+      "duration_ms": 0,
+      "id": "doc03",
+      "question": "退货和退款是否是同一个业务流程？",
+      "retrieval_error": null,
+      "top_k": 5
+    },
+    {
+      "candidates": [
+        {
+          "category": "metrics",
+          "content": "支付销售额衡量客户在统计期内完成支付的商品金额，适合观察实际成交规模。",
+          "content_hash": "2bb2e39243d69bac6f9e69b030a421aa3cc0c5d2972017a97b2ce22e37814198",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-2",
+          "score": 0.031,
+          "section": "支付销售额",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "销售额按支付金额统计。",
+          "content_hash": "856955d297fce5fb3c7146ac0e4359fb683ed63a011883040754d804a09bb52d",
+          "doc_id": "document:metrics/sales.md",
+          "path": "sales.md",
+          "ref": "document:metrics/sales.md#chunk-2",
+          "score": 0.029,
+          "section": "sales.md",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "按支付成功时间归属日期，汇总支付金额；未支付和支付失败订单不计入。",
+          "content_hash": "4a8f6417fe0858fadfecd15b00f6ddcf75dd673977214367a8ffc63a4eb1f342",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-4",
+          "score": 0.027,
+          "section": "支付销售额 / 计算口径",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "下单销售额按订单创建时间汇总订单应付金额，包含尚未支付的订单。",
+          "content_hash": "258b23cf77a19e93c86d027767a24df56c71947d5b44c6f97609c4828e1e82e2",
+          "doc_id": "document:metrics/sales_order.md",
+          "path": "sales_order.md",
+          "ref": "document:metrics/sales_order.md#chunk-2",
+          "score": 0.025,
+          "section": "下单销售额",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "按订单编号去重统计已创建订单。取消订单是否纳入需要按业务问题明确。",
+          "content_hash": "9ce9e64a58e0ed91551bd999b80a911a3fccaebafdd8bbffa3906c313e48bf7f",
+          "doc_id": "document:metrics/orders.md",
+          "path": "orders.md",
+          "ref": "document:metrics/orders.md#chunk-2",
+          "score": 0.023,
+          "section": "订单数",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": "metrics",
+      "duration_ms": 0,
+      "id": "doc04",
+      "question": "跨币种支付销售额如何处理币种和内部测试订单？",
+      "retrieval_error": null,
+      "top_k": 5
+    },
+    {
+      "candidates": [
+        {
+          "category": "metrics",
+          "content": "支付销售额衡量客户在统计期内完成支付的商品金额，适合观察实际成交规模。",
+          "content_hash": "2bb2e39243d69bac6f9e69b030a421aa3cc0c5d2972017a97b2ce22e37814198",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-2",
+          "score": 0.031,
+          "section": "支付销售额",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "下单销售额按订单创建时间汇总订单应付金额，包含尚未支付的订单。",
+          "content_hash": "258b23cf77a19e93c86d027767a24df56c71947d5b44c6f97609c4828e1e82e2",
+          "doc_id": "document:metrics/sales_order.md",
+          "path": "sales_order.md",
+          "ref": "document:metrics/sales_order.md#chunk-2",
+          "score": 0.0295,
+          "section": "下单销售额",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "按支付成功时间归属日期，汇总支付金额；未支付和支付失败订单不计入。",
+          "content_hash": "4a8f6417fe0858fadfecd15b00f6ddcf75dd673977214367a8ffc63a4eb1f342",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-4",
+          "score": 0.028,
+          "section": "支付销售额 / 计算口径",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "销售额按支付金额统计。",
+          "content_hash": "856955d297fce5fb3c7146ac0e4359fb683ed63a011883040754d804a09bb52d",
+          "doc_id": "document:metrics/sales.md",
+          "path": "sales.md",
+          "ref": "document:metrics/sales.md#chunk-2",
+          "score": 0.0265,
+          "section": "sales.md",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "# 订单数",
+          "content_hash": "9bbf4704e25124ea041a8a706fad719610d1e4267a45600d639d842f8ad6b05a",
+          "doc_id": "document:metrics/orders.md",
+          "path": "orders.md",
+          "ref": "document:metrics/orders.md#chunk-1",
+          "score": 0.025,
+          "section": "订单数",
+          "sources": [
+            "fulltext"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "按订单编号去重统计已创建订单。取消订单是否纳入需要按业务问题明确。",
+          "content_hash": "9ce9e64a58e0ed91551bd999b80a911a3fccaebafdd8bbffa3906c313e48bf7f",
+          "doc_id": "document:metrics/orders.md",
+          "path": "orders.md",
+          "ref": "document:metrics/orders.md#chunk-2",
+          "score": 0.024,
+          "section": "订单数",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": "metrics",
+      "duration_ms": 0,
+      "id": "doc05",
+      "question": "统计订单数时应该如何去重，已取消订单怎么处理？",
+      "retrieval_error": null,
+      "top_k": 6
+    },
+    {
+      "candidates": [
+        {
+          "category": "operations",
+          "content": "shop.orders 保存交易订单，订单编号用于关联订单明细。",
+          "content_hash": "ffdac07645b995049d79f06817ba32025e2233384ce190cde3a5d2b2257d01ee",
+          "doc_id": "document:operations/dictionaries/shop.orders.md",
+          "path": "dictionaries/shop.orders.md",
+          "ref": "document:operations/dictionaries/shop.orders.md#chunk-2",
+          "score": 0.032,
+          "section": "订单表字段字典",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "| 字段 | 含义 |\n| --- | --- |\n| order_id | 订单编号 |\n| dt | 日期分区 |",
+          "content_hash": "a560cb0037d33b05904ef6fccb0c81eae9ea36e54c34a2bfa9fa2fd95b0a93d7",
+          "doc_id": "document:operations/dictionaries/shop.orders.md",
+          "path": "dictionaries/shop.orders.md",
+          "ref": "document:operations/dictionaries/shop.orders.md#chunk-4",
+          "score": 0.0305,
+          "section": "订单表字段字典 / 常用字段",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "| 编号 | 含义 |\n| --- | --- |\n| 状态000 | 虚构运营状态说明 0 |\n| 状态001 | 虚构运营状态说明 1 |\n| 状态002 | 虚构运营状态说明 2 |\n| 状态003 | 虚构运营状态说明 3 |\n| 状态004 | 虚构运营状态说明 4 |\n| 状态005 | 虚构运营状态说明 5 |\n| 状态006 | 虚构运营状态说明 6 |\n| 状态007 | 虚构运营状态说明 7 |\n| 状态008 | 虚构运营状态说明 8 |\n| 状态009 | 虚构运营状态说明 9 |\n| 状态010 | 虚构运营状态说明 10 |\n| 状态011 | 虚构运营状态说明 11 |\n| 状态012 | 虚构运营状态说明 12 |\n| 状态013 | 虚构运营状态说明 13 |\n| 状态014 | 虚构运营状态说明 14 |\n| 状态015 | 虚构运营状态说明 15 |\n| 状态016 | 虚构运营状态说明 16 |\n| 状态017 | 虚构运营状态说明 17 |\n| 状态018 | 虚构运营状态说明 18 |\n| 状态019 | 虚构运营状态说明 19 |\n| 状态020 | 虚构运营状态说明 20 |\n| 状态021 | 虚构运营状态说明 21 |\n| 状态022 | 虚构运营状态说明 22 |\n| 状态023 | 虚构运营状态说明 23 |\n| 状态024 | 虚构运营状态说明 24 |\n| 状态025 | 虚构运营状态说明 25 |\n| 状态026 | 虚构运营状态说明 26 |\n| 状态027 | 虚构运营状态说明 27 |\n| 状态028 | 虚构运营状态说明 28 |\n| 状态029 | 虚构运营状态说明 29 |\n| 状态030 | 虚构运营状态说明 30 |\n| 状态031 | 虚构运营状态说明 31 |\n| 状态032 | 虚构运营状态说明 32 |\n| 状态033 | 虚构运营状态说明 33 |\n| 状态034 | 虚构运营状态说明 34 |\n| 状态035 | 虚构运营状态说明 35 |",
+          "content_hash": "299a4b0442a80e134c0aac9eb9d6b2c7ec4ae5acce20bebd3ac62b2a1c8cc7e1",
+          "doc_id": "document:operations/large-table.md",
+          "path": "large-table.md",
+          "ref": "document:operations/large-table.md#chunk-3",
+          "score": 0.024,
+          "section": "运营状态代码 / 状态清单",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": "operations",
+      "duration_ms": 0,
+      "id": "doc06",
+      "question": "shop.orders 表有哪些常用字段？",
+      "retrieval_error": null,
+      "top_k": 3
+    },
+    {
+      "candidates": [
+        {
+          "category": "operations",
+          "content": "发货时间记录物流状态。",
+          "content_hash": "3d37360f462ee0d13dad32ec5ff24c7ab0aae9fa28dd2ddfa4d2480a3d8962b2",
+          "doc_id": "document:operations/shipping.md",
+          "path": "shipping.md",
+          "ref": "document:operations/shipping.md#chunk-2",
+          "score": 0.025,
+          "section": "shipping.md",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "跨币种金额需要先转换为人民币；测试订单与内部交易应排除。",
+          "content_hash": "f7ced15f61a42bfbf51bded09463c54ad50a6c8751c046db6f6d77ed876639dd",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-8",
+          "score": 0.023,
+          "section": "支付销售额 / 使用限制",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "| 字段 | 含义 |\n| --- | --- |\n| order_id | 订单编号 |\n| dt | 日期分区 |",
+          "content_hash": "a560cb0037d33b05904ef6fccb0c81eae9ea36e54c34a2bfa9fa2fd95b0a93d7",
+          "doc_id": "document:operations/dictionaries/shop.orders.md",
+          "path": "dictionaries/shop.orders.md",
+          "ref": "document:operations/dictionaries/shop.orders.md#chunk-4",
+          "score": 0.021,
+          "section": "订单表字段字典 / 常用字段",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "支付销售额衡量客户在统计期内完成支付的商品金额，适合观察实际成交规模。",
+          "content_hash": "2bb2e39243d69bac6f9e69b030a421aa3cc0c5d2972017a97b2ce22e37814198",
+          "doc_id": "document:metrics/definitions/sales.md",
+          "path": "definitions/sales.md",
+          "ref": "document:metrics/definitions/sales.md#chunk-2",
+          "score": 0.019,
+          "section": "支付销售额",
+          "sources": [
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "退货与退款是不同流程。",
+          "content_hash": "5b929cc2da73f0b44680bef5c34f0ac9fbf04ee41a93ce9c6be3879d985dd535",
+          "doc_id": "document:operations/returns.md",
+          "path": "returns.md",
+          "ref": "document:operations/returns.md#chunk-2",
+          "score": 0.017,
+          "section": "returns.md",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": null,
+      "duration_ms": 0,
+      "id": "doc07",
+      "question": "跨境订单的清关关税按哪张表的字段计算？",
+      "retrieval_error": null,
+      "top_k": 5
+    }
+  ],
+  "schema_version": 1
+}
