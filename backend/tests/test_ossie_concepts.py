@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 import yaml
 from cryptography.fernet import Fernet
-
 from semantica_dataagent import knowledge, ossie_source, semantic_overrides
 from semantica_dataagent.canonical import _load_schema_and_validator
 
@@ -157,7 +156,7 @@ def test_lossy_refs_are_stable_when_datasets_and_files_change(tmp_path, monkeypa
     initial = adapter.read(tmp_path, {})
     expected = {
         "concept:sales__plain",
-        f"concept:sales__a_b____{_suffix('sales', 'A.B 中')}",
+        f"concept:sales__a_b___{_suffix('sales', 'A.B 中')}",
         f"concept:sales_____{_suffix('sales', '中文')}",
         f"concept:x-____plain_{_suffix('-团队', 'plain')}",
     }
@@ -168,7 +167,7 @@ def test_lossy_refs_are_stable_when_datasets_and_files_change(tmp_path, monkeypa
             validator.validate(record.data)
     metric_refs = _refs(initial, "metric_definition")
     assert metric_refs == {
-        f"metric:sales__a_b_____count_all_{_suffix('sales', 'A.B 中', 'Count.All')}"
+        f"metric:sales__a_b____count_all_{_suffix('sales', 'A.B 中', 'Count.All')}"
     }
 
     collect_files = ossie_source._collect_model_files
@@ -180,7 +179,7 @@ def test_lossy_refs_are_stable_when_datasets_and_files_change(tmp_path, monkeypa
     _model(tmp_path, "zzz.yaml", "sales", [extra, *reversed(datasets)])
     added = adapter.read(tmp_path, {})
     assert _refs(added, "concept") == expected | {
-        f"concept:sales__a_b____{_suffix('sales', 'A/B 文')}",
+        f"concept:sales__a_b___{_suffix('sales', 'A/B 文')}",
     }
     assert _refs(added, "metric_definition") == metric_refs
     _model(tmp_path, "zzz.yaml", "sales", list(reversed(datasets)))

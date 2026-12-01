@@ -25,6 +25,15 @@ OSSIE_TARGET_VERSION = "0.3.0.dev0"
 SEMANTICA_VENDOR_NAME = "SEMANTICA_DATAAGENT"
 MODEL_EXTENSIONS = {".yaml", ".yml", ".json"}
 
+_SLUG_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+_SLUG_CHARACTER = re.compile(r"[^a-z0-9_-]")
+_METRIC_DIALECTS = {
+    "ossie_sql_2026": "spark",
+    "hive": "hive",
+    "spark": "spark",
+    "doris": "doris",
+}
+
 DATATYPE_MAP: dict[str, str] = {
     "String": "string",
     "Integer": "integer",
@@ -866,6 +875,117 @@ def _build_canonical_records(
     return records
 
 
+def _derive_dataset_records(
+    model_name: str,
+    dataset: dict[str, Any],
+    meta: _DatasetMeta,
+    rel_file: str,
+    candidates: dict[tuple[str, ...], Record],
+    stats: Counter[str],
+) -> None:
+    from .knowledge import reference
+
+    names = (model_name, dataset["name"])
+    instructions, synonyms, _ = _ai_context_parts(dataset.get("ai_context"))
+    description = _merge_text_parts([dataset.get("description") or "", instructions])
+    maps_to = []
+    for field_obj in dataset.get("fields") or []:
+        column = meta.logical_to_physical[field_obj["name"]]
+        if column is None:
+            continue
+        field_ref = reference(
+            "field",
+            {
+                "catalog": meta.catalog,
+                "database": meta.database,
+                "table": meta.table_name,
+                "name": column,
+            },
+        )
+        mapping = {"ref": field_ref}
+        if field_description := (field_obj.get("description") or "").strip():
+            mapping["description"] = field_description
+        maps_to.append(mapping)
+
+    data = {
+        "name": dataset["name"],
+        "source": "ossie",
+        "maps_to": sorted(maps_to, key=lambda mapping: mapping["ref"]),
+    }
+    if description:
+        data["description"] = description
+    if synonyms:
+        data["synonyms"] = list(dict.fromkeys(synonyms))
+    candidates[names] = Record("concept", data, rel_file, None, (rel_file,))
+    stats["concepts"] += 1
+
+    for metric in dataset.get("metrics") or []:
+        expression, dialect = _select_expression(metric["expression"])
+        canonical_dialect = _METRIC_DIALECTS.get(dialect.lower())
+        if canonical_dialect is None:
+            stats["metric_definitions_skipped"] += 1
+            continue
+        candidates[(*names, metric["name"])] = Record(
+            "metric_definition",
+            {
+                "name": metric["name"],
+                "expression": expression,
+                "dialect": canonical_dialect,
+                "source": "ossie",
+            },
+            rel_file,
+            None,
+            (rel_file,),
+        )
+        stats["metric_definitions"] += 1
+
+
+def _ontology_suffix(names: tuple[str, ...]) -> str:
+    return "_" + hashlib.sha256("\0".join(names).encode("utf-8")).hexdigest()[:8]
+
+
+def _finalize_ontology_records(
+    candidates: dict[tuple[str, ...], Record],
+) -> list[Record]:
+    refs = {}
+    for names, record in candidates.items():
+        slug = "__".join(
+            _SLUG_CHARACTER.sub("_", name.lower()) or "x" for name in names
+        )
+        # The schema requires the joined slug to start with an ASCII alphanumeric.
+        if slug[0] in "_-":
+            slug = "x" + slug
+        prefix = "concept" if record.kind == "concept" else "metric"
+        ref = f"{prefix}:{slug}"
+        if any(_SLUG_NAME.fullmatch(name) is None for name in names):
+            ref += _ontology_suffix(names)
+        refs[names] = ref
+
+    counts = Counter(refs.values())
+    seen: dict[str, tuple[str, ...]] = {}
+    for names in sorted(refs):
+        ref = refs[names]
+        if counts[ref] > 1:
+            ref += _ontology_suffix(names)
+        if ref in seen:
+            other = seen[ref]
+            raise ValueError(
+                f"Ossie ontology ref collision for {ref!r}: "
+                f"{other!r} ({candidates[other].source_file}) and "
+                f"{names!r} ({candidates[names].source_file})"
+            )
+        refs[names] = ref
+        seen[ref] = names
+
+    for names, record in candidates.items():
+        record.data["ref"] = refs[names]
+        if record.kind == "metric_definition":
+            record.data["concept_ref"] = refs[names[:-1]]
+    return sorted(
+        candidates.values(), key=lambda record: (record.kind, record.data["ref"])
+    )
+
+
 class OssieAdapter:
     """Read Apache Ossie YAML/JSON semantic models into canonical records."""
 
@@ -915,15 +1035,16 @@ class OssieAdapter:
         strip_catalog = bool(parameters.get("strip_catalog", False))
 
         model_files = _collect_model_files(base, rel_root)
-        if not model_files:
-            return ReadResult([], {})
-
         hashes: dict[str, str] = {}
-        stats: Counter[str] = Counter()
+        stats: Counter[str] = Counter(concepts=0, metric_definitions=0)
+        if not model_files:
+            return ReadResult([], hashes, dict(stats))
+
         merged_tables: dict[tuple[str, str, str], _MergedTable] = {}
         merged_fields: dict[tuple[tuple[str, str, str], str], _MergedField] = {}
         table_instances: dict[tuple[str, str, str], tuple[str | None, str]] = {}
         relationships: list[tuple[dict[str, Any], str]] = []
+        ontology_candidates: dict[tuple[str, ...], Record] = {}
         doc_records: list[Record] = []
         index_entries: list[dict[str, str]] = []
         seen_models: dict[str, tuple[str | None, str]] = {}
@@ -975,6 +1096,9 @@ class OssieAdapter:
                     stats,
                     instance_id=instance_id,
                     table_instances=table_instances,
+                )
+                _derive_dataset_records(
+                    model_name, ds, meta, rel_file, ontology_candidates, stats
                 )
                 dataset_meta[ds_name] = meta
                 if computed:
@@ -1036,6 +1160,7 @@ class OssieAdapter:
         records = _build_canonical_records(
             merged_tables, merged_fields, relationships, stats
         )
+        records.extend(_finalize_ontology_records(ontology_candidates))
         index_content = _render_index_document(index_entries)
         index_source_key = f"{rel_root.as_posix()}/__derived__/{category}/index.md"
         hashes[index_source_key] = hashlib.sha256(
