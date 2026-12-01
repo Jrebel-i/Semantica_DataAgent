@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/concept.schema.json",
+  "title": "concept",
+  "type": "object",
+  "properties": {
+    "ref": {
+      "type": "string",
+      "pattern": "^concept:[a-z0-9][a-z0-9_-]*$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "description": {
+      "type": "string"
+    },
+    "synonyms": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      }
+    },
+    "source": {
+      "type": "string",
+      "enum": ["overrides", "ossie", "discovery"]
+    },
+    "maps_to": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "ref": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": {
+            "type": "string"
+          },
+          "is_primary": {
+            "type": "boolean"
+          },
+          "condition": {
+            "type": "string"
+          }
+        },
+        "required": ["ref"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["ref", "name"],
+  "additionalProperties": false
+}
