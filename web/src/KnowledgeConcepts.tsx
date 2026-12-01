@@ -36,7 +36,7 @@ export function useKnowledgeConcepts(
     (ConceptList & { project: string; needle: string; page: number }) | null
   >(null);
   const [loading, setLoading] = useState(false);
-  const [moreFailed, setMoreFailed] = useState(false);
+  const [failedPage, setFailedPage] = useState<number | null>(null);
   const current =
     enabled && listing?.project === project && listing.needle === needle
       ? listing
@@ -51,7 +51,7 @@ export function useKnowledgeConcepts(
       });
       if (needle) params.set("name", needle);
       setLoading(true);
-      setMoreFailed(false);
+      setFailedPage(null);
       try {
         const result = await fetchConcepts<ConceptList>(
           "",
@@ -80,7 +80,7 @@ export function useKnowledgeConcepts(
                 ],
         }));
       } catch {
-        if (!signal.aborted && page > 1) setMoreFailed(true);
+        if (!signal.aborted) setFailedPage(page);
       } finally {
         if (!signal.aborted) setLoading(false);
       }
@@ -90,7 +90,7 @@ export function useKnowledgeConcepts(
 
   useEffect(() => {
     setListing(null);
-    setMoreFailed(false);
+    setFailedPage(null);
     setLoading(false);
     if (!enabled) return;
     const controller = new AbortController();
@@ -103,6 +103,10 @@ export function useKnowledgeConcepts(
   }, [enabled, loadPage]);
 
   const page = current?.page;
+  const retryFirstPage = useCallback(() => {
+    if (failedPage === 1 && request.current && !loading)
+      void loadPage(1, request.current.signal);
+  }, [failedPage, loadPage, loading]);
   const showMore = useCallback(() => {
     if (page && request.current && !loading)
       void loadPage(page + 1, request.current.signal);
@@ -115,7 +119,9 @@ export function useKnowledgeConcepts(
       ? Math.max(0, current.total - current.page * CONCEPT_PAGE_SIZE)
       : 0,
     loading,
-    moreFailed,
+    firstPageFailed: failedPage === 1,
+    moreFailed: failedPage !== null && failedPage > 1,
+    retryFirstPage,
     showMore,
   };
 }
