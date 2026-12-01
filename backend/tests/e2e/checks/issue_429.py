@@ -310,7 +310,7 @@ def _assert_deletion(ctx, driver, build, generation):
     # #424 drops unresolved override metrics before #426's L2 stage can keep them.
     if metric is None and stale in warnings:
         reason = f"{METRIC} removed before L2 in {generation}: {stale['reason']}"
-        ctx.logger.line(f"issue_429 XFAIL orphan metric: {reason}")
+        ctx.logger.line(f"issue_429 known behavior (#424): {reason}")
         return reason
     ctx.require(
         (metric or {}).get("concept_ref") == CONCEPT

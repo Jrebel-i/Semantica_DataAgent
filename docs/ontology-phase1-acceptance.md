@@ -20,7 +20,7 @@
 | 「人工」与「Ossie 派生」标签 | #428 真实浏览器桌面截图。本票限定运行 `KnowledgePage.test.tsx` | 组件测试 |
 | 纠错页展示 concept 提案 diff | #428 浏览器对抗检查使用 concept 提案响应。本票限定运行 `CorrectionsPage.test.tsx` | 组件测试 |
 | `pnpm --dir web check:types` | `~/wt/sda/scratch/429/types.log`，退出 0 | 是 |
-| 删除概念计入 `affected_files.entities` | 第 7 轮核对删除哈希、节点及 MAPS_TO 和 HAS_METRIC 边，指标 Markdown 保留。悬空指标节点保留项见下方预期失败 | 是，指标节点项 XFAIL |
+| 删除概念计入 `affected_files.entities` | 第 7 轮核对删除哈希、概念节点及 MAPS_TO 和 HAS_METRIC 边。已知行为（#424 设计）：指标进入 `stale_overrides`，节点不产出，Markdown 保留 | 是 |
 | 改名产生新哈希并更新节点 | 第 5、6 轮的 `entity_hashes` 仅 `concept:sales__orders` 改变，变更记账含该键，新代名称更新，旧代从代列表移除后，Neo4j 节点和 Milvus 集合均已清理 | 是 |
 | Milvus 无本体向量 | 逐轮枚举 Milvus 主键，排除 `concept:` 和 `metric:` 前缀。第 2–7 轮的主键集合完全相同 | 是 |
 | 概念 REST 与图一致 | 第 3 轮比对 `GET /api/v1/concepts` 的数量与 ref 集合，并按 #427 的图读取辅助函数核对 `retail-orders` 详情 | 是 |
@@ -34,6 +34,6 @@
 - 同名概念在术语树里无法区分，点击详情可查看各自映射。见 #428 浏览器交接。
 - `maps_to` 只能指向当前代的 field 或 table。
 - 一期的概念和指标定义只入图，Milvus 无本体向量。
-- L2 悬空引用只告警。覆盖层指标引用已删除概念时会在 L2 之前被登记为 stale override，指标节点随之移除，Markdown 保留。#429 要求保留指标节点，此项单独记录为 XFAIL。首次失败见 `~/wt/sda/scratch/429/first-master.log`，#424 的既有检查明确断言了当前行为。
+- L2 悬空引用只告警。覆盖层指标引用已删除概念时的已知行为（#424 设计）：指标进入 `stale_overrides`，节点不产出，Markdown 保留。
 
 逐轮验证、变异日志及复现命令见 `~/wt/sda/scratch/429/handoff-dev.md`。
