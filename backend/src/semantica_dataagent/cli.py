@@ -318,6 +318,61 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="require retrieved passage content_hash to match the annotation anchor to count as a hit",
     )
+    eval_docs_cmp = commands.add_parser(
+        "eval-docs-compare",
+        help="run paired baseline-vs-rerank comparison on frozen docs candidates",
+    )
+    eval_docs_cmp.add_argument("--questions", required=True, type=Path)
+    eval_docs_cmp.add_argument(
+        "--candidates",
+        required=True,
+        type=Path,
+        help="frozen candidates JSON/YAML snapshot to evaluate baseline and rerank on",
+    )
+    eval_docs_cmp.add_argument(
+        "--report",
+        required=True,
+        type=Path,
+        help="report prefix; writes <prefix>.md and <prefix>.json",
+    )
+    eval_docs_cmp.add_argument("--project", help="project id override")
+    eval_docs_cmp.add_argument("--generation", help="knowledge generation override")
+    eval_docs_cmp.add_argument("--top-k", type=int, default=5)
+    eval_docs_cmp.add_argument(
+        "--key-questions", help="comma-separated key question ids"
+    )
+    eval_docs_cmp.add_argument(
+        "--rerank-url", required=True, help="rerank service base URL"
+    )
+    eval_docs_cmp.add_argument(
+        "--rerank-model", required=True, help="rerank model identifier"
+    )
+    eval_docs_cmp.add_argument("--timeout", type=float, default=10.0)
+    eval_docs_cmp.add_argument("--concurrency", type=int, default=2)
+    eval_docs_cmp.add_argument("--max-candidates", type=int, default=30)
+    eval_docs_cmp.add_argument("--query-max-tokens", type=int, default=256)
+    eval_docs_cmp.add_argument("--passage-max-tokens", type=int, default=512)
+    eval_docs_cmp.add_argument("--batch-max-tokens", type=int, default=8192)
+    eval_docs_cmp.add_argument("--strict-content-hash", action="store_true")
+    eval_docs_cmp.add_argument("--non-target-questions", type=Path)
+    eval_docs_cmp.add_argument("--non-target-candidates", type=Path)
+    eval_docs_cmp.add_argument(
+        "--exact-table-status",
+        choices=("pass", "fail", "not_run"),
+        default="not_run",
+        help="exact table lookup regression status",
+    )
+    eval_docs_cmp.add_argument(
+        "--exact-table-note", help="exact table regression summary note"
+    )
+    eval_docs_cmp.add_argument("--min-hit5-delta", type=float, default=0.0)
+    eval_docs_cmp.add_argument("--max-p95-ms", type=float)
+    eval_docs_cmp.add_argument("--max-fallback-rate", type=float)
+    eval_docs_cmp.add_argument(
+        "--require-key-questions-pass",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
     export_ossie_cmd = commands.add_parser(
         "export-ossie",
         help="export the current knowledge generation as an Apache Ossie model",
@@ -647,6 +702,10 @@ def main(argv: list[str] | None = None) -> int:
         from .eval_docs import run_cli
 
         return run_cli(args)
+    if args.command == "eval-docs-compare":
+        from .eval_docs_compare import run_compare_cli
+
+        return run_compare_cli(args)
     if args.command == "export-ossie":
         from sqlalchemy.exc import SQLAlchemyError
 
