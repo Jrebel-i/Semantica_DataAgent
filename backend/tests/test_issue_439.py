@@ -125,6 +125,14 @@ class Stores:
             "MATCH (seed:SDAConcept {generation:$generation})-[m:MAPS_TO]->(n:SDAEntity {generation:$generation})"
             in query
         )
+        if "WHERE n:SDAField OR n:SDATable" in query:
+            forward_targets = {"field", "table"}
+        elif "WHERE n:SDAField" in query:
+            forward_targets = {"field"}
+        elif "WHERE n:SDATable" in query:
+            forward_targets = {"table"}
+        else:
+            forward_targets = None
         reverse_generation = (
             "MATCH (concept:SDAConcept {generation:$generation})-[m:MAPS_TO]->(seed:SDAEntity {generation:$generation})"
             in query
@@ -204,7 +212,10 @@ class Stores:
                     or row["concept_ref"] != seed
                 ):
                     target = self.node(row["target_ref"])
-                    if target is not None:
+                    target_kind = target["ref"].split(":", 1)[0] if target else None
+                    if target is not None and (
+                        forward_targets is None or target_kind in forward_targets
+                    ):
                         table_ref = row["target_ref"]
                         if target["ref"].startswith("field:"):
                             table_ref = next(
