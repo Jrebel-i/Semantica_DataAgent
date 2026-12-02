@@ -114,6 +114,30 @@ class _MultiCollectionFakeGraph:
                     )
                     self._next_id += 1
                 return {"success": True, "records": []}
+        if "CREATE (c)-[:REFERENCED_BY]->(d)" in q:
+            assert "MATCH (c:SDAConcept {generation:$generation," in q
+            assert "MATCH (d:SDADocument {generation:$generation," in q
+            endpoints = {
+                (label, n["props"]["ref"]): n["id"]
+                for n in self.nodes
+                if n["props"]["generation"] == gen
+                for label in n["labels"] & {"SDAConcept", "SDADocument"}
+            }
+            written = []
+            for row in params["rows"]:
+                start = endpoints.get(("SDAConcept", row["concept_ref"]))
+                end = endpoints.get(("SDADocument", row["target_ref"]))
+                if start is not None and end is not None:
+                    self.rels.append(
+                        {
+                            "type": "REFERENCED_BY",
+                            "start": start,
+                            "end": end,
+                            "props": {},
+                        }
+                    )
+                    written.append(row)
+            return {"success": True, "records": written}
         if "CREATE (n:SDAEntity:SDATable) SET n = row" in q:
             for row in params["rows"]:
                 self.nodes.append(
@@ -545,6 +569,13 @@ def test_candidate_generation_writes_and_cleans_ontology(tmp_path, monkeypatch):
         json.dumps([{"database": "shop", "name": "orders", "comment": "订单表"}]),
         encoding="utf-8",
     )
+    doc_ref = "document:metrics/refunds.md"
+    (source / "documents.json").write_text(
+        json.dumps(
+            [{"category": "metrics", "path": "refunds.md", "content": "# 退款"}]
+        ),
+        encoding="utf-8",
+    )
     headers = {"Authorization": f"Bearer {admin_token}"}
     with client:
         response = client.put(
@@ -563,7 +594,7 @@ def test_candidate_generation_writes_and_cleans_ontology(tmp_path, monkeypatch):
             candidate_source_dir=source,
             overlay_files={
                 "concepts.json": json.dumps(
-                    [{"ref": "concept:refund", "name": "退款"}]
+                    [{"ref": "concept:refund", "name": "退款", "references": [doc_ref]}]
                 ),
                 "metric_definitions.json": json.dumps(
                     [
@@ -588,14 +619,29 @@ def test_candidate_generation_writes_and_cleans_ontology(tmp_path, monkeypatch):
                     candidate.generation,
                 ),
             }, "candidate build must write ontology nodes to the candidate generation"
+            nodes = {n["id"]: n["props"] for n in graph_store.nodes}
+            assert [
+                (
+                    nodes[rel["start"]]["ref"],
+                    nodes[rel["end"]]["ref"],
+                    nodes[rel["start"]]["generation"],
+                    nodes[rel["end"]]["generation"],
+                )
+                for rel in graph_store.rels
+                if rel["type"] == "REFERENCED_BY"
+            ] == [
+                ("concept:refund", doc_ref, candidate.generation, candidate.generation)
+            ]
             assert candidate.embedding_counts is not None
-            assert candidate.embedding_counts["embedding_inputs"] == 2
+            assert candidate.embedding_counts["embedding_inputs"] == 3
             vectors = milvus_hub.collections[f"sda_{candidate.generation}"]
             assert {ref: meta["scope"] for ref, meta in vectors.items()} == {
                 "table:shop.orders": "tables",
                 "concept:refund": "concepts",
+                f"{doc_ref}#chunk-1": "docs",
             }
         assert not graph_store.nodes
+        assert not graph_store.rels
         assert not milvus_hub.collections
 
 
