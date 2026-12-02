@@ -284,6 +284,66 @@ def require_permission(*args, **kwargs) -> None:
         raise HTTPException(status_code=decision.status_code, detail=decision.reason)
 
 
+def active_explicit_project_managers(
+    db,
+    project_id: str,
+    *,
+    excluding_user_id: str | None = None,
+    role_permissions_override: dict[str, frozenset[str]] | None = None,
+) -> set[str]:
+    """Return active users holding an explicit project-scoped ``member.manage`` grant."""
+    rows = (
+        db.query(ProjectRoleBinding.user_id, Role)
+        .join(Role, Role.id == ProjectRoleBinding.role_id)
+        .join(User, User.id == ProjectRoleBinding.user_id)
+        .filter(
+            ProjectRoleBinding.project_id == project_id,
+            User.status == "active",
+        )
+        .all()
+    )
+    managers: set[str] = set()
+    for user_id, role in rows:
+        if excluding_user_id is not None and user_id == excluding_user_id:
+            continue
+        perms = (
+            role_permissions_override[role.id]
+            if role_permissions_override is not None
+            and role.id in role_permissions_override
+            else role_permissions(role)
+        )
+        if "member.manage" in perms:
+            managers.add(user_id)
+    return managers
+
+
+def ensure_explicit_project_managers_remain(
+    db,
+    project_ids: list[str] | set[str],
+    *,
+    excluding_user_id: str | None = None,
+    role_permissions_override: dict[str, frozenset[str]] | None = None,
+    detail: str = "Cannot remove or demote the last project administrator",
+) -> None:
+    """Reject mutations that drop any protected project from >=1 explicit manager to 0.
+
+    Callers MUST hold a SQLite ``BEGIN IMMEDIATE`` write lock before invoking.
+    Projects that already have 0 explicit project managers are unaffected.
+    """
+    for project_id in sorted(set(project_ids)):
+        before = active_explicit_project_managers(db, project_id)
+        if not before:
+            continue
+        after = active_explicit_project_managers(
+            db,
+            project_id,
+            excluding_user_id=excluding_user_id,
+            role_permissions_override=role_permissions_override,
+        )
+        if not after:
+            raise HTTPException(status_code=409, detail=detail)
+
+
 def sync_preset_roles(db) -> None:
     """Idempotently make preset rows match the code-maintained catalog."""
     import json

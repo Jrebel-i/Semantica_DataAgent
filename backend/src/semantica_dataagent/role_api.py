@@ -18,6 +18,7 @@ from .db import ProjectRoleBinding, Role, User, sessions
 from .permissions import (
     PERMISSION_POINTS,
     delegatable_permissions,
+    ensure_explicit_project_managers_remain,
     role_permissions,
     validate_role_permissions,
 )
@@ -208,6 +209,25 @@ def update_role(
                 row.delegatable = body.delegatable
             if body.permissions is not None:
                 permissions = validate_role_permissions(row.scope, body.permissions)
+                new_perm_set = frozenset(permissions)
+                if (
+                    row.scope == "project"
+                    and "member.manage" in role_permissions(row)
+                    and "member.manage" not in new_perm_set
+                ):
+                    bound_projects = [
+                        item[0]
+                        for item in db.query(ProjectRoleBinding.project_id)
+                        .filter(ProjectRoleBinding.role_id == row.id)
+                        .distinct()
+                        .all()
+                    ]
+                    if bound_projects:
+                        ensure_explicit_project_managers_remain(
+                            db,
+                            bound_projects,
+                            role_permissions_override={row.id: new_perm_set},
+                        )
                 conflicts = delegation_conflicts(db, row, set(permissions))
                 if conflicts:
                     raise HTTPException(

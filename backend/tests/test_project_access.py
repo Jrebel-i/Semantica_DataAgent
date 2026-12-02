@@ -194,7 +194,11 @@ def test_member_management_rules_and_audit(client):
     )
     assert listing.status_code == 200, listing.text
     assert {row["id"] for row in listing.json()} == {pa["id"], pa2["id"], ua["id"]}
-    assert all(set(row) == {"id", "name", "role"} for row in listing.json())
+    assert all(
+        set(row) == {"id", "user_id", "token_id", "name", "role", "role_ids"}
+        and row["user_id"] == row["token_id"] == row["id"]
+        for row in listing.json()
+    )
     assert (
         c.get(
             f"/api/v1/projects/{project_id}/members",
@@ -512,6 +516,13 @@ def test_token_project_lists_and_revocation(client):
         == 422
     )
 
+    assert (
+        c.delete(f"/api/v1/tokens/{explicit['id']}", headers=headers(admin)).status_code
+        == 409
+    )
+    create_token(
+        c, admin, "handoff-admin", [{"project_id": project["id"], "role": "admin"}]
+    )
     assert (
         c.delete(f"/api/v1/tokens/{explicit['id']}", headers=headers(admin)).status_code
         == 204

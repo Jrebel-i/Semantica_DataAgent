@@ -97,6 +97,7 @@ def test_system_admin_sees_all_projects_and_can_rename_the_default(client):
         "status",
         "created_at",
         "my_role",
+        "permissions",
     }
     assert default["id"] == DEFAULT_PROJECT_ID
     assert default["name"] == DEFAULT_PROJECT_NAME
@@ -186,9 +187,10 @@ def test_regular_users_only_see_projects_they_belong_to(client):
     assert updated["secret"]["my_role"] == "admin"
 
 
-def test_project_managers_still_cannot_rename_projects(client):
+def test_project_managers_can_rename_active_projects_and_members_cannot(client):
     c, admin_token = client
     user = _create_token(c, admin_token, "Bob", "user")
+    member = _create_token(c, admin_token, "PlainMember", "user")
     _execute(
         "UPDATE project_members SET role = 'admin' "
         "WHERE project_id = ? AND token_id = ?",
@@ -197,9 +199,16 @@ def test_project_managers_still_cannot_rename_projects(client):
     response = c.patch(
         f"/api/v1/projects/{DEFAULT_PROJECT_ID}",
         headers=_headers(user["token"]),
+        json={"name": "项目管理者改名"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["name"] == "项目管理者改名"
+    member_res = c.patch(
+        f"/api/v1/projects/{DEFAULT_PROJECT_ID}",
+        headers=_headers(member["token"]),
         json={"name": "越权改名"},
     )
-    assert response.status_code == 403, response.text
+    assert member_res.status_code == 403, member_res.text
 
 
 def test_new_tokens_join_the_default_project_as_members(client):

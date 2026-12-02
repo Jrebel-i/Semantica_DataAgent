@@ -20,8 +20,15 @@ from .auth import current_user
 from .db import ProjectPullInstance, sessions
 from .plugins import discover, secret_parameter_keys
 from .project_api import (
-    admin_project_path_write_scope,
     project_path_scope,
+    project_permission_path_scope,
+)
+
+_datasource_write_scope = project_permission_path_scope(
+    "datasource.manage", allow_frozen=False
+)
+_executor_write_scope = project_permission_path_scope(
+    "executor.manage", allow_frozen=False
 )
 from .project_context import ProjectContext
 from .scheduler import normalize_schedule_cron, validate_timezone
@@ -405,7 +412,7 @@ def list_pull_instances(
 def create_pull_instance(
     project_id: str,
     body: PullInstanceCreate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_write_scope)],
+    scope: Annotated[ProjectContext, Depends(_datasource_write_scope)],
 ):
     _require_warehouse_project(scope)
     if INSTANCE_ID_RE.fullmatch(body.id) is None:
@@ -473,7 +480,7 @@ def update_pull_instance(
     project_id: str,
     instance_id: str,
     body: PullInstanceUpdate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_write_scope)],
+    scope: Annotated[ProjectContext, Depends(_datasource_write_scope)],
 ):
     _require_warehouse_project(scope)
     discovered = discover()
@@ -546,7 +553,7 @@ def update_pull_instance(
 def delete_pull_instance(
     project_id: str,
     instance_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_write_scope)],
+    scope: Annotated[ProjectContext, Depends(_datasource_write_scope)],
 ):
     from .scheduler import instance_pull_scheduler
     from .source_directory import cleanup_pull_instance_files, repository
@@ -581,7 +588,7 @@ def delete_pull_instance(
 def trigger_pull_instance(
     project_id: str,
     instance_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_write_scope)],
+    scope: Annotated[ProjectContext, Depends(_datasource_write_scope)],
     body: PullTriggerRequest | None = None,
 ):
     from .pull_service import (
@@ -626,7 +633,7 @@ def list_project_executors(
 def put_project_executors(
     project_id: str,
     body: ProjectExecutorsUpdate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_write_scope)],
+    scope: Annotated[ProjectContext, Depends(_executor_write_scope)],
 ):
     discovered = discover()
     seen: set[str] = set()

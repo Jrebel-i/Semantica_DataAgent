@@ -450,7 +450,6 @@ def archive_project(project_id: str, actor_id: str, actor_name: str) -> Project:
 
 
 def restore_project(project_id: str, actor_id: str, actor_name: str) -> Project:
-    from .project_api import _schedule_interval
     from .project_audit import record_project_audit
     from .scheduler import instance_pull_scheduler, scheduler
 
@@ -472,7 +471,7 @@ def restore_project(project_id: str, actor_id: str, actor_name: str) -> Project:
             detail={"name": project.name},
         )
         db.flush()
-        interval = _schedule_interval(db, project_id)
+        interval = project_context.read_build_schedule(db, project_id).interval_seconds
     scheduler.configure(interval, project_id=project_id)
     instance_pull_scheduler.wake()
     return project

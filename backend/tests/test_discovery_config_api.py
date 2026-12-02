@@ -431,7 +431,7 @@ def test_discovery_config_permissions_archived_and_document_boundaries(env):
     wh_id = _create_project(client, admin_token, "数仓项目A", "warehouse")
     doc_id = _create_project(client, admin_token, "文档项目B", "document")
 
-    _, proj_admin_tok = _create_token(
+    proj_admin_id, proj_admin_tok = _create_token(
         client, admin_token, "proj-admin", [{"project_id": wh_id, "role": "admin"}]
     )
     _, member_tok = _create_token(
@@ -439,7 +439,33 @@ def test_discovery_config_permissions_archived_and_document_boundaries(env):
     )
     _, outsider_tok = _create_token(client, admin_token, "outsider", [])
 
-    # Project admin can GET & PUT
+    # Plain project_manager lacks discovery.manage (#514); explicit grant unlocks GET & PUT
+    assert (
+        client.get(
+            f"/api/v1/projects/{wh_id}/discovery-config",
+            headers=_headers(proj_admin_tok),
+        ).status_code
+        == 403
+    )
+    disc_role = client.post(
+        "/api/v1/admin/roles",
+        headers=_headers(admin_token),
+        json={
+            "name": "DiscoveryOps",
+            "scope": "project",
+            "permissions": ["project.read", "discovery.manage"],
+        },
+    ).json()
+    assert (
+        client.put(
+            f"/api/v1/projects/{wh_id}/members/{proj_admin_id}",
+            headers=_headers(admin_token),
+            json={"role_ids": ["project_manager", disc_role["id"]]},
+        ).status_code
+        == 200
+    )
+
+    # Project admin with discovery.manage can GET & PUT
     assert (
         client.get(
             f"/api/v1/projects/{wh_id}/discovery-config",

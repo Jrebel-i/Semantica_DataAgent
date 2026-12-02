@@ -14,14 +14,18 @@ from .api_time import UtcDatetime
 from .audit_log import record_audit_event
 from .auth import Requester, admin_requester
 from .db import (
+    PlatformRoleBinding,
     Project,
     ProjectMember,
+    ProjectRoleBinding,
     RevokedCredentialDigest,
+    Role,
     Token,
     User,
     digest,
     sessions,
 )
+from .permissions import ensure_explicit_project_managers_remain
 from .project_api import ensure_default_project_member
 
 router = APIRouter()
@@ -67,6 +71,12 @@ class CredentialVersionRequest(BaseModel):
     model_config = {"extra": "forbid"}
 
     expected_credential_version: int = Field(ge=1)
+
+
+class UserPlatformRolesUpdate(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    role_ids: list[str]
 
 
 def _sync_compat_token(db, user: User) -> None:
@@ -271,6 +281,20 @@ def disable_user_tx(
                     excluding_user_id=row.id,
                     detail=last_admin_detail,
                 )
+            if row.status == "active":
+                bound_projects = [
+                    item[0]
+                    for item in db.query(ProjectRoleBinding.project_id)
+                    .filter(ProjectRoleBinding.user_id == row.id)
+                    .distinct()
+                    .all()
+                ]
+                if bound_projects:
+                    ensure_explicit_project_managers_remain(
+                        db,
+                        bound_projects,
+                        excluding_user_id=row.id,
+                    )
             row.status = "disabled"
             db.flush()
             _sync_compat_token(db, row)
@@ -422,3 +446,66 @@ def restore_admin_user(
         expected_credential_version=body.expected_credential_version,
         actor=actor,
     )
+
+
+@router.put(
+    "/api/v1/admin/users/{user_id}/roles",
+    response_model=AdminUserView,
+)
+def set_admin_user_platform_roles(
+    user_id: str,
+    body: UserPlatformRolesUpdate,
+    actor: Annotated[Requester, Depends(admin_requester)],
+):
+    target_role_ids = sorted(set(body.role_ids))
+    with sessions()() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        try:
+            row = db.get(User, user_id)
+            if row is None:
+                raise HTTPException(status_code=404, detail="User not found")
+            for role_id in target_role_ids:
+                role = db.get(Role, role_id)
+                if role is None:
+                    raise HTTPException(
+                        status_code=422, detail=f"Unknown role: {role_id}"
+                    )
+                if role.scope != "platform":
+                    raise HTTPException(
+                        status_code=422,
+                        detail="Only platform-scoped roles can be bound at platform level",
+                    )
+            has_admin_now = "platform_admin" in target_role_ids
+            if row.status == "active" and row.role == "admin" and not has_admin_now:
+                ensure_active_admin_remains(
+                    db,
+                    excluding_user_id=row.id,
+                    detail="Cannot remove the last active platform admin role",
+                )
+            row.role = "admin" if has_admin_now else "user"
+            db.flush()
+            db.query(PlatformRoleBinding).filter(
+                PlatformRoleBinding.user_id == row.id
+            ).delete(synchronize_session=False)
+            for role_id in target_role_ids:
+                db.add(
+                    PlatformRoleBinding(
+                        user_id=row.id,
+                        role_id=role_id,
+                        granted_by=actor.id,
+                    )
+                )
+            _sync_compat_token(db, row)
+            view = user_view(db, row)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+    record_audit_event(
+        actor=actor,
+        action="user.platform_roles",
+        target_type="user",
+        target_id=view.id,
+        details={"role_ids": target_role_ids},
+    )
+    return view
