@@ -141,6 +141,11 @@ class Stores:
             "MATCH (seed:SDATable {generation:$generation})-[:HAS_FIELD]->(field:SDAField {generation:$generation})<-[m:MAPS_TO]-(concept:SDAConcept {generation:$generation})"
             in query
         )
+        # The reverse branch is derived from the Cypher text itself: only a
+        # WHERE on the seed's labels restricts it to physical nodes. If that
+        # predicate is dropped, Concept/Task/Chunk seeds must be reverse
+        # expanded too, so the mutation is observable here.
+        reverse_physical_seeds_only = "WHERE seed:SDAField OR seed:SDATable" in query
         has_global_maps = (
             "MATCH (c:SDAConcept {generation:$generation})-[m:MAPS_TO]->()" in query
         )
@@ -237,11 +242,16 @@ class Stores:
                                 table_ref,
                             )
                         )
-                if (seed in self.tables or seed in self.fields) and not (
+                if not (
                     "MATCH (concept:SDAConcept" not in query
                     or "[m:MAPS_TO]->(seed:SDAEntity" not in query
                     or (reverse_generation and not safe)
                     or row["target_ref"] != seed
+                    or (
+                        reverse_physical_seeds_only
+                        and seed not in self.tables
+                        and seed not in self.fields
+                    )
                 ):
                     concept = self.concepts.get(row["concept_ref"])
                     if concept is not None:
@@ -621,6 +631,106 @@ def test_multiple_concepts_mapping_same_field_merge_deterministically(stores):
     ]
     assert first["concept_matches"] == expected
     assert second["concept_matches"] == expected
+
+
+def test_merge_concept_matches_deduplicates_same_concept_ref():
+    duplicated = [
+        {
+            "name": "承运人",
+            "concept_ref": "concept:carrier",
+            "description": "旧说明",
+            "condition": "old = 1",
+            "is_primary": False,
+        },
+        {
+            "name": "承运人",
+            "concept_ref": "concept:carrier",
+            "description": "新说明",
+            "condition": "new = 1",
+            "is_primary": True,
+        },
+        {
+            "name": "机场",
+            "concept_ref": "concept:airport",
+            "description": "机场说明",
+            "condition": "apt = 1",
+            "is_primary": True,
+        },
+    ]
+
+    forward = knowledge._merge_concept_matches(duplicated)
+    backward = knowledge._merge_concept_matches(list(reversed(duplicated)))
+
+    assert forward == backward
+    refs = [match["concept_ref"] for match in forward]
+    assert sorted(refs) == ["concept:airport", "concept:carrier"]
+    assert len(refs) == len(set(refs))
+    [carrier] = [
+        match for match in forward if match["concept_ref"] == "concept:carrier"
+    ]
+    # The surviving row is a complete, unchanged input row, not a mixture.
+    assert carrier in duplicated
+
+
+def test_table_seed_multiple_fields_same_concept_dedups_deterministically(stores):
+    stores.add_node("concept:carrier", name="承运人")
+    table = stores.add_node("table:flt.flight", name="flight")
+    sales = stores.add_node("field:flt.flight.sales", name="sales")
+    ops = stores.add_node("field:flt.flight.ops", name="ops")
+    stores.structural = [
+        ("HAS_FIELD", table["ref"], sales["ref"]),
+        ("HAS_FIELD", table["ref"], ops["ref"]),
+    ]
+    maps = [
+        {
+            "concept_ref": "concept:carrier",
+            "target_ref": sales["ref"],
+            "description": "甲字段说明",
+            "condition": "sales_flag = 1",
+            "is_primary": False,
+            "generation": "g",
+        },
+        {
+            "concept_ref": "concept:carrier",
+            "target_ref": ops["ref"],
+            "description": "乙字段说明",
+            "condition": "ops_flag = 1",
+            "is_primary": True,
+            "generation": "g",
+        },
+    ]
+    stores.maps = maps
+    stores.fulltext = [table]
+
+    first = _by_ref(knowledge.search("承运人", "all", 10))["concept:carrier"]
+    stores.maps = list(reversed(maps))
+    second = _by_ref(knowledge.search("承运人", "all", 10))["concept:carrier"]
+
+    assert first["concept_matches"] == second["concept_matches"]
+    assert len(first["concept_matches"]) == 1
+    assert first["concept_matches"][0]["concept_ref"] == "concept:carrier"
+
+
+def test_concept_seed_is_not_reverse_expanded(stores):
+    stores.add_node("concept:carrier", name="承运人", synonyms=["承运人"])
+    stores.add_node("concept:other", name="其他概念")
+    # Only a reverse mapping points at the seed; it must stay hidden because
+    # the seed is a Concept, not a physical field/table.
+    stores.maps = [
+        {
+            "concept_ref": "concept:other",
+            "target_ref": "concept:carrier",
+            "description": "不应展开的概念映射",
+            "condition": "x = 1",
+            "is_primary": True,
+            "generation": "g",
+        }
+    ]
+
+    hits = _by_ref(knowledge.search("承运人", "all", 10))
+
+    assert "concept:carrier" in hits
+    assert "concept:other" not in hits
 
 
 def test_wide_mapping_relevant_late_ref_field_enters_top_five(stores):
