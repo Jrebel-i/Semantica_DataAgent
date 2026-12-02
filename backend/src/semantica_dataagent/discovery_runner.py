@@ -923,11 +923,20 @@ def _enrich_proposal_evidence(
         if ref_tables
         and any(_table_matches(ref_tables, str(t)) for t in (cl.get("tables") or ()))
     ]
+    concept_batch_fallback = False
     if not matching_clusters:
         if _proposal_concepts(cand):
-            # A rejected concept must not retry just because an unrelated template
-            # appeared. Keep evidence scoped to the concept's own mapping or slug.
-            matching_clusters = _concept_related_clusters(cand, cluster_summaries)
+            if ref_tables:
+                matching_clusters = _concept_related_clusters(cand, cluster_summaries)
+            else:
+                # The synthesizer attaches the input batch to each candidate.
+                batch_evidence = cand.evidence.get("trigger_evidence", {})
+                batch_clusters = batch_evidence.get("sql_clusters", ())
+                if batch_evidence.get("concept_batch_fallback") is not True:
+                    matching_clusters = _concept_related_clusters(cand, batch_clusters)
+                if not matching_clusters and batch_clusters:
+                    matching_clusters = list(batch_clusters)
+                    concept_batch_fallback = True
         else:
             matching_clusters = list(cluster_summaries)
 
@@ -962,6 +971,8 @@ def _enrich_proposal_evidence(
         "probing_status": "not_applicable",
     }
 
+    if concept_batch_fallback:
+        trigger_evidence["concept_batch_fallback"] = True
     if matching_clusters and history_sample_size:
         trigger_evidence["query_history_sample"] = {
             "matches": total_matches,

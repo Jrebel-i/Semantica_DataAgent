@@ -290,7 +290,11 @@ def _has_new_evidence(
             ]
             if relevant:
                 current_clusters = relevant
-        elif isinstance(concepts, Mapping) and concepts:
+        elif (
+            isinstance(concepts, Mapping)
+            and concepts
+            and current.get("concept_batch_fallback") is not True
+        ):
             terms = concept_evidence_terms(concepts)
             current_clusters = [
                 cluster
@@ -309,18 +313,29 @@ def _has_new_evidence(
         if _strings(current.get(key)) - _strings(previous.get(key)):
             return True
 
-    old_fingerprints = {
-        cluster.get("fingerprint")
+    previous_by_fingerprint = {
+        cluster["fingerprint"]: cluster
         for cluster in previous_clusters
         if isinstance(cluster.get("fingerprint"), str)
     }
-    if old_fingerprints and any(
+    if previous_by_fingerprint and any(
         isinstance(cluster.get("fingerprint"), str)
         and cluster["fingerprint"]
-        and cluster["fingerprint"] not in old_fingerprints
+        and cluster["fingerprint"] not in previous_by_fingerprint
         for cluster in current_clusters
     ):
         return True
+
+    if current.get("concept_batch_fallback") is True:
+        # A busier template in the same batch can mask growth of this template.
+        for cluster in frequency_clusters:
+            fingerprint = cluster.get("fingerprint")
+            if isinstance(fingerprint, str) and fingerprint in previous_by_fingerprint:
+                old_callers = _count(
+                    previous_by_fingerprint[fingerprint].get("distinct_callers")
+                )
+                if 0 < old_callers < _count(cluster.get("distinct_callers")):
+                    return True
 
     previous_callers = _count(previous.get("distinct_callers"))
     current_callers = _count(current.get("distinct_callers"))
@@ -338,6 +353,61 @@ def _has_new_evidence(
     )
 
 
+def _scope_concept_retry_evidence(
+    previous: Mapping[str, Any],
+    current: Mapping[str, Any],
+    structured_patch: Mapping[str, Any] | None,
+) -> Mapping[str, Any]:
+    if (
+        previous.get("concept_batch_fallback") is not True
+        or not current.get("discovery_run_id")
+        or not structured_patch
+        or _candidate_tables(structured_patch)
+    ):
+        return current
+    concepts = structured_patch.get("concepts")
+    if not isinstance(concepts, Mapping) or not concepts:
+        return current
+
+    previous_clusters = _clusters(previous)
+    old_tables = _tables(previous_clusters)
+    old_fingerprints = {
+        cluster["fingerprint"]
+        for cluster in previous_clusters
+        if isinstance(cluster.get("fingerprint"), str) and cluster["fingerprint"]
+    }
+    terms = concept_evidence_terms(concepts)
+    # A shared table can connect a new template or join to the stored batch.
+    # Keep this scope when saving a retry so unrelated tables do not join it.
+    return {
+        **current,
+        "concept_batch_fallback": True,
+        "sql_clusters": [
+            cluster
+            for cluster in _clusters(current)
+            if _tables([cluster]) & old_tables
+            or str(cluster.get("fingerprint") or "") in old_fingerprints
+            or concept_terms_match(concept_cluster_text(cluster), terms)
+        ],
+    }
+
+
+def retry_evidence(
+    proposal: CorrectionProposal,
+    current: Mapping[str, Any],
+    *,
+    structured_patch: Mapping[str, Any] | None = None,
+) -> Mapping[str, Any] | None:
+    """Return the evidence that allows retrying a matching proposal, if any."""
+    if proposal.status not in {"rejected", "reverted"}:
+        return None
+    previous = trigger_evidence(proposal.gate_report)
+    if not previous:
+        return None
+    current = _scope_concept_retry_evidence(previous, current, structured_patch)
+    return current if _has_new_evidence(previous, current, structured_patch) else None
+
+
 def blocks_retry(
     proposal: CorrectionProposal,
     current: Mapping[str, Any],
@@ -345,7 +415,4 @@ def blocks_retry(
     structured_patch: Mapping[str, Any] | None = None,
 ) -> bool:
     """Decide whether a matching row from duplicate_pool still blocks a candidate."""
-    if proposal.status not in {"rejected", "reverted"}:
-        return True
-    previous = trigger_evidence(proposal.gate_report)
-    return not previous or not _has_new_evidence(previous, current, structured_patch)
+    return retry_evidence(proposal, current, structured_patch=structured_patch) is None

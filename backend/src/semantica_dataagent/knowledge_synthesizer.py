@@ -106,6 +106,7 @@ class DuplicateCheckResult:
     new_keys: frozenset[OverrideKey] | None = None
     merge_proposal_id: str | None = None
     merge_batch_index: int | None = None
+    concept_retry_evidence: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -1370,6 +1371,7 @@ def check_duplicate_candidate(
     candidate_keys: frozenset[OverrideKey] = frozenset()
     first_overlap_id = None
     merge_proposal_id = None
+    concept_retry_evidence = None
     with sessions()() as db:
         proposals = proposal_suppression.duplicate_pool(
             db, project_id, ("pending", "applying", "reverting")
@@ -1423,15 +1425,22 @@ def check_duplicate_candidate(
                             other_sp, structured_patch, schema_index
                         )
                     )
-                    and proposal_suppression.blocks_retry(
+                ):
+                    retry_evidence = proposal_suppression.retry_evidence(
                         prop, raw_evidence or {}, structured_patch=structured_patch
                     )
-                ):
-                    return DuplicateCheckResult(
-                        True,
-                        duplicate_of=duplicate_of,
-                        reason=f"与{label}提案 {prop.id} 的结构化覆盖重叠",
-                    )
+                    if retry_evidence is None:
+                        return DuplicateCheckResult(
+                            True,
+                            duplicate_of=duplicate_of,
+                            reason=f"与{label}提案 {prop.id} 的结构化覆盖重叠",
+                        )
+                    if (
+                        concept_retry_evidence is None
+                        and retry_evidence.get("concept_batch_fallback") is True
+                    ):
+                        # Retain the newest matching rejection's evidence scope.
+                        concept_retry_evidence = retry_evidence
             if target_kind == "document" and prop_kind == "document":
                 other_fp = hashlib.sha256(
                     _normalize_text_for_dup(prop.patch).encode("utf-8")
@@ -1486,7 +1495,7 @@ def check_duplicate_candidate(
             new_keys=candidate_keys - covered_keys,
             merge_proposal_id=merge_proposal_id,
         )
-    return DuplicateCheckResult(False)
+    return DuplicateCheckResult(False, concept_retry_evidence=concept_retry_evidence)
 
 
 def _match_existing_doc(
@@ -1793,7 +1802,7 @@ def _build_single_candidate(
     evidence = {
         "source_type": source_type,
         "summary_reason": reason,
-        "trigger_evidence": dict(raw_evidence),
+        "trigger_evidence": dict(dup.concept_retry_evidence or raw_evidence),
     }
     return SynthesizedProposal(
         target=raw_target,

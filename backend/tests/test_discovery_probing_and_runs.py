@@ -4759,6 +4759,186 @@ def test_discovery_rejected_concept_retries_only_on_real_new_evidence(env, monke
         assert db.query(CorrectionProposal).count() == 2
 
 
+@pytest.mark.parametrize(
+    ("change", "expected_proposals"),
+    [
+        ("unchanged", 0),
+        ("unrelated", 0),
+        ("more_callers", 1),
+        ("more_callers_with_busier_cluster", 1),
+        ("more_callers_with_unrelated_cluster", 1),
+        ("new_fingerprint", 1),
+        ("new_table", 1),
+    ],
+)
+def test_discovery_tableless_chinese_concept_retries_only_with_related_growth(
+    env, monkeypatch, change, expected_proposals
+):
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    client, admin_token, owner_id, _, _ = env
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "50")
+    monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
+    sql = "SELECT SUM(amount) FROM shop.dwd_orders"
+    first_rows = [[sql, "EOF", f"u{i}"] for i in range(1, 4)]
+    with_busier_cluster = change == "more_callers_with_busier_cluster"
+    if with_busier_cluster:
+        first_rows += [
+            ["SELECT COUNT(*) FROM shop.dim_city", "EOF", f"v{i}"] for i in range(8)
+        ]
+    new_sql = {
+        "unchanged": None,
+        "unrelated": "SELECT COUNT(*) FROM shop.dim_city",
+        "more_callers": sql,
+        "more_callers_with_busier_cluster": sql,
+        "more_callers_with_unrelated_cluster": sql,
+        "new_fingerprint": "SELECT AVG(amount) FROM shop.dwd_orders",
+        "new_table": (
+            "SELECT SUM(o.amount) FROM shop.dwd_orders o "
+            "JOIN shop.dim_city c ON o.city_code = c.city_code"
+        ),
+    }[change]
+    slug = "chengjiao_e"
+    patch = {
+        "version": 1,
+        "concepts": {
+            slug: {
+                "name": "成交额",
+                "synonyms": ["销售额"],
+                "description": "订单成交额",
+            }
+        },
+    }
+    _stub_discovery_history(
+        env, monkeypatch, first_rows, columns=("sql_text", "exec_status", "caller")
+    )
+    first = _run_concept_discovery(
+        client, admin_token, owner_id, slug=slug, patch=patch
+    )
+    assert first["proposals_created"] == 1
+    proposal_id = first["proposal_ids"][0]
+    response = client.get(
+        f"/api/v1/corrections/{proposal_id}", headers=_headers(admin_token)
+    )
+    assert response.status_code == 200, response.text
+    evidence = response.json()["gate_report"]["discovery_evidence"]
+    first_clusters = {
+        tuple(cluster["tables"]): cluster["distinct_callers"]
+        for cluster in evidence["sql_clusters"]
+    }
+    expected_clusters = {("shop.dwd_orders",): 3}
+    if with_busier_cluster:
+        expected_clusters[("shop.dim_city",)] = 8
+    assert first_clusters == expected_clusters
+    assert evidence["distinct_callers"] == (8 if with_busier_cluster else 3)
+
+    with sessions().begin() as db:
+        row = db.get(CorrectionProposal, proposal_id)
+        row.status = "rejected"
+        row.reviewed_at = datetime.now(UTC).replace(tzinfo=None)
+
+    extra_rows = [[new_sql, "EOF", f"u{i}"] for i in range(4, 7)] if new_sql else []
+    if change == "more_callers_with_unrelated_cluster":
+        extra_rows += [
+            ["SELECT COUNT(*) FROM shop.dim_city", "EOF", f"v{i}"] for i in range(3)
+        ]
+    _stub_discovery_history(
+        env,
+        monkeypatch,
+        [*first_rows, *extra_rows],
+        columns=("sql_text", "exec_status", "caller"),
+    )
+    retried = _run_concept_discovery(
+        client, admin_token, owner_id, slug=slug, patch=patch
+    )
+    assert retried["proposals_created"] == expected_proposals
+    candidate = retried["candidates"][0]
+    assert candidate["decision"] == (
+        "proposed" if expected_proposals else "deduplicated"
+    )
+    if new_sql == sql:
+        orders_cluster = next(
+            cluster
+            for cluster in candidate["evidence"]["sql_clusters"]
+            if cluster["tables"] == ["shop.dwd_orders"]
+        )
+        assert orders_cluster["distinct_callers"] == 6
+    if change == "more_callers_with_unrelated_cluster":
+        with sessions().begin() as db:
+            row = db.get(CorrectionProposal, retried["proposal_ids"][0])
+            row.status = "rejected"
+            row.reviewed_at = datetime.now(UTC).replace(tzinfo=None)
+        _stub_discovery_history(
+            env,
+            monkeypatch,
+            [
+                *first_rows,
+                *extra_rows,
+                *[
+                    ["SELECT COUNT(city_code) FROM shop.dim_city", "EOF", f"w{i}"]
+                    for i in range(3)
+                ],
+            ],
+            columns=("sql_text", "exec_status", "caller"),
+        )
+        unrelated = _run_concept_discovery(
+            client, admin_token, owner_id, slug=slug, patch=patch
+        )
+        assert unrelated["proposals_created"] == 0
+        assert unrelated["candidates"][0]["decision"] == "deduplicated"
+        assert candidate["evidence"]["sql_clusters"] == [orders_cluster]
+
+
+def test_discovery_tableless_chinese_concept_uses_its_synthesis_batch(env, monkeypatch):
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.discovery_runner import (
+        create_discovery_run,
+        execute_discovery_run,
+    )
+
+    client, admin_token, owner_id, _, _ = env
+    monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "1")
+    monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
+    rows = [
+        *[["SELECT COUNT(*) FROM shop.dim_city", "EOF", f"v{i}"] for i in range(6)],
+        *[
+            ["SELECT SUM(amount) FROM shop.dwd_orders", "EOF", f"u{i}"]
+            for i in range(3)
+        ],
+    ]
+    _stub_discovery_history(
+        env, monkeypatch, rows, columns=("sql_text", "exec_status", "caller")
+    )
+
+    def llm_fn(context):
+        if context["evidence"]["sql_clusters"][0]["tables"] != ["shop.dwd_orders"]:
+            return {"proposals": []}
+        return {
+            "proposals": [
+                {
+                    "route": "override",
+                    "target": "concept:chengjiao_e",
+                    "reason": "从高频查询归纳业务概念",
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {"chengjiao_e": {"name": "成交额"}},
+                    },
+                }
+            ]
+        }
+
+    run_id = create_discovery_run("default", owner_id=owner_id)["id"]
+    execute_discovery_run(run_id, owner_id=owner_id, llm_fn=llm_fn)
+    detail = _wait_run_terminal(client, admin_token, run_id)
+    assert detail["proposals_created"] == 1
+    evidence = detail["candidates"][0]["evidence"]
+    assert [cluster["tables"] for cluster in evidence["sql_clusters"]] == [
+        ["shop.dwd_orders"]
+    ]
+    assert evidence["distinct_callers"] == 3
+
+
 def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
     from semantica_dataagent import knowledge
     from semantica_dataagent.db import CorrectionProposal, sessions
