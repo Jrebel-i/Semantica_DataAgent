@@ -497,6 +497,94 @@ def _parser() -> argparse.ArgumentParser:
         "--task-namespace",
         help="optional namespace prefix for emitted canonical task names",
     )
+    triage_cmd = commands.add_parser(
+        "migrate-triage",
+        help="read-only scan of legacy tokens to generate an eval-token triage manifest",
+    )
+    triage_cmd.add_argument(
+        "--db",
+        type=Path,
+        help="SQLite database path (defaults to DATAAGENT_DB_PATH)",
+    )
+    triage_cmd.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        help="write triage JSON manifest atomically to a file instead of stdout",
+    )
+    offline_cmd = commands.add_parser(
+        "migrate-offline",
+        help="run write-drained backup, Alembic upgrade, eval triage, and read-only verification",
+    )
+    offline_cmd.add_argument(
+        "--db",
+        type=Path,
+        help="source SQLite database path (defaults to DATAAGENT_DB_PATH)",
+    )
+    offline_cmd.add_argument(
+        "--triage-manifest",
+        type=Path,
+        help="administrator-confirmed JSON triage manifest",
+    )
+    offline_cmd.add_argument(
+        "--backup",
+        type=Path,
+        help="explicit consistent SQLite backup output path",
+    )
+    offline_cmd.add_argument(
+        "--isolated-copy",
+        type=Path,
+        help="rehearse upgrade and verification on an isolated copy without modifying --db",
+    )
+    offline_cmd.add_argument(
+        "--rollback-on-failure",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="automatically restore from backup if upgrade or verification fails (default: true)",
+    )
+    offline_cmd.add_argument(
+        "--source-dir",
+        action="append",
+        type=Path,
+        default=[],
+        help="optional Git source directory to verify upload author attribution (repeatable)",
+    )
+    verify_cmd = commands.add_parser(
+        "migrate-verify",
+        help="run read-only post-migration verification of users, permissions, and attribution",
+    )
+    verify_cmd.add_argument(
+        "--db",
+        type=Path,
+        help="SQLite database path to verify read-only (defaults to DATAAGENT_DB_PATH)",
+    )
+    verify_cmd.add_argument(
+        "--triage-manifest",
+        type=Path,
+        help="optional JSON triage manifest to check eval/unconfirmed decisions against",
+    )
+    verify_cmd.add_argument(
+        "--source-dir",
+        action="append",
+        type=Path,
+        default=[],
+        help="optional Git source directory to verify upload author attribution (repeatable)",
+    )
+    rollback_cmd = commands.add_parser(
+        "migrate-rollback",
+        help="atomically restore a database from a consistent pre-migration SQLite backup",
+    )
+    rollback_cmd.add_argument(
+        "--backup",
+        required=True,
+        type=Path,
+        help="path to the consistent pre-migration SQLite backup",
+    )
+    rollback_cmd.add_argument(
+        "--db",
+        type=Path,
+        help="target SQLite database path to restore (defaults to DATAAGENT_DB_PATH)",
+    )
     return parser
 
 
@@ -578,9 +666,10 @@ def _score_questions(args, questions, generation, provider_and_url):
         cleanup_workspace,
         collect_agent_answers,
         generation_eval_token,
-        remove_token,
+        issue_eval_credential,
+        remote_eval_credential,
+        revoke_eval_credential,
         run_evaluation,
-        temporary_token,
     )
 
     project = getattr(args, "project", None)
@@ -608,22 +697,32 @@ def _score_questions(args, questions, generation, provider_and_url):
         if args.mcp_url:
             mcp_url = args.mcp_url
         mcp_url = _mcp_url_with_project(mcp_url, project)
+        target_project = project or DEFAULT_PROJECT_ID
         marker = (
-            generation_eval_token(mcp_url, project or DEFAULT_PROJECT_ID, generation)
+            generation_eval_token(mcp_url, target_project, generation)
             if generation
             else nullcontext()
         )
         token = os.environ.get("DATAAGENT_EVAL_MCP_TOKEN")
-        token_id = None
+        credential_id: str | None = None
+        remote_cred = nullcontext()
         if not token:
-            if not os.environ.get("DATAAGENT_DB_PATH"):
-                raise SystemExit(
-                    "DATAAGENT_DB_PATH is required to create a temporary MCP token"
+            if os.environ.get("DATAAGENT_DB_PATH"):
+                try:
+                    token, credential_id = issue_eval_credential(
+                        project, generation=generation
+                    )
+                except ValueError as exc:
+                    raise SystemExit(str(exc)) from None
+            elif os.environ.get("DATAAGENT_EVAL_ADMIN_TOKEN"):
+                remote_cred = remote_eval_credential(
+                    mcp_url, target_project, generation=generation
                 )
-            try:
-                token, token_id = temporary_token(project)
-            except ValueError as exc:
-                raise SystemExit(str(exc)) from None
+            else:
+                raise SystemExit(
+                    "DATAAGENT_DB_PATH or DATAAGENT_EVAL_ADMIN_TOKEN is required "
+                    "to create a scoped evaluation MCP credential"
+                )
         created_workspace = args.workspace is None or any(
             getattr(question, "split", None) == "holdout" for question in questions
         )
@@ -638,7 +737,8 @@ def _score_questions(args, questions, generation, provider_and_url):
                 if created_workspace
                 else args.workspace
             )
-            with marker as eval_token:
+            with marker as eval_token, remote_cred as remote_token:
+                effective_token = token or remote_token
                 marker_kwargs = (
                     {
                         "mcp_eval_token": eval_token,
@@ -654,7 +754,7 @@ def _score_questions(args, questions, generation, provider_and_url):
                         model=args.model,
                         provider=provider,
                         mcp_url=mcp_url,
-                        mcp_token=token,
+                        mcp_token=effective_token,
                         workspace=workspace,
                         timeout=args.agent_timeout,
                         **marker_kwargs,
@@ -681,8 +781,8 @@ def _score_questions(args, questions, generation, provider_and_url):
                 ),
             )
         finally:
-            if token_id is not None:
-                remove_token(token_id)
+            if credential_id is not None:
+                revoke_eval_credential(credential_id)
             if created_workspace and workspace is not None:
                 cleanup_workspace(workspace)
 
@@ -796,5 +896,141 @@ def main(argv: list[str] | None = None) -> int:
             f"tasks={len(result.tasks)} "
             f"ossie={written['ossie']}"
         )
+        return 0
+    if args.command == "migrate-triage":
+        import json
+
+        from .legacy_migration import (
+            inspect_eval_token_candidates,
+            write_triage_manifest,
+        )
+
+        db_path = args.db or (
+            Path(os.environ["DATAAGENT_DB_PATH"])
+            if os.environ.get("DATAAGENT_DB_PATH")
+            else None
+        )
+        if db_path is None:
+            print(
+                "migrate-triage failed: --db or DATAAGENT_DB_PATH is required",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            if args.output is not None:
+                manifest = write_triage_manifest(db_path, args.output)
+            else:
+                manifest = inspect_eval_token_candidates(db_path)
+                sys.stdout.write(
+                    json.dumps(manifest, ensure_ascii=False, indent=2, sort_keys=True)
+                    + "\n"
+                )
+                sys.stdout.flush()
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"migrate-triage failed: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if args.command == "migrate-offline":
+        import json
+
+        from .legacy_migration import (
+            OfflineMigrationError,
+            load_triage_manifest,
+            run_offline_migration,
+        )
+
+        db_path = args.db or (
+            Path(os.environ["DATAAGENT_DB_PATH"])
+            if os.environ.get("DATAAGENT_DB_PATH")
+            else None
+        )
+        if db_path is None:
+            print(
+                "migrate-offline failed: --db or DATAAGENT_DB_PATH is required",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            decisions = (
+                load_triage_manifest(args.triage_manifest)
+                if args.triage_manifest is not None
+                else None
+            )
+            result = run_offline_migration(
+                db_path,
+                triage_decisions=decisions,
+                backup_path=args.backup,
+                isolated_copy=args.isolated_copy,
+                rollback_on_failure=args.rollback_on_failure,
+                source_dirs=args.source_dir,
+            )
+        except (OfflineMigrationError, ValueError, OSError, sqlite3.Error) as exc:
+            print(f"migrate-offline failed: {exc}", file=sys.stderr)
+            return 1
+        sys.stdout.write(
+            json.dumps(result.to_dict(), ensure_ascii=False, indent=2, sort_keys=True)
+            + "\n"
+        )
+        sys.stdout.flush()
+        return 0
+    if args.command == "migrate-verify":
+        import json
+
+        from .legacy_migration import (
+            load_triage_manifest,
+            verify_migrated_database,
+        )
+
+        db_path = args.db or (
+            Path(os.environ["DATAAGENT_DB_PATH"])
+            if os.environ.get("DATAAGENT_DB_PATH")
+            else None
+        )
+        if db_path is None:
+            print(
+                "migrate-verify failed: --db or DATAAGENT_DB_PATH is required",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            decisions = (
+                load_triage_manifest(args.triage_manifest)
+                if args.triage_manifest is not None
+                else None
+            )
+            report = verify_migrated_database(
+                db_path,
+                decisions=decisions,
+                source_dirs=args.source_dir,
+            )
+        except (ValueError, OSError, sqlite3.Error) as exc:
+            print(f"migrate-verify failed: {exc}", file=sys.stderr)
+            return 1
+        sys.stdout.write(
+            json.dumps(report.to_dict(), ensure_ascii=False, indent=2, sort_keys=True)
+            + "\n"
+        )
+        sys.stdout.flush()
+        return 0 if report.ok else 1
+    if args.command == "migrate-rollback":
+        from .legacy_migration import OfflineMigrationError, restore_database_backup
+
+        db_path = args.db or (
+            Path(os.environ["DATAAGENT_DB_PATH"])
+            if os.environ.get("DATAAGENT_DB_PATH")
+            else None
+        )
+        if db_path is None:
+            print(
+                "migrate-rollback failed: --db or DATAAGENT_DB_PATH is required",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            restore_database_backup(args.backup, db_path)
+        except (OfflineMigrationError, OSError, sqlite3.Error) as exc:
+            print(f"migrate-rollback failed: {exc}", file=sys.stderr)
+            return 1
+        print(f"restored {db_path} from {args.backup}")
         return 0
     return _run_eval(args)

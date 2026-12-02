@@ -556,6 +556,11 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         "eval_question_created": eval_created.json(),
         "eval_questions": c.get("/api/v1/eval-questions", headers=headers).json(),
         "eval_question_patched": eval_patched.json(),
+        "eval_token_issued": c.post(
+            "/api/v1/eval-tokens",
+            headers=headers,
+            json={"project_id": "default"},
+        ).json(),
     }
     failures = {
         name: problems

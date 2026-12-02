@@ -1,4 +1,4 @@
-"""Evaluation command project parameter scopes agent MCP access (#355)."""
+"""Evaluation command project parameter scopes agent MCP access (#355, updated for #513)."""
 
 from __future__ import annotations
 
@@ -47,10 +47,8 @@ def _server_encryption_key(ctx):
 
 
 def check_issue_355_eval_project_scopes_mcp(ctx):
-    from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import ProjectMember, sessions
-    from semantica_dataagent.eval import remove_token, temporary_token
-    from semantica_dataagent.mcp_project import MCPProjectRejection, resolve_mcp_project
+    from semantica_dataagent.db import EvalCredential, Token, User, sessions
+    from semantica_dataagent.eval import issue_eval_credential, revoke_eval_credential
 
     name = f"i355_{ctx.generation}_{uuid.uuid4().hex[:6]}"
     created = ctx.rest.post(
@@ -68,40 +66,33 @@ def check_issue_355_eval_project_scopes_mcp(ctx):
 
     previous_db = os.environ.get("DATAAGENT_DB_PATH")
     previous_key = os.environ.get("DATAAGENT_ENCRYPTION_KEY")
-    token = token_id = None
+    token = cred_id = None
     try:
         os.environ["DATAAGENT_DB_PATH"] = str(ctx.runtime.db_path)
         os.environ["DATAAGENT_ENCRYPTION_KEY"] = _server_encryption_key(ctx)
-        token, token_id = temporary_token(project)
         with sessions()() as db:
-            member = db.get(ProjectMember, (project, token_id))
+            users_before = db.query(User).count()
+            tokens_before = db.query(Token).count()
+        token, cred_id = issue_eval_credential(project)
+        with sessions()() as db:
             ctx.require(
-                member is not None and member.role == "member",
-                f"临时令牌没有目标项目成员权限: {member}",
+                db.query(User).count() == users_before
+                and db.query(Token).count() == tokens_before,
+                "专用评测凭据不得写入 users 或 tokens 表",
             )
+            row = db.query(EvalCredential).filter_by(id=cred_id).one_or_none()
             ctx.require(
-                db.get(ProjectMember, ("default", token_id)) is None,
-                "临时令牌不应再获得默认项目权限",
+                row is not None and row.project_id == project,
+                f"专用评测凭据未绑定目标项目: {row}",
             )
 
-        requester = Requester(id=token_id, role="user", token=token)
-        ctx.require(
-            resolve_mcp_project(requester, None, None) == project,
-            "单项目令牌应默认解析到目标项目",
-        )
-        try:
-            resolve_mcp_project(requester, None, "default")
-        except MCPProjectRejection:
-            pass
-        else:
-            raise AssertionError("临时令牌不应能访问默认项目")
-
-        listed = ctx.rest.get(
+        rest_projects = ctx.rest.get(
             "/api/v1/projects", headers={"Authorization": f"Bearer {token}"}
         )
-        ctx.require(listed.status_code == 200, listed.text)
-        ids = [row["id"] for row in listed.json()]
-        ctx.require(ids == [project], f"临时令牌可见项目不唯一: {ids}")
+        ctx.require(
+            rest_projects.status_code == 401,
+            f"专用评测凭据在普通 REST 登录入口必须返回 401: {rest_projects.status_code}",
+        )
 
         session = ctx.open_mcp(token, project=project)
         value = _tool_value(session.call_tool("get_capabilities", {}, timeout=60))
@@ -122,8 +113,8 @@ def check_issue_355_eval_project_scopes_mcp(ctx):
             failure = str(exc)
         ctx.require(failure is None, failure or "MCP 会话不应接受默认项目覆盖")
     finally:
-        if token_id is not None:
-            remove_token(token_id)
+        if cred_id is not None:
+            revoke_eval_credential(cred_id)
         if previous_db is None:
             os.environ.pop("DATAAGENT_DB_PATH", None)
         else:

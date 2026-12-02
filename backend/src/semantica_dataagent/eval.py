@@ -11,7 +11,7 @@ import random
 import re
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -1063,49 +1063,101 @@ def generation_eval_token(mcp_url: str, project_id: str, generation: str):
                     raise FreezeError("无法撤销代绑定评测标记") from None
 
 
-def temporary_token(project_id: str | None = None) -> tuple[str, str]:
-    """Create a short-lived user token so the agent can call this MCP server."""
-    import secrets
+@contextmanager
+def remote_eval_credential(
+    mcp_url: str,
+    project_id: str,
+    *,
+    generation: str | None = None,
+    allowed_tools: Sequence[str] | None = None,
+    ttl_seconds: int = 3600,
+):
+    """Mint and revoke a scoped evaluation credential via the server REST API."""
+    from .eval_freeze import FreezeError
 
-    from .db import Project, ProjectMember, Token, digest, sessions
-    from .project_api import ensure_default_project_member
+    admin_token = os.environ.get("DATAAGENT_EVAL_ADMIN_TOKEN")
+    if not admin_token:
+        raise FreezeError(
+            "DATAAGENT_EVAL_ADMIN_TOKEN is required to issue a remote eval credential"
+        )
+    parts = urlsplit(mcp_url)
+    path = parts.path.rstrip("/")
+    if not path.endswith("/mcp"):
+        raise FreezeError("remote eval credential requires an MCP URL ending in /mcp")
+    base_url = urlunsplit((parts.scheme, parts.netloc, path[:-4] + "/", "", ""))
+    payload: dict[str, Any] = {
+        "project_id": project_id,
+        "ttl_seconds": ttl_seconds,
+    }
+    if generation is not None:
+        payload["generation"] = generation
+    if allowed_tools is not None:
+        payload["allowed_tools"] = list(allowed_tools)
+    with httpx.Client(
+        base_url=base_url, headers={"Authorization": f"Bearer {admin_token}"}
+    ) as client:
+        try:
+            response = client.post("api/v1/eval-tokens", json=payload)
+            response.raise_for_status()
+            token = response.json()["token"]
+        except (httpx.HTTPError, KeyError, ValueError):
+            raise FreezeError("无法签发专用评测凭据") from None
+        failure = None
+        try:
+            yield token
+        except BaseException as exc:
+            failure = exc
+            raise
+        finally:
+            try:
+                response = client.post(
+                    "api/v1/eval-tokens/revoke", json={"token": token}
+                )
+                response.raise_for_status()
+            except (httpx.HTTPError, ValueError):
+                logging.getLogger(__name__).warning("无法撤销专用评测凭据")
+                if failure is None:
+                    raise FreezeError("无法撤销专用评测凭据") from None
+
+
+def issue_eval_credential(
+    project_id: str | None = None,
+    *,
+    generation: str | None = None,
+    allowed_tools: Sequence[str] | None = None,
+    ttl_seconds: int = 3600,
+) -> tuple[str, str]:
+    """Issue a TTL-limited, project- and tool-bound evaluation MCP credential.
+
+    Never writes to ``users``, ``tokens``, or ``project_members``; the issued
+    credential is stored exclusively in ``eval_credentials`` and is rejected
+    with 401 on workbench and ordinary REST login endpoints.
+    """
+    from . import project_context
+    from .mcp_context import issue_eval_credential as _issue_eval_credential
     from .project_context import DEFAULT_PROJECT_ID
 
-    plaintext = secrets.token_urlsafe(32)
-    with sessions().begin() as db:
-        if (
-            project_id not in (None, DEFAULT_PROJECT_ID)
-            and db.get(Project, project_id) is None
-        ):
-            raise ValueError(f"project not found: {project_id}")
-        row = Token(
-            digest=digest(plaintext),
-            name=f"eval-{uuid.uuid4().hex[:8]}",
-            role="user",
-        )
-        db.add(row)
-        db.flush()
-        if project_id in (None, DEFAULT_PROJECT_ID):
-            ensure_default_project_member(db, row)
-        else:
-            db.add(
-                ProjectMember(
-                    project_id=project_id,
-                    token_id=row.id,
-                    role="member",
-                )
-            )
-        return plaintext, row.id
+    target_project = project_id or DEFAULT_PROJECT_ID
+    if generation is not None and not project_context.generation_is_built(
+        target_project, generation
+    ):
+        raise ValueError(f"generation not found: {generation}")
+    plaintext, binding = _issue_eval_credential(
+        target_project,
+        generation=generation,
+        allowed_tools=allowed_tools,
+        ttl_seconds=ttl_seconds,
+        created_by="cli-eval",
+        require_project_exists=True,
+    )
+    return plaintext, binding.id
 
 
-def remove_token(token_id: str) -> None:
-    from .db import ProjectMember, Token, sessions
+def revoke_eval_credential(credential_id_or_token: str) -> None:
+    """Revoke a dedicated evaluation credential by its id or plaintext secret."""
+    from .mcp_context import unregister_eval_token
 
-    with sessions().begin() as db:
-        db.query(ProjectMember).filter_by(token_id=token_id).delete()
-        row = db.get(Token, token_id)
-        if row is not None:
-            db.delete(row)
+    unregister_eval_token(credential_id_or_token)
 
 
 def cleanup_workspace(path: str | Path) -> None:

@@ -7,7 +7,16 @@ from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import update
 
-from .db import AgentCredential, Conversation, Token, Turn, User, digest, sessions
+from .db import (
+    AgentCredential,
+    Conversation,
+    Project,
+    Token,
+    Turn,
+    User,
+    digest,
+    sessions,
+)
 from .project_context import ARCHIVED_DETAIL, project_is_frozen
 
 bearer = HTTPBearer(auto_error=False)
@@ -19,6 +28,9 @@ class Requester:
     role: str
     token: str
     project_id: str | None = None
+    credential_type: str = "user"
+    allowed_tools: frozenset[str] | None = None
+    generation: str | None = None
 
 
 def _authenticated(
@@ -94,31 +106,50 @@ def authenticate_mcp(credentials, conversation_id, turn_id) -> Requester:
         raise HTTPException(401, "Invalid token")
     with sessions()() as db:
         scoped = db.get(AgentCredential, digest(credentials.credentials))
-        if (
-            scoped is None
-            or scoped.conversation_id != conversation_id
-            or str(scoped.turn_id) != turn_id
-        ):
-            raise HTTPException(401, "Invalid token")
-        turn = db.get(Turn, scoped.turn_id)
-        owner = db.get(User, scoped.owner_id)
-        if project_is_frozen(scoped.project_id):
-            raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
-        if (
-            turn is None
-            or turn.status != "running"
-            or turn.conversation_id != conversation_id
-            or owner is None
-            or owner.status != "active"
-            or owner.credential_version != scoped.credential_version
-        ):
-            raise HTTPException(401, "Invalid token")
-        return Requester(
-            id=owner.id,
-            role=owner.role,
-            token=credentials.credentials,
-            project_id=scoped.project_id,
-        )
+        if scoped is not None:
+            if (
+                scoped.conversation_id != conversation_id
+                or str(scoped.turn_id) != turn_id
+            ):
+                raise HTTPException(401, "Invalid token")
+            turn = db.get(Turn, scoped.turn_id)
+            owner = db.get(User, scoped.owner_id)
+            if project_is_frozen(scoped.project_id):
+                raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
+            if (
+                turn is None
+                or turn.status != "running"
+                or turn.conversation_id != conversation_id
+                or owner is None
+                or owner.status != "active"
+                or owner.credential_version != scoped.credential_version
+            ):
+                raise HTTPException(401, "Invalid token")
+            return Requester(
+                id=owner.id,
+                role=owner.role,
+                token=credentials.credentials,
+                project_id=scoped.project_id,
+                credential_type="agent",
+            )
+        from .mcp_context import resolve_eval_credential
+
+        eval_cred = resolve_eval_credential(credentials.credentials)
+        if eval_cred is not None:
+            if db.get(Project, eval_cred.project_id) is None:
+                raise HTTPException(401, "Invalid token")
+            if project_is_frozen(eval_cred.project_id):
+                raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
+            return Requester(
+                id=eval_cred.id,
+                role="eval",
+                token=credentials.credentials,
+                project_id=eval_cred.project_id,
+                credential_type="eval",
+                allowed_tools=eval_cred.allowed_tools,
+                generation=eval_cred.generation,
+            )
+        raise HTTPException(401, "Invalid token")
 
 
 def current_user(

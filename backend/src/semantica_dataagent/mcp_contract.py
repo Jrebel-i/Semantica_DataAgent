@@ -275,7 +275,9 @@ def classify_error(exc):
 
 def install_contract(server):
     from .mcp_context import (
+        DEFAULT_EVAL_ALLOWED_TOOLS,
         bind_search_meta_slot,
+        current_allowed_tools,
         current_project_id,
         current_project_type,
     )
@@ -305,6 +307,7 @@ def install_contract(server):
             project_type = await asyncio.to_thread(current_project_type)
         except Exception:  # noqa: BLE001 - the capability guard fails closed
             project_type = None
+        allowed_tools = current_allowed_tools()
         result.root.tools = (
             []
             if project_type is None
@@ -312,6 +315,7 @@ def install_contract(server):
                 tool
                 for tool in result.root.tools
                 if supports_tool(project_type, tool.name)
+                and (allowed_tools is None or tool.name in allowed_tools)
             ]
         )
         return result
@@ -327,6 +331,11 @@ def install_contract(server):
         try:
             project_type = await asyncio.to_thread(current_project_type)
             ensure_tool_supported(project_type, name)
+            allowed_tools = current_allowed_tools()
+            if allowed_tools is not None and name not in allowed_tools:
+                if name not in DEFAULT_EVAL_ALLOWED_TOOLS:
+                    raise ToolInvalidInput("该工具不适用于只读评测")
+                raise ToolInvalidInput("当前评测凭据未授权调用此工具")
             is_warehouse_docs_search = (
                 name == "search_knowledge"
                 and project_type == "warehouse"
