@@ -695,8 +695,13 @@ def test_raw_sample_clusters_compare_only_candidate_tables(matches, blocked):
 
 @pytest.mark.parametrize(
     "ref",
-    ["field:shop.refunds.amount", "table:shop.refunds"],
-    ids=["field", "table"],
+    [
+        "field:shop.refunds.amount",
+        "table:shop.refunds",
+        "field:hive.shop.refunds.amount",
+        "table:hive.shop.refunds",
+    ],
+    ids=["field", "table", "catalog-field", "catalog-table"],
 )
 def test_concept_mappings_scope_retry_evidence_to_mapped_tables(ref):
     previous = {

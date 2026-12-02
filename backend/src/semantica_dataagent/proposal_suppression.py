@@ -125,8 +125,10 @@ def _candidate_tables(patch: Mapping[str, Any]) -> set[str]:
     return {name.lower() for name in refs}
 
 
-def concept_mapping_target(ref: Any) -> tuple[str, str, str, str | None] | None:
-    """Parse a concept ``maps_to`` ref into kind, database, table, and column."""
+def concept_mapping_target(
+    ref: Any,
+) -> tuple[str, str | None, str, str, str | None] | None:
+    """Parse a concept ``maps_to`` ref, including optional catalog qualification."""
     value = str(ref or "").strip()
     prefix, separator, target = value.partition(":")
     if not separator:
@@ -136,19 +138,23 @@ def concept_mapping_target(ref: Any) -> tuple[str, str, str, str | None] | None:
     if not all(parts):
         return None
     if kind == "table" and len(parts) == 2:
-        return kind, parts[0], parts[1], None
+        return kind, None, parts[0], parts[1], None
+    if kind == "table" and len(parts) == 3:
+        return kind, parts[0], parts[1], parts[2], None
     if kind == "field" and len(parts) == 3:
-        return kind, parts[0], parts[1], parts[2]
+        return kind, None, parts[0], parts[1], parts[2]
+    if kind == "field" and len(parts) == 4:
+        return kind, parts[0], parts[1], parts[2], parts[3]
     return None
 
 
 def concept_mapping_table(ref: Any) -> str | None:
-    """Return ``database.table`` for a concept ``maps_to`` ref."""
+    """Return the target table ref for a concept ``maps_to`` ref."""
     mapping = concept_mapping_target(ref)
     if mapping is None:
         return None
-    _, database, table, _ = mapping
-    return f"{database}.{table}"
+    _, catalog, database, table, _ = mapping
+    return ".".join(part for part in (catalog, database, table) if part)
 
 
 def concept_evidence_terms(concepts: Mapping[str, Any]) -> set[str]:
@@ -179,7 +185,7 @@ def concept_terms_match(text: str, terms: set[str]) -> bool:
     )
 
 
-def _cluster_text(cluster: Mapping[str, Any]) -> str:
+def concept_cluster_text(cluster: Mapping[str, Any]) -> str:
     return " ".join(
         [
             str(cluster.get("template_sql") or ""),
@@ -271,27 +277,9 @@ def _has_new_evidence(
         and "query_history_frequency" not in current
     )
     if raw_cluster_batch and current_clusters and structured_patch:
+        refs = _candidate_tables(structured_patch)
         concepts = structured_patch.get("concepts")
-        if isinstance(concepts, Mapping) and concepts:
-            refs = _candidate_tables(structured_patch)
-            if refs:
-                current_clusters = [
-                    cluster
-                    for cluster in current_clusters
-                    if any(
-                        _matches_candidate_table(table, refs)
-                        for table in _tables([cluster])
-                    )
-                ]
-            else:
-                terms = concept_evidence_terms(concepts)
-                current_clusters = [
-                    cluster
-                    for cluster in current_clusters
-                    if concept_terms_match(_cluster_text(cluster), terms)
-                ]
-        else:
-            refs = _candidate_tables(structured_patch)
+        if refs:
             relevant = [
                 cluster
                 for cluster in current_clusters
@@ -302,6 +290,13 @@ def _has_new_evidence(
             ]
             if relevant:
                 current_clusters = relevant
+        elif isinstance(concepts, Mapping) and concepts:
+            terms = concept_evidence_terms(concepts)
+            current_clusters = [
+                cluster
+                for cluster in current_clusters
+                if concept_terms_match(concept_cluster_text(cluster), terms)
+            ]
 
     frequency_clusters = current_clusters
     if raw_cluster_batch and len(previous_clusters) == _PERSISTED_CLUSTER_LIMIT:

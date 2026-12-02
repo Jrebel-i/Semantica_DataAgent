@@ -317,6 +317,8 @@ def _build_system_prompt(allow_multi: bool) -> str:
         "省略该字段表示保留原值。"
         "已有概念清单见 existing_overrides.concepts，必须复用已有 slug，避免同义重复造概念。"
         "concepts[*].maps_to[*].ref 只能是 table:<database>.<table> 或 field:<database>.<table>.<column>；"
+        "表带 catalog 时必须写成 table:<catalog>.<database>.<table> 或 "
+        "field:<catalog>.<database>.<table>.<column>，不能省略 catalog；"
         "concepts[*].references 只能是 document:<path>。该格式约束对 discovery、feedback、evolution 均适用。\n"
         "2. 若变更属于跨表业务规则、专题口径说明、常见问题排查或文档型项目知识，优先合并进已有最匹配的 Markdown 文档对应章节："
         '设置 route="existing_document"，target 为该文档的 ref（不可选择 generated=true 的派生文档），并在 patch 中输出整合后的完整 Markdown 文档全文。\n'

@@ -4364,6 +4364,8 @@ def test_concept_prompt_documents_format_and_replacement_contract():
     system = _build_system_prompt(True)
     assert "table:<database>.<table>" in system
     assert "field:<database>.<table>.<column>" in system
+    assert "table:<catalog>.<database>.<table>" in system
+    assert "field:<catalog>.<database>.<table>.<column>" in system
     assert "references 只能是 document:<path>" in system
     assert "必须给出完整列表" in system
     discovery = describe_discovery_evidence(
@@ -4434,6 +4436,7 @@ def _run_concept_discovery(
 def test_discovery_concept_kind_and_referenced_tables_units():
     from semantica_dataagent.discovery_runner import (
         _candidate_kind_for_proposal,
+        _concept_mapping_gate_errors,
         _proposal_duplicates_existing_relationship,
         _proposal_referenced_tables,
         _table_matches,
@@ -4488,16 +4491,61 @@ def test_discovery_concept_kind_and_referenced_tables_units():
                 "maps_to": [
                     {"ref": "table:SHOP.DWD_ORDERS"},
                     {"ref": "field:shop.dim_user.id"},
+                    {"ref": "field:hive.shop.dwd_orders.amount"},
                 ],
                 "references": ["document:manual/orders.md"],
             }
         },
     }
     refs = _proposal_referenced_tables(proposal("concept:order_gmv", patch))
-    assert refs == {"shop.dwd_orders", "shop.dim_user"}
+    assert refs == {"shop.dwd_orders", "shop.dim_user", "hive.shop.dwd_orders"}
     assert _table_matches(refs, "shop.dwd_orders")
     assert _table_matches(refs, "catalog.shop.dim_user")
     assert not _table_matches(refs, "manual.orders.md")
+
+    catalog_tables = [
+        {
+            "catalog": "hive",
+            "database": "shop",
+            "name": "dwd_orders",
+            "fields": [{"name": "amount"}],
+        },
+        {
+            "catalog": "internal",
+            "database": "shop",
+            "name": "dwd_orders",
+            "fields": [{"name": "amount"}],
+        },
+    ]
+    catalog_patch = {
+        "version": 1,
+        "concepts": {
+            "order_gmv": {
+                "name": "订单成交金额",
+                "maps_to": [{"ref": "field:hive.shop.dwd_orders.amount"}],
+            }
+        },
+    }
+    assert (
+        _concept_mapping_gate_errors(
+            proposal("concept:order_gmv", catalog_patch), catalog_tables
+        )
+        == []
+    )
+    ambiguous = {
+        "version": 1,
+        "concepts": {
+            "order_gmv": {
+                "name": "订单成交金额",
+                "maps_to": [{"ref": "field:shop.dwd_orders.amount"}],
+            }
+        },
+    }
+    assert "多个 catalog" in "; ".join(
+        _concept_mapping_gate_errors(
+            proposal("concept:order_gmv", ambiguous), catalog_tables
+        )
+    )
 
     concept_only = proposal("concept:order_gmv", patch)
     assert not _proposal_duplicates_existing_relationship(concept_only, set())
@@ -4848,7 +4896,7 @@ def test_discovery_deduplicates_identical_concepts_within_a_batch(env, monkeypat
         ("shop.dwd_orders", "amount", {"unexpected": True}, "unexpected"),
         ("shop.missing", "amount", None, "不存在的表"),
         ("shop.dwd_orders", "missing", None, "不存在的字段"),
-        ("shop.dwd_orders", "amount.extra", None, "格式无效"),
+        ("shop.dwd_orders", "amount.extra.more", None, "格式无效"),
     ],
     ids=["extra-key", "missing-table", "missing-field", "extra-segment"],
 )

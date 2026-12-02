@@ -772,12 +772,7 @@ def _concept_related_clusters(
         return []
     related: list[Mapping[str, Any]] = []
     for cluster in cluster_summaries:
-        haystack = " ".join(
-            [
-                str(cluster.get("template_sql") or ""),
-                *[str(table) for table in (cluster.get("tables") or ())],
-            ]
-        ).casefold()
+        haystack = proposal_suppression.concept_cluster_text(cluster)
         if proposal_suppression.concept_terms_match(haystack, terms):
             related.append(cluster)
     return related
@@ -836,19 +831,25 @@ def _concept_mapping_gate_errors(
     concepts = _proposal_concepts(cand)
     if not concepts:
         return []
-    available: dict[str, set[str]] = {}
+    available: dict[str, tuple[str, str, str, set[str]]] = {}
+    by_short_name: dict[str, set[str]] = {}
     for table in tables:
         if not isinstance(table, Mapping):
             continue
+        catalog = str(table.get("catalog") or "").strip().casefold()
         database = str(table.get("database") or "").strip().casefold()
         name = str(table.get("name") or "").strip().casefold()
         if not database or not name:
             continue
-        available[f"{database}.{name}"] = {
+        short_name = f"{database}.{name}"
+        full_name = ".".join(part for part in (catalog, database, name) if part)
+        fields = {
             str(field.get("name") or "").strip().casefold()
             for field in (table.get("fields") or ())
             if isinstance(field, Mapping) and field.get("name")
         }
+        available[full_name] = (catalog, database, name, fields)
+        by_short_name.setdefault(short_name, set()).add(full_name)
 
     errors: list[str] = []
     for slug, entry in concepts.items():
@@ -870,12 +871,25 @@ def _concept_mapping_gate_errors(
                     f"concept '{slug}' maps_to ref 格式无效: {ref or '<empty>'}"
                 )
                 continue
-            kind, database, table, column = target
-            table_key = f"{database}.{table}"
-            if table_key not in available:
+            kind, catalog, database, table, column = target
+            short_name = f"{database}.{table}"
+            if catalog:
+                table_key = f"{catalog}.{short_name}"
+                candidates = {table_key} if table_key in available else set()
+            else:
+                candidates = by_short_name.get(short_name, set())
+                table_key = short_name
+            if not candidates:
                 errors.append(f"concept '{slug}' maps_to 指向不存在的表 {table_key}")
                 continue
-            if kind == "field" and column not in available[table_key]:
+            if len(candidates) > 1:
+                errors.append(
+                    f"concept '{slug}' maps_to 表 {short_name} 存在多个 catalog，"
+                    "需使用 catalog 限定"
+                )
+                continue
+            resolved_key = next(iter(candidates))
+            if kind == "field" and column not in available[resolved_key][3]:
                 errors.append(
                     f"concept '{slug}' maps_to 指向不存在的字段 {table_key}.{column}"
                 )
