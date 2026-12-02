@@ -1,9 +1,23 @@
-"""Append ontology nodes and relationships to the generation being built."""
+"""Write ontology nodes, relationships and Concept vectors for one generation."""
 
 from .refs import bounded_ref
 from .stage_contract import WRITE_BATCH_SIZE, StageResult
 
 _WARNING_LIMIT = 20
+
+
+def vector_text(item: dict) -> str:
+    """Build deterministic embedding text for a Concept."""
+    parts = [
+        item.get("name"),
+        item.get("description"),
+        " ".join(sorted(s for s in (item.get("synonyms") or ()) if s)),
+    ]
+    return " ".join(part for part in parts if part).strip()
+
+
+def vector_texts(records) -> list[str]:
+    return [vector_text(record.data) for record in records if record.kind == "concept"]
 
 
 def _mapping_rows(mappings, generation, storage):
@@ -139,6 +153,12 @@ def write(records, generation, storage):
             MATCH (m:SDAMetricDefinition {generation:$generation, ref:row.metric_ref})
             CREATE (c)-[:HAS_METRIC]->(m)""",
             {"generation": generation, "rows": has_metric},
+        )
+    if concepts:
+        storage.add_vectors(
+            [row["ref"] for row in concepts.values()],
+            [vector_text(row) for row in concepts.values()],
+            [{**row, "scope": "concepts"} for row in concepts.values()],
         )
     return StageResult(
         counts={

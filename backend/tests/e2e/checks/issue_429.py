@@ -87,9 +87,7 @@ def _observe_publish(ctx, previous):
         pointer == candidate and pointer != previous,
         f"successful build {build_id} did not switch {previous} to {candidate}: {pointer}",
     )
-    ctx.logger.line(
-        f"issue_429 publication {previous} -> {pointer}; observed {sorted(seen)}"
-    )
+    ctx.logger.line(f"publication {previous} -> {pointer}; observed {sorted(seen)}")
     return build
 
 
@@ -159,7 +157,7 @@ def _search(ctx):
     return hits
 
 
-def _vector_ids(ctx, generation):
+def _vector_scopes(ctx, generation):
     collection = "sda_" + generation
     client = MilvusClient(uri=ctx.config.milvus_uri, timeout=30)
     try:
@@ -168,25 +166,51 @@ def _vector_ids(ctx, generation):
             collection_name=collection,
             batch_size=1000,
             filter='id != ""',
-            output_fields=["id"],
+            output_fields=["id", "metadata"],
         )
-        ids = set()
+        scopes = {}
         try:
             while rows := iterator.next():
-                ids.update(row["id"] for row in rows)
+                scopes.update((row["id"], row["metadata"]["scope"]) for row in rows)
         finally:
             iterator.close()
     finally:
         client.close()
-    ontology = sorted(ref for ref in ids if ref.startswith(("concept:", "metric:")))
+    return scopes
+
+
+def _assert_concept_vectors(ctx, driver, generation, scopes):
+    nodes = _nodes(driver, generation)
+    concepts = [props["ref"] for labels, props in nodes if "SDAConcept" in labels]
+    actual = {ref for ref, scope in scopes.items() if scope == "concepts"}
     ctx.require(
-        ids and not ontology, f"unexpected Milvus IDs in {generation}: {ontology}"
+        actual == set(concepts) and len(actual) == len(concepts),
+        f"wrong Concept vectors in {generation}: expected={sorted(concepts)}, "
+        f"actual={sorted(actual)}",
     )
-    return ids
+    metrics = {
+        props["ref"] for labels, props in nodes if "SDAMetricDefinition" in labels
+    }
+    unexpected = {
+        ref
+        for ref in scopes
+        if ref in metrics
+        or ref.startswith("metric:")
+        or (ref.startswith("concept:") and ref not in actual)
+    }
+    ctx.require(
+        not unexpected, f"unexpected Milvus IDs in {generation}: {sorted(unexpected)}"
+    )
+    return actual
 
 
-def _assert_same_vectors(ctx, generation, baseline_ids):
-    actual = _vector_ids(ctx, generation)
+def _legacy_vector_ids(ctx, driver, generation):
+    scopes = _vector_scopes(ctx, generation)
+    return scopes.keys() - _assert_concept_vectors(ctx, driver, generation, scopes)
+
+
+def _assert_same_vectors(ctx, driver, generation, baseline_ids):
+    actual = _legacy_vector_ids(ctx, driver, generation)
     ctx.require(
         actual == baseline_ids,
         f"vector IDs changed in {generation}: "
@@ -268,6 +292,10 @@ def _assert_rename(ctx, driver, previous, build, old, new):
         props[SALES]["name"] == RENAMED,
         f"renamed node missing in {new}: {props[SALES]}",
     )
+    _assert_retired(ctx, driver, old)
+
+
+def _assert_retired(ctx, driver, old):
     deadline = time.monotonic() + ctx.config.build_timeout
     while any(
         row["name"] == old for row in _get(ctx, "/api/v1/generations")["generations"]
@@ -353,13 +381,17 @@ def check_ontology_phase1(ctx):
         ) as driver:
             _set_retention(ctx, 2)
             ossie_props = _assert_ossie(ctx, driver)
-            _vector_ids(ctx, ctx.generation)
+            _legacy_vector_ids(ctx, driver, ctx.generation)
             baseline, base_gen = _edit(ctx, path, baseline_overrides)
             _assert_metric_nodes(
                 ctx, _nodes(driver, base_gen), base_gen, OSSIE_METRICS.keys()
             )
             baseline_search = _search(ctx)
-            baseline_ids = _vector_ids(ctx, base_gen)
+            baseline_ids = _legacy_vector_ids(ctx, driver, base_gen)
+            ctx.require(
+                len(baseline_ids) == 27,
+                f"expected 27 legacy vectors in {base_gen}, got {len(baseline_ids)}",
+            )
             doc = ("语义覆盖指标", "overrides/semantic_overrides/metrics.md")
             baseline_doc = _metric_document(ctx, *doc)
 
@@ -421,11 +453,12 @@ def check_ontology_phase1(ctx):
                     if "SDAConcept" in labels
                 },
             )
-            _assert_same_vectors(ctx, merged_gen, baseline_ids)
+            _assert_same_vectors(ctx, driver, merged_gen, baseline_ids)
             ctx.require(
-                merged["counts"]["embedding_inputs"]
-                == baseline["counts"]["embedding_inputs"],
-                f"overlay ontology changed embedding inputs: {baseline['counts']} -> {merged['counts']}",
+                merged["counts"]["embedding_inputs"] - merged["counts"]["concept"]
+                == baseline["counts"]["embedding_inputs"]
+                - baseline["counts"]["concept"],
+                f"overlay ontology changed legacy embedding inputs: {baseline['counts']} -> {merged['counts']}",
             )
             actual_doc = _metric_document(ctx, *doc)
             ctx.require(
@@ -453,24 +486,24 @@ def check_ontology_phase1(ctx):
             )
             _assert_maps(ctx, driver, merged_gen, maps)
             _assert_isolated(ctx, driver, merged_gen, cleared_gen, old_graph)
-            _assert_same_vectors(ctx, cleared_gen, baseline_ids)
+            _assert_same_vectors(ctx, driver, cleared_gen, baseline_ids)
 
             del sales["maps_to"]
             del sales["description"]
             restored, restored_gen = _edit(ctx, path, overrides)
             _assert_maps(ctx, driver, restored_gen, maps)
-            _assert_same_vectors(ctx, restored_gen, baseline_ids)
+            _assert_same_vectors(ctx, driver, restored_gen, baseline_ids)
 
             _set_retention(ctx, 1)
             sales["name"] = RENAMED
             renamed, renamed_gen = _edit(ctx, path, overrides)
             _assert_rename(ctx, driver, restored, renamed, restored_gen, renamed_gen)
-            _assert_same_vectors(ctx, renamed_gen, baseline_ids)
+            _assert_same_vectors(ctx, driver, renamed_gen, baseline_ids)
 
             del overrides["concepts"]["retail-orders"]
             deleted, deleted_gen = _edit(ctx, path, overrides)
             orphan_xfail = _assert_deletion(ctx, driver, deleted, deleted_gen)
-            _assert_same_vectors(ctx, deleted_gen, baseline_ids)
+            _assert_same_vectors(ctx, driver, deleted_gen, baseline_ids)
             ctx.require(
                 _metric_document(ctx, *doc) == actual_doc,
                 f"deleting {CONCEPT} changed the metrics Markdown",
