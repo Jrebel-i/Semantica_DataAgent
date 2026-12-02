@@ -479,3 +479,52 @@ def test_non_warehouse_and_non_docs_keep_v1_cursor_behavior(mcp_env, monkeypatch
         assert len(first.structuredContent["result"]) + len(
             second.structuredContent["result"]
         ) == len(hits)
+
+
+@pytest.mark.parametrize("pagination_mode", ["items", "chars"])
+def test_warehouse_v2_cursor_rejected_before_search_in_document_project(
+    mcp_env, monkeypatch, pagination_mode: str
+):
+    client, token = mcp_env
+    requester = _requester(token)
+    wh_project = _create_project(client, token, "WH Source", "warehouse")
+    doc_project = _create_project(client, token, "Doc Target", "document")
+    hits = _make_hits(
+        2 if pagination_mode == "chars" else 28,
+        body_len=13000 if pagination_mode == "chars" else 80,
+    )
+
+    search_calls: list[str | None] = []
+
+    def fake_search(query, scope, top_k=5, category=None, *, project_id=None):
+        search_calls.append(project_id)
+        return _make_search_result(
+            hits,
+            project_id=project_id or "default",
+            project_type="document" if project_id == doc_project else "warehouse",
+            rerank_status="applied" if project_id == wh_project else "off",
+        )
+
+    monkeypatch.setattr(knowledge, "_search_with_meta", fake_search)
+    server = create_mcp()
+
+    args = {"query": "支付销售额", "scope": "docs", "top_k": 30}
+    first = _call_search(server, requester, project_id=wh_project, arguments=args)
+    assert not first.isError
+    v2_cursor = first.structuredContent["next_cursor"]
+    decoded = _decode_cursor(v2_cursor)
+    assert decoded["v"] == 2
+    assert decoded["project_id"] == wh_project
+    assert decoded["mode"] == pagination_mode
+
+    search_calls.clear()
+    rejected = _call_search(
+        server,
+        requester,
+        project_id=doc_project,
+        arguments={**args, "cursor": v2_cursor},
+    )
+    assert rejected.isError
+    assert rejected.structuredContent["code"] == "invalid_input"
+    assert "移除 cursor" in rejected.structuredContent["message"]
+    assert search_calls == []

@@ -235,13 +235,13 @@ uv run --directory backend semantica-dataagent eval-docs \
 
 - `--project` / `--generation`：可选覆盖标注里的项目或知识代（例如知识代重建后加 `--generation <新代>` 复核段落 `content_hash` 是否漂移）。离线 `--candidates` 回放时要求候选快照与目标项目、知识代一致。
 - `--top-k`：默认检索条数（`1`–`100`，默认 `5`）；单题显式配置了 `top_k` 时以单题为准。
-- `--save-candidates`：原子保存本次各题实际候选列表（含 `project`、`generation`、`doc_id`、`ref`、`content_hash`、`content`、`section`、`score`、`sources`），供重排对照复用同一批固定候选。
+- `--save-candidates`：按实际 `top_k` 召回预算捕获**最终融合后、重排前**候选前缀（保留前 30 条及完整的 top_k 返回窗口，实际条数受召回结果限制），原子保存为含 `candidate_stage="post_fusion_pre_rerank"`、`rerank_applied=false` 与逐题原始 `top_k` 的冻结快照（含 `project`、`generation`、`doc_id`、`ref`、`content_hash`、`content`、`section`、`score`、`sources`），供重排对照安全复用同一批未重排融合基线。
 - `--strict-content-hash`：开启后，若命中段落 `ref` 的正文哈希与标注 `content_hash` 不一致或缺少正文，则不计为命中。默认模式仍按 `ref` 计算命中并在报告中明确标记漂移以便重建后复核。
 
 ### 指标与单独统计口径
 
 - **可回答题核心指标（仅统计 `acceptable_passages` 非空且实际 `top_k >= 5` 的题目）**：
-  - `candidate_coverage`：可用候选内至少命中 1 条可接受段落的题数占比（输出显式分子/分母）。
+  - `fusion_prefix_coverage` / `window_coverage`（`candidate_coverage`）：分别度量融合前缀（前 30 条）与返回窗口（`[:top_k]`）内至少命中 1 条可接受段落的题数占比（均输出显式分子/分母）。
   - `Hit@5`：前 5 条内至少命中 1 条可接受段落的题数占比（输出显式分子/分母）。
   - `MRR`：首个命中可接受段落排名的倒数均值，未命中记 `0`（输出显式分子/分母）。
 - **`top_k < 5` 查询单独统计**：放入独立的 `top_k_lt_5` 汇总块（报告其 `candidate_coverage` 与 `MRR`，`Hit@5` 记为 `N/A`），绝不进入 `Hit@5` 或主可回答 `MRR` 分母。
@@ -250,7 +250,7 @@ uv run --directory backend semantica-dataagent eval-docs \
 
 ### 成对对照评测与单项目灰度验收（`eval-docs-compare`）
 
-`eval-docs-compare` 在**同一批冻结候选快照**上成对对比基线顺序与重排顺序，并直接复用在线重排输入构造（`rerank_client.rerank_docs_candidates` → `rerank_client.build_rerank_inputs`：`section + content`、省略 `path`、按固定 tokenizer 确定性裁剪）。
+`eval-docs-compare` 要求输入的候选快照显式声明 `candidate_stage="post_fusion_pre_rerank"` 与 `rerank_applied=false`，在**同一批未重排融合候选快照**上成对对比基线顺序与重排顺序，并直接复用在线重排输入构造（`rerank_client.rerank_docs_candidates` → `rerank_client.build_rerank_inputs`：`section + content`、省略 `path`、按固定 tokenizer 优先保留正文并确定性裁剪）。
 
 1. **运行离线成对对照评测**：
 
@@ -265,23 +265,24 @@ uv run --directory backend semantica-dataagent eval-docs-compare \
   --rerank-model bge-reranker-v2-m3 \
   --min-hit5-delta 0.0 \
   --max-p95-ms 800 \
+  --p95-metric model_http \
   --max-fallback-rate 0.05 \
   --exact-table-status pass \
   --exact-table-note "pytest tests/test_business_table_recall.py" \
   --report "$HOME/wt/sda/scratch/eval-docs/compare"
 ```
 
-关键参数与门禁预算：
+关键参数与 fail-closed 门禁预算（任意必需项缺失、未运行、无有效样本或未达标均返回 `hold` / `rollback`，不会误判为 `pass`）：
 
-- `--key-questions id1,id2`（或题集内 `key_question: true`）：标记关键口径题；默认开启 `--require-key-questions-pass`，任一关键题排名退步时门禁判为 `rollback`。
-- `--non-target-questions` / `--non-target-candidates`：抽查 3～5 个非目标主题（合成演示样例见 [docs_non_target_questions.yaml](../eval/demo/docs_non_target_questions.yaml) 与 [docs_non_target_candidates.json](../eval/demo/docs_non_target_candidates.json)），列出基线与重排前 5 条 `ref` 并检查是否出现异常排位下降。
-- `--exact-table-status` / `--exact-table-note`：记录精确与业务词查表回归结果（`uv run --directory backend pytest tests/test_business_table_recall.py -q`）。
-- `--min-hit5-delta`（默认 `0.0`，要求 `Hit@5` 严格提升）、`--max-p95-ms`（P95 延迟上限）、`--max-fallback-rate`（回退率上限，按 `fallback_count / total_rerank_attempts` 计算）。
+- `--key-questions id1,id2`（或题集内 `key_question: true`）：必须锁定至少 1 道关键口径题；默认开启 `--require-key-questions-pass`，任一关键题退步判 `rollback`，未退步但仍未命中或未提供关键题判 `hold`。
+- `--non-target-questions` / `--non-target-candidates`：必须抽查 3～5 个非目标主题（合成演示样例见 [docs_non_target_questions.yaml](../eval/demo/docs_non_target_questions.yaml) 与 [docs_non_target_candidates.json](../eval/demo/docs_non_target_candidates.json)），要求对照实际生效且无异常排位下降。
+- `--exact-table-status` / `--exact-table-note`：必须为 `pass` 且附本次验收证据说明（`uv run --directory backend pytest tests/test_business_table_recall.py -q`）。
+- `--min-hit5-delta`（默认 `0.0`，要求 `Hit@5` 严格提升）、`--max-p95-ms`、`--p95-metric`（`model_http` 或 `end_to_end`，默认 `model_http`）、`--max-fallback-rate`（回退率上限，按 `fallback_count / total_rerank_attempts` 计算）。
 
 2. **报告输出（`<prefix>.json` 与 `<prefix>.md`）**：
 
-- `metrics`：可回答且 `top_k >= 5` 子集上的基线 vs 重排 `candidate_coverage`、`Hit@5`、`MRR` 及显式分子/分母与差值；`top_k < 5` 与无答案题单独统计。
-- `reliability`：`p95_ms`、`mean_ms`、`fallback_rate`，以及按 `rerank_status`（`applied` / `fallback` / `skipped` / `off`）与 `rerank_reason` 的计数分布。
+- `metrics`：可回答且 `top_k >= 5` 子集上的 `fusion_prefix_coverage`、`sent_batch_coverage`、`window_coverage`（`candidate_coverage`）、`Hit@5`、`MRR` 及显式分子/分母与差值；`top_k < 5` 与无答案题单独统计。
+- `reliability`：`gate_p95_metric`、`p95_ms` / `mean_ms`、`model_http_p95_ms` / `model_http_mean_ms`、`end_to_end_p95_ms` / `end_to_end_mean_ms`、`fallback_rate`，以及按 `rerank_status`（`applied` / `fallback` / `skipped` / `off`）与 `rerank_reason` 的计数分布。
 - `results`：逐题 `baseline_refs` vs `rerank_refs`、首命中排名与 `rank_delta`、变化分类（`improved` / `regressed` / `unchanged` / `unanswerable`）与关键题通过状态。
 - `rollout_gate`：输出 `pass` / `hold` / `rollback` 结论与 6 项逐条门禁检查清单，并在 Markdown 附单项目灰度与回滚记录模板。
 

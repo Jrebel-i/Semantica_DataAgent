@@ -177,6 +177,8 @@ class _RedactDownloadAccess(logging.Filter):
                     )
                 elif re.match(r"^/+share/", path):
                     path = "/share/[redacted]"
+                elif re.match(r"^/+api/v1/search\?", path):
+                    path = "/api/v1/search?[redacted]"
                 record.args = (client, method, path, version, status)
         return True
 
@@ -474,6 +476,64 @@ def get_settings(
     }
 
 
+def _has_enabled_warehouse_rerank(db) -> bool:
+    projects = db.query(Project).filter(
+        Project.type == "warehouse",
+        Project.status != project_context.DELETING_STATUS,
+    )
+    return any(
+        project_context.read_rerank_enabled(db, project.id) for project in projects
+    )
+
+
+def _prepare_rerank_settings_update(
+    updates: dict[str, str | None],
+) -> tuple[dict[str, str | None], bool] | None:
+    """Validate merged rerank settings and probe when active warehouse projects enable rerank."""
+    if not (set(updates) & rerank_config.RERANK_SETTING_KEYS):
+        return None
+    with sessions()() as db:
+        existing_values = {row.key: row.value for row in db.query(Setting).all()}
+        merged_values: dict[str, object] = dict(existing_values)
+        for key, value in updates.items():
+            if value is None or value == "":
+                merged_values.pop(key, None)
+            else:
+                merged_values[key] = value
+        try:
+            rerank_config.validate_settings(merged_values)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+
+        has_enabled_warehouse = _has_enabled_warehouse_rerank(db)
+        new_url = merged_values.get(rerank_config.RERANK_URL_KEY)
+        new_model = merged_values.get(rerank_config.RERANK_MODEL_KEY)
+        endpoint_changed = any(
+            merged_values.get(key) != existing_values.get(key)
+            for key in rerank_config.RERANK_SETTING_KEYS
+        )
+
+    needs_probe = bool(new_url and new_model and endpoint_changed)
+    if has_enabled_warehouse and needs_probe:
+        try:
+            probed_config = rerank_config.rerank_config_from_values(
+                merged_values, require_configured=True
+            )
+            rerank_config.probe_rerank_endpoint(
+                probed_config, project_id="platform-settings"
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        except rerank_config.RerankProbeError as exc:
+            raise HTTPException(
+                status_code=exc.status_code, detail=exc.detail
+            ) from None
+    snapshot = {
+        key: existing_values.get(key) for key in rerank_config.RERANK_SETTING_KEYS
+    }
+    return snapshot, needs_probe and not has_enabled_warehouse
+
+
 @app.put("/api/v1/settings")
 def put_settings(
     body: SettingsUpdate,
@@ -623,14 +683,30 @@ def put_settings(
                 raise HTTPException(
                     status_code=422, detail="Invalid connection address"
                 ) from None
+    expected_rerank_snapshot = _prepare_rerank_settings_update(body.values)
     cipher = Fernet(os.environ["DATAAGENT_ENCRYPTION_KEY"].encode())
     with sessions().begin() as db:
+        if expected_rerank_snapshot is not None:
+            db.execute(text("BEGIN IMMEDIATE"))
         if project_context.GENERATION_KEY in body.values and generation_pointer(
             db, project_context.DEFAULT_PROJECT_ID
         ):
             raise HTTPException(
                 status_code=409, detail="Use the generation switch endpoint"
             )
+        if expected_rerank_snapshot is not None:
+            current_rerank_snapshot = {
+                key: (row.value if (row := db.get(Setting, key)) is not None else None)
+                for key in rerank_config.RERANK_SETTING_KEYS
+            }
+            snapshot, unprobed_change = expected_rerank_snapshot
+            if current_rerank_snapshot != snapshot or (
+                unprobed_change and _has_enabled_warehouse_rerank(db)
+            ):
+                raise HTTPException(
+                    status_code=409,
+                    detail="平台重排配置已并发变更，请重试",
+                )
         for key, value in body.values.items():
             row = db.get(Setting, key)
             if value is None or value == "":

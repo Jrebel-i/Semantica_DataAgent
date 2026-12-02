@@ -9,13 +9,14 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import httpx
 
 from . import knowledge, rerank_client, rerank_config
 from .eval import _atomic_write, _report_paths
 from .eval_docs import (
+    CANDIDATE_STAGE_PRE_RERANK,
     DEFAULT_TOP_K,
     MAX_TOP_K,
     MIN_TOP_K,
@@ -26,8 +27,10 @@ from .eval_docs import (
     _fmt_ratio_rate,
     _fmt_ratio_score,
     _md_cell,
+    _ratio,
     _resolve_frozen_entries,
     aggregate_docs_results,
+    evaluate_candidate_match,
     load_docs_eval_dataset,
     load_frozen_candidates,
     score_docs_question,
@@ -99,6 +102,50 @@ def _classify_outcome(
     return "unchanged"
 
 
+def _validate_compare_frozen_candidates(
+    candidates: FrozenDocsCandidates | Mapping[str, Sequence[Mapping[str, Any]]],
+    label: str,
+) -> None:
+    if not isinstance(candidates, FrozenDocsCandidates):
+        return
+    if candidates.candidate_stage != CANDIDATE_STAGE_PRE_RERANK:
+        raise DocsEvalValidationError(
+            f"{label} must declare candidate_stage={CANDIDATE_STAGE_PRE_RERANK!r} "
+            "captured post-fusion and pre-rerank"
+        )
+    if candidates.rerank_applied is not False:
+        raise DocsEvalValidationError(
+            f"{label} must declare rerank_applied=false (un-reranked baseline)"
+        )
+
+
+def _sent_batch_contains_acceptable(
+    question,
+    candidates: Sequence[Mapping[str, Any]],
+    rerank_config_obj: RerankConfig | None,
+    *,
+    strict_content_hash: bool,
+) -> bool | None:
+    if not question.answerable or rerank_config_obj is None:
+        return None
+    acceptable_by_ref = {item.ref: item for item in question.acceptable_passages}
+    try:
+        batch = rerank_client.build_rerank_inputs(
+            question.question, candidates, rerank_config_obj
+        )
+    except Exception:  # noqa: BLE001
+        return None
+    for idx in batch.original_indices:
+        checked = evaluate_candidate_match(
+            candidates[idx],
+            acceptable_by_ref,
+            strict_content_hash=strict_content_hash,
+        )
+        if checked["matched"]:
+            return True
+    return False
+
+
 def _evaluate_non_target_topics(
     dataset: DocsEvalDataset,
     candidates: FrozenDocsCandidates | Mapping[str, Sequence[Mapping[str, Any]]],
@@ -108,8 +155,9 @@ def _evaluate_non_target_topics(
     default_top_k: int,
     strict_content_hash: bool,
     api_key: str | None,
-    transport: httpx.BaseTransport | None,
+    transport: httpx.AsyncBaseTransport | None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    _validate_compare_frozen_candidates(candidates, "non-target frozen candidates")
     frozen_by_id, source, sha256 = _resolve_frozen_entries(
         dataset,
         candidates,
@@ -119,6 +167,7 @@ def _evaluate_non_target_topics(
     )
 
     topics: list[dict[str, Any]] = []
+    status_counts: Counter[str] = Counter()
     for q in dataset.questions:
         actual_top_k = q.top_k if q.top_k is not None else default_top_k
         entry = frozen_by_id[q.id]
@@ -172,6 +221,7 @@ def _evaluate_non_target_topics(
             if b_score["hit_at_5"] and not r_score["hit_at_5"]:
                 unexpected_shift = True
 
+        status_counts[outcome.status] += 1
         topics.append(
             {
                 "id": q.id,
@@ -205,6 +255,10 @@ def _evaluate_non_target_topics(
         "within_recommended_range": within_range,
         "order_changed_count": sum(1 for t in topics if t["top5_order_changed"]),
         "unexpected_shift_count": sum(1 for t in topics if t["unexpected_shift"]),
+        "applied_count": status_counts["applied"],
+        "fallback_count": status_counts["fallback"],
+        "skipped_count": status_counts["skipped"],
+        "off_count": status_counts["off"],
     }
     return topics, summary
 
@@ -228,7 +282,10 @@ def _evaluate_rollout_gate(
     *,
     hit5_delta: float | None,
     per_question_results: Sequence[Mapping[str, Any]],
+    total_attempts: int,
     p95_ms: float,
+    gate_p95_metric: str,
+    baseline_timing_complete: bool,
     fallback_rate: float,
     non_target_summary: Mapping[str, Any] | None,
     exact_table: Mapping[str, Any],
@@ -284,23 +341,41 @@ def _evaluate_rollout_gate(
                     f"Hit@5 failed to improve ({hit5_delta:+.4f}, required {threshold_desc})"
                 )
 
-    # 2. Key questions
+    # 2. Key questions (fail-closed: requires >=1 key question, zero regression, and hit met)
     key_rows = [row for row in per_question_results if row["key_question"]]
-    regressed_keys = [row["id"] for row in key_rows if not row["key_question_passed"]]
+    regressed_keys = [
+        row["id"] for row in key_rows if row.get("key_question_regressed")
+    ]
+    unmet_keys = [
+        row["id"]
+        for row in key_rows
+        if not row.get("key_question_regressed") and not row["key_question_passed"]
+    ]
     if not require_key_questions_pass:
         criteria.append(
             {
                 "name": "key_questions",
-                "label": "关键题无退步",
+                "label": "关键题无退步且命中达标",
                 "status": "skipped",
-                "detail": f"未强制校验（关键题数 {len(key_rows)}）",
+                "detail": f"未开启关键题门禁（关键题数 {len(key_rows)}）",
             }
         )
+        hold_reasons.append("key question check is disabled")
+    elif not key_rows:
+        criteria.append(
+            {
+                "name": "key_questions",
+                "label": "关键题无退步且命中达标",
+                "status": "fail",
+                "detail": "未锁定任何关键题（缺少业务关键口径样本）",
+            }
+        )
+        hold_reasons.append("no key questions provided")
     elif regressed_keys:
         criteria.append(
             {
                 "name": "key_questions",
-                "label": "关键题无退步",
+                "label": "关键题无退步且命中达标",
                 "status": "fail",
                 "detail": f"关键题退步：{', '.join(regressed_keys)}",
             }
@@ -308,17 +383,29 @@ def _evaluate_rollout_gate(
         rollback_reasons.append(
             f"key question(s) regressed: {', '.join(regressed_keys)}"
         )
+    elif unmet_keys:
+        criteria.append(
+            {
+                "name": "key_questions",
+                "label": "关键题无退步且命中达标",
+                "status": "fail",
+                "detail": f"关键题未达到命中要求：{', '.join(unmet_keys)}",
+            }
+        )
+        hold_reasons.append(
+            f"key question(s) did not meet hit requirement: {', '.join(unmet_keys)}"
+        )
     else:
         criteria.append(
             {
                 "name": "key_questions",
-                "label": "关键题无退步",
+                "label": "关键题无退步且命中达标",
                 "status": "pass",
-                "detail": f"共 {len(key_rows)} 道关键题，0 退步",
+                "detail": f"共 {len(key_rows)} 道关键题，0 退步且全部命中",
             }
         )
 
-    # 3. Non-target topics
+    # 3. Non-target topics (fail-closed: must exist, be 3~5 topics, actually reranked, and zero unexpected shifts)
     if non_target_summary is None:
         criteria.append(
             {
@@ -328,10 +415,13 @@ def _evaluate_rollout_gate(
                 "detail": "未提供非目标主题集",
             }
         )
+        hold_reasons.append("non-target topic sample is missing")
     else:
         count = int(non_target_summary["topic_count"])
         within = bool(non_target_summary["within_recommended_range"])
         unexpected = int(non_target_summary["unexpected_shift_count"])
+        applied_count = int(non_target_summary.get("applied_count", 0))
+        fallback_count = int(non_target_summary.get("fallback_count", 0))
         if unexpected > 0:
             criteria.append(
                 {
@@ -354,34 +444,57 @@ def _evaluate_rollout_gate(
                 }
             )
             hold_reasons.append(f"non-target topic count {count} outside 3~5")
+        elif applied_count != count or fallback_count > 0:
+            criteria.append(
+                {
+                    "name": "non_target_topics",
+                    "label": "非目标主题抽查（3~5 个）",
+                    "status": "fail",
+                    "detail": f"非目标抽查未完整执行重排（applied={applied_count}, fallback={fallback_count}）",
+                }
+            )
+            hold_reasons.append(
+                f"non-target rerank incomplete (applied={applied_count}, fallback={fallback_count})"
+            )
         else:
             criteria.append(
                 {
                     "name": "non_target_topics",
                     "label": "非目标主题抽查（3~5 个）",
                     "status": "pass",
-                    "detail": f"已抽查 {count} 个主题，无异常排位下降",
+                    "detail": f"已抽查 {count} 个主题（applied={applied_count}），无异常排位下降",
                 }
             )
 
-    # 4. Exact table regression
+    # 4. Exact table regression (fail-closed: must pass with evidence note)
     et_status = exact_table["status"]
-    if et_status == "pass":
+    et_note = str(exact_table.get("note") or "").strip()
+    if et_status == "pass" and et_note:
         criteria.append(
             {
                 "name": "exact_table_regression",
                 "label": "精确查表回归",
                 "status": "pass",
-                "detail": str(exact_table.get("note") or "passed"),
+                "detail": et_note,
             }
         )
+    elif et_status == "pass":
+        criteria.append(
+            {
+                "name": "exact_table_regression",
+                "label": "精确查表回归",
+                "status": "fail",
+                "detail": "精确查表回归标记为 pass 但缺少本次验收证据说明（--exact-table-note）",
+            }
+        )
+        hold_reasons.append("exact table regression pass is missing evidence note")
     elif et_status == "fail":
         criteria.append(
             {
                 "name": "exact_table_regression",
                 "label": "精确查表回归",
                 "status": "fail",
-                "detail": str(exact_table.get("note") or "failed"),
+                "detail": et_note or "failed",
             }
         )
         rollback_reasons.append("exact table lookup regression failed")
@@ -391,27 +504,49 @@ def _evaluate_rollout_gate(
                 "name": "exact_table_regression",
                 "label": "精确查表回归",
                 "status": "skipped",
-                "detail": str(exact_table.get("note") or "未运行"),
+                "detail": et_note or "未运行",
             }
         )
+        hold_reasons.append("exact table regression has not run")
 
-    # 5. P95 latency budget
+    # 5. P95 latency budget (fail-closed: requires budget and executed attempts)
     if max_p95_ms is None:
         criteria.append(
             {
                 "name": "p95_latency_budget",
                 "label": "P95 延迟预算",
                 "status": "skipped",
-                "detail": f"实测 P95={p95_ms:.1f} ms（未设置上限）",
+                "detail": f"实测 P95({gate_p95_metric})={p95_ms:.1f} ms（未设置上限）",
             }
         )
+        hold_reasons.append("P95 latency budget is not set")
+    elif total_attempts <= 0:
+        criteria.append(
+            {
+                "name": "p95_latency_budget",
+                "label": "P95 延迟预算",
+                "status": "fail",
+                "detail": "未发起任何重排调用（total_rerank_attempts=0），无法验证 P95 延迟预算",
+            }
+        )
+        hold_reasons.append("no rerank attempts executed for P95 budget check")
+    elif gate_p95_metric == "end_to_end" and not baseline_timing_complete:
+        criteria.append(
+            {
+                "name": "p95_latency_budget",
+                "label": "P95 延迟预算",
+                "status": "fail",
+                "detail": "部分重排样本缺少基线检索耗时，无法验证端到端 P95",
+            }
+        )
+        hold_reasons.append("baseline retrieval timing missing for end-to-end P95")
     elif p95_ms <= max_p95_ms:
         criteria.append(
             {
                 "name": "p95_latency_budget",
                 "label": "P95 延迟预算",
                 "status": "pass",
-                "detail": f"实测 P95={p95_ms:.1f} ms <= 上限 {max_p95_ms:.1f} ms",
+                "detail": f"实测 P95({gate_p95_metric})={p95_ms:.1f} ms <= 上限 {max_p95_ms:.1f} ms",
             }
         )
     else:
@@ -420,14 +555,14 @@ def _evaluate_rollout_gate(
                 "name": "p95_latency_budget",
                 "label": "P95 延迟预算",
                 "status": "fail",
-                "detail": f"实测 P95={p95_ms:.1f} ms > 上限 {max_p95_ms:.1f} ms",
+                "detail": f"实测 P95({gate_p95_metric})={p95_ms:.1f} ms > 上限 {max_p95_ms:.1f} ms",
             }
         )
         rollback_reasons.append(
-            f"P95 latency {p95_ms:.1f}ms exceeded budget {max_p95_ms:.1f}ms"
+            f"P95({gate_p95_metric}) latency {p95_ms:.1f}ms exceeded budget {max_p95_ms:.1f}ms"
         )
 
-    # 6. Fallback rate budget
+    # 6. Fallback rate budget (fail-closed: requires budget and executed attempts)
     if max_fallback_rate is None:
         criteria.append(
             {
@@ -437,6 +572,17 @@ def _evaluate_rollout_gate(
                 "detail": f"实测回退率={fallback_rate:.2%}（未设置上限）",
             }
         )
+        hold_reasons.append("fallback rate budget is not set")
+    elif total_attempts <= 0:
+        criteria.append(
+            {
+                "name": "fallback_rate_budget",
+                "label": "回退率预算",
+                "status": "fail",
+                "detail": "未发起任何重排调用（total_rerank_attempts=0），无法验证回退率预算",
+            }
+        )
+        hold_reasons.append("no rerank attempts executed for fallback rate check")
     elif fallback_rate <= max_fallback_rate:
         criteria.append(
             {
@@ -472,6 +618,7 @@ def _evaluate_rollout_gate(
             "min_hit5_delta": min_hit5_delta,
             "max_p95_ms": max_p95_ms,
             "max_fallback_rate": max_fallback_rate,
+            "p95_metric": gate_p95_metric,
             "require_key_questions_pass": require_key_questions_pass,
         },
         "criteria": criteria,
@@ -498,10 +645,11 @@ def evaluate_docs_compare(
     min_hit5_delta: float = 0.0,
     max_p95_ms: float | None = None,
     max_fallback_rate: float | None = None,
+    p95_metric: Literal["model_http", "end_to_end"] = "model_http",
     require_key_questions_pass: bool = True,
     ranking_version: str = DEFAULT_RANKING_VERSION,
     api_key: str | None = None,
-    transport: httpx.BaseTransport | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
     """Run paired baseline-vs-rerank evaluation on identical frozen candidates."""
@@ -519,6 +667,10 @@ def evaluate_docs_compare(
         raise DocsEvalValidationError("max_p95_ms must be >= 0")
     if max_fallback_rate is not None and not 0.0 <= max_fallback_rate <= 1.0:
         raise DocsEvalValidationError("max_fallback_rate must be between 0.0 and 1.0")
+    if p95_metric not in {"model_http", "end_to_end"}:
+        raise DocsEvalValidationError("p95_metric must be 'model_http' or 'end_to_end'")
+
+    _validate_compare_frozen_candidates(candidates, "frozen candidates")
 
     effective_project = project or dataset.project
     effective_generation = generation or dataset.generation
@@ -538,7 +690,9 @@ def evaluate_docs_compare(
     paired_results: list[dict[str, Any]] = []
     status_counter: Counter[str] = Counter()
     reason_counter: Counter[str] = Counter()
-    attempt_elapsed_ms: list[float] = []
+    model_attempt_elapsed_ms: list[float] = []
+    end_to_end_attempt_elapsed_ms: list[float] = []
+    sent_batch_ge5_hits = 0
     policy_fingerprint = rerank_client.compute_policy_fingerprint(
         ranking_version=ranking_version,
         rerank_enabled=True,
@@ -550,6 +704,15 @@ def evaluate_docs_compare(
         entry = frozen_by_id[q.id]
         baseline_hits = [dict(item) for item in entry.candidates]
 
+        sent_batch_covered = _sent_batch_contains_acceptable(
+            q,
+            baseline_hits,
+            rerank_config_obj,
+            strict_content_hash=strict_content_hash,
+        )
+        if q.answerable and actual_top_k >= 5 and sent_batch_covered:
+            sent_batch_ge5_hits += 1
+
         b_score = score_docs_question(
             q,
             baseline_hits,
@@ -557,7 +720,7 @@ def evaluate_docs_compare(
             generation=effective_generation,
             top_k=actual_top_k,
             retrieval_error=entry.retrieval_error,
-            duration_ms=entry.duration_ms,
+            duration_ms=entry.duration_ms or 0,
             strict_content_hash=strict_content_hash,
         )
 
@@ -586,8 +749,15 @@ def evaluate_docs_compare(
 
         status_counter[outcome.status] += 1
         reason_counter[outcome.reason] += 1
+        end_to_end_elapsed_ms = (
+            entry.duration_ms + outcome.elapsed_ms
+            if entry.duration_ms is not None
+            else None
+        )
         if outcome.status in {"applied", "fallback"}:
-            attempt_elapsed_ms.append(float(outcome.elapsed_ms))
+            model_attempt_elapsed_ms.append(float(outcome.elapsed_ms))
+            if end_to_end_elapsed_ms is not None:
+                end_to_end_attempt_elapsed_ms.append(end_to_end_elapsed_ms)
 
         b_rank = b_score["first_hit_rank"]
         r_rank = r_score["first_hit_rank"]
@@ -600,7 +770,19 @@ def evaluate_docs_compare(
             rerank_first_rank=r_rank,
         )
         is_key = q.id in key_question_ids
-        key_passed = (outcome_class != "regressed") if is_key else None
+        if is_key:
+            key_regressed = (outcome_class == "regressed") or bool(
+                b_score["hit_at_5"] and not r_score["hit_at_5"]
+            )
+            key_hit_met = (
+                (bool(r_score["hit_at_5"]) if actual_top_k >= 5 else r_rank is not None)
+                if q.answerable
+                else False
+            )
+            key_passed: bool | None = (not key_regressed) and key_hit_met
+        else:
+            key_regressed = None
+            key_passed = None
 
         paired_results.append(
             {
@@ -612,11 +794,17 @@ def evaluate_docs_compare(
                 "top_k_lt_5": actual_top_k < 5,
                 "key_question": is_key,
                 "key_question_passed": key_passed,
+                "key_question_regressed": key_regressed,
                 "outcome_class": outcome_class,
                 "baseline_eval_status": b_score["status"],
                 "rerank_eval_status": r_score["status"],
                 "baseline_first_rank": b_rank,
                 "rerank_first_rank": r_rank,
+                "prefix_first_hit_rank": b_score.get("prefix_first_hit_rank"),
+                "prefix_covered": b_score.get("prefix_covered"),
+                "sent_batch_covered": sent_batch_covered,
+                "baseline_window_covered": b_score.get("window_covered"),
+                "rerank_window_covered": r_score.get("window_covered"),
                 "rank_delta": rank_delta,
                 "baseline_reciprocal_rank": b_score["reciprocal_rank"],
                 "rerank_reciprocal_rank": r_score["reciprocal_rank"],
@@ -624,11 +812,17 @@ def evaluate_docs_compare(
                 "rerank_hit_at_5": r_score["hit_at_5"],
                 "baseline_refs": list(b_score["retrieved_refs"]),
                 "rerank_refs": list(r_score["retrieved_refs"]),
+                "baseline_duration_ms": entry.duration_ms,
                 "rerank_status": outcome.status,
                 "rerank_reason": outcome.reason,
                 "rerank_model": outcome.model,
                 "rerank_candidate_count": outcome.candidate_count,
                 "rerank_elapsed_ms": round(outcome.elapsed_ms, 2),
+                "end_to_end_elapsed_ms": (
+                    round(end_to_end_elapsed_ms, 2)
+                    if end_to_end_elapsed_ms is not None
+                    else None
+                ),
             }
         )
 
@@ -637,9 +831,16 @@ def evaluate_docs_compare(
 
     b_metrics = baseline_agg["metrics"]
     r_metrics = rerank_agg["metrics"]
+    ge5_questions = b_metrics["questions"]
+    sent_batch_ratio = _ratio(sent_batch_ge5_hits, ge5_questions)
     paired_metrics = {
         "cohort": "answerable_top_k_ge_5",
-        "questions": b_metrics["questions"],
+        "questions": ge5_questions,
+        "fusion_prefix_coverage": dict(b_metrics["fusion_prefix_coverage"]),
+        "sent_batch_coverage": sent_batch_ratio,
+        "window_coverage": _metric_delta(
+            b_metrics["window_coverage"], r_metrics["window_coverage"]
+        ),
         "candidate_coverage": _metric_delta(
             b_metrics["candidate_coverage"], r_metrics["candidate_coverage"]
         ),
@@ -652,9 +853,21 @@ def evaluate_docs_compare(
     total_attempts = status_counter["applied"] + status_counter["fallback"]
     fallback_count = status_counter["fallback"]
     fallback_rate = (fallback_count / total_attempts) if total_attempts > 0 else 0.0
-    p95_ms = _p95_float(attempt_elapsed_ms)
-    mean_ms = (
-        sum(attempt_elapsed_ms) / len(attempt_elapsed_ms) if attempt_elapsed_ms else 0.0
+    model_http_p95_ms = _p95_float(model_attempt_elapsed_ms)
+    model_http_mean_ms = (
+        sum(model_attempt_elapsed_ms) / len(model_attempt_elapsed_ms)
+        if model_attempt_elapsed_ms
+        else 0.0
+    )
+    end_to_end_p95_ms = _p95_float(end_to_end_attempt_elapsed_ms)
+    end_to_end_mean_ms = (
+        sum(end_to_end_attempt_elapsed_ms) / len(end_to_end_attempt_elapsed_ms)
+        if end_to_end_attempt_elapsed_ms
+        else 0.0
+    )
+    gate_p95_ms = end_to_end_p95_ms if p95_metric == "end_to_end" else model_http_p95_ms
+    gate_mean_ms = (
+        end_to_end_mean_ms if p95_metric == "end_to_end" else model_http_mean_ms
     )
 
     reliability = {
@@ -662,8 +875,15 @@ def evaluate_docs_compare(
         "total_rerank_attempts": total_attempts,
         "fallback_count": fallback_count,
         "fallback_rate": fallback_rate,
-        "p95_ms": p95_ms,
-        "mean_ms": mean_ms,
+        "gate_p95_metric": p95_metric,
+        "p95_ms": gate_p95_ms,
+        "mean_ms": gate_mean_ms,
+        "model_http_p95_ms": model_http_p95_ms,
+        "model_http_mean_ms": model_http_mean_ms,
+        "end_to_end_p95_ms": end_to_end_p95_ms,
+        "end_to_end_mean_ms": end_to_end_mean_ms,
+        "baseline_retrieval_timing_available": bool(end_to_end_attempt_elapsed_ms),
+        "baseline_retrieval_timing_samples": len(end_to_end_attempt_elapsed_ms),
         "status_counts": {
             "applied": status_counter["applied"],
             "fallback": status_counter["fallback"],
@@ -690,7 +910,10 @@ def evaluate_docs_compare(
     rollout_gate = _evaluate_rollout_gate(
         hit5_delta=paired_metrics["hit_at_5"]["delta"],
         per_question_results=paired_results,
-        p95_ms=p95_ms,
+        total_attempts=total_attempts,
+        p95_ms=gate_p95_ms,
+        gate_p95_metric=p95_metric,
+        baseline_timing_complete=len(end_to_end_attempt_elapsed_ms) == total_attempts,
         fallback_rate=fallback_rate,
         non_target_summary=non_target_summary,
         exact_table=exact_table,
@@ -796,7 +1019,9 @@ def _outcome_label(outcome_class: str) -> str:
 def render_docs_compare_markdown(report: Mapping[str, Any]) -> str:
     """Render structured Markdown report for paired docs rerank evaluation."""
     metrics = report["metrics"]
-    cov = metrics["candidate_coverage"]
+    prefix_cov = metrics.get("fusion_prefix_coverage")
+    sent_cov = metrics.get("sent_batch_coverage")
+    win_cov = metrics.get("window_coverage") or metrics["candidate_coverage"]
     hit5 = metrics["hit_at_5"]
     mrr = metrics["mrr"]
     reliability = report["reliability"]
@@ -834,7 +1059,19 @@ def render_docs_compare_markdown(report: Mapping[str, Any]) -> str:
             "",
             "| 指标 | 基线（Baseline） | 重排（Rerank） | 差值（Delta） |",
             "| --- | --- | --- | --- |",
-            f"| 候选覆盖率（candidate_coverage） | {_fmt_ratio_rate(cov['baseline'])} | {_fmt_ratio_rate(cov['rerank'])} | {_fmt_delta_rate(cov['delta'])} |",
+        ]
+    )
+    if prefix_cov is not None:
+        lines.append(
+            f"| 融合前缀覆盖率（fusion_prefix_coverage） | {_fmt_ratio_rate(prefix_cov)} | {_fmt_ratio_rate(prefix_cov)} | — |"
+        )
+    if sent_cov is not None:
+        lines.append(
+            f"| 送排批次覆盖率（sent_batch_coverage） | — | {_fmt_ratio_rate(sent_cov)} | — |"
+        )
+    lines.extend(
+        [
+            f"| 返回窗口覆盖率（window_coverage / [:top_k]） | {_fmt_ratio_rate(win_cov['baseline'])} | {_fmt_ratio_rate(win_cov['rerank'])} | {_fmt_delta_rate(win_cov['delta'])} |",
             f"| 前 5 命中率（Hit@5） | {_fmt_ratio_rate(hit5['baseline'])} | {_fmt_ratio_rate(hit5['rerank'])} | {_fmt_delta_rate(hit5['delta'])} |",
             f"| 平均倒数排名（MRR） | {_fmt_ratio_score(mrr['baseline'])} | {_fmt_ratio_score(mrr['rerank'])} | {_fmt_delta_score(mrr['delta'])} |",
             "",
@@ -844,7 +1081,9 @@ def render_docs_compare_markdown(report: Mapping[str, Any]) -> str:
             "| --- | --- |",
             f"| 总题数 / 发起重排次数 | {reliability['total_questions']} / {reliability['total_rerank_attempts']} |",
             f"| 回退次数 / 回退率 | {reliability['fallback_count']} / {reliability['fallback_rate']:.2%} |",
-            f"| 均值耗时 / P95 耗时 | {reliability['mean_ms']:.1f} ms / {reliability['p95_ms']:.1f} ms |",
+            f"| 门禁 P95 口径 / 均值 / P95 | `{reliability.get('gate_p95_metric', 'model_http')}` / {reliability['mean_ms']:.1f} ms / {reliability['p95_ms']:.1f} ms |",
+            f"| 模型 HTTP+解析 均值 / P95 | {reliability.get('model_http_mean_ms', reliability['mean_ms']):.1f} ms / {reliability.get('model_http_p95_ms', reliability['p95_ms']):.1f} ms |",
+            f"| 端到端估算（基线检索+重排）均值 / P95 | {reliability.get('end_to_end_mean_ms', reliability['mean_ms']):.1f} ms / {reliability.get('end_to_end_p95_ms', reliability['p95_ms']):.1f} ms |",
             f"| 状态计数（applied / fallback / skipped / off） | {reliability['status_counts']['applied']} / {reliability['status_counts']['fallback']} / {reliability['status_counts']['skipped']} / {reliability['status_counts']['off']} |",
             f"| 原因分布 | {', '.join(f'{k}={v}' for k, v in reliability['reason_counts'].items()) or '—'} |",
             "",
@@ -1026,6 +1265,7 @@ def run_compare_cli(args: Any) -> int:
             min_hit5_delta=float(getattr(args, "min_hit5_delta", 0.0)),
             max_p95_ms=getattr(args, "max_p95_ms", None),
             max_fallback_rate=getattr(args, "max_fallback_rate", None),
+            p95_metric=getattr(args, "p95_metric", "model_http"),
             require_key_questions_pass=bool(
                 getattr(args, "require_key_questions_pass", True)
             ),

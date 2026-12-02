@@ -1,8 +1,11 @@
 {
+  "candidate_prefix_limit": 30,
+  "candidate_stage": "post_fusion_pre_rerank",
   "dataset_sha256": "2119d664a9a2a320d6d79e680f43114d7b5714e5de976d65aea2733209ac1959",
   "default_top_k": 5,
   "generation": "demo_v1",
   "project": "default",
+  "rerank_applied": false,
   "questions": [
     {
       "candidates": [
