@@ -12,6 +12,11 @@
 
 所有 MCP 工具接受 `cursor`。每页最多 25 条或 12,000 字符；单个值过大时通过 `result_fragment` 返回 JSON 文本片段，客户端应拼接全部片段后解码 JSON。续页必须使用相同工具和参数。每页重新执行工具，因此知识内容变化后应从头分页。
 
+对数仓型项目的 `search_knowledge(..., scope="docs")`（含重排关闭、跳过、生效与回退），分页使用 v2 一致性游标并在两阶段校验：
+
+1. **检索前校验**（先完成权限与项目解析，不触发 embedding、图/向量存储或重排调用）：校验游标版本（`v == 2`）、`project_id`、参数指纹（`fingerprint`）、分页模式（`items` / `chars`）、非负整数 `offset`、元数据字段类型与 `payload_sha256` 格式；旧版 v1 游标、跨项目游标、参数不匹配或畸形游标直接返回 `invalid_input`（“游标已失效或不匹配，请移除 cursor，从第一页重新检索”）。
+2. **检索后校验**（复用同一次检索返回的 `SearchResult` 元数据与规范 JSON 编码 `ensure_ascii=False, sort_keys=True, separators=(",", ":")`）：校验本次实际 `project_id`、`generation`、`policy_fingerprint`、`rerank_status`、分页模式（`items` / `chars`）、完整待分页结果规范 JSON 的 SHA-256 及偏移边界（`0 <= offset < 总条目数或总字符数`）。任一项失配返回 `invalid_input`（“检索结果已变化，请移除 cursor，从第一页重新检索”），客户端应移除 `cursor` 从第一页重新检索，不得拼接失效续页。
+
 工具输入或业务校验失败返回 `invalid_input`（不可重试）；连接和超时失败返回 `unavailable`（可重试）；其他异常返回 `internal_error`（不可重试）。错误信息与下一步建议使用固定文案，不包含内部异常详情。
 
 ## MCP 项目选择

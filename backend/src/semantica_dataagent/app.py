@@ -945,6 +945,7 @@ def build_detail(
         return build_view(row)
 
 
+from . import table_api
 from .concept_api import router as concept_router
 from .dimension_api import lookup_dim_values as _lookup_dim_values
 from .personal_settings import router as personal_settings_router
@@ -959,6 +960,8 @@ from .sql_validation import validate_sql as _validate_sql
 from .table_api import describe_tables as _describe_tables
 from .table_api import router as table_router
 from .table_api import search_knowledge as _search_knowledge
+
+_DEFAULT_SEARCH_KNOWLEDGE = _search_knowledge
 from .task_api import get_lineage as _get_lineage
 from .task_api import read_task_sql as _read_task_sql
 from .task_api import router as task_router
@@ -1059,12 +1062,28 @@ def search_knowledge(
     category: str | None = None,
 ) -> list[dict]:
     """Search one project's tables, fields, tasks and knowledge documents."""
+    from .mcp_context import record_search_meta
+
+    project_id = _mcp_project_arg()
+    if (
+        _search_knowledge is _DEFAULT_SEARCH_KNOWLEDGE
+        and table_api.search_knowledge is _DEFAULT_SEARCH_KNOWLEDGE
+    ):
+        result = table_api.search_knowledge_with_meta(
+            query,
+            scope,
+            top_k,
+            category,
+            project_id=project_id,
+        )
+        record_search_meta(result)
+        return result.hits
     return _search_knowledge(
         query,
         scope,
         top_k,
         category,
-        project_id=_mcp_project_arg(),
+        project_id=project_id,
     )
 
 

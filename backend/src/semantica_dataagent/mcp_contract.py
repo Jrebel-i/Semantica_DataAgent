@@ -6,6 +6,7 @@ import functools
 import hashlib
 import json
 import logging
+import re
 
 import httpx
 import jsonschema
@@ -24,6 +25,132 @@ from .storage_errors import StorageUnavailable
 
 PAGE_ITEMS = 25
 PAGE_CHARS = 12000
+_VALID_CURSOR_MODES = ("items", "chars")
+_VALID_RERANK_STATUSES = ("off", "skipped", "applied", "fallback")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_CURSOR_PRECHECK_ERROR_MESSAGE = "游标已失效或不匹配，请移除 cursor，从第一页重新检索"
+_CURSOR_POSTCHECK_ERROR_MESSAGE = "检索结果已变化，请移除 cursor，从第一页重新检索"
+_CURSOR_NEXT_ACTION = "Remove cursor and rerun search_knowledge from page 1"
+
+
+def canonical_json(obj) -> str:
+    """Serialize an object deterministically for hashing and pagination."""
+    return json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+
+
+def _legacy_json(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False)
+
+
+def _paginate_value(
+    value, offset: int, serialize
+) -> tuple[dict | None, bool, int, str, str | None]:
+    """Slice list or stringified payload into one MCP page."""
+    oversized_item = isinstance(value, list) and any(
+        len(serialize(item)) > PAGE_CHARS for item in value
+    )
+    if isinstance(value, list) and not oversized_item:
+        page = value[offset : offset + PAGE_ITEMS]
+        next_offset = offset + len(page)
+        while len(page) > 1 and len(serialize(page)) > PAGE_CHARS:
+            page.pop()
+            next_offset -= 1
+        return {"result": page}, next_offset < len(value), next_offset, "items", None
+    raw = serialize(value)
+    if len(raw) > PAGE_CHARS or offset:
+        fragment = raw[offset : offset + PAGE_CHARS]
+        next_offset = offset + len(fragment)
+        return (
+            {"result_fragment": fragment},
+            next_offset < len(raw),
+            next_offset,
+            "chars",
+            raw,
+        )
+    return None, False, offset, "chars", raw
+
+
+def _decode_warehouse_docs_cursor(
+    cursor: str, project_id: str, fingerprint: str
+) -> dict:
+    raw = base64.urlsafe_b64decode(cursor.encode("ascii")).decode("utf-8")
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise TypeError("Invalid cursor payload")
+    version = data.get("v")
+    if type(version) is not int or version != 2:
+        raise ValueError("Unsupported cursor version")
+    if data.get("project_id") != project_id:
+        raise ValueError("Cursor project mismatch")
+    if data.get("fingerprint") != fingerprint:
+        raise ValueError("Cursor fingerprint mismatch")
+    if data.get("mode") not in _VALID_CURSOR_MODES:
+        raise ValueError("Invalid cursor mode")
+    offset = data.get("offset")
+    if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+        raise ValueError("Invalid cursor offset")
+    if not isinstance(data.get("generation"), str) or not isinstance(
+        data.get("policy_fingerprint"), str
+    ):
+        raise TypeError("Invalid cursor metadata")
+    if data.get("rerank_status") not in _VALID_RERANK_STATUSES:
+        raise ValueError("Invalid cursor rerank_status")
+    payload_sha256 = data.get("payload_sha256")
+    if not isinstance(payload_sha256, str) or not _SHA256_RE.fullmatch(payload_sha256):
+        raise ValueError("Invalid cursor payload_sha256")
+    return data
+
+
+def _encode_warehouse_docs_cursor(
+    *,
+    project_id: str,
+    fingerprint: str,
+    offset: int,
+    mode: str,
+    generation: str,
+    policy_fingerprint: str,
+    rerank_status: str,
+    payload_sha256: str,
+) -> str:
+    payload = {
+        "v": 2,
+        "project_id": project_id,
+        "fingerprint": fingerprint,
+        "offset": offset,
+        "mode": mode,
+        "generation": generation,
+        "policy_fingerprint": policy_fingerprint,
+        "rerank_status": rerank_status,
+        "payload_sha256": payload_sha256,
+    }
+    return base64.urlsafe_b64encode(canonical_json(payload).encode("utf-8")).decode(
+        "ascii"
+    )
+
+
+def _validate_warehouse_docs_post_search(
+    cursor_data: dict,
+    meta,
+    project_id: str,
+    mode: str,
+    payload_sha256: str,
+    offset: int,
+    item_count: int,
+    char_count: int,
+) -> bool:
+    if meta is None:
+        return False
+    if (
+        meta.project_id != project_id
+        or meta.generation != cursor_data["generation"]
+        or meta.policy_fingerprint != cursor_data["policy_fingerprint"]
+        or meta.rerank_status != cursor_data["rerank_status"]
+        or mode != cursor_data["mode"]
+        or payload_sha256 != cursor_data["payload_sha256"]
+    ):
+        return False
+    limit = item_count if mode == "items" else char_count
+    return 0 <= offset < limit
 
 
 def _audit_bound_project_rejection() -> None:
@@ -147,7 +274,11 @@ def classify_error(exc):
 
 
 def install_contract(server):
-    from .mcp_context import current_project_type
+    from .mcp_context import (
+        bind_search_meta_slot,
+        current_project_id,
+        current_project_type,
+    )
     from .project_types import ensure_tool_supported, supports_tool
     from .telemetry import register_tool_names
 
@@ -196,6 +327,17 @@ def install_contract(server):
         try:
             project_type = await asyncio.to_thread(current_project_type)
             ensure_tool_supported(project_type, name)
+            is_warehouse_docs_search = (
+                name == "search_knowledge"
+                and project_type == "warehouse"
+                and isinstance(arguments, dict)
+                and arguments.get("scope") == "docs"
+            )
+            project_id = (
+                await asyncio.to_thread(current_project_id)
+                if is_warehouse_docs_search
+                else None
+            )
         except (ToolInvalidInput, LookupError, ValueError) as exc:
             await asyncio.to_thread(_audit_bound_project_rejection)
             return classify_error(exc)
@@ -209,7 +351,22 @@ def install_contract(server):
                 json.dumps([name, args], sort_keys=True, ensure_ascii=False).encode()
             ).hexdigest()
             offset = 0
-            if cursor:
+            cursor_data = None
+            if is_warehouse_docs_search:
+                if cursor is not None:
+                    try:
+                        cursor_data = _decode_warehouse_docs_cursor(
+                            cursor, project_id, fingerprint
+                        )
+                    except (ValueError, KeyError, TypeError, UnicodeError):
+                        return error(
+                            "invalid_input",
+                            _CURSOR_PRECHECK_ERROR_MESSAGE,
+                            False,
+                            _CURSOR_NEXT_ACTION,
+                        )
+                    offset = cursor_data["offset"]
+            elif cursor:
                 data = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
                 if (
                     data["fingerprint"] != fingerprint
@@ -243,7 +400,13 @@ def install_contract(server):
                 "Check the tool schema and cursor",
             )
         try:
-            result = await server.call_tool(name, args)
+            if is_warehouse_docs_search:
+                with bind_search_meta_slot() as meta_slot:
+                    result = await server.call_tool(name, args)
+                meta = meta_slot.meta
+            else:
+                result = await server.call_tool(name, args)
+                meta = None
             if isinstance(result, tuple):
                 structured = result[1]
             elif (
@@ -264,43 +427,76 @@ def install_contract(server):
                 if isinstance(structured, dict)
                 else structured
             )
-            oversized_item = isinstance(value, list) and any(
-                len(json.dumps(item, ensure_ascii=False)) > PAGE_CHARS for item in value
-            )
-            if isinstance(value, list) and not oversized_item:
-                page = value[offset : offset + PAGE_ITEMS]
-                next_offset = offset + len(page)
-                while (
-                    len(page) > 1
-                    and len(json.dumps(page, ensure_ascii=False)) > PAGE_CHARS
+            if is_warehouse_docs_search:
+                raw_canonical = canonical_json(value)
+                payload_sha256 = hashlib.sha256(
+                    raw_canonical.encode("utf-8")
+                ).hexdigest()
+                oversized_item = isinstance(value, list) and any(
+                    len(canonical_json(item)) > PAGE_CHARS for item in value
+                )
+                mode = (
+                    "items"
+                    if isinstance(value, list) and not oversized_item
+                    else "chars"
+                )
+                if cursor_data is not None and not _validate_warehouse_docs_post_search(
+                    cursor_data,
+                    meta,
+                    project_id,
+                    mode,
+                    payload_sha256,
+                    offset,
+                    len(value) if isinstance(value, list) else 0,
+                    len(raw_canonical),
                 ):
-                    page.pop()
-                    next_offset -= 1
-                truncated = next_offset < len(value)
-                body = {"result": page}
+                    return error(
+                        "invalid_input",
+                        _CURSOR_POSTCHECK_ERROR_MESSAGE,
+                        False,
+                        _CURSOR_NEXT_ACTION,
+                    )
+                body, truncated, next_offset, _, _ = _paginate_value(
+                    value, offset, canonical_json
+                )
             else:
-                raw = json.dumps(value, ensure_ascii=False)
-                if len(raw) > PAGE_CHARS or offset:
-                    body = {"result_fragment": raw[offset : offset + PAGE_CHARS]}
-                    next_offset = offset + len(body["result_fragment"])
-                    truncated = next_offset < len(raw)
-                else:
-                    if isinstance(result, tuple):
-                        return CallToolResult(
-                            content=result[0], structuredContent=result[1]
-                        )
-                    if isinstance(result, list) and isinstance(structured, dict):
-                        return CallToolResult(
-                            content=result, structuredContent=structured
-                        )
-                    return result
+                body, truncated, next_offset, _, _ = _paginate_value(
+                    value, offset, _legacy_json
+                )
+            if body is None:
+                if isinstance(result, tuple):
+                    return CallToolResult(
+                        content=result[0], structuredContent=result[1]
+                    )
+                if isinstance(result, list) and isinstance(structured, dict):
+                    return CallToolResult(content=result, structuredContent=structured)
+                return result
             if truncated:
                 body["truncated"] = True
-                body["next_cursor"] = base64.urlsafe_b64encode(
-                    json.dumps(
-                        {"fingerprint": fingerprint, "offset": next_offset}
-                    ).encode()
-                ).decode()
+                if is_warehouse_docs_search:
+                    if meta is None:
+                        return error(
+                            "internal_error",
+                            "The tool could not complete the request",
+                            False,
+                            "Contact the service administrator",
+                        )
+                    body["next_cursor"] = _encode_warehouse_docs_cursor(
+                        project_id=project_id,
+                        fingerprint=fingerprint,
+                        offset=next_offset,
+                        mode=mode,
+                        generation=meta.generation,
+                        policy_fingerprint=meta.policy_fingerprint,
+                        rerank_status=meta.rerank_status,
+                        payload_sha256=payload_sha256,
+                    )
+                else:
+                    body["next_cursor"] = base64.urlsafe_b64encode(
+                        json.dumps(
+                            {"fingerprint": fingerprint, "offset": next_offset}
+                        ).encode()
+                    ).decode()
             return CallToolResult(
                 content=[
                     TextContent(type="text", text=json.dumps(body, ensure_ascii=False))
