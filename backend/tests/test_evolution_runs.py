@@ -1254,6 +1254,7 @@ def run_concept_evolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             project_id,
             trace_source=TraceSource(),
             llm_fn=lambda ctx: proposals(ctx) if callable(proposals) else proposals,
+            created_by=_admin_id(),
         )
         queued = corrections.list_proposals(project_context.current_project(project_id))
         return result, queued
