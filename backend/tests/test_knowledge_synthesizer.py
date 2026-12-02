@@ -1420,3 +1420,203 @@ def test_pending_coverage_uses_all_matching_proposals(tmp_path, monkeypatch):
     assert not partial.is_duplicate
     assert partial.merge_proposal_id in patches
     assert partial.new_keys == {("fields", "shop.orders.amount")}
+
+
+@pytest.mark.parametrize("base", ["absent", "invalid", "existing"])
+def test_concept_duplication_against_existing(tmp_path, monkeypatch, base):
+    from semantica_dataagent import knowledge_synthesizer as synth
+    from semantica_dataagent.semantic_overrides import override_file_path
+
+    _setup_env(tmp_path, monkeypatch)
+    src = tmp_path / "src"
+    _seed_project("concepts", source_dir=src if base != "absent" else None)
+    if base != "absent":
+        path = override_file_path(src)
+        path.parent.mkdir()
+        path.write_text(
+            "version: 2\n"
+            if base == "invalid"
+            else "version: 1\nconcepts:\n  booking:\n    name: 航班预订\n"
+            "    description: 已出票订单\n    synonyms: [订座]\n",
+            encoding="utf-8",
+        )
+
+    def check(concepts):
+        return synth.check_duplicate_candidate(
+            "concepts",
+            target="concept:booking",
+            target_kind="override",
+            resolved_path="overrides/semantic_overrides.yaml",
+            patch="",
+            structured_patch={"version": 1, "concepts": concepts},
+            reason="补充预订定义",
+        )
+
+    entry = {"name": "航班预订", "description": "已出票订单"}
+    match = check({"booking": entry})
+    assert match.is_duplicate is (base == "existing")
+    assert match.duplicate_of == ("existing_knowledge" if base == "existing" else None)
+    assert not check(
+        {"booking": {**entry, "description": "包含未出票订单"}}
+    ).is_duplicate
+    assert not check({"booking": entry, "reservation": entry}).is_duplicate
+
+
+def test_concept_overlap_uses_slug():
+    from semantica_dataagent import knowledge_synthesizer as synth
+
+    booking = {"concepts": {"booking": {"name": "航班预订", "synonyms": ["订座"]}}}
+    updated = {"concepts": {"booking": {"description": "按出票统计"}}}
+    other = {"concepts": {"reservation": booking["concepts"]["booking"]}}
+
+    assert synth._overrides_overlap(booking, updated)
+    assert synth._overrides_overlap(updated, booking)
+    assert not synth._overrides_overlap(booking, other)
+
+
+def test_concept_target_uses_first_slug():
+    from semantica_dataagent import knowledge_synthesizer as synth
+
+    patch = {"version": 1, "concepts": {"booking": {}, "amendment": {}}}
+    assert synth._derive_override_target(patch) == "concept:booking"
+
+
+@pytest.mark.parametrize("status", ["pending", "rejected"])
+def test_concept_synthesis_preserves_novel_content_and_detects_duplicates(
+    tmp_path, monkeypatch, status
+):
+    from semantica_dataagent import knowledge_synthesizer as synth
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    _setup_env(tmp_path, monkeypatch)
+    _seed_project("concepts", source_dir=tmp_path / "src")
+    _mock_warehouse_graph(monkeypatch, [], [])
+    entry = {"name": "航班预订", "description": "已出票订单"}
+    patch = {"version": 1, "concepts": {"booking": entry}}
+
+    def synthesize(*patches, skip_duplicates=False):
+        return synth.synthesize_proposals(
+            project_id="concepts",
+            source_type="discovery",
+            description="归纳航班预订",
+            allow_multi=True,
+            skip_duplicates=skip_duplicates,
+            llm_fn=lambda _: {
+                "proposals": [{"structured_patch": item} for item in patches]
+            },
+        )
+
+    original, same_batch = synthesize(patch, patch)
+    assert original.target == "concept:booking"
+    assert original.target_kind == "override"
+    assert original.gate_report["passed"]
+    assert not original.is_duplicate
+    assert same_batch.duplicate_of == "batch_proposal:concept:booking"
+
+    with sessions().begin() as db:
+        db.add(
+            CorrectionProposal(
+                id="booking-proposal",
+                project_id="concepts",
+                owner_id="fixture",
+                target=original.target,
+                target_kind=original.target_kind,
+                patch=original.patch,
+                original="",
+                diff=original.diff,
+                reason=original.reason,
+                status=status,
+                structured_patch=json.dumps(patch),
+            )
+        )
+
+    changed = {
+        "version": 1,
+        "concepts": {"booking": {**entry, "description": "全部订单"}},
+    }
+    extended = {"version": 1, "concepts": {"booking": entry, "reservation": entry}}
+    duplicate, update, mixed = synthesize(patch, changed, extended)
+    prefix = "pending" if status == "pending" else "suppressed"
+    assert duplicate.is_duplicate
+    assert duplicate.duplicate_of == f"{prefix}_proposal:booking-proposal"
+    assert not update.is_duplicate
+    assert not mixed.is_duplicate
+    [kept] = synthesize(patch, changed, skip_duplicates=True)
+    assert kept.structured_patch["concepts"] == changed["concepts"]
+
+
+def test_concept_explicit_target(tmp_path, monkeypatch):
+    from semantica_dataagent import knowledge_synthesizer as synth
+
+    _setup_env(tmp_path, monkeypatch)
+    _seed_project("concepts", source_dir=tmp_path / "src")
+    _mock_warehouse_graph(monkeypatch, [], [])
+    patch = {"version": 1, "concepts": {"booking": {"name": "航班预订"}}}
+
+    def llm(context):
+        assert context["target_kind"] == "override"
+        return {
+            "route": "new_document",
+            "target": "document:knowledge/terms/booking.md",
+            "patch": "# 航班预订\n\n按已出票订单统计。",
+            "structured_patch": patch,
+        }
+
+    [candidate] = synth.synthesize_proposals(
+        project_id="concepts",
+        source_type="manual",
+        description="新增航班预订概念",
+        target="concept:booking",
+        llm_fn=llm,
+    )
+    assert candidate.target == "concept:booking"
+    assert candidate.target_kind == "override"
+    assert candidate.gate_report["passed"]
+
+
+def test_concept_prompt_routes_to_structured_patch():
+    from semantica_dataagent import knowledge_synthesizer as synth
+
+    prompt = synth._build_system_prompt(allow_multi=False)
+    assert '"version": 1, "concepts"' in prompt
+    assert "concept:<slug>" in prompt
+
+
+def test_concept_matching_checks_each_slug_and_supplied_field():
+    from semantica_dataagent import knowledge_synthesizer as synth
+
+    existing = {"concepts": {"booking": {"name": "航班预订", "synonyms": ["订座"]}}}
+
+    assert synth._override_matches_existing(
+        existing, {"concepts": {"booking": {"name": "航班预订"}}}
+    )
+    for concepts in (
+        {"booking": {"synonyms": []}},
+        {"booking": {"name": "航班预订"}, "reservation": {}},
+        {"booking": "航班预订"},
+        ["booking"],
+    ):
+        assert not synth._override_matches_existing(existing, {"concepts": concepts})
+    assert not synth._override_matches_existing(
+        {"concepts": ["booking"]}, {"concepts": {"booking": {}}}
+    )
+    assert not synth._overrides_overlap({"concepts": ["booking"]}, existing)
+    assert not synth._overrides_overlap(existing, {"concepts": ["booking"]})
+
+
+def test_mixed_concept_coverage_requires_all_entries():
+    from semantica_dataagent import knowledge_synthesizer as synth
+
+    concept = {"concepts": {"booking": {"name": "航班预订"}}}
+    mixed = {
+        **concept,
+        "tables": {
+            "shop.orders": {"database": "shop", "name": "orders", "comment": "订单"}
+        },
+    }
+
+    assert synth.override_coverage(mixed, concept, None) == (frozenset(), frozenset())
+    assert synth.override_coverage(mixed, mixed, None) == (
+        frozenset({("concepts", "booking"), ("tables", "shop.orders")}),
+        frozenset(),
+    )

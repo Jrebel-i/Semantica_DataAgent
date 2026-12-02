@@ -43,6 +43,7 @@ from .markdown import doc_ref
 from .semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
     dump_overrides_yaml,
+    empty_overrides_doc,
     load_overrides_file,
     merge_overrides_doc,
     normalize_structured_patch,
@@ -291,15 +292,18 @@ def _build_system_prompt(allow_multi: bool) -> str:
         "你是企业级数仓语义知识库演进与纠错专家。请根据输入的脱敏上下文（项目类型、表与字段元数据、"
         "已有知识文档列表与摘要、已有语义覆盖、以及触发输入）归纳高质量知识变更，并严格输出纯 JSON 对象（禁止输出 Markdown 代码块以外的解释）。\n"
         "路由规则（必须严格遵守）：\n"
-        "1. 若项目类型为 warehouse，且变更属于单表/单字段说明、同义词、使用约束、外键关系(relationship)、或单一指标口径(metric)，"
+        "1. 若项目类型为 warehouse，且变更属于单表/单字段说明、同义词、使用约束、外键关系(relationship)、单一指标口径(metric)或业务概念，"
         '路由到 structured_patch（目标为 overrides/semantic_overrides.yaml），设置 route="override"。\n'
-        '   - structured_patch 必须符合 semantic_overrides v1 schema：{"version": 1, "tables"|"fields"|"relationships"|"metrics": {...}}。\n'
+        '   - structured_patch 必须符合 semantic_overrides v1 schema：{"version": 1, "tables"|"fields"|"relationships"|"metrics"|"concepts": {...}}。\n'
         "   - 表覆盖必填 database, name 及至少一项 comment/synonyms/instructions；字段覆盖必填 database, table, name 及至少一项 comment/synonyms/instructions。\n"
         "   - 外键覆盖必填 name, from_database, from_table, from_columns, to_database, to_table, to_columns。\n"
         "   - 指标覆盖必填 name, expression（以及推荐 dialect, tables, filters, description）。\n"
+        '   - 若变更新增业务概念，或补充已有概念的定义、同义词、映射或引用，设置 route="override"，'
+        'target 为 concept:<slug>，输出 structured_patch={"version": 1, "concepts": {"<slug>": {...}}}。'
+        "新增概念提供 name，更新概念沿用原 slug 并填写变更字段。\n"
         "2. 若变更属于跨表业务规则、专题口径说明、常见问题排查或文档型项目知识，优先合并进已有最匹配的 Markdown 文档对应章节："
         '设置 route="existing_document"，target 为该文档的 ref（不可选择 generated=true 的派生文档），并在 patch 中输出整合后的完整 Markdown 文档全文。\n'
-        "3. 若确实没有匹配的已有非派生 Markdown 文档且不适合单表/字段/指标覆盖，建议新建 Markdown 文档："
+        "3. 若确实没有匹配的已有非派生 Markdown 文档且不适合语义覆盖，建议新建 Markdown 文档："
         '设置 route="new_document"，new_doc_path 为相对路径 `<markdown_root>/<category>/<slug>.md`（禁止路径穿越、隐藏文件、非 .md 后缀及顶层目录），'
         "target 为 `document:<new_doc_path>`，并在 patch 中输出规范的完整 Markdown 内容。\n"
         "4. 若 caller 已显式指定可编辑目标 target，则遵守该目标类型输出对应 patch 或 structured_patch。\n"
@@ -968,9 +972,22 @@ def _override_matches_existing(
     candidate: Mapping[str, Any],
     schema_index: semantic_overrides._SchemaIndex | None = None,
 ) -> bool:
-    if candidate.get("concepts"):
-        # The merged-YAML comparison already checks exact matches for concepts.
-        return False
+    if concepts := candidate.get("concepts"):
+        existing_concepts = existing_doc.get("concepts")
+        if not isinstance(concepts, Mapping) or not isinstance(
+            existing_concepts, Mapping
+        ):
+            return False
+        for slug, entry in concepts.items():
+            existing_entry = existing_concepts.get(slug)
+            if (
+                not isinstance(entry, Mapping)
+                or not isinstance(existing_entry, Mapping)
+                or any(
+                    existing_entry.get(attr) != value for attr, value in entry.items()
+                )
+            ):
+                return False
     for section in ("tables", "fields"):
         cand_sec = candidate.get(section) or {}
         exist_sec = existing_doc.get(section) or {}
@@ -1113,7 +1130,15 @@ def override_coverage(
 ) -> tuple[frozenset[OverrideKey], frozenset[OverrideKey]]:
     """Return covered and new entries, addressed by section and candidate key."""
     if candidate.get("concepts"):
-        # Partial proposal merging only selects the four legacy sections.
+        # Concept patches are compared as a whole because partial merges select
+        # only the four legacy sections.
+        if _override_matches_existing(existing, candidate, schema_index):
+            keys = frozenset(
+                (section, key)
+                for section in (*_OVERRIDE_SECTIONS, "concepts")
+                for key in (candidate.get(section) or {})
+            )
+            return keys, frozenset()
         return frozenset(), frozenset()
     known = set().union(*_override_coverage_tokens(existing, schema_index).values())
     tokens = _override_coverage_tokens(candidate, schema_index)
@@ -1164,9 +1189,13 @@ def _overrides_overlap(
         b, sort_keys=True, ensure_ascii=False
     ):
         return True
-    if a.get("concepts"):
-        # The legacy overlap checks cannot cover changes to incoming concepts.
-        return False
+    if concepts := a.get("concepts"):
+        other_concepts = b.get("concepts")
+        return (
+            isinstance(concepts, Mapping)
+            and isinstance(other_concepts, Mapping)
+            and not concepts.keys().isdisjoint(other_concepts)
+        )
     for r_a in (a.get("relationships") or {}).values():
         if isinstance(r_a, Mapping):
             pair_a = _norm_rel_pair(r_a, schema_index)
@@ -1238,21 +1267,9 @@ def check_duplicate_candidate(
                 try:
                     base_doc, _ = load_overrides_file(Path(src_dir_val))
                 except ValueError:
-                    base_doc = {
-                        "version": 1,
-                        "tables": {},
-                        "fields": {},
-                        "relationships": {},
-                        "metrics": {},
-                    }
+                    base_doc = empty_overrides_doc()
             else:
-                base_doc = {
-                    "version": 1,
-                    "tables": {},
-                    "fields": {},
-                    "relationships": {},
-                    "metrics": {},
-                }
+                base_doc = empty_overrides_doc()
         if any(
             structured_patch.get(section)
             for section in ("tables", "fields", "relationships")
@@ -1372,6 +1389,12 @@ def check_duplicate_candidate(
                 if (
                     isinstance(other_sp, Mapping)
                     and _overrides_overlap(structured_patch, other_sp, schema_index)
+                    and (
+                        not structured_patch.get("concepts")
+                        or _override_matches_existing(
+                            other_sp, structured_patch, schema_index
+                        )
+                    )
                     and proposal_suppression.blocks_retry(
                         prop, raw_evidence or {}, structured_patch=structured_patch
                     )
@@ -1460,6 +1483,7 @@ def _derive_override_target(structured_patch: Mapping[str, Any]) -> str | None:
         ("table", "tables"),
         ("relationship", "relationships"),
         ("metric", "metrics"),
+        ("concept", "concepts"),
     ):
         entries = structured_patch.get(section)
         if isinstance(entries, Mapping) and entries:
@@ -1542,7 +1566,7 @@ def _build_single_candidate(
         )
         raw_target = explicit_target
     elif explicit_target and explicit_target.startswith(
-        ("table:", "field:", "relationship:", "metric:")
+        ("table:", "field:", "relationship:", "metric:", "concept:")
     ):
         route = "override"
         raw_target = explicit_target
@@ -2246,7 +2270,7 @@ def _synthesize_batch(
             or (
                 clean_target
                 and clean_target.startswith(
-                    ("table:", "field:", "relationship:", "metric:")
+                    ("table:", "field:", "relationship:", "metric:", "concept:")
                 )
             )
             else ("document" if clean_target and is_doc_ref else None)
