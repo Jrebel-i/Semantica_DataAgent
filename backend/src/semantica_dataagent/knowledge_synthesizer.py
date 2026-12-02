@@ -106,6 +106,7 @@ class DuplicateCheckResult:
     new_keys: frozenset[OverrideKey] | None = None
     merge_proposal_id: str | None = None
     merge_batch_index: int | None = None
+    concept_retry_evidence: Mapping[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -312,7 +313,14 @@ def _build_system_prompt(allow_multi: bool) -> str:
         "   - 指标覆盖必填 name, expression（以及推荐 dialect, tables, filters, description）。\n"
         '   - 若变更新增业务概念，或补充已有概念的定义、同义词、映射或引用，设置 route="override"，'
         'target 为 concept:<slug>，输出 structured_patch={"version": 1, "concepts": {"<slug>": {...}}}。'
-        "新增概念提供 name，更新概念沿用原 slug 并填写变更字段。\n"
+        "新增概念提供 name，更新概念沿用原 slug 并填写变更字段。"
+        "更新概念时，maps_to 与 references 是整体替换；若要修改任一列表，必须给出完整列表，"
+        "省略该字段表示保留原值。"
+        "已有概念清单见 existing_overrides.concepts，必须复用已有 slug，避免同义重复造概念。"
+        "concepts[*].maps_to[*].ref 只能是 table:<database>.<table> 或 field:<database>.<table>.<column>；"
+        "表带 catalog 时必须写成 table:<catalog>.<database>.<table> 或 "
+        "field:<catalog>.<database>.<table>.<column>，不能省略 catalog；"
+        "concepts[*].references 只能是 document:<path>。该格式约束对 discovery、feedback、evolution 均适用。\n"
         "2. 若变更属于跨表业务规则、专题口径说明、常见问题排查或文档型项目知识，优先合并进已有最匹配的 Markdown 文档对应章节："
         '设置 route="existing_document"，target 为该文档的 ref（不可选择 generated=true 的派生文档），并在 patch 中输出整合后的完整 Markdown 文档全文。\n'
         "3. 若确实没有匹配的已有非派生 Markdown 文档且不适合语义覆盖，建议新建 Markdown 文档："
@@ -1363,6 +1371,7 @@ def check_duplicate_candidate(
     candidate_keys: frozenset[OverrideKey] = frozenset()
     first_overlap_id = None
     merge_proposal_id = None
+    concept_retry_evidence = None
     with sessions()() as db:
         proposals = proposal_suppression.duplicate_pool(
             db, project_id, ("pending", "applying", "reverting")
@@ -1416,15 +1425,22 @@ def check_duplicate_candidate(
                             other_sp, structured_patch, schema_index
                         )
                     )
-                    and proposal_suppression.blocks_retry(
+                ):
+                    retry_evidence = proposal_suppression.retry_evidence(
                         prop, raw_evidence or {}, structured_patch=structured_patch
                     )
-                ):
-                    return DuplicateCheckResult(
-                        True,
-                        duplicate_of=duplicate_of,
-                        reason=f"与{label}提案 {prop.id} 的结构化覆盖重叠",
-                    )
+                    if retry_evidence is None:
+                        return DuplicateCheckResult(
+                            True,
+                            duplicate_of=duplicate_of,
+                            reason=f"与{label}提案 {prop.id} 的结构化覆盖重叠",
+                        )
+                    if (
+                        concept_retry_evidence is None
+                        and retry_evidence.get("concept_batch_fallback") is True
+                    ):
+                        # Retain the newest matching rejection's evidence scope.
+                        concept_retry_evidence = retry_evidence
             if target_kind == "document" and prop_kind == "document":
                 other_fp = hashlib.sha256(
                     _normalize_text_for_dup(prop.patch).encode("utf-8")
@@ -1479,7 +1495,7 @@ def check_duplicate_candidate(
             new_keys=candidate_keys - covered_keys,
             merge_proposal_id=merge_proposal_id,
         )
-    return DuplicateCheckResult(False)
+    return DuplicateCheckResult(False, concept_retry_evidence=concept_retry_evidence)
 
 
 def _match_existing_doc(
@@ -1786,7 +1802,7 @@ def _build_single_candidate(
     evidence = {
         "source_type": source_type,
         "summary_reason": reason,
-        "trigger_evidence": dict(raw_evidence),
+        "trigger_evidence": dict(dup.concept_retry_evidence or raw_evidence),
     }
     return SynthesizedProposal(
         target=raw_target,
@@ -2045,6 +2061,10 @@ def describe_discovery_evidence(
         "\n请结合现有表字段元数据与知识文档归纳高质量知识提案："
         "单表/字段说明、默认过滤约束、外键关系与单一指标口径请路由至 overrides/semantic_overrides.yaml；"
         "跨表业务口径与查询指南请优先合并进已有最匹配 Markdown 文档，无匹配时建议新建 Markdown 文档。"
+        "同时从高频 SQL 归纳可复用的业务概念草稿：给出概念名、同义词候选和 maps_to 候选；"
+        "maps_to 的 ref 使用 table:<database>.<table> 或 field:<database>.<table>.<column>，"
+        "references 只能引用 document:<path>。只提出 SQL 明确支持且与查询相关的概念，"
+        "已有 concepts 中的 slug 必须沿用，不要重复创建同义概念。"
     )
     return "\n".join(lines)
 

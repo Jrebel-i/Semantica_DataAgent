@@ -27,6 +27,7 @@ from . import (
     knowledge,
     knowledge_synthesizer,
     project_context,
+    proposal_suppression,
     query_history_miner,
     scheduler,
     semantic_overrides,
@@ -738,6 +739,8 @@ def _candidate_kind_for_proposal(
 ) -> str:
     if cand.target_kind == "document":
         return "document"
+    if cand.target.startswith("concept:"):
+        return "concept"
     if cand.target.startswith("relationship:"):
         return "relationship"
     if cand.target.startswith("metric:"):
@@ -747,6 +750,32 @@ def _candidate_kind_for_proposal(
     if cand.target.startswith("table:"):
         return "table"
     return "override"
+
+
+def _proposal_concepts(
+    cand: knowledge_synthesizer.SynthesizedProposal,
+) -> Mapping[str, Any]:
+    sp = cand.structured_patch
+    if not isinstance(sp, Mapping):
+        return {}
+    concepts = sp.get("concepts")
+    return concepts if isinstance(concepts, Mapping) else {}
+
+
+def _concept_related_clusters(
+    cand: knowledge_synthesizer.SynthesizedProposal,
+    cluster_summaries: Sequence[Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    """Narrow a table-less concept patch to clusters whose SQL mentions its terms."""
+    terms = proposal_suppression.concept_evidence_terms(_proposal_concepts(cand))
+    if not terms:
+        return []
+    related: list[Mapping[str, Any]] = []
+    for cluster in cluster_summaries:
+        haystack = proposal_suppression.concept_cluster_text(cluster)
+        if proposal_suppression.concept_terms_match(haystack, terms):
+            related.append(cluster)
+    return related
 
 
 def _proposal_referenced_tables(
@@ -782,7 +811,89 @@ def _proposal_referenced_tables(
                     refs.add(f"{entry['from_database']}.{entry['from_table']}".lower())
                 if entry.get("to_database") and entry.get("to_table"):
                     refs.add(f"{entry['to_database']}.{entry['to_table']}".lower())
+        for entry in _proposal_concepts(cand).values():
+            if not isinstance(entry, Mapping):
+                continue
+            for mapping in entry.get("maps_to") or ():
+                if isinstance(mapping, Mapping):
+                    table = proposal_suppression.concept_mapping_table(
+                        mapping.get("ref")
+                    )
+                    if table:
+                        refs.add(table)
     return refs
+
+
+def _concept_mapping_gate_errors(
+    cand: knowledge_synthesizer.SynthesizedProposal,
+    tables: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    concepts = _proposal_concepts(cand)
+    if not concepts:
+        return []
+    available: dict[str, tuple[str, str, str, set[str]]] = {}
+    by_short_name: dict[str, set[str]] = {}
+    for table in tables:
+        if not isinstance(table, Mapping):
+            continue
+        catalog = str(table.get("catalog") or "").strip().casefold()
+        database = str(table.get("database") or "").strip().casefold()
+        name = str(table.get("name") or "").strip().casefold()
+        if not database or not name:
+            continue
+        short_name = f"{database}.{name}"
+        full_name = ".".join(part for part in (catalog, database, name) if part)
+        fields = {
+            str(field.get("name") or "").strip().casefold()
+            for field in (table.get("fields") or ())
+            if isinstance(field, Mapping) and field.get("name")
+        }
+        available[full_name] = (catalog, database, name, fields)
+        by_short_name.setdefault(short_name, set()).add(full_name)
+
+    errors: list[str] = []
+    for slug, entry in concepts.items():
+        if not isinstance(entry, Mapping):
+            continue
+        mappings = entry.get("maps_to")
+        if mappings is None:
+            continue
+        if not isinstance(mappings, Sequence) or isinstance(mappings, (str, bytes)):
+            errors.append(f"concept '{slug}' maps_to 必须是数组")
+            continue
+        for mapping in mappings:
+            if not isinstance(mapping, Mapping):
+                continue
+            ref = str(mapping.get("ref") or "").strip()
+            target = proposal_suppression.concept_mapping_target(ref)
+            if target is None:
+                errors.append(
+                    f"concept '{slug}' maps_to ref 格式无效: {ref or '<empty>'}"
+                )
+                continue
+            kind, catalog, database, table, column = target
+            short_name = f"{database}.{table}"
+            if catalog:
+                table_key = f"{catalog}.{short_name}"
+                candidates = {table_key} if table_key in available else set()
+            else:
+                candidates = by_short_name.get(short_name, set())
+                table_key = short_name
+            if not candidates:
+                errors.append(f"concept '{slug}' maps_to 指向不存在的表 {table_key}")
+                continue
+            if len(candidates) > 1:
+                errors.append(
+                    f"concept '{slug}' maps_to 表 {short_name} 存在多个 catalog，"
+                    "需使用 catalog 限定"
+                )
+                continue
+            resolved_key = next(iter(candidates))
+            if kind == "field" and column not in available[resolved_key][3]:
+                errors.append(
+                    f"concept '{slug}' maps_to 指向不存在的字段 {table_key}.{column}"
+                )
+    return errors
 
 
 def _table_matches(ref_set: set[str], table_name: str) -> bool:
@@ -812,8 +923,22 @@ def _enrich_proposal_evidence(
         if ref_tables
         and any(_table_matches(ref_tables, str(t)) for t in (cl.get("tables") or ()))
     ]
+    concept_batch_fallback = False
     if not matching_clusters:
-        matching_clusters = list(cluster_summaries)
+        if _proposal_concepts(cand):
+            if ref_tables:
+                matching_clusters = _concept_related_clusters(cand, cluster_summaries)
+            else:
+                # The synthesizer attaches the input batch to each candidate.
+                batch_evidence = cand.evidence.get("trigger_evidence", {})
+                batch_clusters = batch_evidence.get("sql_clusters", ())
+                if batch_evidence.get("concept_batch_fallback") is not True:
+                    matching_clusters = _concept_related_clusters(cand, batch_clusters)
+                if not matching_clusters and batch_clusters:
+                    matching_clusters = list(batch_clusters)
+                    concept_batch_fallback = True
+        else:
+            matching_clusters = list(cluster_summaries)
 
     total_matches = sum(
         cl["query_history_sample"]["matches"]
@@ -846,6 +971,8 @@ def _enrich_proposal_evidence(
         "probing_status": "not_applicable",
     }
 
+    if concept_batch_fallback:
+        trigger_evidence["concept_batch_fallback"] = True
     if matching_clusters and history_sample_size:
         trigger_evidence["query_history_sample"] = {
             "matches": total_matches,
@@ -1494,12 +1621,14 @@ async def _execute_discovery_run_async(
                     )
                     continue
 
-                if not cand.gate_report.get("passed", False):
+                mapping_errors = _concept_mapping_gate_errors(cand, tables)
+                if mapping_errors or not cand.gate_report.get("passed", False):
                     l1_rejected += 1
+                    gate_errors = [
+                        str(e) for e in (cand.gate_report.get("errors") or ())
+                    ]
                     err_text = (
-                        "; ".join(
-                            str(e) for e in (cand.gate_report.get("errors") or ())
-                        )
+                        "; ".join([*gate_errors, *mapping_errors])
                         or "l1_validation_failed"
                     )
                     _record_candidate(
