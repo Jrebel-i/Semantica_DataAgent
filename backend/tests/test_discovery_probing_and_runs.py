@@ -1361,6 +1361,66 @@ def test_scheduled_history_produces_readable_pending_proposals(
             )
 
 
+def test_create_discovery_run_without_warehouse_queries_needs_no_dtb(env, monkeypatch):
+    from semantica_dataagent import discovery_runner, knowledge
+    from semantica_dataagent.discovery_executor import DiscoveryExecutionError
+
+    client, admin_token, owner_id, _, _ = env
+    monkeypatch.delenv("GATEWAY_AGENT_KEY")
+    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: _sample_tables())
+    try:
+        run = discovery_runner.create_discovery_run(
+            "default", owner_id=owner_id, mine_query_history=False
+        )
+    except DiscoveryExecutionError as exc:
+        pytest.fail(
+            f"不查询数仓的发现运行应成功创建，实际返回 {exc.status_code}: {exc.detail}"
+        )
+
+    assert run["status"] == "running"
+    discovery_runner.execute_discovery_run(run["id"], owner_id=owner_id)
+    assert _wait_run_terminal(client, admin_token, run["id"])["status"] == "completed"
+
+
+def test_create_discovery_run_fk_probing_requires_personal_dtb_token(env):
+    from semantica_dataagent.discovery_executor import DiscoveryTokenMissingError
+    from semantica_dataagent.discovery_runner import create_discovery_run
+
+    _, _, owner_id, _, _ = env
+    _enable_dtb_executor()
+    with pytest.raises(DiscoveryTokenMissingError):
+        create_discovery_run(
+            "default",
+            owner_id=owner_id,
+            mine_query_history=False,
+            enable_fk_probing=True,
+        )
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"mine_query_history": True},
+        {"generate_eval_drafts": True},
+        {"enable_fk_probing": True},
+    ],
+    ids=["history", "eval-drafts", "fk-probing"],
+)
+def test_create_discovery_run_warehouse_queries_require_executor(env, options):
+    from semantica_dataagent.discovery_executor import DiscoveryExecutorUnavailableError
+    from semantica_dataagent.discovery_runner import create_discovery_run
+
+    _, _, owner_id, _, _ = env
+    if options.get("enable_fk_probing"):
+        _save_personal_token(owner_id, "fixture-personal-key")
+    with pytest.raises(DiscoveryExecutorUnavailableError) as exc:
+        create_discovery_run(
+            "default", owner_id=owner_id, **({"mine_query_history": False} | options)
+        )
+
+    assert exc.value.status_code == 503
+
+
 def test_rest_guard_status_codes_and_spoofing_rejection(env, monkeypatch):
     from semantica_dataagent import corrections, discovery_runner, knowledge
     from semantica_dataagent.db import DiscoveryRun, sessions

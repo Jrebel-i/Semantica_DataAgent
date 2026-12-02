@@ -305,16 +305,20 @@ def create_discovery_run(
         if top_templates is not None
         else DEFAULT_TOP_TEMPLATES
     )
+    needs_query_history = mine_query_history or eff_eval_drafts
     history_error: str | None = None
-    if trigger_type == "scheduled" or mine_query_history or eff_eval_drafts:
+    if trigger_type == "scheduled" or needs_query_history:
         try:
             discovery_executor.require_discovery_history_key()
         except DiscoveryHistoryKeyMissingError as exc:
             history_error = exc.detail
     if history_error is None:
         if eff_fk_probing and owner_id is not None:
-            discovery_executor.require_personal_dtb_token(owner_id)
-        discovery_executor.resolve_executor_plugin(project_id=project_id)
+            discovery_executor.resolve_discovery_dtb_runtime(
+                owner_id, project_id=project_id
+            )
+        elif needs_query_history:
+            discovery_executor.resolve_executor_plugin(project_id=project_id)
 
     now = datetime.now(UTC)
     run_id = uuid.uuid4().hex
