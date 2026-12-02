@@ -35,6 +35,7 @@ from .permissions import (
     delegatable_permissions,
     effective_permissions,
     ensure_explicit_project_managers_remain,
+    evaluate,
     platform_permissions,
     require_permission,
     role_permissions,
@@ -225,23 +226,61 @@ def require_query_project_access(
     project_id: str,
     requester: Requester,
     *,
+    permission: str | None = None,
+    allow_archived: bool = False,
     not_found_detail: str = "查询不存在",
 ) -> Project:
-    """Recheck a saved query's project against the caller's current authority.
+    """Recheck a query's project against the caller's live user status and permissions.
 
-    The project id comes from the query plan itself.  Access requires an
-    existing project, a non-revoked token, and either the system administrator
-    role or a current membership row.  Archived and deleting projects are
-    frozen.  Kept here so REST, conversation, MCP and download entries share
-    one rule.
+    The project id comes from the query plan (or explicit request target).
+    Access requires an active ``User``, an existing project, and live
+    ``project.read`` permission in that project evaluated through
+    ``permissions.py``.  When ``permission`` is given, the evaluator checks the
+    operation grant along with frozen-project and project-type rules.  Kept
+    here so REST, conversation, MCP, sampling and download entries share one
+    rule.
     """
-    token = db.query(Token).filter(Token.id == requester.id).one_or_none()
+    user = db.get(User, requester.id)
     project = db.get(Project, project_id)
-    if token is None or token.revoked or project is None:
+    if user is None or user.status != "active" or project is None:
         raise HTTPException(status_code=404, detail=not_found_detail)
-    if token.role != "admin" and db.get(ProjectMember, (project_id, token.id)) is None:
+    perms = effective_permissions(db, user.id, project_id)
+    if "project.read" not in perms:
         raise HTTPException(status_code=404, detail=not_found_detail)
-    if project.status in FROZEN_STATUSES:
+    if allow_archived and project.status == "deleting":
+        raise HTTPException(status_code=404, detail=not_found_detail)
+    frozen = project.status in FROZEN_STATUSES
+    if permission is not None:
+        grant = evaluate(db, user.id, permission, project_id)
+        if not grant.allowed:
+            raise HTTPException(status_code=grant.status_code, detail=grant.reason)
+        if not allow_archived and frozen:
+            frozen_decision = evaluate(
+                db, user.id, permission, project_id, project_frozen=True
+            )
+            if not frozen_decision.allowed:
+                raise HTTPException(
+                    status_code=frozen_decision.status_code,
+                    detail=frozen_decision.reason,
+                )
+        decision = evaluate(
+            db,
+            user.id,
+            permission,
+            project_id,
+            project_type=project.type,
+            project_frozen=False if allow_archived else frozen,
+        )
+        if not decision.allowed:
+            if decision.status_code == 422 and project.type == "document":
+                raise HTTPException(
+                    status_code=422,
+                    detail="文档型项目不支持查询执行器，仅支持知识问答",
+                )
+            raise HTTPException(
+                status_code=decision.status_code, detail=decision.reason
+            )
+    elif not allow_archived and frozen:
         raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
     return project
 

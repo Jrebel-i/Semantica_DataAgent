@@ -346,8 +346,22 @@ def test_list_filter_and_lost_project_access(client, monkeypatch):
         == 404
     )
     detail = c.get(f"/api/v1/conversations/{conv_b}", headers=_headers(member["token"]))
-    assert detail.status_code == 200
-    assert detail.json()["project_id"] == project_b["id"]
+    assert detail.status_code == 404
+    assert (
+        c.patch(
+            f"/api/v1/conversations/{conv_b}",
+            headers=_headers(member["token"]),
+            json={"title": "cannot-edit-after-removal"},
+        ).status_code
+        == 404
+    )
+    assert (
+        c.delete(
+            f"/api/v1/conversations/{conv_b}",
+            headers=_headers(member["token"]),
+        ).status_code
+        == 404
+    )
     assert (
         c.get(
             f"/api/v1/conversations/{conv_b}",

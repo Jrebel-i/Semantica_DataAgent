@@ -507,7 +507,7 @@ def test_share_management_enforces_ownership_and_project_membership(
         == 404
     )
 
-    # Remove owner from project -> POST returns 404 (non-member), GET/DELETE still owner-only
+    # Remove owner from project -> GET/POST/DELETE share endpoints all return 404
     removed = c.delete(
         f"/api/v1/projects/{project['id']}/members/{owner_user['id']}",
         headers=_headers(admin),
@@ -525,14 +525,14 @@ def test_share_management_enforces_ownership_and_project_membership(
             f"/api/v1/conversations/{conv_id}/share",
             headers=_headers(owner_user["token"]),
         ).status_code
-        == 200
+        == 404
     )
     assert (
         c.delete(
             f"/api/v1/conversations/{conv_id}/share",
             headers=_headers(owner_user["token"]),
         ).status_code
-        == 204
+        == 404
     )
 
 
@@ -611,7 +611,7 @@ def test_archived_and_deleting_project_share_rules(client, monkeypatch):
 def test_revoked_owner_token_and_deleted_conversation_invalidate_share(
     client, monkeypatch
 ):
-    from semantica_dataagent.db import ConversationShare, sessions
+    from semantica_dataagent.db import ConversationShare, ProjectRoleBinding, sessions
 
     c, admin = client
     provider = _provider(c, admin)
@@ -619,6 +619,18 @@ def test_revoked_owner_token_and_deleted_conversation_invalidate_share(
         monkeypatch,
         [[AgentEvent(DONE, {"text": "ok", "sql": [], "citations": []})]],
     )
+    share_role = c.post(
+        "/api/v1/admin/roles",
+        headers=_headers(admin),
+        json={
+            "name": "ShareGrant",
+            "scope": "project",
+            "delegatable": True,
+            "permissions": ["conversation.share"],
+        },
+    )
+    assert share_role.status_code == 201, share_role.text
+    share_role_id = share_role.json()["id"]
     user_a = c.post(
         "/api/v1/tokens",
         headers=_headers(admin),
@@ -629,6 +641,16 @@ def test_revoked_owner_token_and_deleted_conversation_invalidate_share(
         headers=_headers(admin),
         json={"name": "share-user-b", "role": "user"},
     ).json()
+    with sessions().begin() as db:
+        for uid in (user_a["id"], user_b["id"]):
+            db.add(
+                ProjectRoleBinding(
+                    project_id="default",
+                    user_id=uid,
+                    role_id=share_role_id,
+                    granted_by=None,
+                )
+            )
 
     conv_a = _ask(c, user_a["token"], provider["id"], "用户A对话")
     share_a = c.post(
