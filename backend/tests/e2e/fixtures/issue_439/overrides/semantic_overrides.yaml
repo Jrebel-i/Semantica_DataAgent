@@ -21,6 +21,15 @@ concepts:
         description: 运营承运人备用
         is_primary: false
         condition: operating_flag = 2
+  carrier_table:
+    name: 承运人表
+    description: 承运人关联的航班表
+    synonyms: [航司表]
+    maps_to:
+      - ref: table:flights.flight
+        description: 承运人所在航班表
+        is_primary: false
+        condition: flight_no IS NOT NULL
   wide_target:
     name: 宽表目标
     description: 宽表场景概念

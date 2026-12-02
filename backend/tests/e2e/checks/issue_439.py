@@ -4,6 +4,8 @@ SALES_CARRIER = "field:flights.flight.sales_carrier"
 OPERATING_CARRIER = "field:flights.flight.operating_carrier"
 CARRIER = "concept:carrier"
 CARRIER_SHADOW = "concept:carrier_shadow"
+CARRIER_TABLE = "concept:carrier_table"
+CARRIER_TABLE_TARGET = "table:flights.flight"
 WIDE_FIELD = "field:wide.t_wide.c080"
 WIDE_TABLE = "table:wide.t_wide"
 WIDE_CONCEPT = "concept:wide_target"
@@ -164,6 +166,36 @@ def check_wide_mapping_top_five(ctx):
     return {
         "top_refs": [row["ref"] for row in rows],
         "wide_matches": matches,
+    }
+
+
+def check_direct_table_concept_matches(ctx):
+    rows = _search(ctx, "承运人表", 10)
+    hits = _by_ref(rows)
+    hit = hits.get(CARRIER_TABLE_TARGET)
+    ctx.require(
+        hit is not None,
+        f"Concept→table mapping missed {CARRIER_TABLE_TARGET}: {rows}",
+    )
+    ctx.require(
+        hit["type"] == "table", f"{CARRIER_TABLE_TARGET} should be a table: {hit}"
+    )
+    matches = _matches(hit)
+    found = [
+        match
+        for match in matches
+        if match.get("concept_ref") == CARRIER_TABLE
+        and match.get("description") == "承运人所在航班表"
+        and match.get("condition") == "flight_no IS NOT NULL"
+        and match.get("is_primary") is False
+    ]
+    ctx.require(
+        found,
+        f"{CARRIER_TABLE_TARGET} missing direct Concept mapping: {matches}",
+    )
+    return {
+        "table_matches": matches,
+        "top_refs": [row["ref"] for row in rows],
     }
 
 
