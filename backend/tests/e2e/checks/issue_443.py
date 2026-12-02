@@ -1,16 +1,22 @@
-"""Check that concept corrections are approved and published as overrides."""
+"""Check concept and existing correction paths through approval and writeback."""
 
 from time import monotonic, sleep
 
 from semantica_dataagent.semantic_overrides import load_overrides_file
 
 
+def _latest_build(ctx):
+    response = ctx.rest.get("/api/v1/builds", params={"limit": 1})
+    ctx.require(response.status_code == 200, response.text)
+    builds = response.json()
+    ctx.require(bool(builds), "No build found for the test project")
+    return builds[0]
+
+
 def _wait_for_correction_build(ctx, previous_id):
     deadline = monotonic() + ctx.config.build_timeout
     while monotonic() < deadline:
-        response = ctx.rest.get("/api/v1/builds", params={"limit": 1})
-        ctx.require(response.status_code == 200, response.text)
-        build = response.json()[0]
+        build = _latest_build(ctx)
         if build["id"] > previous_id:
             ctx.require(build["status"] not in {"failed", "cancelled"}, str(build))
             if build["status"] == "succeeded":
@@ -20,11 +26,31 @@ def _wait_for_correction_build(ctx, previous_id):
     raise AssertionError(f"Timed out waiting for correction build after {previous_id}")
 
 
-def check_concept_correction_round_trip(ctx):
+def _create_override(ctx, payload):
     ctx.require(
         ctx.source_dir.is_relative_to(ctx.config.scratch),
         "Pass a disposable --source-dir under --scratch for correction writeback",
     )
+    ref = payload["target"]
+    created = ctx.rest.post("/api/v1/corrections", json=payload)
+    ctx.require(created.status_code == 201, f"Create {ref}: {created.text}")
+    proposal = created.json()
+    ctx.require(proposal["target_kind"] == "override", str(proposal))
+    ctx.require(proposal["status"] == "pending", str(proposal))
+    return proposal["id"]
+
+
+def _approve_override(ctx, payload):
+    proposal_id = _create_override(ctx, payload)
+    approved = ctx.rest.post(f"/api/v1/corrections/{proposal_id}/approve")
+    ctx.require(
+        approved.status_code == 200, f"Approve {payload['target']}: {approved.text}"
+    )
+    result = approved.json()
+    ctx.require(result["status"] == "approved" and result["commit_sha"], str(result))
+
+
+def check_concept_correction_round_trip(ctx):
     build_id = ctx.build_id
     refs = []
     for mode, kind in (("inferred", {}), ("explicit", {"target_kind": "override"})):
@@ -37,17 +63,7 @@ def check_concept_correction_round_trip(ctx):
             "structured_patch": {"version": 1, "concepts": {slug: entry}},
         }
 
-        created = ctx.rest.post("/api/v1/corrections", json=payload)
-        ctx.require(created.status_code == 201, f"Create {ref}: {created.text}")
-        proposal = created.json()
-        ctx.require(proposal["target_kind"] == "override", str(proposal))
-        ctx.require(proposal["status"] == "pending", str(proposal))
-        approved = ctx.rest.post(f"/api/v1/corrections/{proposal['id']}/approve")
-        ctx.require(approved.status_code == 200, f"Approve {ref}: {approved.text}")
-        result = approved.json()
-        ctx.require(
-            result["status"] == "approved" and result["commit_sha"], str(result)
-        )
+        _approve_override(ctx, payload)
 
         doc, _ = load_overrides_file(ctx.source_dir)
         ctx.require(doc["concepts"].get(slug) == entry, f"Missing YAML entry for {ref}")
@@ -70,3 +86,22 @@ def check_concept_correction_round_trip(ctx):
         refs.append(ref)
 
     return {"concept_refs": refs, "last_build_id": build_id}
+
+
+def check_table_and_field_corrections_round_trip(ctx):
+    build_id = _latest_build(ctx)["id"]
+    for ref, section, key, comment in (
+        ("table:shop.orders", "tables", "shop.orders", "交易订单主表"),
+        ("field:shop.orders.id", "fields", "shop.orders.id", "交易订单编号"),
+    ):
+        _approve_override(
+            ctx, {"target": ref, "patch": comment, "reason": "补充订单说明"}
+        )
+        doc, _ = load_overrides_file(ctx.source_dir)
+        ctx.require(
+            doc[section].get(key, {}).get("comment") == comment,
+            f"Missing written comment for {ref}",
+        )
+        build_id = _wait_for_correction_build(ctx, build_id)
+
+    return {"last_build_id": build_id}
