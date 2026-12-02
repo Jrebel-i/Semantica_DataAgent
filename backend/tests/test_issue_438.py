@@ -11,6 +11,11 @@ OPS = {"ref": "concept:ops__orders", "name": "运营订单", "synonyms": ["订�
 TABLE = {"ref": "table:retail.dw.orders", "name": "orders"}
 
 
+def _one(hits):
+    assert len(hits) == 1, hits
+    return hits[0]
+
+
 class Stores:
     def __init__(self):
         self.concepts = []
@@ -129,7 +134,7 @@ def test_blank_query_does_not_match_blank_alias(stores):
 def test_alias_and_fulltext_are_one_confidence_channel(stores, vector):
     stores.concepts = stores.fulltext = [SALES]
     stores.vectors = [SALES] if vector else []
-    [hit] = knowledge.search("订单", "all", 1)
+    hit = _one(knowledge.search("订单", "all", 1))
     assert set(hit["sources"]) == (
         {"alias", "fulltext", "vector"} if vector else {"alias", "fulltext"}
     )
@@ -139,7 +144,7 @@ def test_alias_and_fulltext_are_one_confidence_channel(stores, vector):
 def test_shared_alias_is_capped_before_top_k(stores):
     stores.concepts = [SALES, OPS]
     stores.fulltext = stores.vectors = [SALES]
-    [hit] = knowledge.search("订单", "all", 1)
+    hit = _one(knowledge.search("订单", "all", 1))
     assert hit["ref"] == SALES["ref"]
     assert set(hit["sources"]) == {"alias", "fulltext", "vector"}
     assert hit["confidence"] == "medium"
@@ -170,7 +175,7 @@ def test_shared_alias_ceiling_does_not_raise_vector_only_confidence(stores):
 def test_table_sharing_ambiguous_alias_caps_dual_hit(stores):
     stores.concepts = [SALES, OPS]
     stores.fulltext = stores.vectors = [TABLE]
-    [hit] = knowledge.search("订单", "all", 1)
+    hit = _one(knowledge.search("订单", "all", 1))
     assert (hit["ref"], hit["sources"], hit["confidence"]) == (
         TABLE["ref"],
         ["fulltext", "vector"],
@@ -183,7 +188,7 @@ def test_omitted_table_is_still_capped_by_shared_alias(stores):
         {**SALES, "ref": f"concept:orders_{suffix}"} for suffix in "abcd"
     ]
     stores.fulltext = stores.vectors = [TABLE]
-    [hit] = knowledge.search("订单", "all", 1)
+    hit = _one(knowledge.search("订单", "all", 1))
     assert (hit["ref"], set(hit["sources"]), hit["confidence"]) == (
         TABLE["ref"],
         {"fulltext", "vector"},
