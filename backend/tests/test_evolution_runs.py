@@ -11,6 +11,8 @@ from typing import Any, ClassVar
 import pytest
 from cryptography.fernet import Fernet
 
+from semantica_dataagent.storage_errors import StorageUnavailable
+
 
 def _setup_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATAAGENT_AGENT_MODE", "local")
@@ -1391,7 +1393,6 @@ def test_trace_evolution_requires_schema_only_for_concept_mappings(
     run_concept_evolution, monkeypatch, with_mapping
 ):
     from semantica_dataagent import knowledge
-    from semantica_dataagent.storage_errors import StorageUnavailable
 
     def unavailable(*args, **kwargs):
         raise StorageUnavailable("schema unavailable")
@@ -1414,14 +1415,22 @@ def test_trace_evolution_requires_schema_only_for_concept_mappings(
         assert len(queued) == 1
 
 
+@pytest.mark.parametrize(
+    "schema_error",
+    [
+        pytest.param(StorageUnavailable, id="storage-unavailable"),
+        pytest.param(RuntimeError, id="failed-query"),
+        pytest.param(KeyError, id="missing-config"),
+        pytest.param(ValueError, id="invalid-config"),
+    ],
+)
 def test_trace_evolution_preserves_document_proposal_when_schema_is_unavailable(
-    run_concept_evolution, monkeypatch
+    run_concept_evolution, monkeypatch, schema_error
 ):
     from semantica_dataagent import knowledge
-    from semantica_dataagent.storage_errors import StorageUnavailable
 
     def unavailable(*args, **kwargs):
-        raise StorageUnavailable("schema unavailable")
+        raise schema_error("schema unavailable")
 
     monkeypatch.setattr(knowledge, "describe", unavailable)
     result, queued = run_concept_evolution(

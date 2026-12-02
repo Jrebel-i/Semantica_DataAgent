@@ -46,7 +46,6 @@ from .permissions import (
 from .plugins import TraceBatch, TraceConversation, TraceMessage, TraceQuery
 from .refs import bounded_ref
 from .semantic_overrides import GateValidationError
-from .storage_errors import StorageUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -855,7 +854,7 @@ def execute_evolution_run(
             proposals_generated += len(synthesized)
             tables = None
             endpoint_refs: set[str] = set()
-            schema_error: StorageUnavailable | KeyError | None = None
+            schema_error: Exception | None = None
             for cand in synthesized:
                 if cand.is_duplicate:
                     duplicates_skipped += 1
@@ -876,7 +875,8 @@ def execute_evolution_run(
                             tables = knowledge.describe(
                                 summary=False, project_id=project_id
                             )
-                        except (StorageUnavailable, KeyError) as exc:
+                        except (KeyError, OSError, RuntimeError, ValueError) as exc:
+                            # Synthesis can still create documents on these read failures.
                             schema_error = exc
                             tables = []
                         endpoint_refs = {
