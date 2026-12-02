@@ -27,7 +27,15 @@ HIT_AT_K = 5
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _DATASET_KEYS = frozenset({"project", "generation", "questions", "notes"})
 _QUESTION_KEYS = frozenset(
-    {"id", "question", "category", "top_k", "acceptable_passages", "notes"}
+    {
+        "id",
+        "question",
+        "category",
+        "top_k",
+        "acceptable_passages",
+        "notes",
+        "key_question",
+    }
 )
 _PASSAGE_KEYS = frozenset({"doc_id", "ref", "content_hash"})
 _CANDIDATE_FILE_KEYS = frozenset(
@@ -87,6 +95,7 @@ class DocsEvalQuestion:
     category: str | None = None
     top_k: int | None = None
     notes: str = ""
+    key_question: bool = False
 
     @property
     def answerable(self) -> bool:
@@ -213,6 +222,17 @@ def _validate_optional_notes(mapping: Mapping[str, Any], where: str) -> str:
     return value.strip()
 
 
+def _validate_optional_bool(
+    mapping: Mapping[str, Any], field: str, where: str, *, default: bool = False
+) -> bool:
+    if field not in mapping or mapping[field] is None:
+        return default
+    value = mapping[field]
+    if not isinstance(value, bool):
+        raise DocsEvalValidationError(f"{where}.{field} must be a boolean")
+    return value
+
+
 def _validate_content_hash(value: Any, where: str) -> str:
     if not isinstance(value, str) or not _SHA256_RE.fullmatch(value):
         raise DocsEvalValidationError(
@@ -257,6 +277,7 @@ def validate_docs_eval_payload(
         category = _validate_optional_category(row, where)
         top_k = _validate_optional_top_k(row, where)
         q_notes = _validate_optional_notes(row, where)
+        key_question = _validate_optional_bool(row, "key_question", where)
 
         if "acceptable_passages" not in row:
             raise DocsEvalValidationError(f"{where}.acceptable_passages is required")
@@ -295,6 +316,7 @@ def validate_docs_eval_payload(
                 category=category,
                 top_k=top_k,
                 notes=q_notes,
+                key_question=key_question,
             )
         )
 

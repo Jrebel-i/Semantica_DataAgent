@@ -1,0 +1,325 @@
+{
+  "dataset_sha256": "2bc24d626f95af081ab936c645cca8a13d9f394db8472e52f7e109c0e378a5f5",
+  "default_top_k": 5,
+  "generation": "demo_v1",
+  "project": "default",
+  "questions": [
+    {
+      "candidates": [
+        {
+          "category": "operations",
+          "content": "发货时间记录物流状态。",
+          "content_hash": "3d37360f462ee0d13dad32ec5ff24c7ab0aae9fa28dd2ddfa4d2480a3d8962b2",
+          "doc_id": "document:operations/shipping.md",
+          "path": "shipping.md",
+          "ref": "document:operations/shipping.md#chunk-2",
+          "score": 0.035,
+          "section": "shipping.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "顾客按注册账号统计。",
+          "content_hash": "816513c7cc3b5edc3d040e4302a37ab662e41c32252ee08b238adf1a8832ca76",
+          "doc_id": "document:operations/customers.md",
+          "path": "customers.md",
+          "ref": "document:operations/customers.md#chunk-2",
+          "score": 0.033,
+          "section": "customers.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "商品以商品编号识别。",
+          "content_hash": "7d6bfdf61d2dac7520a767393bbf931941eaf1e4e7a4a3b5f366f1391febf7a0",
+          "doc_id": "document:operations/products.md",
+          "path": "products.md",
+          "ref": "document:operations/products.md#chunk-2",
+          "score": 0.031,
+          "section": "products.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "退货与退款是不同流程。",
+          "content_hash": "5b929cc2da73f0b44680bef5c34f0ac9fbf04ee41a93ce9c6be3879d985dd535",
+          "doc_id": "document:operations/returns.md",
+          "path": "returns.md",
+          "ref": "document:operations/returns.md#chunk-2",
+          "score": 0.029,
+          "section": "returns.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "销售额按支付金额统计。",
+          "content_hash": "856955d297fce5fb3c7146ac0e4359fb683ed63a011883040754d804a09bb52d",
+          "doc_id": "document:metrics/sales.md",
+          "path": "sales.md",
+          "ref": "document:metrics/sales.md#chunk-2",
+          "score": 0.027,
+          "section": "sales.md",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": "operations",
+      "duration_ms": 0,
+      "id": "nt01",
+      "question": "物流发货时间记录什么状态？",
+      "retrieval_error": null,
+      "top_k": 5
+    },
+    {
+      "candidates": [
+        {
+          "category": "operations",
+          "content": "顾客按注册账号统计。",
+          "content_hash": "816513c7cc3b5edc3d040e4302a37ab662e41c32252ee08b238adf1a8832ca76",
+          "doc_id": "document:operations/customers.md",
+          "path": "customers.md",
+          "ref": "document:operations/customers.md#chunk-2",
+          "score": 0.035,
+          "section": "customers.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "发货时间记录物流状态。",
+          "content_hash": "3d37360f462ee0d13dad32ec5ff24c7ab0aae9fa28dd2ddfa4d2480a3d8962b2",
+          "doc_id": "document:operations/shipping.md",
+          "path": "shipping.md",
+          "ref": "document:operations/shipping.md#chunk-2",
+          "score": 0.033,
+          "section": "shipping.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "商品以商品编号识别。",
+          "content_hash": "7d6bfdf61d2dac7520a767393bbf931941eaf1e4e7a4a3b5f366f1391febf7a0",
+          "doc_id": "document:operations/products.md",
+          "path": "products.md",
+          "ref": "document:operations/products.md#chunk-2",
+          "score": 0.031,
+          "section": "products.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "退货与退款是不同流程。",
+          "content_hash": "5b929cc2da73f0b44680bef5c34f0ac9fbf04ee41a93ce9c6be3879d985dd535",
+          "doc_id": "document:operations/returns.md",
+          "path": "returns.md",
+          "ref": "document:operations/returns.md#chunk-2",
+          "score": 0.029,
+          "section": "returns.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "销售额按支付金额统计。",
+          "content_hash": "856955d297fce5fb3c7146ac0e4359fb683ed63a011883040754d804a09bb52d",
+          "doc_id": "document:metrics/sales.md",
+          "path": "sales.md",
+          "ref": "document:metrics/sales.md#chunk-2",
+          "score": 0.027,
+          "section": "sales.md",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": "operations",
+      "duration_ms": 0,
+      "id": "nt02",
+      "question": "顾客按什么账号维度统计？",
+      "retrieval_error": null,
+      "top_k": 5
+    },
+    {
+      "candidates": [
+        {
+          "category": "operations",
+          "content": "商品以商品编号识别。",
+          "content_hash": "7d6bfdf61d2dac7520a767393bbf931941eaf1e4e7a4a3b5f366f1391febf7a0",
+          "doc_id": "document:operations/products.md",
+          "path": "products.md",
+          "ref": "document:operations/products.md#chunk-2",
+          "score": 0.035,
+          "section": "products.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "发货时间记录物流状态。",
+          "content_hash": "3d37360f462ee0d13dad32ec5ff24c7ab0aae9fa28dd2ddfa4d2480a3d8962b2",
+          "doc_id": "document:operations/shipping.md",
+          "path": "shipping.md",
+          "ref": "document:operations/shipping.md#chunk-2",
+          "score": 0.033,
+          "section": "shipping.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "顾客按注册账号统计。",
+          "content_hash": "816513c7cc3b5edc3d040e4302a37ab662e41c32252ee08b238adf1a8832ca76",
+          "doc_id": "document:operations/customers.md",
+          "path": "customers.md",
+          "ref": "document:operations/customers.md#chunk-2",
+          "score": 0.031,
+          "section": "customers.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "退货与退款是不同流程。",
+          "content_hash": "5b929cc2da73f0b44680bef5c34f0ac9fbf04ee41a93ce9c6be3879d985dd535",
+          "doc_id": "document:operations/returns.md",
+          "path": "returns.md",
+          "ref": "document:operations/returns.md#chunk-2",
+          "score": 0.029,
+          "section": "returns.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "销售额按支付金额统计。",
+          "content_hash": "856955d297fce5fb3c7146ac0e4359fb683ed63a011883040754d804a09bb52d",
+          "doc_id": "document:metrics/sales.md",
+          "path": "sales.md",
+          "ref": "document:metrics/sales.md#chunk-2",
+          "score": 0.027,
+          "section": "sales.md",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": "operations",
+      "duration_ms": 0,
+      "id": "nt03",
+      "question": "商品以什么编号进行识别？",
+      "retrieval_error": null,
+      "top_k": 5
+    },
+    {
+      "candidates": [
+        {
+          "category": "operations",
+          "content": "退货与退款是不同流程。",
+          "content_hash": "5b929cc2da73f0b44680bef5c34f0ac9fbf04ee41a93ce9c6be3879d985dd535",
+          "doc_id": "document:operations/returns.md",
+          "path": "returns.md",
+          "ref": "document:operations/returns.md#chunk-2",
+          "score": 0.035,
+          "section": "returns.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "发货时间记录物流状态。",
+          "content_hash": "3d37360f462ee0d13dad32ec5ff24c7ab0aae9fa28dd2ddfa4d2480a3d8962b2",
+          "doc_id": "document:operations/shipping.md",
+          "path": "shipping.md",
+          "ref": "document:operations/shipping.md#chunk-2",
+          "score": 0.033,
+          "section": "shipping.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "顾客按注册账号统计。",
+          "content_hash": "816513c7cc3b5edc3d040e4302a37ab662e41c32252ee08b238adf1a8832ca76",
+          "doc_id": "document:operations/customers.md",
+          "path": "customers.md",
+          "ref": "document:operations/customers.md#chunk-2",
+          "score": 0.031,
+          "section": "customers.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "operations",
+          "content": "商品以商品编号识别。",
+          "content_hash": "7d6bfdf61d2dac7520a767393bbf931941eaf1e4e7a4a3b5f366f1391febf7a0",
+          "doc_id": "document:operations/products.md",
+          "path": "products.md",
+          "ref": "document:operations/products.md#chunk-2",
+          "score": 0.029,
+          "section": "products.md",
+          "sources": [
+            "fulltext",
+            "vector"
+          ]
+        },
+        {
+          "category": "metrics",
+          "content": "销售额按支付金额统计。",
+          "content_hash": "856955d297fce5fb3c7146ac0e4359fb683ed63a011883040754d804a09bb52d",
+          "doc_id": "document:metrics/sales.md",
+          "path": "sales.md",
+          "ref": "document:metrics/sales.md#chunk-2",
+          "score": 0.027,
+          "section": "sales.md",
+          "sources": [
+            "vector"
+          ]
+        }
+      ],
+      "category": "operations",
+      "duration_ms": 0,
+      "id": "nt04",
+      "question": "退货和退款流程是否相同？",
+      "retrieval_error": null,
+      "top_k": 5
+    }
+  ],
+  "schema_version": 1
+}

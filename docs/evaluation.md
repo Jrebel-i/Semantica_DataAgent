@@ -247,3 +247,47 @@ uv run --directory backend semantica-dataagent eval-docs \
 - **`top_k < 5` 查询单独统计**：放入独立的 `top_k_lt_5` 汇总块（报告其 `candidate_coverage` 与 `MRR`，`Hit@5` 记为 `N/A`），绝不进入 `Hit@5` 或主可回答 `MRR` 分母。
 - **无答案题单独统计**：`acceptable_passages: []` 放入独立的 `unanswerable` 汇总块（记录召回至少 1 段题数、零召回题数及逐题有序 `ref` 供人工审阅），绝不进入任何可回答题分母。
 - **哈希漂移检测**：若命中段落的 `content_hash` 与标注锚点不一致（或 `doc_id` 冲突），会在 `drift` 汇总、`results` 逐题记录与 Markdown“正文哈希漂移（需复核标注）”一节中显式标出。
+
+### 成对对照评测与单项目灰度验收（`eval-docs-compare`）
+
+`eval-docs-compare` 在**同一批冻结候选快照**上成对对比基线顺序与重排顺序，并直接复用在线重排输入构造（`rerank_client.rerank_docs_candidates` → `rerank_client.build_rerank_inputs`：`section + content`、省略 `path`、按固定 tokenizer 确定性裁剪）。
+
+1. **运行离线成对对照评测**：
+
+```sh
+uv run --directory backend semantica-dataagent eval-docs-compare \
+  --questions ../eval/demo/docs_questions.yaml \
+  --candidates ../eval/demo/docs_candidates.json \
+  --non-target-questions ../eval/demo/docs_non_target_questions.yaml \
+  --non-target-candidates ../eval/demo/docs_non_target_candidates.json \
+  --key-questions doc01,doc02 \
+  --rerank-url https://rerank.example.com \
+  --rerank-model bge-reranker-v2-m3 \
+  --min-hit5-delta 0.0 \
+  --max-p95-ms 800 \
+  --max-fallback-rate 0.05 \
+  --exact-table-status pass \
+  --exact-table-note "pytest tests/test_business_table_recall.py" \
+  --report "$HOME/wt/sda/scratch/eval-docs/compare"
+```
+
+关键参数与门禁预算：
+
+- `--key-questions id1,id2`（或题集内 `key_question: true`）：标记关键口径题；默认开启 `--require-key-questions-pass`，任一关键题排名退步时门禁判为 `rollback`。
+- `--non-target-questions` / `--non-target-candidates`：抽查 3～5 个非目标主题（合成演示样例见 [docs_non_target_questions.yaml](../eval/demo/docs_non_target_questions.yaml) 与 [docs_non_target_candidates.json](../eval/demo/docs_non_target_candidates.json)），列出基线与重排前 5 条 `ref` 并检查是否出现异常排位下降。
+- `--exact-table-status` / `--exact-table-note`：记录精确与业务词查表回归结果（`uv run --directory backend pytest tests/test_business_table_recall.py -q`）。
+- `--min-hit5-delta`（默认 `0.0`，要求 `Hit@5` 严格提升）、`--max-p95-ms`（P95 延迟上限）、`--max-fallback-rate`（回退率上限，按 `fallback_count / total_rerank_attempts` 计算）。
+
+2. **报告输出（`<prefix>.json` 与 `<prefix>.md`）**：
+
+- `metrics`：可回答且 `top_k >= 5` 子集上的基线 vs 重排 `candidate_coverage`、`Hit@5`、`MRR` 及显式分子/分母与差值；`top_k < 5` 与无答案题单独统计。
+- `reliability`：`p95_ms`、`mean_ms`、`fallback_rate`，以及按 `rerank_status`（`applied` / `fallback` / `skipped` / `off`）与 `rerank_reason` 的计数分布。
+- `results`：逐题 `baseline_refs` vs `rerank_refs`、首命中排名与 `rank_delta`、变化分类（`improved` / `regressed` / `unchanged` / `unanswerable`）与关键题通过状态。
+- `rollout_gate`：输出 `pass` / `hold` / `rollback` 结论与 6 项逐条门禁检查清单，并在 Markdown 附单项目灰度与回滚记录模板。
+
+3. **单项目灰度与回滚验收流程**：
+
+1. **锁定离线基线**：业务方与平台方共同锁定审定留出题集、关键题清单、`P95` 与回退率预算，先运行 `eval-docs-compare` 与 `test_business_table_recall.py`，确认门禁结论为 `pass`（`Hit@5` 提高、关键题 0 退步、非目标主题与查表回归通过、耗时与回退率达标）。
+2. **单项目灰度开启**：仅对**一个**获准的 `warehouse` 类型项目在项目设置中显式开启 `docs` 重排（其余项目保持关闭），记录该项目 `id`、知识代 `generation`、策略指纹与开启时间。
+3. **灰度观察与核验**：在观察窗口内核对请求级结构化日志/度量中的 `status`（`applied` / `fallback` / `skipped`）、`elapsed_ms` P95 与回退率，并抽检线上 `docs` 检索与 MCP 分页游标一致性。
+4. **扩围或即时回滚**：若 `Hit@5`、关键题、查表回归、P95 或回退率任一项不达标，立即关闭该项目的重排开关即可恢复融合顺序并记录回滚结论；全部达标后再评估扩大灰度范围。

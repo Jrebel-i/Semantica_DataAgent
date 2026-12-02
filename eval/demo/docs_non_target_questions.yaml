@@ -1,0 +1,36 @@
+project: default
+generation: demo_v1
+notes: "基于 samples/demo/knowledge 合成演示文档的非目标主题抽查样例（4 个主题，不含真实业务数据）。"
+questions:
+  - id: nt01
+    question: "物流发货时间记录什么状态？"
+    category: operations
+    notes: "非目标主题 1：物流发货"
+    acceptable_passages:
+      - doc_id: "document:operations/shipping.md"
+        ref: "document:operations/shipping.md#chunk-2"
+        content_hash: "3d37360f462ee0d13dad32ec5ff24c7ab0aae9fa28dd2ddfa4d2480a3d8962b2"
+  - id: nt02
+    question: "顾客按什么账号维度统计？"
+    category: operations
+    notes: "非目标主题 2：顾客统计"
+    acceptable_passages:
+      - doc_id: "document:operations/customers.md"
+        ref: "document:operations/customers.md#chunk-2"
+        content_hash: "816513c7cc3b5edc3d040e4302a37ab662e41c32252ee08b238adf1a8832ca76"
+  - id: nt03
+    question: "商品以什么编号进行识别？"
+    category: operations
+    notes: "非目标主题 3：商品识别"
+    acceptable_passages:
+      - doc_id: "document:operations/products.md"
+        ref: "document:operations/products.md#chunk-2"
+        content_hash: "7d6bfdf61d2dac7520a767393bbf931941eaf1e4e7a4a3b5f366f1391febf7a0"
+  - id: nt04
+    question: "退货和退款流程是否相同？"
+    category: operations
+    notes: "非目标主题 4：退货流程"
+    acceptable_passages:
+      - doc_id: "document:operations/returns.md"
+        ref: "document:operations/returns.md#chunk-2"
+        content_hash: "5b929cc2da73f0b44680bef5c34f0ac9fbf04ee41a93ce9c6be3879d985dd535"
