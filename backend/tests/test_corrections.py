@@ -1,6 +1,7 @@
 """Acceptance checks for correction proposals and knowledge gaps."""
 
-from test_clarification import _requester, call
+import pytest
+from test_clarification import _requester, bound, call
 
 pytest_plugins = ["test_clarification"]
 
@@ -299,9 +300,6 @@ def test_failed_atomic_replace_preserves_original_document(tmp_path, monkeypatch
         corrections._atomic_write(path, "changed\n")
     assert path.read_text() == "original\n"
     assert list(tmp_path.iterdir()) == [path]
-
-
-import pytest
 
 
 @pytest.mark.parametrize("crash_at", ["precheck", "write", "add", "commit", "finalize"])
@@ -841,6 +839,147 @@ def test_user_can_submit_table_correction_via_rest(client, monkeypatch):
         row["owner_id"] == requester.id and row["patch"] == "新说明"
         for row in reviewed.json()
     )
+
+
+@pytest.mark.parametrize(
+    "kind", [{}, {"target_kind": "override"}], ids=["inferred", "explicit"]
+)
+def test_concept_proposal_approves_and_round_trips_through_overrides(
+    client, tmp_path, kind
+):
+    from semantica_dataagent.semantic_overrides import (
+        apply_overrides_detailed,
+        load_overrides_file,
+    )
+
+    c, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    root = tmp_path / "source"
+    configured = c.put(
+        "/api/v1/settings",
+        headers=headers,
+        json={"values": {"source_directory": str(root)}},
+    )
+    assert configured.status_code == 200, configured.text
+    entry = {"name": "已完成退款", "synonyms": ["退款完成"]}
+    payload = {
+        "target": "concept:completed_refund",
+        "reason": "新增退款口径术语",
+        "structured_patch": {"version": 1, "concepts": {"completed_refund": entry}},
+        **kind,
+    }
+    created = c.post("/api/v1/corrections", headers=headers, json=payload)
+    assert created.status_code == 201, created.text
+    proposal = created.json()
+    assert proposal["target_kind"] == "override"
+    assert proposal["status"] == "pending"
+
+    approved = c.post(f"/api/v1/corrections/{proposal['id']}/approve", headers=headers)
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["commit_sha"]
+    doc, _ = load_overrides_file(root)
+    assert doc["concepts"]["completed_refund"] == entry
+    (concept,) = apply_overrides_detailed([], source_dir=root).records
+    assert concept.data["ref"] == "concept:completed_refund"
+    assert concept.data["name"] == "已完成退款"
+
+    duplicate = c.post("/api/v1/corrections", headers=headers, json=payload)
+    assert duplicate.status_code == 422, duplicate.text
+    assert "does not change semantic_overrides.yaml" in duplicate.json()["detail"]
+
+
+def test_concept_proposal_rejects_formatting_only_override_change(client, tmp_path):
+    from semantica_dataagent.semantic_overrides import override_file_path
+
+    c, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    root = tmp_path / "source"
+    configured = c.put(
+        "/api/v1/settings",
+        headers=headers,
+        json={"values": {"source_directory": str(root)}},
+    )
+    assert configured.status_code == 200, configured.text
+    payload = {
+        "target": "concept:completed_refund",
+        "reason": "补充退款口径术语",
+        "structured_patch": {
+            "version": 1,
+            "concepts": {"completed_refund": {"name": "已完成退款"}},
+        },
+    }
+    pending = c.post("/api/v1/corrections", headers=headers, json=payload)
+    assert pending.status_code == 201, pending.text
+
+    path = override_file_path(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    content = (
+        "# 退款口径\nversion: 1\nconcepts:\n  completed_refund: {name: 已完成退款}\n"
+    )
+    path.write_text(content, encoding="utf-8")
+
+    approve_url = f"/api/v1/corrections/{pending.json()['id']}/approve"
+    approval = c.post(approve_url, headers=headers)
+    assert approval.status_code == 409, approval.text
+    assert "does not change semantic_overrides.yaml" in approval.json()["detail"]
+    assert path.read_text(encoding="utf-8") == content
+
+    duplicate = c.post("/api/v1/corrections", headers=headers, json=payload)
+    assert duplicate.status_code == 422, duplicate.text
+    assert "does not change semantic_overrides.yaml" in duplicate.json()["detail"]
+
+
+def test_concept_proposal_rejects_blank_rest_patch(client):
+    c, token = client
+    response = c.post(
+        "/api/v1/corrections",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"target": "concept:completed_refund", "patch": "", "reason": "补充术语"},
+    )
+    assert response.status_code == 422, response.text
+    assert "patch must not be blank" in response.json()["detail"]
+
+
+@pytest.mark.parametrize("kind", [None, "override"], ids=["inferred", "explicit"])
+def test_concept_proposal_requires_structured_patch(client, kind):
+    from semantica_dataagent.corrections import propose_in_project
+
+    with bound(_requester()), pytest.raises(ValueError) as rejected:
+        propose_in_project(
+            "default",
+            "concept:completed_refund",
+            "已完成退款",
+            "补充术语",
+            target_kind=kind,
+        )
+    assert "Concept corrections require structured_patch" in str(rejected.value)
+
+
+def test_concept_approval_rejects_missing_structured_patch_with_unset_kind(client):
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    c, token = client
+    owner_id = _requester().id
+    with sessions().begin() as db:
+        db.add(
+            CorrectionProposal(
+                id="concept-missing-structure",
+                owner_id=owner_id,
+                target="concept:completed_refund",
+                target_kind="",
+                patch="已完成退款",
+                original="",
+                diff="+已完成退款",
+                reason="补充术语",
+            )
+        )
+    response = c.post(
+        "/api/v1/corrections/concept-missing-structure/approve",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 422, response.text
+    assert "Concept corrections require structured_patch" in response.json()["detail"]
 
 
 def test_new_markdown_document_proposal_approve_and_revert(
