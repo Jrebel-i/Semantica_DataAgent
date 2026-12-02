@@ -2,7 +2,10 @@
 
 from time import monotonic, sleep
 
-from semantica_dataagent.semantic_overrides import load_overrides_file
+from semantica_dataagent.semantic_overrides import (
+    load_overrides_file,
+    override_file_path,
+)
 
 
 def _latest_build(ctx):
@@ -50,6 +53,29 @@ def _approve_override(ctx, payload):
     ctx.require(result["status"] == "approved" and result["commit_sha"], str(result))
 
 
+def _check_formatting_only_patch(ctx, payload, proposal_id):
+    path = override_file_path(ctx.source_dir)
+    original = path.read_bytes()
+    formatted = b"# Keep this comment on the existing override.\n" + original
+    path.write_bytes(formatted)
+    try:
+        rejected = ctx.rest.post("/api/v1/corrections", json=payload)
+        ctx.require(rejected.status_code == 422, rejected.text)
+        ctx.require(
+            "does not change semantic_overrides.yaml" in rejected.json()["detail"],
+            rejected.text,
+        )
+        rejected = ctx.rest.post(f"/api/v1/corrections/{proposal_id}/approve")
+        ctx.require(rejected.status_code == 409, rejected.text)
+        ctx.require(
+            "does not change semantic_overrides.yaml" in rejected.json()["detail"],
+            rejected.text,
+        )
+        ctx.require(path.read_bytes() == formatted, "No-op proposal rewrote the YAML")
+    finally:
+        path.write_bytes(original)
+
+
 def check_concept_correction_round_trip(ctx):
     build_id = ctx.build_id
     refs = []
@@ -63,6 +89,7 @@ def check_concept_correction_round_trip(ctx):
             "structured_patch": {"version": 1, "concepts": {slug: entry}},
         }
 
+        stale_id = _create_override(ctx, payload) if mode == "inferred" else None
         _approve_override(ctx, payload)
 
         doc, _ = load_overrides_file(ctx.source_dir)
@@ -83,6 +110,8 @@ def check_concept_correction_round_trip(ctx):
             rejected = ctx.rest.post("/api/v1/corrections", json={**base, **patch})
             ctx.require(rejected.status_code == 422, f"Reject {ref}: {rejected.text}")
             ctx.require(detail in rejected.json()["detail"], rejected.text)
+        if stale_id is not None:
+            _check_formatting_only_patch(ctx, payload, stale_id)
         refs.append(ref)
 
     return {"concept_refs": refs, "last_build_id": build_id}
