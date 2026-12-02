@@ -6,10 +6,12 @@ import json
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import ClassVar
+from typing import Any, ClassVar
 
 import pytest
 from cryptography.fernet import Fernet
+
+from semantica_dataagent.storage_errors import StorageUnavailable
 
 
 def _setup_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1183,3 +1185,313 @@ def test_later_batch_failure_retains_earlier_batch_progress(
         )
         assert retried["status"] == "succeeded"
         assert analyzed == ["first", "second", "second"]
+
+
+@pytest.fixture
+def run_concept_evolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from semantica_dataagent import (
+        corrections,
+        evolution_runner,
+        knowledge,
+        project_context,
+    )
+    from semantica_dataagent.plugins import TraceConversation, TraceMessage
+
+    _setup_env(tmp_path, monkeypatch)
+    src = tmp_path / "src_concepts"
+    _init_git_repo(
+        src,
+        {
+            "overrides/semantic_overrides.yaml": (
+                "version: 1\n"
+                "concepts:\n"
+                "  order-value:\n"
+                "    name: 订单金额\n"
+                "    maps_to:\n"
+                "      - ref: field:hive.shop.orders.amount\n"
+            )
+        },
+    )
+    tables = []
+    for catalog, name in (
+        ("hive", "orders"),
+        ("spark", "orders"),
+        ("hive", "refunds"),
+        (None, "payments"),
+        (None, "orders"),
+    ):
+        table = {"catalog": catalog, "database": "shop", "name": name}
+        fields = []
+        for column in ("amount", "net_amount"):
+            field = {**table, "table": name, "name": column}
+            fields.append({**field, "ref": knowledge.reference("field", field)})
+        tables.append(
+            {**table, "ref": knowledge.reference("table", table), "fields": fields}
+        )
+    _mock_graph(monkeypatch, [], tables)
+
+    class TraceSource:
+        def fetch_traces(self, query):
+            return [
+                TraceConversation(
+                    trace_id="order-value-trace",
+                    project_id=query.project_id,
+                    started_at=query.until - timedelta(minutes=1),
+                    messages=[
+                        TraceMessage(role="user", content="成交金额按订单净额统计"),
+                        TraceMessage(
+                            role="assistant",
+                            content="对应 hive.shop.orders.net_amount 字段。",
+                        ),
+                    ],
+                )
+            ]
+
+    def run(proposals, *, project_type="warehouse"):
+        project_id = "conceptdocs" if project_type == "document" else "concepts"
+        _seed_project(project_id, source_dir=src, project_type=project_type)
+        result = evolution_runner.run_evolution(
+            project_id,
+            trace_source=TraceSource(),
+            llm_fn=lambda ctx: proposals(ctx) if callable(proposals) else proposals,
+            created_by=_admin_id(),
+        )
+        queued = corrections.list_proposals(project_context.current_project(project_id))
+        return result, queued
+
+    return run
+
+
+def _concept_proposal(slug, **concept):
+    return {
+        "route": "override",
+        "reason": "根据对话中的字段用法补充业务概念",
+        "structured_patch": {"version": 1, "concepts": {slug: concept}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("slug", "concept"),
+    [
+        (
+            "net-order-value",
+            {
+                "name": "成交金额",
+                "synonyms": ["订单净额"],
+                "maps_to": [{"ref": "field:hive.shop.orders.net_amount"}],
+            },
+        ),
+        (
+            "order-value",
+            {
+                "maps_to": [
+                    {"ref": "field:hive.shop.orders.amount"},
+                    {"ref": "field:hive.shop.orders.net_amount"},
+                ],
+            },
+        ),
+        ("order-value", {"maps_to": []}),
+        ("net-order-value", {"name": "成交金额"}),
+        (
+            "payment-value",
+            {"name": "支付金额", "maps_to": [{"ref": "field:shop.payments.amount"}]},
+        ),
+    ],
+    ids=["new", "update", "clear-mappings", "unmapped", "catalogless"],
+)
+def test_trace_evolution_queues_linked_concept_proposal(
+    run_concept_evolution, slug, concept
+):
+    result, queued = run_concept_evolution(
+        {"proposals": [_concept_proposal(slug, **concept)]}
+    )
+    assert result["status"] == "succeeded", result
+    assert result["proposals_created"] == 1
+    assert result["l1_rejected"] == 0
+    (proposal,) = queued
+    assert result["proposal_ids"] == [proposal.id]
+    assert proposal.status == "pending"
+    assert proposal.source == "evolution"
+    assert proposal.target == f"concept:{slug}"
+    assert proposal.target_kind == "override"
+    assert proposal.structured_patch["version"] == 1
+    assert proposal.structured_patch["concepts"] == {slug: concept}
+    assert all(
+        not proposal.structured_patch.get(section)
+        for section in ("tables", "fields", "relationships", "metrics")
+    )
+    assert (
+        proposal.gate_report["evidence"]["trigger_evidence"]["evolution_run_id"]
+        == (result["id"])
+    )
+
+
+def test_trace_evolution_asks_for_concepts_from_conversations(run_concept_evolution):
+    requests = []
+
+    def fake_llm(context):
+        requests.append(context)
+        return {"proposals": [_concept_proposal("net-order-value", name="成交金额")]}
+
+    result, _ = run_concept_evolution(fake_llm)
+    assert result["status"] == "succeeded", result
+    (request,) = requests
+    assert "业务概念、同义词与字段映射" in request["description"]
+    assert "成交金额按订单净额统计" in request["description"]
+
+
+def test_trace_evolution_counts_pending_concept_and_noop_as_duplicates(
+    run_concept_evolution,
+):
+    new_concept = _concept_proposal("net-order-value", name="成交金额")
+    first, _ = run_concept_evolution({"proposals": [new_concept]})
+    assert first["proposals_created"] == 1
+    noop = _concept_proposal(
+        "order-value", maps_to=[{"ref": "field:hive.shop.orders.amount"}]
+    )
+    result, queued = run_concept_evolution({"proposals": [new_concept, noop]})
+    assert result["status"] == "succeeded", result
+    assert result["duplicates_skipped"] == 2
+    assert result["proposals_created"] == 0
+    assert result["l1_rejected"] == 0
+    assert [proposal.id for proposal in queued] == first["proposal_ids"]
+
+
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "table:shop.missing",
+        "field:hive.shop.orders.missing",
+        "field:extra.hive.shop.orders.amount",
+        "field:shop.orders.amount",
+        "table:missing.shop.orders",
+        "field:shop.refunds.amount",
+        "field:hive.shop.orders.AMOUNT",
+    ],
+    ids=[
+        "missing-table",
+        "missing-field",
+        "extra-segment",
+        "ambiguous",
+        "wrong-catalog",
+        "omitted-catalog",
+        "wrong-case",
+    ],
+)
+def test_trace_evolution_rejects_invalid_concept_mapping(run_concept_evolution, ref):
+    proposal = _concept_proposal(
+        "net-order-value", name="成交金额", maps_to=[{"ref": ref}]
+    )
+    result, queued = run_concept_evolution({"proposals": [proposal]})
+    assert result["status"] == "succeeded", result
+    assert result["l1_rejected"] == 1
+    assert result["proposal_ids"] == []
+    assert queued == []
+
+
+@pytest.mark.parametrize("with_mapping", [True, False], ids=["mapped", "unmapped"])
+def test_trace_evolution_requires_schema_only_for_concept_mappings(
+    run_concept_evolution, monkeypatch, with_mapping
+):
+    from semantica_dataagent import knowledge
+
+    def unavailable(*args, **kwargs):
+        raise StorageUnavailable("schema unavailable")
+
+    monkeypatch.setattr(knowledge, "describe", unavailable)
+    concept: dict[str, Any] = {"name": "成交金额"}
+    if with_mapping:
+        concept["maps_to"] = [{"ref": "field:hive.shop.orders.net_amount"}]
+    result, queued = run_concept_evolution(
+        {"proposals": [_concept_proposal("net-order-value", **concept)]}
+    )
+    if with_mapping:
+        assert result["status"] == "failed", result
+        assert "schema unavailable" in result["error"]
+        assert result["proposal_ids"] == []
+        assert queued == []
+    else:
+        assert result["status"] == "succeeded", result
+        assert [proposal.id for proposal in queued] == result["proposal_ids"]
+        assert len(queued) == 1
+
+
+@pytest.mark.parametrize(
+    "schema_error",
+    [
+        pytest.param(StorageUnavailable, id="storage-unavailable"),
+        pytest.param(RuntimeError, id="failed-query"),
+        pytest.param(KeyError, id="missing-config"),
+        pytest.param(ValueError, id="invalid-config"),
+    ],
+)
+def test_trace_evolution_preserves_document_proposal_when_schema_is_unavailable(
+    run_concept_evolution, monkeypatch, schema_error
+):
+    from semantica_dataagent import knowledge
+
+    def unavailable(*args, **kwargs):
+        raise schema_error("schema unavailable")
+
+    monkeypatch.setattr(knowledge, "describe", unavailable)
+    result, queued = run_concept_evolution(
+        {
+            "proposals": [
+                _concept_proposal(
+                    "net-order-value",
+                    name="成交金额",
+                    maps_to=[{"ref": "field:hive.shop.orders.net_amount"}],
+                ),
+                {
+                    "route": "new_document",
+                    "new_doc_path": "knowledge/rules/order-value.md",
+                    "reason": "记录成交金额的定义",
+                    "patch": "# 成交金额\n\n成交金额按订单净额统计。\n",
+                },
+            ]
+        }
+    )
+    assert result["status"] == "failed", result
+    assert "schema unavailable" in result["error"]
+    assert result["l1_rejected"] == 0
+    assert result["proposals_created"] == 1
+    (proposal,) = queued
+    assert result["proposal_ids"] == [proposal.id]
+    assert proposal.target_kind == "document"
+    assert proposal.status == "pending"
+
+
+def test_trace_evolution_document_project_skips_concept_override(run_concept_evolution):
+    concept = _concept_proposal(
+        "net-order-value",
+        name="成交金额",
+        maps_to=[{"ref": "field:hive.shop.orders.net_amount"}],
+    )
+    result, queued = run_concept_evolution(
+        {"proposals": [concept]}, project_type="document"
+    )
+    assert result["status"] == "failed"
+    assert result["stop_reason"] == "no_proposals"
+    assert result["proposal_ids"] == []
+    assert queued == []
+
+
+def test_trace_evolution_document_project_keeps_supported_proposal(
+    run_concept_evolution,
+):
+    concept = _concept_proposal("net-order-value", name="成交金额")
+    document = {
+        "route": "new_document",
+        "new_doc_path": "knowledge/rules/order-value.md",
+        "reason": "记录成交金额的定义",
+        "patch": "# 成交金额\n\n成交金额按订单净额统计。\n",
+    }
+    result, queued = run_concept_evolution(
+        {"proposals": [concept, document]}, project_type="document"
+    )
+    assert result["status"] == "succeeded", result
+    assert result["proposals_created"] == 1
+    (proposal,) = queued
+    assert result["proposal_ids"] == [proposal.id]
+    assert proposal.target_kind == "document"
+    assert proposal.status == "pending"

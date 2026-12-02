@@ -313,6 +313,9 @@ function ProposalEvidenceCard({
     ...(unified?.trigger_evidence ?? {}),
   };
   const sourceType = unified?.source_type || proposal.source || "manual";
+  const candidateKind = proposal.target.startsWith("concept:")
+    ? "concept"
+    : trigger.candidate_kind;
   const summaryReason = unified?.summary_reason || proposal.reason;
   const historyFrequency = formatQueryHistoryFrequency(trigger, t);
   const runId =
@@ -382,9 +385,7 @@ function ProposalEvidenceCard({
               {t.evidenceTracePlugin}: {trigger.trace_source_plugin}
             </Tag>
           )}
-          {trigger.candidate_kind && (
-            <Tag>{discoveryKindText(trigger.candidate_kind, t)}</Tag>
-          )}
+          {candidateKind && <Tag>{discoveryKindText(candidateKind, t)}</Tag>}
           {runId && (
             <Tag className="mono">
               {t.discoveryEvidenceRunId}: {runId}

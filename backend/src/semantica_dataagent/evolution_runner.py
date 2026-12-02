@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import (
     corrections,
+    knowledge,
     knowledge_synthesizer,
     plugins,
     project_context,
@@ -33,6 +34,7 @@ from .db import (
     Setting,
     sessions,
 )
+from .discovery_runner import _concept_mapping_gate_errors
 from .mcp_context import bind_mcp_context
 from .permissions import (
     SCHEDULED_EVOLUTION_PRINCIPAL_ID,
@@ -42,6 +44,7 @@ from .permissions import (
     authorize_scheduled_principal,
 )
 from .plugins import TraceBatch, TraceConversation, TraceMessage, TraceQuery
+from .refs import bounded_ref
 from .semantic_overrides import GateValidationError
 
 logger = logging.getLogger(__name__)
@@ -452,7 +455,8 @@ def _build_batch_inputs(
 
     description = (
         f"基于 {len(batch)} 条线上人机对话追踪记录（时间窗 {_iso_utc(window_since) or '起始'} ~ "
-        f"{_iso_utc(window_until)}），归纳高频业务指标口径、用户隐性纠偏与缺失表/字段说明：\n\n"
+        f"{_iso_utc(window_until)}），归纳高频业务指标口径、用户隐性纠偏与缺失表/字段说明。"
+        "从对话归纳用户说法对应的业务概念、同义词与字段映射，据此提出新增概念或更新已有概念的映射：\n\n"
         + "\n".join(convo_lines)
     )
     raw_evidence = {
@@ -848,6 +852,9 @@ def execute_evolution_run(
 
             model_returned = True
             proposals_generated += len(synthesized)
+            tables = None
+            endpoint_refs: set[str] = set()
+            schema_error: Exception | None = None
             for cand in synthesized:
                 if cand.is_duplicate:
                     duplicates_skipped += 1
@@ -855,6 +862,36 @@ def execute_evolution_run(
                 if not cand.gate_report.get("passed", False):
                     l1_rejected += 1
                     continue
+                concepts = (cand.structured_patch or {}).get("concepts", {})
+                mapping_refs = {
+                    bounded_ref(mapping["ref"])
+                    for concept in concepts.values()
+                    for mapping in concept.get("maps_to", ())
+                }
+                if mapping_refs:
+                    if tables is None:
+                        # The model sees a shortlist, which can hide catalog ambiguity.
+                        try:
+                            tables = knowledge.describe(
+                                summary=False, project_id=project_id
+                            )
+                        except (KeyError, OSError, RuntimeError, ValueError) as exc:
+                            # Synthesis can still create documents on these read failures.
+                            schema_error = exc
+                            tables = []
+                        endpoint_refs = {
+                            endpoint["ref"]
+                            for table in tables
+                            for endpoint in (table, *(table.get("fields") or ()))
+                        }
+                    if schema_error is not None:
+                        continue
+                    # The graph attaches mappings using the stored ref verbatim.
+                    if _concept_mapping_gate_errors(cand, tables) or not (
+                        mapping_refs <= endpoint_refs
+                    ):
+                        l1_rejected += 1
+                        continue
                 try:
                     actor = _authorize_stage()
                     created = _persist_evolution_proposal(
@@ -879,6 +916,9 @@ def execute_evolution_run(
                     else:
                         raise
 
+            if schema_error is not None:
+                # Preserve independent proposals and leave this batch eligible for retry.
+                raise schema_error
             if has_stats:
                 processed_ids.extend(trace_ids)
 
