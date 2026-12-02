@@ -27,6 +27,7 @@ import {
   loadTableDetail,
   AmbiguousTableError,
   summaryFromDetail,
+  tablePartsFromRef,
   type TableDetail,
   type TableCandidate,
   type TableSummary,
@@ -36,6 +37,9 @@ type Category =
   paths["/api/v1/categories"]["get"]["responses"][200]["content"]["application/json"][number];
 type Document =
   paths["/api/v1/document"]["get"]["responses"][200]["content"]["application/json"];
+
+type Proposal =
+  paths["/api/v1/corrections"]["get"]["responses"][200]["content"]["application/json"][number];
 
 type LayerId =
   | "raw"
@@ -80,11 +84,18 @@ export function warehouseLayer(database: string): LayerId {
 export function KnowledgePage({
   token,
   messages,
+  initialProject,
+  initialRef,
 }: {
   token: string;
   messages: Messages;
+  initialProject?: string;
+  initialRef?: string;
 }) {
-  const [project, setProject] = useState(storedProject);
+  const [project, setProject] = useState(
+    () => initialProject ?? storedProject(),
+  );
+  const pendingRef = useRef(initialRef);
   const { projects, loaded: projectsLoaded } = useProjects(token);
   const projectType = projects.find((row) => row.id === project)?.type;
   const warehouse = projectType !== "document";
@@ -150,6 +161,8 @@ export function KnowledgePage({
     setSelected(null);
     setReadingDocState(null);
     setConceptSelection({ project, value: ref });
+    setTableCandidates(null);
+    setProposalStatus("");
     setExpandedColumn("");
     setCorrectionTarget(null);
   }
@@ -162,6 +175,7 @@ export function KnowledgePage({
     database: string;
     name: string;
     candidates: TableCandidate[];
+    field?: string;
   } | null>(null);
   const [detailRetry, setDetailRetry] = useState(0);
   const [linkedDocument, setLinkedDocument] = useState<Document | null>(null);
@@ -179,6 +193,11 @@ export function KnowledgePage({
     category?: string;
   } | null>(null);
   const [proposalStatus, setProposalStatus] = useState("");
+  const [pendingConcepts, setPendingConcepts] = useState<ProjectBound<{
+    counts: Map<string, number>;
+    total: number;
+  }> | null>(null);
+  const [proposalRefresh, setProposalRefresh] = useState(0);
   const [showRawDoc, setShowRawDoc] = useState(false);
   const [exportingOssie, setExportingOssie] = useState(false);
   const [exportError, setExportError] = useState("");
@@ -212,6 +231,7 @@ export function KnowledgePage({
     setTableLimits({});
     setCorrectionTarget(null);
     setProposalStatus("");
+    setPendingConcepts(null);
     setShowRawDoc(false);
     setExportError("");
     setError(false);
@@ -223,6 +243,34 @@ export function KnowledgePage({
     setCorrectionTarget(null);
     setProposalStatus("");
   }, [selected]);
+
+  useEffect(() => {
+    if (!showConcepts) return;
+    const controller = new AbortController();
+    fetch(`/api/v1/corrections?${new URLSearchParams({ project })}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error();
+        return response.json() as Promise<Proposal[]>;
+      })
+      .then((proposals) => {
+        if (controller.signal.aborted || !Array.isArray(proposals)) return;
+        const counts = new Map<string, number>();
+        let total = 0;
+        for (const { target, status } of proposals) {
+          if (status !== "pending" || !target.startsWith("concept:")) continue;
+          counts.set(target, (counts.get(target) ?? 0) + 1);
+          total += 1;
+        }
+        setPendingConcepts({ project, value: { counts, total } });
+      })
+      .catch(() => {
+        // Keep the last successful count when a refresh fails.
+      });
+    return () => controller.abort();
+  }, [project, token, showConcepts, proposalRefresh]);
 
   useEffect(() => {
     if (!projectsLoaded) return;
@@ -391,6 +439,7 @@ export function KnowledgePage({
       )
         return;
       setConceptSelection(null);
+      setTableCandidates(null);
       setShowRawDoc(false);
       setProposalStatus("");
       setReadingDoc(document);
@@ -462,22 +511,36 @@ export function KnowledgePage({
       });
       return;
     }
+    await openTable(
+      databaseName,
+      tableName,
+      parts.length >= 3 ? parts[0] : undefined,
+    );
+  }
+
+  async function openTable(
+    databaseName: string,
+    tableName: string,
+    catalog?: string,
+    field?: string,
+  ) {
     const generation = projectGeneration.current;
     const selection = ++navigation.current;
+    autoSelect.current = false;
     try {
       const row = await loadTableDetail(
         token,
         databaseName,
         tableName,
         project,
-        parts.length >= 3 ? parts[0] : undefined,
+        catalog,
       );
       if (
         generation !== projectGeneration.current ||
         selection !== navigation.current
       )
         return;
-      setSelected(summaryFromDetail(row));
+      setSelected(summaryFromDetail(row), field);
       setError(false);
     } catch (error) {
       if (
@@ -490,6 +553,7 @@ export function KnowledgePage({
           database: databaseName,
           name: tableName,
           candidates: error.candidates,
+          field,
         });
       else setError(true);
     }
@@ -515,15 +579,55 @@ export function KnowledgePage({
       )
         return;
       setTableCandidates(null);
-      setSelected({ ...summaryFromDetail(row), catalog: row.catalog ?? "" });
+      setSelected(
+        { ...summaryFromDetail(row), catalog: row.catalog ?? "" },
+        tableCandidates.field,
+      );
     } catch {
       if (
         generation === projectGeneration.current &&
         selection === navigation.current
-      )
-        setDetailError(true);
+      ) {
+        if (selected) setDetailError(true);
+        else setError(true);
+      }
     }
   }
+
+  useEffect(() => {
+    const ref = pendingRef.current;
+    if (!ref || !projectsLoaded || !projectType) return;
+    pendingRef.current = undefined;
+    if (initialProject && project !== initialProject) return;
+    if (showConcepts && ref.startsWith("concept:")) {
+      selectConcept(ref);
+      setExpandedKeys((keys) => [...new Set([...keys, "group:concepts"])]);
+    } else if (ref.startsWith("document:")) {
+      void openDocument(ref.split("#", 1)[0]);
+    } else if (warehouse) {
+      const parts = tablePartsFromRef(ref);
+      if (!parts) return;
+      const field = ref.startsWith("field:")
+        ? safeDecodePath(
+            ref
+              .slice("field:".length)
+              .split(".")
+              .slice(parts.catalog ? 3 : 2)
+              .join("."),
+          )
+        : undefined;
+      void openTable(parts.database, parts.name, parts.catalog, field);
+    }
+    // Consume the link once, after the project type is available.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    initialProject,
+    project,
+    projectsLoaded,
+    projectType,
+    showConcepts,
+    warehouse,
+  ]);
 
   const visibleTables = useMemo(
     () =>
@@ -785,6 +889,18 @@ export function KnowledgePage({
       });
     }
     if (showConcepts) {
+      const pending =
+        pendingConcepts?.project === project ? pendingConcepts.value : null;
+      const pendingBadge = (count = 0) =>
+        count > 0 ? (
+          <Tag
+            color="blue"
+            aria-label={`${messages.statusPending} ${count}`}
+            title={messages.statusPending}
+          >
+            {count}
+          </Tag>
+        ) : null;
       const children: TreeDataNode[] = (conceptItems ?? []).map((item) => ({
         key: item.ref,
         isLeaf: true,
@@ -798,6 +914,7 @@ export function KnowledgePage({
               {item.name}
             </span>
             <Tag>{conceptSourceText(item.source, messages)}</Tag>
+            {pendingBadge(pending?.counts.get(item.ref))}
           </button>
         ),
       }));
@@ -823,9 +940,16 @@ export function KnowledgePage({
       groups.push({
         key: "group:concepts",
         isLeaf: false,
-        title: conceptFirstPageFailed
-          ? messages.knowledgeBusinessTerms
-          : `${messages.knowledgeBusinessTerms} (${conceptTotal})`,
+        title: (
+          <>
+            <span>
+              {conceptFirstPageFailed
+                ? messages.knowledgeBusinessTerms
+                : `${messages.knowledgeBusinessTerms} (${conceptTotal})`}
+            </span>
+            {pendingBadge(pending?.total)}
+          </>
+        ),
         children,
       });
     }
@@ -838,6 +962,8 @@ export function KnowledgePage({
     conceptFirstPageFailed,
     conceptMoreFailed,
     showMoreConcepts,
+    pendingConcepts,
+    project,
     messages,
     showConcepts,
     tableLayers,
@@ -846,6 +972,22 @@ export function KnowledgePage({
     visibleTables.length,
     warehouse,
   ]);
+
+  const catalogPicker = tableCandidates && (
+    <div role="alert">
+      <p>{messages.selectCatalog}</p>
+      {tableCandidates.candidates.map((candidate) => (
+        <Button
+          key={JSON.stringify(candidate)}
+          onClick={() => void chooseTableCandidate(candidate)}
+        >
+          {[candidate.catalog, candidate.database, candidate.name]
+            .filter(Boolean)
+            .join(".")}
+        </Button>
+      ))}
+    </div>
+  );
 
   return (
     <>
@@ -913,22 +1055,30 @@ export function KnowledgePage({
         </aside>
         <main className="knowledge-detail">
           {conceptRef ? (
-            <KnowledgeConceptDetail
-              key={JSON.stringify([project, conceptRef])}
-              conceptRef={conceptRef}
-              token={token}
-              project={project}
-              tables={
-                unfilteredTables?.project === project
-                  ? unfilteredTables.value
-                  : tables
-              }
-              onSelectTable={(table, field) =>
-                setSelected({ ...table, catalog: table.catalog ?? "" }, field)
-              }
-              onOpenDocument={(ref) => void openDocument(ref)}
-              messages={messages}
-            />
+            <>
+              {proposalStatus && (
+                <Alert type="success" title={proposalStatus} />
+              )}
+              <KnowledgeConceptDetail
+                key={JSON.stringify([project, conceptRef])}
+                conceptRef={conceptRef}
+                token={token}
+                project={project}
+                tables={
+                  unfilteredTables?.project === project
+                    ? unfilteredTables.value
+                    : tables
+                }
+                onSelectTable={(table, field) =>
+                  setSelected({ ...table, catalog: table.catalog ?? "" }, field)
+                }
+                onOpenDocument={(ref) => void openDocument(ref)}
+                onProposeCorrection={(target, label) =>
+                  setCorrectionTarget({ target, label, category: "caliber" })
+                }
+                messages={messages}
+              />
+            </>
           ) : selected ? (
             <>
               <div className="detail-header">
@@ -973,21 +1123,7 @@ export function KnowledgePage({
                   }
                 />
               )}
-              {tableCandidates && (
-                <div role="alert">
-                  <p>{messages.selectCatalog}</p>
-                  {tableCandidates.candidates.map((candidate) => (
-                    <Button
-                      key={JSON.stringify(candidate)}
-                      onClick={() => void chooseTableCandidate(candidate)}
-                    >
-                      {[candidate.catalog, candidate.database, candidate.name]
-                        .filter(Boolean)
-                        .join(".")}
-                    </Button>
-                  ))}
-                </div>
-              )}
+              {catalogPicker}
               {detailLoading && !detail && (
                 <p className="muted">{messages.loadingTable}</p>
               )}
@@ -1306,7 +1442,9 @@ export function KnowledgePage({
               </div>
             </>
           ) : (
-            <div className="empty-state">{messages.noSelection}</div>
+            (catalogPicker ?? (
+              <div className="empty-state">{messages.noSelection}</div>
+            ))
           )}
         </main>
       </div>
@@ -1321,10 +1459,15 @@ export function KnowledgePage({
         defaultCategory={correctionTarget?.category || "caliber"}
         allowDirectEdit={
           !correctionTarget?.sourceGenerated &&
-          !correctionTarget?.target.startsWith("relationship:")
+          !correctionTarget?.target.startsWith("relationship:") &&
+          !correctionTarget?.target.startsWith("concept:")
         }
         onClose={() => setCorrectionTarget(null)}
-        onSubmitted={() => setProposalStatus(messages.correctionSubmitted)}
+        onSubmitted={() => {
+          setProposalStatus(messages.correctionSubmitted);
+          if (correctionTarget?.target.startsWith("concept:"))
+            setProposalRefresh((value) => value + 1);
+        }}
       />
     </>
   );

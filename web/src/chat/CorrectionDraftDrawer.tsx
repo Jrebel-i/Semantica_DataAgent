@@ -274,7 +274,10 @@ export function CorrectionDraftDrawer({
     }
   }
 
+  const isConceptTarget =
+    targetMode === "manual" && targetInput.trim().startsWith("concept:");
   const isStructuredOnly = Boolean(
+    isConceptTarget ||
     sourceGenerated ||
     (targetMode === "manual" && targetInput.trim().startsWith("relationship:")),
   );
@@ -313,13 +316,15 @@ export function CorrectionDraftDrawer({
             title={t.draftLlmUnavailableTitle}
             description={llmUnavailableDetail}
             action={
-              <Button
-                size="small"
-                autoInsertSpace={false}
-                onClick={enterManualEdit}
-              >
-                {t.draftSwitchManualEdit}
-              </Button>
+              !isConceptTarget && (
+                <Button
+                  size="small"
+                  autoInsertSpace={false}
+                  onClick={enterManualEdit}
+                >
+                  {t.draftSwitchManualEdit}
+                </Button>
+              )
             }
           />
         )}

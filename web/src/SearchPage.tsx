@@ -3,7 +3,7 @@ import type { FormEvent } from "react";
 import { Alert, Button } from "antd";
 import type { paths } from "./api";
 import type { Messages } from "./i18n";
-import { safeDecodePath } from "./paths";
+import { isKnowledgeDetailRef, safeDecodePath } from "./paths";
 import { citationDisplayName, citationLabel } from "./chat/citations";
 import type { ConceptQuestionDraft } from "./chat/types";
 import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
@@ -18,10 +18,12 @@ export function SearchPage({
   token,
   messages: t,
   onAskConcept,
+  onNavigateKnowledge,
 }: {
   token: string;
   messages: Messages;
   onAskConcept: (draft: ConceptQuestionDraft) => void;
+  onNavigateKnowledge?: (ref: string, project: string) => void;
 }) {
   const [project, setProject] = useState(storedProject);
   const { projects } = useProjects(token);
@@ -265,12 +267,23 @@ export function SearchPage({
                       {t.confidence}:{" "}
                       <strong>{confidence[hit.confidence]}</strong>
                     </p>
+                    {onNavigateKnowledge && isKnowledgeDetailRef(hit.ref) && (
+                      <Button
+                        size="small"
+                        onClick={() =>
+                          onNavigateKnowledge(hit.ref, visibleResults.project)
+                        }
+                      >
+                        {t.openKnowledgeDetail}
+                      </Button>
+                    )}
                     <SearchConceptMatches
                       hit={hit}
                       search={visibleResults}
                       selected={selected}
                       onSelect={setSelection}
                       onAskConcept={onAskConcept}
+                      onNavigateKnowledge={onNavigateKnowledge}
                       messages={t}
                     />
                     {hit.ambiguous && (
@@ -305,6 +318,7 @@ function SearchConceptMatches({
   selected,
   onSelect,
   onAskConcept,
+  onNavigateKnowledge,
   messages: t,
 }: {
   hit: Hit;
@@ -312,6 +326,7 @@ function SearchConceptMatches({
   selected: ConceptQuestionDraft | null;
   onSelect: (draft: ConceptQuestionDraft) => void;
   onAskConcept: (draft: ConceptQuestionDraft) => void;
+  onNavigateKnowledge?: (ref: string, project: string) => void;
   messages: Messages;
 }) {
   const matches = hit.concept_matches ?? [];
@@ -361,6 +376,16 @@ function SearchConceptMatches({
                   <strong>{name}</strong>
                 )}
                 <code className="ref">{match.concept_ref}</code>
+                {onNavigateKnowledge && match.concept_ref !== hit.ref && (
+                  <Button
+                    size="small"
+                    onClick={() =>
+                      onNavigateKnowledge(match.concept_ref, search.project)
+                    }
+                  >
+                    {t.openKnowledgeDetail}
+                  </Button>
+                )}
                 <span className="muted">
                   {match.is_primary
                     ? t.conceptMatchPrimary

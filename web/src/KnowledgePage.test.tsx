@@ -9,6 +9,7 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { CorrectionsPage } from "./CorrectionsPage";
 import { KnowledgePage, warehouseLayer } from "./KnowledgePage";
 import { getMessages } from "./i18n";
 import { PROJECT_STORAGE_KEY } from "./ProjectSelector";
@@ -1597,7 +1598,7 @@ test("概念相关文档按当前项目和文档 ref 打开阅读", async () => 
   );
 });
 
-test("业务术语展示只读详情，按 ref 跳转到表与字段，未匹配映射保留文本", async () => {
+test("业务术语展示详情，按 ref 跳转到表与字段，未匹配映射保留文本", async () => {
   const orders = {
     ...table("dw", "orders"),
     catalog: "retail",
@@ -1679,9 +1680,11 @@ test("业务术语展示只读详情，按 ref 跳转到表与字段，未匹配
   expect(detail.getByText("商店订单")).toBeTruthy();
   fireEvent.click(detail.getByRole("button", { name: /收起/ }));
   expect(detail.queryByText("商店订单")).toBeNull();
-  expect(
-    detail.queryByRole("button", { name: /wholesale|纠错|编辑/ }),
-  ).toBeNull();
+  expect(detail.queryByRole("button", { name: /wholesale|编辑/ })).toBeNull();
+  const propose = detail.getByRole("button", { name: "提出纠错" });
+  expect(propose).toBeTruthy();
+  fireEvent.click(propose);
+  expect(await screen.findByRole("dialog")).toBeTruthy();
   expect(
     detail.queryByRole("link", { name: "wholesale.dw.orders.id" }),
   ).toBeNull();
@@ -2162,4 +2165,190 @@ test("复制指标表达式保留服务端的换行和缩进", async () => {
   );
   expect(await detail.findByText("Expression copied")).toBeTruthy();
   expect(writeText).toHaveBeenCalledExactlyOnceWith(expression);
+});
+
+test("从术语详情提交结构化纠错并更新待审批角标", async () => {
+  installFetch([], [], undefined, projects, (url) =>
+    url.pathname.endsWith("/concepts")
+      ? Response.json({ total: 1, items: [retailOrders] })
+      : Response.json(retailDetail),
+  );
+  const fetcher = vi.mocked(fetch);
+  const fallback = fetcher.getMockImplementation()!;
+  const structuredPatch = {
+    version: 1,
+    concepts: { "retail-orders": { description: "已支付零售订单" } },
+  };
+  const proposals: Record<string, unknown>[] = [];
+  fetcher.mockImplementation(async (input, init) => {
+    const url = new URL(String(input), window.location.origin);
+    if (url.pathname === "/api/v1/corrections/draft") {
+      return Response.json({
+        target: retailOrders.ref,
+        target_kind: "override",
+        patch: "",
+        structured_patch: structuredPatch,
+        reason: "补充已支付口径",
+        resolved_path: "overrides/semantic_overrides.yaml",
+        gate_report: { passed: true },
+      });
+    }
+    if (url.pathname === "/api/v1/corrections") {
+      if (init?.method !== "POST") return Response.json(proposals);
+      const proposal = {
+        ...JSON.parse(String(init.body)),
+        diff: "",
+        id: "prop-term-1",
+        project_id: "default",
+        status: "pending",
+        source: "manual",
+        created_at: "2026-01-01T00:00:00Z",
+      };
+      if (!proposal.structured_patch)
+        return Response.json(
+          { detail: "Concept corrections require structured_patch" },
+          { status: 422 },
+        );
+      proposals.push(proposal);
+      return Response.json(proposal, { status: 201 });
+    }
+    return fallback(input, init);
+  });
+
+  const messages = getMessages("zh");
+  const { rerender } = render(
+    <KnowledgePage token="token" messages={messages} />,
+  );
+  await expandKnowledgeGroup("业务术语 (1)");
+  const term = await screen.findByRole("button", { name: /零售订单/ });
+  expect(within(term).queryByLabelText(/^待审批 /)).toBeNull();
+  fireEvent.click(term);
+  fireEvent.click(
+    await within(screen.getByRole("main")).findByRole("button", {
+      name: "提出纠错",
+    }),
+  );
+  const drawer = await screen.findByRole("dialog");
+  expect(within(drawer).getByText(/· 零售订单/)).toBeTruthy();
+  expect(
+    (within(drawer).getByLabelText("目标引用（可选）") as HTMLInputElement)
+      .value,
+  ).toBe(retailOrders.ref);
+  expect(
+    within(drawer).queryByRole("button", { name: "切换为手工编辑" }),
+  ).toBeNull();
+  fireEvent.change(within(drawer).getByLabelText("纠错问题描述"), {
+    target: { value: "补充已支付口径" },
+  });
+  fireEvent.click(within(drawer).getByRole("button", { name: "生成草稿预览" }));
+  await within(drawer).findByText("override");
+  fireEvent.click(within(drawer).getByRole("button", { name: "提出纠错" }));
+  expect(await screen.findByText("纠错提案已提交")).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/v1/corrections?project=default",
+    expect.objectContaining({ method: "POST" }),
+  );
+  expect(proposals).toEqual([
+    expect.objectContaining({
+      target: "concept:retail-orders",
+      target_kind: "override",
+      structured_patch: structuredPatch,
+      status: "pending",
+    }),
+  ]);
+  await waitFor(() =>
+    expect(
+      within(screen.getByRole("button", { name: /零售订单/ })).getByLabelText(
+        /^待审批 /,
+      ).textContent,
+    ).toBe("1"),
+  );
+
+  rerender(<CorrectionsPage token="token" messages={messages} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /concept:retail-orders/ }),
+  );
+  expect(await screen.findAllByText("补充已支付口径")).not.toHaveLength(0);
+});
+
+test("术语树待审批角标按项目和目标计数，分组包含尚未展示的术语", async () => {
+  installFetch(
+    [],
+    [],
+    undefined,
+    [projects[0], project("retail", "Retail")],
+    (url) => Response.json({ total: 3, items: [retailOrders, ossieOrders] }),
+  );
+  const fetcher = vi.mocked(fetch);
+  const fallback = fetcher.getMockImplementation()!;
+  fetcher.mockImplementation(async (input, init) => {
+    const url = new URL(String(input), window.location.origin);
+    if (url.pathname !== "/api/v1/corrections") return fallback(input, init);
+    return Response.json(
+      url.searchParams.get("project") === "default"
+        ? [
+            { target: retailOrders.ref, status: "pending", source: "manual" },
+            {
+              target: retailOrders.ref,
+              status: "pending",
+              source: "discovery",
+            },
+            {
+              target: retailOrders.ref,
+              status: "approved",
+              source: "discovery",
+            },
+            {
+              target: ossieOrders.ref,
+              status: "rejected",
+              source: "evolution",
+            },
+            {
+              target: "concept:not-yet-listed",
+              status: "pending",
+              source: "evolution",
+            },
+            {
+              target: "field:dw.orders.id",
+              status: "pending",
+              source: "manual",
+            },
+          ]
+        : [{ target: ossieOrders.ref, status: "pending", source: "manual" }],
+    );
+  });
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  const group = "业务术语 (3)";
+  await expandKnowledgeGroup(group);
+  const groupTitle = () => within(screen.getByText(group).parentElement!);
+  const retail = () => within(screen.getByRole("button", { name: /零售订单/ }));
+  const ossie = () =>
+    within(screen.getByRole("button", { name: /Sales Orders/ }));
+  expect((await groupTitle().findByLabelText(/^待审批 /)).textContent).toBe(
+    "3",
+  );
+  expect(retail().getByLabelText(/^待审批 /).textContent).toBe("2");
+  expect(ossie().queryByLabelText(/^待审批 /)).toBeNull();
+
+  fireEvent.change(screen.getByRole("textbox", { name: "搜索知识" }), {
+    target: { value: "orders" },
+  });
+  expect(
+    fetcher.mock.calls.filter(([url]) =>
+      String(url).startsWith("/api/v1/corrections?"),
+    ),
+  ).toHaveLength(1);
+  await switchKnowledgeProject("Retail");
+  await expandKnowledgeGroup(group);
+  expect((await ossie().findByLabelText(/^待审批 /)).textContent).toBe("1");
+  expect(groupTitle().getByLabelText(/^待审批 /).textContent).toBe("1");
+  expect(retail().queryByLabelText(/^待审批 /)).toBeNull();
+  expect(
+    fetcher.mock.calls
+      .filter(([url]) => String(url).startsWith("/api/v1/corrections?"))
+      .map(([url]) => url),
+  ).toEqual([
+    "/api/v1/corrections?project=default",
+    "/api/v1/corrections?project=retail",
+  ]);
 });
