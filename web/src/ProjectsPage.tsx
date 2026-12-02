@@ -23,9 +23,24 @@ type ProjectRole = "admin" | "member";
 
 type MemberRow = {
   id: string;
+  user_id?: string;
+  token_id?: string;
   name: string;
   role: ProjectRole;
+  role_ids?: string[];
 };
+
+function hasProjectPermission(project: ProjectRow | null, permission: string) {
+  if (!project) return false;
+  if (Array.isArray(project.permissions)) {
+    return project.permissions.includes(permission);
+  }
+  return project.my_role === "admin";
+}
+
+function memberUserId(member: MemberRow) {
+  return member.user_id ?? member.token_id ?? member.id;
+}
 
 type UserRow = {
   id: string;
@@ -255,13 +270,16 @@ export function ProjectsPage({
   token,
   messages: t,
   canCreate = true,
+  canLifecycle,
   includeMemberProjects = false,
 }: {
   token: string;
   messages: Messages;
   canCreate?: boolean;
+  canLifecycle?: boolean;
   includeMemberProjects?: boolean;
 }) {
+  const allowLifecycle = canLifecycle ?? canCreate;
   const [rows, setRows] = useState<ProjectRow[]>([]);
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
@@ -358,7 +376,10 @@ export function ProjectsPage({
             headers: authHeaders,
             signal,
           }),
-          fetch("/api/v1/users", { headers: authHeaders, signal }),
+          fetch(`/api/v1/users?project=${encodeURIComponent(projectId)}`, {
+            headers: authHeaders,
+            signal,
+          }),
         ]);
         if (!memberResponse.ok || !userResponse.ok) throw new Error();
         const [nextMembers, nextUsers] = (await Promise.all([
@@ -517,11 +538,13 @@ export function ProjectsPage({
     setAddUserId(undefined);
     setAddRole("member");
 
+    const canMembers = hasProjectPermission(project, "member.manage");
+    const canEvo = hasProjectPermission(project, "evolution.manage");
     await Promise.all([
-      project.my_role === "admin"
+      canMembers
         ? loadMembers(project.id, controller.signal, expectedGen)
         : undefined,
-      project.my_role === "admin"
+      canEvo
         ? loadPolicy(project.id, controller.signal, expectedGen)
         : undefined,
       loadAdapters(project.id, controller.signal, expectedGen),
@@ -858,7 +881,7 @@ export function ProjectsPage({
     if (!selected) return;
     try {
       const response = await fetch(
-        `/api/v1/projects/${selected.id}/members/${member.id}`,
+        `/api/v1/projects/${selected.id}/members/${memberUserId(member)}`,
         {
           method: "PUT",
           headers: { ...authHeaders, "Content-Type": "application/json" },
@@ -889,7 +912,7 @@ export function ProjectsPage({
     if (!selected || confirmMember === null) return;
     try {
       const response = await fetch(
-        `/api/v1/projects/${selected.id}/members/${confirmMember.id}`,
+        `/api/v1/projects/${selected.id}/members/${memberUserId(confirmMember)}`,
         { method: "DELETE", headers: authHeaders },
       );
       if (response.status === 409) {
@@ -1263,7 +1286,7 @@ export function ProjectsPage({
             )}
           </div>
         )}
-        {selected.my_role === "admin" && (
+        {hasProjectPermission(selected, "evolution.manage") && (
           <div className="card section-card">
             <h2 className="card-title">{t.evolutionPolicyTitle}</h2>
             <p className="page-subtitle">{t.evolutionPolicyHint}</p>
@@ -1294,9 +1317,10 @@ export function ProjectsPage({
             </div>
           </div>
         )}
-        {selected.my_role === "admin" && (
+        {hasProjectPermission(selected, "member.manage") && (
           <div className="card section-card">
             <h2 className="card-title">{t.projectMembers}</h2>
+            <p className="field-hint">{t.delegatableRolesHint}</p>
             <Space wrap className="member-add">
               <Select
                 aria-label={t.selectUser}
@@ -1636,7 +1660,7 @@ export function ProjectsPage({
                     >
                       {t.projectMembers}
                     </Button>
-                    {canCreate && row.status === "active" && (
+                    {allowLifecycle && row.status === "active" && (
                       <Button
                         autoInsertSpace={false}
                         onClick={() => {
@@ -1647,7 +1671,7 @@ export function ProjectsPage({
                         {t.archiveProject}
                       </Button>
                     )}
-                    {canCreate && row.status === "archived" && (
+                    {allowLifecycle && row.status === "archived" && (
                       <>
                         <Button
                           autoInsertSpace={false}

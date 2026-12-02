@@ -1,0 +1,699 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Alert,
+  Button,
+  Input,
+  Modal,
+  Select,
+  Space,
+  Table,
+  Tag,
+  Typography,
+} from "antd";
+import type { components } from "./api";
+import type { Messages } from "./i18n";
+import { TableScroll } from "./TableScroll";
+
+type UserRow = components["schemas"]["AdminUserView"];
+type UserIssued = components["schemas"]["AdminUserIssued"];
+type ProjectRow = components["schemas"]["ProjectView"];
+type RoleRow = components["schemas"]["RoleView"];
+type Membership = { project_id: string; role: "admin" | "member" };
+
+function localTime(value: string | null) {
+  return value ? new Date(value).toLocaleString() : "";
+}
+
+async function readErrorDetail(
+  response: Response,
+  fallback: string,
+): Promise<string> {
+  try {
+    const body = (await response.json()) as {
+      detail?: string | { message?: string };
+    };
+    if (typeof body.detail === "string" && body.detail) return body.detail;
+    if (
+      body.detail &&
+      typeof body.detail === "object" &&
+      typeof body.detail.message === "string"
+    ) {
+      return body.detail.message;
+    }
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+export function UsersPage({
+  token,
+  messages: t,
+}: {
+  token: string;
+  messages: Messages;
+}) {
+  const [rows, setRows] = useState<UserRow[]>([]);
+  const [projects, setProjects] = useState<ProjectRow[]>([]);
+  const [platformRoles, setPlatformRoles] = useState<RoleRow[]>([]);
+  const [error, setError] = useState("");
+
+  // Create user modal
+  const [createOpen, setCreateOpen] = useState(false);
+  const [name, setName] = useState("");
+  const [role, setRole] = useState<UserRow["role"]>("user");
+  const [memberships, setMemberships] = useState<Membership[]>([]);
+
+  // One-time plaintext display modal (shared by create, reset, restore)
+  const [issuedToken, setIssuedToken] = useState("");
+  const [issuedTitle, setIssuedTitle] = useState("");
+
+  // Disable modal
+  const [disableTarget, setDisableTarget] = useState<UserRow | null>(null);
+
+  // Reset token modal (optimistic version)
+  const [resetTarget, setResetTarget] = useState<UserRow | null>(null);
+  const [resetVersion, setResetVersion] = useState(1);
+  const [resetConflict, setResetConflict] = useState(false);
+  const [resetError, setResetError] = useState("");
+
+  // Restore modal (optimistic version)
+  const [restoreTarget, setRestoreTarget] = useState<UserRow | null>(null);
+  const [restoreVersion, setRestoreVersion] = useState(1);
+  const [restoreError, setRestoreError] = useState("");
+
+  // Platform roles modal
+  const [rolesTarget, setRolesTarget] = useState<UserRow | null>(null);
+  const [selectedRoleIds, setSelectedRoleIds] = useState<string[]>([]);
+  const [rolesError, setRolesError] = useState("");
+
+  const authHeaders = { Authorization: `Bearer ${token}` };
+
+  const refresh = useCallback(async () => {
+    try {
+      const response = await fetch("/api/v1/admin/users", {
+        headers: authHeaders,
+      });
+      if (!response.ok) throw new Error();
+      setRows((await response.json()) as UserRow[]);
+      setError("");
+    } catch {
+      setError(t.userError);
+    }
+  }, [token, t.userError]);
+
+  const loadAux = useCallback(async () => {
+    try {
+      const [projRes, roleRes] = await Promise.all([
+        fetch("/api/v1/projects", { headers: authHeaders }),
+        fetch("/api/v1/admin/roles", { headers: authHeaders }),
+      ]);
+      if (projRes.ok) {
+        setProjects((await projRes.json()) as ProjectRow[]);
+      }
+      if (roleRes.ok) {
+        const catalog = (await roleRes.json()) as { roles?: RoleRow[] };
+        setPlatformRoles(
+          (catalog.roles ?? []).filter((item) => item.scope === "platform"),
+        );
+      }
+    } catch {
+      // ignore aux fetch errors
+    }
+  }, [token]);
+
+  useEffect(() => {
+    void refresh();
+    void loadAux();
+  }, [refresh, loadAux]);
+
+  const projectName = (projectId: string) =>
+    projects.find((project) => project.id === projectId)?.name ?? projectId;
+
+  const selectProjects = (ids: string[]) =>
+    setMemberships((current) =>
+      ids.map(
+        (id) =>
+          current.find((item) => item.project_id === id) ?? {
+            project_id: id,
+            role: "member",
+          },
+      ),
+    );
+
+  const setProjectRole = (projectId: string, value: Membership["role"]) =>
+    setMemberships((current) =>
+      current.map((item) =>
+        item.project_id === projectId ? { ...item, role: value } : item,
+      ),
+    );
+
+  async function handleCreate() {
+    try {
+      const response = await fetch("/api/v1/admin/users", {
+        method: "POST",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          role,
+          ...(role === "user" && memberships.length > 0
+            ? { projects: memberships }
+            : {}),
+        }),
+      });
+      if (!response.ok) {
+        setError(await readErrorDetail(response, t.userError));
+        return;
+      }
+      const result = (await response.json()) as UserIssued;
+      setCreateOpen(false);
+      setIssuedTitle(t.createUser);
+      setIssuedToken(result.token);
+      setError("");
+      void refresh();
+    } catch {
+      setError(t.userError);
+    }
+  }
+
+  async function handleDisable() {
+    if (!disableTarget) return;
+    try {
+      const response = await fetch(
+        `/api/v1/admin/users/${disableTarget.id}/disable`,
+        {
+          method: "POST",
+          headers: authHeaders,
+        },
+      );
+      if (!response.ok) {
+        setError(
+          response.status === 409
+            ? await readErrorDetail(response, t.lastAdmin)
+            : await readErrorDetail(response, t.userError),
+        );
+        setDisableTarget(null);
+        return;
+      }
+      setDisableTarget(null);
+      setError("");
+      void refresh();
+    } catch {
+      setError(t.userError);
+    }
+  }
+
+  async function handleReset() {
+    if (!resetTarget) return;
+    try {
+      const response = await fetch(
+        `/api/v1/admin/users/${resetTarget.id}/reset-token`,
+        {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({ expected_credential_version: resetVersion }),
+        },
+      );
+      if (response.status === 409) {
+        setResetConflict(true);
+        setResetError(t.versionConflictHint);
+        return;
+      }
+      if (!response.ok) {
+        setResetError(await readErrorDetail(response, t.userError));
+        return;
+      }
+      const result = (await response.json()) as UserIssued;
+      setResetTarget(null);
+      setResetConflict(false);
+      setResetError("");
+      setIssuedTitle(t.resetToken);
+      setIssuedToken(result.token);
+      void refresh();
+    } catch {
+      setResetError(t.userError);
+    }
+  }
+
+  async function refreshResetTargetVersion() {
+    if (!resetTarget) return;
+    try {
+      const response = await fetch(`/api/v1/admin/users/${resetTarget.id}`, {
+        headers: authHeaders,
+      });
+      if (!response.ok) throw new Error();
+      const latest = (await response.json()) as UserRow;
+      setResetTarget(latest);
+      setResetVersion(latest.credential_version);
+      setResetConflict(false);
+      setResetError("");
+      void refresh();
+    } catch {
+      setResetError(t.userError);
+    }
+  }
+
+  async function handleRestore() {
+    if (!restoreTarget) return;
+    try {
+      const response = await fetch(
+        `/api/v1/admin/users/${restoreTarget.id}/restore`,
+        {
+          method: "POST",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({
+            expected_credential_version: restoreVersion,
+          }),
+        },
+      );
+      if (!response.ok) {
+        setRestoreError(
+          response.status === 409
+            ? t.versionConflictHint
+            : await readErrorDetail(response, t.userError),
+        );
+        return;
+      }
+      const result = (await response.json()) as UserIssued;
+      setRestoreTarget(null);
+      setRestoreError("");
+      setIssuedTitle(t.restoreUser);
+      setIssuedToken(result.token);
+      void refresh();
+    } catch {
+      setRestoreError(t.userError);
+    }
+  }
+
+  async function handleSavePlatformRoles() {
+    if (!rolesTarget) return;
+    try {
+      const response = await fetch(
+        `/api/v1/admin/users/${rolesTarget.id}/roles`,
+        {
+          method: "PUT",
+          headers: { ...authHeaders, "Content-Type": "application/json" },
+          body: JSON.stringify({ role_ids: selectedRoleIds }),
+        },
+      );
+      if (!response.ok) {
+        setRolesError(await readErrorDetail(response, t.userError));
+        return;
+      }
+      setRolesTarget(null);
+      setRolesError("");
+      void refresh();
+    } catch {
+      setRolesError(t.userError);
+    }
+  }
+
+  return (
+    <section className="stack admin-page">
+      <div className="page-header">
+        <div>
+          <h1 className="page-title">{t.usersManagement}</h1>
+          <p className="page-subtitle">{t.usersHint}</p>
+        </div>
+        <div className="page-actions">
+          <Button
+            autoInsertSpace={false}
+            type="primary"
+            onClick={() => {
+              setCreateOpen(true);
+              setName("");
+              setRole("user");
+              setMemberships([]);
+              setError("");
+            }}
+          >
+            {t.createUser}
+          </Button>
+        </div>
+      </div>
+
+      {error && <Alert type="error" title={error} />}
+
+      <div className="card section-card">
+        <TableScroll label={t.usersManagement}>
+          <Table
+            rowKey="id"
+            dataSource={rows}
+            pagination={false}
+            columns={[
+              { title: t.name, dataIndex: "name" },
+              {
+                title: t.role,
+                render: (_, row) =>
+                  row.role === "admin" ? t.roleAdmin : t.roleUser,
+              },
+              {
+                title: t.status,
+                render: (_, row) =>
+                  row.status === "disabled" ? (
+                    <Tag color="red">{t.disabledStatus}</Tag>
+                  ) : (
+                    <Tag color="green">{t.active}</Tag>
+                  ),
+              },
+              {
+                title: t.credentialVersion,
+                render: (_, row) => `v${row.credential_version}`,
+              },
+              {
+                title: t.tokenProjects,
+                render: (_, row) =>
+                  row.projects && row.projects.length > 0 ? (
+                    <Space wrap>
+                      {row.projects.map((item) => (
+                        <Tag key={item.project_id}>
+                          {projectName(item.project_id)} ·{" "}
+                          {item.role === "admin"
+                            ? t.projectAdminRole
+                            : t.projectMemberRole}
+                        </Tag>
+                      ))}
+                    </Space>
+                  ) : (
+                    t.noProjectMembership
+                  ),
+              },
+              {
+                title: t.lastUsed,
+                render: (_, row) =>
+                  row.last_used_at ? localTime(row.last_used_at) : t.never,
+              },
+              {
+                title: t.actions,
+                render: (_, row) => (
+                  <Space wrap>
+                    {row.status === "active" ? (
+                      <>
+                        <Button
+                          autoInsertSpace={false}
+                          onClick={() => {
+                            setResetTarget(row);
+                            setResetVersion(row.credential_version);
+                            setResetConflict(false);
+                            setResetError("");
+                          }}
+                        >
+                          {t.resetToken}
+                        </Button>
+                        <Button
+                          autoInsertSpace={false}
+                          danger
+                          onClick={() => setDisableTarget(row)}
+                        >
+                          {t.disableUser}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        autoInsertSpace={false}
+                        type="primary"
+                        onClick={() => {
+                          setRestoreTarget(row);
+                          setRestoreVersion(row.credential_version);
+                          setRestoreError("");
+                        }}
+                      >
+                        {t.restoreUser}
+                      </Button>
+                    )}
+                    <Button
+                      autoInsertSpace={false}
+                      onClick={() => {
+                        setRolesTarget(row);
+                        setSelectedRoleIds(
+                          row.role === "admin" ? ["platform_admin"] : [],
+                        );
+                        setRolesError("");
+                      }}
+                    >
+                      {t.platformRoles}
+                    </Button>
+                  </Space>
+                ),
+              },
+            ]}
+          />
+        </TableScroll>
+      </div>
+
+      {createOpen && (
+        <Modal
+          destroyOnHidden
+          open
+          title={t.createUser}
+          onCancel={() => setCreateOpen(false)}
+          footer={null}
+        >
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            <Typography.Text>{t.name}</Typography.Text>
+            <Input
+              aria-label={t.name}
+              required
+              maxLength={200}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+            <Typography.Text>{t.role}</Typography.Text>
+            <Select
+              aria-label={t.role}
+              style={{ width: "100%" }}
+              value={role}
+              onChange={setRole}
+              options={[
+                { value: "user", label: t.roleUser },
+                { value: "admin", label: t.roleAdmin },
+              ]}
+            />
+            {role === "user" && (
+              <>
+                <Typography.Text>{t.tokenProjects}</Typography.Text>
+                <Select
+                  mode="multiple"
+                  aria-label={t.selectProjects}
+                  placeholder={t.selectProjects}
+                  style={{ width: "100%" }}
+                  value={memberships.map((item) => item.project_id)}
+                  onChange={selectProjects}
+                  optionFilterProp="label"
+                  options={projects.map((project) => ({
+                    value: project.id,
+                    label: project.name,
+                  }))}
+                />
+                {memberships.map((item) => (
+                  <Space key={item.project_id} wrap>
+                    <span>{projectName(item.project_id)}</span>
+                    <Select
+                      aria-label={`${t.selectProjectRole}: ${projectName(item.project_id)}`}
+                      value={item.role}
+                      onChange={(value) =>
+                        setProjectRole(item.project_id, value)
+                      }
+                      options={[
+                        { value: "member", label: t.projectMemberRole },
+                        { value: "admin", label: t.projectAdminRole },
+                      ]}
+                    />
+                  </Space>
+                ))}
+              </>
+            )}
+            <Space>
+              <Button
+                autoInsertSpace={false}
+                type="primary"
+                onClick={() => void handleCreate()}
+              >
+                {t.create}
+              </Button>
+              <Button
+                autoInsertSpace={false}
+                onClick={() => setCreateOpen(false)}
+              >
+                {t.close}
+              </Button>
+            </Space>
+          </Space>
+        </Modal>
+      )}
+
+      {issuedToken && (
+        <Modal
+          destroyOnHidden
+          open
+          title={issuedTitle}
+          onCancel={() => setIssuedToken("")}
+          footer={null}
+        >
+          <Space orientation="vertical">
+            <Typography.Text>{t.once}</Typography.Text>
+            <Typography.Text code>{issuedToken}</Typography.Text>
+            <Space>
+              <Button
+                autoInsertSpace={false}
+                onClick={() => void navigator.clipboard.writeText(issuedToken)}
+              >
+                {t.copy}
+              </Button>
+              <Button
+                autoInsertSpace={false}
+                onClick={() => setIssuedToken("")}
+              >
+                {t.close}
+              </Button>
+            </Space>
+          </Space>
+        </Modal>
+      )}
+
+      {disableTarget !== null && (
+        <Modal
+          destroyOnHidden
+          open
+          title={t.confirmDisableUser}
+          onCancel={() => setDisableTarget(null)}
+          footer={[
+            <Button
+              autoInsertSpace={false}
+              key="cancel"
+              onClick={() => setDisableTarget(null)}
+            >
+              {t.cancel}
+            </Button>,
+            <Button
+              autoInsertSpace={false}
+              key="confirm"
+              danger
+              type="primary"
+              onClick={() => void handleDisable()}
+            >
+              {t.confirmDisableUser}
+            </Button>,
+          ]}
+        >
+          <p>{`${t.confirmDisableUser}: ${disableTarget.name}`}</p>
+        </Modal>
+      )}
+
+      {resetTarget !== null && (
+        <Modal
+          destroyOnHidden
+          open
+          title={t.confirmResetToken}
+          onCancel={() => setResetTarget(null)}
+          footer={[
+            <Button
+              autoInsertSpace={false}
+              key="cancel"
+              onClick={() => setResetTarget(null)}
+            >
+              {t.cancel}
+            </Button>,
+            ...(resetConflict
+              ? [
+                  <Button
+                    autoInsertSpace={false}
+                    key="refresh"
+                    onClick={() => void refreshResetTargetVersion()}
+                  >
+                    {t.refreshLatestVersion}
+                  </Button>,
+                ]
+              : []),
+            <Button
+              autoInsertSpace={false}
+              key="confirm"
+              type="primary"
+              onClick={() => void handleReset()}
+            >
+              {t.confirmResetToken}
+            </Button>,
+          ]}
+        >
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            <p>{`${resetTarget.name} (${t.credentialVersion}: v${resetVersion})`}</p>
+            <p className="field-hint">{t.confirmResetTokenHint}</p>
+            {resetError && <Alert type="error" title={resetError} />}
+          </Space>
+        </Modal>
+      )}
+
+      {restoreTarget !== null && (
+        <Modal
+          destroyOnHidden
+          open
+          title={t.confirmRestoreUser}
+          onCancel={() => setRestoreTarget(null)}
+          footer={[
+            <Button
+              autoInsertSpace={false}
+              key="cancel"
+              onClick={() => setRestoreTarget(null)}
+            >
+              {t.cancel}
+            </Button>,
+            <Button
+              autoInsertSpace={false}
+              key="confirm"
+              type="primary"
+              onClick={() => void handleRestore()}
+            >
+              {t.confirmRestoreUser}
+            </Button>,
+          ]}
+        >
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            <p>{`${restoreTarget.name} (${t.credentialVersion}: v${restoreVersion})`}</p>
+            {restoreError && <Alert type="error" title={restoreError} />}
+          </Space>
+        </Modal>
+      )}
+
+      {rolesTarget !== null && (
+        <Modal
+          destroyOnHidden
+          open
+          title={`${t.platformRoles}: ${rolesTarget.name}`}
+          onCancel={() => setRolesTarget(null)}
+          footer={[
+            <Button
+              autoInsertSpace={false}
+              key="cancel"
+              onClick={() => setRolesTarget(null)}
+            >
+              {t.cancel}
+            </Button>,
+            <Button
+              autoInsertSpace={false}
+              key="save"
+              type="primary"
+              onClick={() => void handleSavePlatformRoles()}
+            >
+              {t.save}
+            </Button>,
+          ]}
+        >
+          <Space orientation="vertical" style={{ width: "100%" }}>
+            {rolesError && <Alert type="error" title={rolesError} />}
+            <Select
+              mode="multiple"
+              aria-label={t.platformRoles}
+              style={{ width: "100%" }}
+              value={selectedRoleIds}
+              onChange={setSelectedRoleIds}
+              options={platformRoles.map((item) => ({
+                value: item.id,
+                label: `${item.name} (${item.id})`,
+              }))}
+            />
+          </Space>
+        </Modal>
+      )}
+    </section>
+  );
+}
