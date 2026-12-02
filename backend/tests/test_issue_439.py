@@ -544,9 +544,12 @@ def test_wide_mapping_relevant_late_ref_field_enters_top_five(stores):
             }
         )
 
+    before = knowledge.round_trip_counts()
     hits = knowledge.search("宽表目标", "fields", 5)
+    after = knowledge.round_trip_counts()
 
     assert "field:wide.ds.t_wide.c080" in {hit["ref"] for hit in hits}
+    assert sum(after[kind] - count for kind, count in before.items()) <= 5
 
 
 def test_wide_mapping_expansion_is_bounded(stores):
