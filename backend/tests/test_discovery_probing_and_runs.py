@@ -5783,3 +5783,38 @@ def test_document_discovery_rejects_a_new_concept_without_name(document_discover
         "concept:created-orders": "新概念必须提供 name",
         "metric:order_count": "指标 concept_ref 必须引用本代已有概念或本次已入队的概念",
     }
+
+
+def test_document_discovery_rejects_invalid_metric_slug(document_discovery):
+    env, _ = document_discovery
+    drafts = _document_drafts()
+    metrics = drafts["proposals"][0]["structured_patch"]["metrics"]
+    metrics["订单数"] = metrics.pop("order_count")
+    run = _run_document_discovery(env, lambda _: drafts)
+    assert run["proposals_created"] == 1
+    assert run["l1_rejected"] == 1
+    metric = next(
+        item for item in run["candidates"] if item["candidate_kind"] == "metric"
+    )
+    assert metric["decision"] == "rejected"
+    assert "ASCII slug" in metric["reason"]
+
+
+def test_document_discovery_records_l1_rejection_before_pending_coverage(
+    document_discovery,
+):
+    env, _ = document_discovery
+    assert (
+        _run_document_discovery(env, lambda _: _document_drafts())["proposals_created"]
+        == 2
+    )
+    invalid = _document_drafts(_DOC_METRIC | {"expression": "COUNT(invented)"})
+    run = _run_document_discovery(env, lambda _: invalid)
+    assert run["proposals_created"] == 0
+    assert run["duplicates_skipped"] == 1
+    assert run["l1_rejected"] == 1
+    metric = next(
+        item for item in run["candidates"] if item["candidate_kind"] == "metric"
+    )
+    assert metric["decision"] == "rejected"
+    assert "invented" in metric["reason"]
