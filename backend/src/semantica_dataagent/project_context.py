@@ -71,6 +71,7 @@ PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY = "proposal_suppression_cooldown_days"
 DEFAULT_PROPOSAL_SUPPRESSION_COOLDOWN_DAYS = 30
 GENERATION_PREFIX_KEY = "generation_prefix"
 CORRECTION_REQUIRE_REVIEW_KEY = "correction_require_review"
+RERANK_ENABLED_KEY = "rerank_enabled"
 
 AUTO_EVOLVE_ENABLED_KEY = "evolution_auto_enabled"
 EVOLUTION_PROVIDER_ID_KEY = "evolution_provider_id"
@@ -214,6 +215,36 @@ def parse_bool_setting(raw: str | None, *, default: bool = True) -> bool:
     if normalized in {"false", "0", "no", "off"}:
         return False
     return default
+
+
+def parse_rerank_enabled(raw: Any) -> bool:
+    """Strictly parse per-project rerank toggle; missing, empty, or blank is False."""
+    if isinstance(raw, bool):
+        return raw
+    if not isinstance(raw, str):
+        return False
+    return parse_bool_setting(raw, default=False)
+
+
+def read_rerank_enabled(db, project_id: str) -> bool:
+    """Read a project's rerank toggle from ProjectSetting without global fallback."""
+    project = db.get(Project, project_id)
+    if project is None or project.type != "warehouse":
+        return False
+    row = db.get(ProjectSetting, (project_id, RERANK_ENABLED_KEY))
+    return parse_rerank_enabled(row.value if row is not None else None)
+
+
+def write_rerank_enabled(db, project_id: str, enabled: bool) -> None:
+    """Persist a project's rerank toggle uniformly in ProjectSetting."""
+    row = db.get(ProjectSetting, (project_id, RERANK_ENABLED_KEY))
+    stored = "true" if enabled else "false"
+    if row is None:
+        db.add(
+            ProjectSetting(project_id=project_id, key=RERANK_ENABLED_KEY, value=stored)
+        )
+    else:
+        row.value = stored
 
 
 def evolution_policy(project_id: str, db=None) -> dict[str, bool]:
@@ -611,6 +642,8 @@ def neo4j_password(values: Mapping[str, Any]) -> str | None:
 
 def _read_settings(db, project_id: str = DEFAULT_PROJECT_ID) -> dict[str, str]:
     values = {row.key: row.value for row in db.query(Setting).all()}
+    values.pop(RERANK_ENABLED_KEY, None)
+    values.pop("_project_type", None)
     if project_id != DEFAULT_PROJECT_ID:
         for key in (
             SCHEDULE_INTERVAL_KEY,
@@ -630,6 +663,17 @@ def _read_settings(db, project_id: str = DEFAULT_PROJECT_ID) -> dict[str, str]:
                 .all()
             }
         )
+    rerank_row = db.get(ProjectSetting, (project_id, RERANK_ENABLED_KEY))
+    values[RERANK_ENABLED_KEY] = (
+        "true"
+        if parse_rerank_enabled(rerank_row.value if rerank_row is not None else None)
+        else "false"
+    )
+    project_row = db.get(Project, project_id)
+    if project_row is not None:
+        values["_project_type"] = project_row.type
+    else:
+        values.pop("_project_type", None)
     pointer = generation_pointer(db, project_id)
     if pointer:
         values[GENERATION_KEY] = pointer.generation
@@ -675,6 +719,7 @@ class ProjectContext:
     name: str = DEFAULT_PROJECT_NAME
     project_type: str = DEFAULT_PROJECT_TYPE
     status: str = DEFAULT_PROJECT_STATUS
+    _trusted_project_type: bool | None = None
 
     @classmethod
     def from_values(
@@ -683,10 +728,37 @@ class ProjectContext:
         project_id: str = DEFAULT_PROJECT_ID,
         *,
         name: str = DEFAULT_PROJECT_NAME,
-        project_type: str = DEFAULT_PROJECT_TYPE,
+        project_type: str | None = None,
         status: str = DEFAULT_PROJECT_STATUS,
     ) -> ProjectContext:
-        return cls(project_id, dict(values), name, project_type, status)
+        raw_type = values.get("_project_type")
+        has_values_type = raw_type in ("warehouse", "document")
+        trusted = project_type is not None or has_values_type
+        resolved_type = (
+            project_type
+            if project_type is not None
+            else (raw_type if has_values_type else DEFAULT_PROJECT_TYPE)
+        )
+        return cls(
+            project_id,
+            dict(values),
+            name,
+            resolved_type,
+            status,
+            _trusted_project_type=trusted,
+        )
+
+    @property
+    def rerank_enabled(self) -> bool:
+        """Whether rerank is explicitly enabled for this verified warehouse project."""
+        trusted = (
+            self._trusted_project_type
+            if self._trusted_project_type is not None
+            else self._values.get("_project_type") in ("warehouse", "document")
+        )
+        if not trusted or self.project_type != "warehouse":
+            return False
+        return parse_rerank_enabled(self._values.get(RERANK_ENABLED_KEY))
 
     @property
     def values(self) -> dict[str, Any]:
@@ -834,7 +906,15 @@ def current_project(
     if overrides and resolved in overrides:
         values[GENERATION_KEY] = overrides[resolved]
     values = normalize_values(values)
-    return ProjectContext(resolved, values, project.name, project.type, project.status)
+    values["_project_type"] = project.type
+    return ProjectContext(
+        resolved,
+        values,
+        project.name,
+        project.type,
+        project.status,
+        _trusted_project_type=True,
+    )
 
 
 def project_status(project_id: str = DEFAULT_PROJECT_ID) -> str:
@@ -871,7 +951,7 @@ def from_values(
     project_id: str | None = None,
     *,
     name: str = DEFAULT_PROJECT_NAME,
-    project_type: str = DEFAULT_PROJECT_TYPE,
+    project_type: str | None = None,
     status: str = DEFAULT_PROJECT_STATUS,
 ) -> ProjectContext:
     resolved = project_id or values.get("_project_id") or DEFAULT_PROJECT_ID

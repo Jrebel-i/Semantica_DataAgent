@@ -23,7 +23,7 @@ from pydantic import BaseModel, Field
 from pymilvus import MilvusClient
 from sqlalchemy import text, update
 
-from . import auto_build, knowledge, project_context
+from . import auto_build, knowledge, project_context, rerank_config
 from .api_time import UtcDatetime
 from .attachments import MAX_REQUEST_BYTES
 from .auth import (
@@ -239,6 +239,7 @@ KEYS = (
     }
     | {auto_build.DEBOUNCE_KEY}
     | set(project_context.PROJECT_SETTING_KEYS)
+    | set(rerank_config.RERANK_SETTING_KEYS)
 )
 SECRET = {"langfuse_secret_key", "neo4j_password"}
 
@@ -487,6 +488,7 @@ def put_settings(
         raise HTTPException(status_code=422, detail="Unknown setting")
     try:
         validate_settings(body.values)
+        rerank_config.validate_settings(body.values)
         project_context.parse_proposal_suppression_cooldown_days(
             body.values.get(cooldown_key)
         )
@@ -1025,9 +1027,11 @@ app.include_router(evolution_router)
 from .discovery_api import router as discovery_router
 from .pull_instances import PullView, pull_view
 from .pull_instances import router as pull_instances_router
+from .rerank_api import router as rerank_router
 
 app.include_router(discovery_router)
 app.include_router(pull_instances_router)
+app.include_router(rerank_router)
 
 
 def _mcp_project_id() -> str:
