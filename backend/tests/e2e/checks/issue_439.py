@@ -107,11 +107,36 @@ def check_carrier_concept_matches(ctx):
             f"MCP dropped concept_matches for {ref}: {mcp_hits[ref]}",
         )
 
+    reverse_hits = _by_ref(_search(ctx, "销售承运人代码", 10, scope="fields"))
+    reverse = reverse_hits.get(CARRIER)
+    ctx.require(
+        reverse is not None,
+        f"physical field did not expand back to {CARRIER}: {reverse_hits.keys()}",
+    )
+    ctx.require(
+        reverse["type"] == "concept", f"{CARRIER} should stay a concept: {reverse}"
+    )
+    reverse_matches = [
+        match for match in _matches(reverse) if match.get("concept_ref") == CARRIER
+    ]
+    ctx.require(
+        reverse_matches
+        and all(
+            match.get("name") == "承运人"
+            and match.get("description")
+            and match.get("condition")
+            and isinstance(match.get("is_primary"), bool)
+            for match in reverse_matches
+        ),
+        f"{CARRIER} reverse expansion lost mapping metadata: {reverse}",
+    )
+
     return {
         "carrier_fields": {
             SALES_CARRIER: hits[SALES_CARRIER]["concept_matches"],
             OPERATING_CARRIER: hits[OPERATING_CARRIER]["concept_matches"],
-        }
+        },
+        "reverse_concept": reverse["concept_matches"],
     }
 
 
