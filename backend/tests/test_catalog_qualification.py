@@ -636,6 +636,6 @@ def test_sample_execution_does_not_promote_unqualified_catalog(monkeypatch):
 
     monkeypatch.setattr(knowledge, "describe", lambda **_: [_metadata("hive")])
     monkeypatch.setattr(sample_api, "current_requester", lambda: object())
-    monkeypatch.setattr(sample_api, "_project_type", lambda _: "warehouse")
+    monkeypatch.setattr(sample_api, "_require_sample_permission", lambda *_: None)
     with pytest.raises(ToolInvalidInput, match="完整限定"):
         asyncio.run(sample_api.sample_table_data("shop.orders"))

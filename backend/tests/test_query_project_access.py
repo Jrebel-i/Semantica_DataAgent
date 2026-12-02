@@ -111,8 +111,45 @@ def create_project(c, admin: str) -> dict:
 DEFAULT_PROJECT_ID = "default"
 
 
+def _grant_query_permissions(c, admin: str, user_id: str, project_id: str) -> None:
+    from semantica_dataagent.db import ProjectRoleBinding, Role, sessions
+
+    role_name = "QueryExecutorAndDownloader"
+    with sessions()() as db:
+        existing = db.query(Role).filter(Role.name == role_name).first()
+        role_id = existing.id if existing is not None else None
+    if role_id is None:
+        resp = c.post(
+            "/api/v1/admin/roles",
+            headers=headers(admin),
+            json={
+                "name": role_name,
+                "scope": "project",
+                "delegatable": True,
+                "permissions": ["sql.execute", "result.download"],
+            },
+        )
+        assert resp.status_code == 201, resp.text
+        role_id = resp.json()["id"]
+    with sessions().begin() as db:
+        if db.get(ProjectRoleBinding, (project_id, user_id, role_id)) is None:
+            db.add(
+                ProjectRoleBinding(
+                    project_id=project_id,
+                    user_id=user_id,
+                    role_id=role_id,
+                    granted_by=None,
+                )
+            )
+
+
 def create_member(
-    c, admin: str, project_id: str, *, also_default: bool = False
+    c,
+    admin: str,
+    project_id: str,
+    *,
+    also_default: bool = False,
+    with_query_grants: bool = True,
 ) -> dict:
     projects = []
     if also_default:
@@ -128,7 +165,11 @@ def create_member(
         },
     )
     assert response.status_code == 201, response.text
-    return response.json()
+    member = response.json()
+    if with_query_grants:
+        for item in projects:
+            _grant_query_permissions(c, admin, member["id"], item["project_id"])
+    return member
 
 
 def create_admin(c, admin: str) -> dict:

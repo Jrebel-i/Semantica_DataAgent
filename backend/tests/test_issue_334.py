@@ -171,7 +171,9 @@ def test_propose_query_uses_partition_validation(validate, monkeypatch):
     from semantica_dataagent import mcp_context, query_api
     from semantica_dataagent.mcp_contract import ToolInvalidInput
 
-    monkeypatch.setattr(query_api, "_project_type", lambda _: "data")
+    monkeypatch.setattr(
+        query_api, "_require_sql_execute_permission", lambda *args, **kwargs: None
+    )
     monkeypatch.setattr(mcp_context, "current_requester", lambda: object())
 
     async def plan(*args, **kwargs):

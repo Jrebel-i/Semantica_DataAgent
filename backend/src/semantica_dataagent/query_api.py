@@ -31,6 +31,7 @@ from .db import (
     AgentCredential,
     Conversation,
     PersonalDtbToken,
+    Project,
     QueryAudit,
     QueryExecution,
     RevokedCredentialDigest,
@@ -41,8 +42,9 @@ from .db import (
 )
 from .dtb_ai_gateway import column_names
 from .failure_diagnostics import safe_dtb_category, safe_query_stage
+from .permissions import effective_permissions, evaluate
 from .plugins import ExecutorAuthenticationError, ExecutorError, configured
-from .project_api import require_query_project_access, resolve_project_scope
+from .project_api import require_query_project_access
 from .project_context import DEFAULT_PROJECT_ID, ProjectNotFound, project_is_frozen
 from .project_context import project_type as _project_type
 from .table_catalog import (
@@ -574,6 +576,37 @@ def _cleanup_expired_conversation_results(query_id: str, user: Requester) -> Non
                 db.delete(row)
 
 
+def _resolve_plan_project_id(db, project_id: str | None, user: Requester) -> str:
+    if project_id is not None:
+        return project_id
+    accessible = [
+        row.id
+        for row in db.query(Project).order_by(Project.created_at, Project.id).all()
+        if "project.read" in effective_permissions(db, user.id, row.id)
+    ]
+    if DEFAULT_PROJECT_ID in accessible:
+        return DEFAULT_PROJECT_ID
+    if len(accessible) == 1:
+        return accessible[0]
+    raise HTTPException(status_code=422, detail="请指定项目")
+
+
+def _require_sql_execute_permission(
+    user: Requester,
+    project_id: str,
+    *,
+    not_found_detail: str = "Project not found",
+) -> None:
+    with sessions()() as db:
+        require_query_project_access(
+            db,
+            project_id,
+            user,
+            permission="sql.execute",
+            not_found_detail=not_found_detail,
+        )
+
+
 @router.post("/api/v1/queries/plan")
 async def plan(
     body: PlanInput,
@@ -581,15 +614,19 @@ async def plan(
     request: Request,
 ):
     project = request.query_params.get("project")
-    scope = resolve_project_scope(project, user)
-    return await _create_plan(body, user, project_id=scope.project_id)
+    with sessions()() as db:
+        resolved_project_id = _resolve_plan_project_id(db, project, user)
+    return await _create_plan(body, user, project_id=resolved_project_id)
 
 
 async def _create_plan(
     body, user, conversation_id=None, turn_id=None, source=None, project_id=None
 ):
-    tree = _validate_sql(body.sql)
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
+    _require_sql_execute_permission(
+        user, resolved_project_id, not_found_detail="Project not found"
+    )
+    tree = _validate_sql(body.sql)
     try:
         tables, latest_partition = _partition_analysis(tree, project_id=project_id)
     except HTTPException:
@@ -652,11 +689,13 @@ async def propose_query(sql: str, project_id: str | None = None) -> dict:
     if not isinstance(sql, str) or not sql.strip():
         raise ToolInvalidInput("sql 参数不能为空")
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
+    user = current_requester()
     try:
-        if _project_type(resolved_project_id) == "document":
-            raise ToolInvalidInput("文档型项目不支持查询执行器，仅支持知识问答")
-    except ProjectNotFound as exc:
-        raise ToolInvalidInput("项目不存在") from exc
+        _require_sql_execute_permission(
+            user, resolved_project_id, not_found_detail="项目不存在"
+        )
+    except HTTPException as exc:
+        raise ToolInvalidInput(str(exc.detail)) from exc
     validation = (
         sql_validation.validate_sql(sql, dialect="doris")
         if project_id in (None, "default")
@@ -683,7 +722,7 @@ async def propose_query(sql: str, project_id: str | None = None) -> dict:
     try:
         return await _create_plan(
             PlanInput(sql=sql),
-            current_requester(),
+            user,
             conversation_id,
             int(supplied_turn) if supplied_turn else None,
             project_id=project_id,
@@ -716,11 +755,6 @@ async def execute_query(
     if current_conversation_id():
         raise ToolInvalidInput("在线查询须在会话中确认")
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
-    try:
-        if _project_type(resolved_project_id) == "document":
-            raise ToolInvalidInput("文档型项目不支持查询执行器，仅支持知识问答")
-    except ProjectNotFound as exc:
-        raise ToolInvalidInput("项目不存在") from exc
     user = current_requester()
     try:
         if sql:
@@ -743,9 +777,24 @@ async def execute_query(
             kind="mcp",
             expected_project_id=project_id,
         )
-        result["download_urls"] = _download_links(
-            confirmation_id, user, public_base_url()
-        )
+        can_download = False
+        with sessions()() as db:
+            project_row = db.get(Project, resolved_project_id)
+            if project_row is not None:
+                can_download = evaluate(
+                    db,
+                    user.id,
+                    "result.download",
+                    project_row.id,
+                    project_type=project_row.type,
+                    project_frozen=project_row.status in ("archived", "deleting"),
+                ).allowed
+        if can_download:
+            result["download_urls"] = _download_links(
+                confirmation_id, user, public_base_url()
+            )
+        else:
+            result["download_urls"] = {}
         return result
     except HTTPException as exc:
         if exc.status_code == 503:
@@ -768,7 +817,7 @@ async def _execute(
         saved_plan, project_id = _resolved_plan_project(db, row)
         if expected_project_id is not None and project_id != expected_project_id:
             raise HTTPException(404, "查询不存在")
-        require_query_project_access(db, project_id, user)
+        require_query_project_access(db, project_id, user, permission="sql.execute")
         plugin, config = _call_config(project_id)
         limit = body.limit if body.limit is not None else config.get("row_limit", 1000)
         if limit > config.get("row_limit", 1000):
@@ -1197,16 +1246,34 @@ def get_result(query_id: str, user: Annotated[Requester, Depends(current_request
         row = db.get(QueryExecution, query_id)
         if row is None or row.owner_id != user.id:
             raise HTTPException(404, "查询不存在")
+        saved_plan, project_id = _resolved_plan_project(db, row)
+        try:
+            require_query_project_access(
+                db,
+                project_id,
+                user,
+                permission="history.read_own",
+                allow_archived=True,
+            )
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                raise HTTPException(404, "查询不存在") from None
+            raise
         result = json.loads(row.rows) if row.rows else None
-        project_id = _plan_project_id(db, row)
-        _, config = _call_config(project_id)
+        row_limit = saved_plan.get("row_limit", 1000)
+        try:
+            _, config = _call_config(project_id)
+            row_limit = config.get("row_limit", row_limit)
+        except HTTPException as exc:
+            if exc.status_code not in (422, 503):
+                raise
         return {
             "id": row.id,
             "status": row.status,
             "row_count": row.row_count,
             "elapsed_ms": row.elapsed_ms,
             "columns": result.get("columns") if result else None,
-            "rows": result["data"][: config.get("row_limit", 1000)] if result else None,
+            "rows": result["data"][:row_limit] if result else None,
         }
 
 
@@ -1294,10 +1361,12 @@ def _plan_project_id(db, row, *, not_found_detail: str = "查询不存在") -> s
     return project_id
 
 
-def _require_query_project_access(db, row, user: Requester) -> str:
+def _require_query_project_access(
+    db, row, user: Requester, *, permission: str = "result.download"
+) -> str:
     """All query access follows the project recorded on the plan itself."""
     project_id = _plan_project_id(db, row)
-    require_query_project_access(db, project_id, user)
+    require_query_project_access(db, project_id, user, permission=permission)
     return project_id
 
 
@@ -1391,9 +1460,14 @@ async def download_link(query_id: str, format: str, expires: str, signature: str
         if row is None:
             raise HTTPException(404, "查询结果不存在")
         owner_id = row.owner_id
-        user = Requester(id=row.owner_id, role="user", token="")
+        owner = db.get(User, owner_id)
+        user = Requester(
+            id=owner_id,
+            role=owner.role if owner is not None else "",
+            token="",
+        )
         try:
-            _require_query_project_access(db, row, user)
+            _require_query_project_access(db, row, user, permission="result.download")
         except HTTPException as exc:
             denial = exc
     if denial is not None:
