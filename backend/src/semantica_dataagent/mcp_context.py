@@ -15,11 +15,16 @@ import os
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
+from dataclasses import dataclass
 from threading import Lock
+from typing import TYPE_CHECKING
 
 from .auth import Requester
 from .db import digest
 from .project_context import DEFAULT_PROJECT_ID
+
+if TYPE_CHECKING:
+    from .knowledge import SearchResult
 
 CONVERSATION_HEADER = "x-dataagent-conversation-id"
 TURN_HEADER = "x-dataagent-turn-id"
@@ -47,6 +52,34 @@ _suppress_trajectory: ContextVar[bool] = ContextVar(
 _evaluation_read_only: ContextVar[bool] = ContextVar(
     "mcp_evaluation_read_only", default=False
 )
+
+
+@dataclass
+class SearchMetaSlot:
+    """Mutable per-request holder so to_thread calls can pass SearchResult back."""
+
+    meta: "SearchResult | None" = None
+
+
+_search_meta_slot: ContextVar[SearchMetaSlot | None] = ContextVar(
+    "mcp_search_meta_slot", default=None
+)
+
+
+@contextmanager
+def bind_search_meta_slot():
+    slot = SearchMetaSlot()
+    token = _search_meta_slot.set(slot)
+    try:
+        yield slot
+    finally:
+        _search_meta_slot.reset(token)
+
+
+def record_search_meta(meta: "SearchResult") -> None:
+    slot = _search_meta_slot.get()
+    if slot is not None:
+        slot.meta = meta
 
 
 def evaluation_read_only() -> bool:
