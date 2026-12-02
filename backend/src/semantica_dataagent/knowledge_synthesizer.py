@@ -62,6 +62,16 @@ TargetKind = Literal["document", "override"]
 ProposalSource = Literal["manual", "mcp", "evolution", "discovery"]
 OverrideKey = tuple[str, str]
 _OVERRIDE_SECTIONS = ("tables", "fields", "relationships", "metrics")
+_OVERRIDE_TARGET_SECTIONS = (
+    ("field", "fields"),
+    ("table", "tables"),
+    ("relationship", "relationships"),
+    ("metric", "metrics"),
+    ("concept", "concepts"),
+)
+_OVERRIDE_TARGET_PREFIXES = tuple(
+    f"{prefix}:" for prefix, _ in _OVERRIDE_TARGET_SECTIONS
+)
 
 _MAX_CONTEXT_TABLES = 20
 _MAX_CONTEXT_DOCS = 10
@@ -1489,13 +1499,7 @@ def _match_existing_doc(
 
 
 def _derive_override_target(structured_patch: Mapping[str, Any]) -> str | None:
-    for prefix, section in (
-        ("field", "fields"),
-        ("table", "tables"),
-        ("relationship", "relationships"),
-        ("metric", "metrics"),
-        ("concept", "concepts"),
-    ):
+    for prefix, section in _OVERRIDE_TARGET_SECTIONS:
         entries = structured_patch.get(section)
         if isinstance(entries, Mapping) and entries:
             first_key = next(iter(entries.keys()))
@@ -1576,9 +1580,7 @@ def _build_single_candidate(
             )
         )
         raw_target = explicit_target
-    elif explicit_target and explicit_target.startswith(
-        ("table:", "field:", "relationship:", "metric:", "concept:")
-    ):
+    elif explicit_target and explicit_target.startswith(_OVERRIDE_TARGET_PREFIXES):
         route = "override"
         raw_target = explicit_target
 
@@ -2278,12 +2280,7 @@ def _synthesize_batch(
         "target_kind": (
             "override"
             if (clean_target and explicit_generated)
-            or (
-                clean_target
-                and clean_target.startswith(
-                    ("table:", "field:", "relationship:", "metric:", "concept:")
-                )
-            )
+            or (clean_target and clean_target.startswith(_OVERRIDE_TARGET_PREFIXES))
             else ("document" if clean_target and is_doc_ref else None)
         ),
         "source_generated": explicit_generated,
