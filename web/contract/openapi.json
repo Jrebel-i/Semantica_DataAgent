@@ -1495,6 +1495,60 @@
         "title": "ConceptMapping",
         "type": "object"
       },
+      "ConceptMatch": {
+        "properties": {
+          "concept_ref": {
+            "title": "Concept Ref",
+            "type": "string"
+          },
+          "condition": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Condition"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "is_primary": {
+            "title": "Is Primary",
+            "type": "boolean"
+          },
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          }
+        },
+        "required": [
+          "name",
+          "concept_ref",
+          "description",
+          "condition",
+          "is_primary"
+        ],
+        "title": "ConceptMatch",
+        "type": "object"
+      },
       "ConceptMetric": {
         "properties": {
           "dialect": {
@@ -7580,6 +7634,20 @@
             ],
             "title": "Comment"
           },
+          "concept_matches": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ConceptMatch"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concept Matches"
+          },
           "confidence": {
             "enum": [
               "high",
@@ -7647,10 +7715,12 @@
                 "exact",
                 "fulltext",
                 "vector",
-                "graph"
+                "graph",
+                "alias"
               ],
               "type": "string"
             },
+            "minItems": 1,
             "title": "Sources",
             "type": "array"
           },
@@ -15471,6 +15541,7 @@
                 "fields",
                 "docs",
                 "tasks",
+                "concepts",
                 "all"
               ],
               "title": "Scope",

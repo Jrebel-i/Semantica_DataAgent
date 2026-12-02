@@ -1,5 +1,7 @@
+import json
 import os
 from pathlib import Path
+from typing import get_args
 
 import pytest
 from cryptography.fernet import Fernet
@@ -661,6 +663,7 @@ def test_search_route_requires_auth_and_returns_fusion_hits(client, monkeypatch)
             "confidence": "high",
             "ambiguous": False,
             "ambiguity_refs": [],
+            "table_ref": "table:shop.orders",
         }
     ]
     monkeypatch.setattr(
@@ -689,6 +692,151 @@ def test_search_route_requires_auth_and_returns_fusion_hits(client, monkeypatch)
         headers={"Authorization": f"Bearer {token}"},
     )
     assert invalid.status_code == 422
+
+
+@pytest.fixture
+def concept_search_hit():
+    return {
+        "ref": "concept:sales_carrier",
+        "type": "concept",
+        "score": 0.04,
+        "sources": ["alias"],
+        "confidence": "medium",
+        "ambiguous": False,
+        "ambiguity_refs": [],
+    }
+
+
+def test_search_route_accepts_concepts_scope(client, monkeypatch, concept_search_hit):
+    from semantica_dataagent import knowledge
+
+    c, token = client
+    expected = [{**concept_search_hit, "concept_matches": []}]
+    monkeypatch.setattr(
+        knowledge,
+        "search",
+        lambda query, scope, top_k, category: (
+            expected if (query, scope) == ("承运人", "concepts") else []
+        ),
+    )
+
+    response = c.get(
+        "/api/v1/search",
+        params={"query": "承运人", "scope": "concepts"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json() == expected
+
+
+def test_search_route_defaults_to_all_scope(client, monkeypatch):
+    from semantica_dataagent import knowledge
+
+    c, token = client
+    scopes = []
+
+    def search(query, scope, top_k, category):
+        scopes.append(scope)
+        return []
+
+    monkeypatch.setattr(knowledge, "search", search)
+    response = c.get(
+        "/api/v1/search",
+        params={"query": "承运人"},
+        headers={"Authorization": f"Bearer {token}"},
+    )
+
+    assert response.status_code == 200
+    assert scopes == ["all"]
+
+
+def test_search_hit_validates_concept_matches(concept_search_hit):
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.table_api import SearchHit
+
+    matches = knowledge._merge_concept_matches(
+        [
+            {
+                "name": "销售承运人",
+                "concept_ref": "concept:sales_carrier",
+                "description": "销售侧承运人",
+                "condition": "carrier_type = 'sales'",
+                "is_primary": True,
+            },
+            {"concept_ref": "concept:operating_carrier"},
+        ]
+    )
+    payload = {**concept_search_hit, "concept_matches": matches}
+    assert SearchHit.model_validate(payload).model_dump(exclude_unset=True) == payload
+
+
+@pytest.mark.parametrize("required_field", ["concept_ref", "is_primary"])
+def test_search_hit_requires_concept_match_field(concept_search_hit, required_field):
+    from pydantic import ValidationError
+
+    from semantica_dataagent.table_api import SearchHit
+
+    match = {
+        "name": "销售承运人",
+        "concept_ref": "concept:sales_carrier",
+        "description": "销售侧承运人",
+        "condition": "carrier_type = 'sales'",
+        "is_primary": True,
+    }
+    del match[required_field]
+
+    with pytest.raises(ValidationError) as exc_info:
+        SearchHit.model_validate({**concept_search_hit, "concept_matches": [match]})
+
+    assert [(error["loc"], error["type"]) for error in exc_info.value.errors()] == [
+        (("concept_matches", 0, required_field), "missing")
+    ]
+
+
+def test_search_hit_rejects_empty_sources(concept_search_hit):
+    from pydantic import ValidationError
+
+    from semantica_dataagent.table_api import SearchHit
+
+    with pytest.raises(ValidationError, match="sources"):
+        SearchHit.model_validate({**concept_search_hit, "sources": []})
+
+
+@pytest.fixture
+def search_openapi_snapshot():
+    repo_root = Path(__file__).resolve().parents[2]
+    return json.loads((repo_root / "web/contract/openapi.json").read_text())
+
+
+def test_search_openapi_snapshot_exposes_concepts_scope(search_openapi_snapshot):
+    from semantica_dataagent import knowledge
+
+    parameters = search_openapi_snapshot["paths"]["/api/v1/search"]["get"]["parameters"]
+    scope = next(parameter for parameter in parameters if parameter["name"] == "scope")
+    assert scope["schema"]["enum"] == list(get_args(knowledge.SearchScope))
+
+
+def test_search_openapi_snapshot_matches_source_enum(search_openapi_snapshot):
+    from semantica_dataagent.table_api import SearchHit
+
+    schemas = search_openapi_snapshot["components"]["schemas"]
+    sources = schemas["SearchHit"]["properties"]["sources"]
+    expected = ["exact", "fulltext", "vector", "graph", "alias"]
+    assert sources["items"]["enum"] == expected
+    (source_literal,) = get_args(SearchHit.model_fields["sources"].annotation)
+    assert list(get_args(source_literal)) == expected
+    assert sources["minItems"] == 1
+
+
+def test_search_hit_accepts_all_sources(concept_search_hit):
+    from semantica_dataagent.table_api import SearchHit
+
+    sources = ["exact", "fulltext", "vector", "graph", "alias"]
+    assert (
+        SearchHit.model_validate({**concept_search_hit, "sources": sources}).sources
+        == sources
+    )
 
 
 def test_generation_listing_and_switch(client):
