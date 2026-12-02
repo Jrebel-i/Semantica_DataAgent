@@ -247,3 +247,15 @@ def test_search_with_alias_and_graph_seeds_uses_at_most_five_round_trips(stores)
     after = knowledge.round_trip_counts()
     assert hits
     assert sum(after[kind] - count for kind, count in before.items()) <= 5
+
+
+@pytest.mark.parametrize("scope", ["tables", "fields", "docs", "tasks", "concepts"])
+def test_every_scope_respects_the_round_trip_budget(stores, scope):
+    stores.concepts = [SALES, OPS]
+    stores.fulltext = [SALES, TABLE]
+    stores.vectors = [SALES, TABLE]
+    stores.neighbors = [{"seed_ref": SALES["ref"], "item": TABLE}]
+    before = knowledge.round_trip_counts()
+    knowledge.search("订单", scope, 5)
+    after = knowledge.round_trip_counts()
+    assert sum(after[kind] - count for kind, count in before.items()) <= 5
