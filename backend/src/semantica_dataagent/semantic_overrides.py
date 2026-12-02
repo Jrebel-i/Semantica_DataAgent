@@ -1065,6 +1065,7 @@ def apply_overrides_detailed(
         ref = f"concept:{slug}"
         existing = concepts_by_ref.get(ref)
         if existing is not None:
+            # Lists such as maps_to and references replace inherited values, including [].
             existing.data.update(entry, source="overrides")
             _attach_override_source(existing)
         elif "name" in entry:
