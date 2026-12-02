@@ -36,7 +36,7 @@ from pymilvus.exceptions import (
 from semantica.graph_store import GraphStore
 from semantica.vector_store.milvus_store import MilvusStore
 
-from . import knowledge_fulltext, project_context
+from . import knowledge_fulltext, project_context, rerank_client, rerank_config
 from .canonical import KINDS
 from .db import (
     Build,
@@ -2278,7 +2278,7 @@ def dimension_values(database, table, field, project_id=None, catalog=None):
 
 
 # Ranking constants are versioned so clients can interpret scores consistently.
-RANKING_VERSION = "5"
+RANKING_VERSION = "6"
 RRF_K = 60
 SOURCE_WEIGHTS = {
     "exact": 2.0,
@@ -2412,7 +2412,110 @@ def escape_lucene(text: str) -> str:
     return re.sub(r'[+\-&|!(){}\[\]^"~*?:\\/]|\b(?:AND|OR|NOT)\b', r"\\\g<0>", text)
 
 
+@dataclass(frozen=True)
+class SearchResult:
+    """Internal search result carrying hits plus request-level rerank metadata."""
+
+    hits: list[dict]
+    project_id: str
+    project_type: str
+    generation: str
+    ranking_version: str
+    rerank_enabled: bool
+    rerank_status: rerank_client.RerankStatus
+    rerank_reason: str
+    rerank_model: str | None
+    rerank_candidate_count: int
+    rerank_elapsed_ms: float
+    policy_fingerprint: str
+
+
+def _off_rerank_reason(
+    project: project_context.ProjectContext, scope: SearchScope
+) -> str:
+    if scope != "docs":
+        return "scope_not_docs"
+    if project.project_type != "warehouse":
+        return "non_warehouse"
+    trusted = (
+        project._trusted_project_type
+        if project._trusted_project_type is not None
+        else project._values.get("_project_type") in ("warehouse", "document")
+    )
+    if not trusted:
+        return "untrusted_project_type"
+    return "disabled"
+
+
+def _maybe_rerank_docs(
+    query: str,
+    scope: SearchScope,
+    project: project_context.ProjectContext,
+    values: Mapping[str, object],
+    results: list[dict],
+) -> tuple[list[dict], rerank_client.RerankOutcome]:
+    if scope != "docs" or not project.rerank_enabled:
+        reason = _off_rerank_reason(project, scope)
+        fingerprint = rerank_client.compute_policy_fingerprint(
+            ranking_version=RANKING_VERSION,
+            rerank_enabled=project.rerank_enabled,
+            config=None,
+        )
+        return results, rerank_client.RerankOutcome(
+            status="off",
+            reason=reason,
+            model=None,
+            candidate_count=0,
+            elapsed_ms=0.0,
+            policy_fingerprint=fingerprint,
+        )
+
+    try:
+        config = rerank_config.rerank_config_from_values(
+            values, require_configured=True
+        )
+    except ValueError:
+        try:
+            partial_config = rerank_config.rerank_config_from_values(
+                values, require_configured=False
+            )
+        except ValueError:
+            partial_config = None
+        invalid_config = (
+            partial_config
+            if partial_config is not None
+            and (not partial_config.url or not partial_config.model)
+            else None
+        )
+        return rerank_client.rerank_docs_candidates(
+            query,
+            results,
+            config=invalid_config,
+            ranking_version=RANKING_VERSION,
+            rerank_enabled=True,
+        )
+
+    return rerank_client.rerank_docs_candidates(
+        query,
+        results,
+        config=config,
+        ranking_version=RANKING_VERSION,
+        rerank_enabled=True,
+    )
+
+
 def search(query, scope: SearchScope, top_k, category=None, project_id=None):
+    return _search_with_meta(
+        query, scope, top_k, category=category, project_id=project_id
+    ).hits
+
+
+_DEFAULT_SEARCH = search
+
+
+def _search_with_meta(
+    query, scope: SearchScope, top_k, category=None, project_id=None
+) -> SearchResult:
     if scope not in get_args(SearchScope):
         raise ValueError("Invalid search scope")
     values = _project_settings(project_id)
@@ -2423,7 +2526,21 @@ def search(query, scope: SearchScope, top_k, category=None, project_id=None):
             project.project_id, project.generation
         )
     ):
-        return []
+        _, outcome = _maybe_rerank_docs(query, scope, project, values, [])
+        return SearchResult(
+            hits=[],
+            project_id=project.project_id,
+            project_type=project.project_type,
+            generation=project.generation,
+            ranking_version=RANKING_VERSION,
+            rerank_enabled=project.rerank_enabled,
+            rerank_status=outcome.status,
+            rerank_reason=outcome.reason,
+            rerank_model=outcome.model,
+            rerank_candidate_count=outcome.candidate_count,
+            rerank_elapsed_ms=outcome.elapsed_ms,
+            policy_fingerprint=outcome.policy_fingerprint,
+        )
     vector = np.array(embed(values, [query])[0], dtype=np.float32)
     generation = project.generation
     candidate_limit = top_k * 3
@@ -2732,7 +2849,25 @@ def search(query, scope: SearchScope, top_k, category=None, project_id=None):
         item["concept_matches"] = _merge_concept_matches(
             graph_matches.get(item["ref"], [])
         )
-    return mark_ambiguity(results, query)[:top_k]
+    results, outcome = _maybe_rerank_docs(query, scope, project, values, results)
+    rerank_client.log_rerank_outcome(
+        outcome, project_id=project.project_id, scope=scope
+    )
+    final_hits = mark_ambiguity(results, query)[:top_k]
+    return SearchResult(
+        hits=final_hits,
+        project_id=project.project_id,
+        project_type=project.project_type,
+        generation=generation,
+        ranking_version=RANKING_VERSION,
+        rerank_enabled=project.rerank_enabled,
+        rerank_status=outcome.status,
+        rerank_reason=outcome.reason,
+        rerank_model=outcome.model,
+        rerank_candidate_count=outcome.candidate_count,
+        rerank_elapsed_ms=outcome.elapsed_ms,
+        policy_fingerprint=outcome.policy_fingerprint,
+    )
 
 
 _stale_readers = []

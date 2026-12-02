@@ -3,6 +3,7 @@
 import math
 
 import pytest
+
 from semantica_dataagent import knowledge, table_api
 
 SALES = {"ref": "concept:sales__orders", "name": "销售订单", "synonyms": ["订单"]}
@@ -254,7 +255,7 @@ def test_alias_does_not_outrank_a_dual_channel_match(stores):
 
 
 def test_alias_weight_is_measured_between_fulltext_and_exact():
-    assert knowledge.RANKING_VERSION == "5"
+    assert knowledge.RANKING_VERSION == "6"
     weight = knowledge.SOURCE_WEIGHTS["alias"]
     assert 1.0 < weight <= 1.5
     alias_only = weight / (knowledge.RRF_K + 1)
