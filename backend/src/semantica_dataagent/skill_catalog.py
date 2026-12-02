@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from sqlalchemy import exists, func, or_, select, text
 from sqlalchemy.exc import OperationalError
 
-from .db import CatalogSkill, CatalogSkillProject, Token, digest, sessions
+from .db import CatalogSkill, CatalogSkillProject, User, digest, sessions
 from .project_api import active_skill_project, require_skill_project
 from .skill import SKILLS, read_skill, skill_description, skill_name
 from .source_directory import relative, unpack_archive
@@ -703,6 +703,8 @@ def require_prepared_skill(db, requester, project_id, name, version):
 
 
 def require_personal_identity(db, requester):
-    token = db.get(Token, digest(requester.token))
-    if token is None or token.revoked or token.id != requester.id:
+    user = (
+        db.query(User).filter(User.credential_digest == digest(requester.token)).first()
+    )
+    if user is None or user.status != "active" or user.id != requester.id:
         raise HTTPException(404, "Project not found")

@@ -13,17 +13,45 @@ from typing import Literal
 
 from fastapi import HTTPException
 
+from .auth import Requester
 from .db import (
     PlatformRoleBinding,
+    Project,
+    ProjectDiscoveryConfig,
+    ProjectEvolutionConfig,
     ProjectRoleBinding,
     Role,
     User,
 )
-from .project_context import ARCHIVED_DETAIL
+from .project_context import ARCHIVED_DETAIL, FROZEN_STATUSES
 
 Scope = Literal["platform", "project"]
+SystemTask = Literal["scheduled_discovery", "scheduled_evolution"]
 
 WAREHOUSE = "warehouse"
+SCHEDULED_DISCOVERY_PRINCIPAL_ID = "discovery-scheduler"
+SCHEDULED_EVOLUTION_PRINCIPAL_ID = "evolution-scheduler"
+
+MCP_TOOL_PERMISSIONS: dict[str, str] = {
+    "describe_tables": "knowledge.read",
+    "search_knowledge": "knowledge.query",
+    "lookup_dim_values": "knowledge.read",
+    "list_categories": "knowledge.read",
+    "read_category_index": "knowledge.read",
+    "read_document": "knowledge.read",
+    "get_lineage": "knowledge.read",
+    "read_task_sql": "knowledge.read",
+    "validate_sql": "knowledge.query",
+    "find_join_path": "knowledge.query",
+    "request_clarification": "knowledge.query",
+    "report_knowledge_gap": "correction.submit",
+    "propose_correction": "correction.submit",
+    "ask_dataagent": "knowledge.query",
+    "sample_table_data": "sql.execute",
+    "propose_query": "sql.execute",
+    "execute_query": "sql.execute",
+    "get_capabilities": "project.read",
+}
 
 
 @dataclass(frozen=True)
@@ -342,6 +370,167 @@ def ensure_explicit_project_managers_remain(
         )
         if not after:
             raise HTTPException(status_code=409, detail=detail)
+
+
+def project_ids_with_permission(
+    db, user_id: str, permission: str = "project.read"
+) -> set[str] | None:
+    """Return ``None`` when the user has ``permission`` platform-wide, else allowed project IDs."""
+    user = db.get(User, user_id)
+    if user is None or user.status != "active":
+        return set()
+    if permission in platform_permissions(db, user_id):
+        return None
+    rows = (
+        db.query(ProjectRoleBinding.project_id, Role)
+        .join(Role, Role.id == ProjectRoleBinding.role_id)
+        .filter(ProjectRoleBinding.user_id == user_id)
+        .all()
+    )
+    return {
+        project_id for project_id, role in rows if permission in role_permissions(role)
+    }
+
+
+class BackgroundAuthorizationError(PermissionError):
+    """Raised when a background run loses initiator or scheduled-system authorization."""
+
+    def __init__(self, reason: str, *, code: str = "authorization_revoked"):
+        super().__init__(reason)
+        self.reason = reason
+        self.code = code
+
+
+@dataclass(frozen=True)
+class SystemPrincipal:
+    """Dedicated non-login principal scoped strictly to one project and scheduled task."""
+
+    id: str
+    task: SystemTask
+    project_id: str
+
+    def as_requester(self) -> Requester:
+        return Requester(
+            id=self.id,
+            role="system",
+            token="",
+            project_id=self.project_id,
+        )
+
+
+def authorize_system_principal(
+    db,
+    principal: SystemPrincipal,
+    *,
+    project_id: str,
+    task: SystemTask,
+) -> Decision:
+    """Verify a scheduled system principal stays within its configured project and task."""
+    if principal.task != task:
+        return Decision(False, 403, f"系统主体无权执行任务：{task}")
+    if principal.project_id != project_id:
+        return Decision(False, 403, f"系统主体无权访问项目：{project_id}")
+    project = db.get(Project, project_id)
+    if project is None:
+        return Decision(False, 404, "项目不存在")
+    if project.status in FROZEN_STATUSES:
+        return Decision(False, 409, ARCHIVED_DETAIL)
+    if task == "scheduled_discovery":
+        if project.type != WAREHOUSE:
+            return Decision(False, 422, "文档型项目不支持知识发现运行")
+        cfg = db.get(ProjectDiscoveryConfig, project_id)
+        if cfg is None or not cfg.enabled:
+            return Decision(False, 403, "该项目未启用定时知识发现任务")
+    elif task == "scheduled_evolution":
+        cfg = db.get(ProjectEvolutionConfig, project_id)
+        if cfg is None or not cfg.enabled:
+            return Decision(False, 403, "该项目未启用定时演化任务")
+    else:
+        return Decision(False, 403, f"未知系统任务：{task}")
+    return Decision(True)
+
+
+def authorize_scheduled_principal(
+    db,
+    principal: SystemPrincipal,
+    *,
+    project_id: str,
+    task: SystemTask,
+) -> Requester:
+    decision = authorize_system_principal(
+        db, principal, project_id=project_id, task=task
+    )
+    if not decision.allowed:
+        code = (
+            "project_frozen"
+            if decision.status_code == 409
+            else "system_principal_blocked"
+        )
+        raise BackgroundAuthorizationError(decision.reason, code=code)
+    return principal.as_requester()
+
+
+def authorize_background_initiator(
+    db,
+    *,
+    user_id: str | None,
+    permission: str,
+    project_id: str,
+) -> Requester:
+    """Live-check initiator active status and project permission before a background stage."""
+    if not user_id:
+        raise BackgroundAuthorizationError(
+            "人工触发的后台任务缺少发起者身份，已中止执行",
+            code="initiator_missing",
+        )
+    user = db.get(User, user_id)
+    if user is None:
+        raise BackgroundAuthorizationError(
+            "任务发起者不存在，已中止执行",
+            code="initiator_missing",
+        )
+    if user.status != "active":
+        raise BackgroundAuthorizationError(
+            "任务发起者已被停用，已中止执行",
+            code="initiator_disabled",
+        )
+    project = db.get(Project, project_id)
+    if project is None:
+        raise BackgroundAuthorizationError(
+            "目标项目不存在，已中止执行",
+            code="project_not_found",
+        )
+    if project.status in FROZEN_STATUSES:
+        raise BackgroundAuthorizationError(
+            f"{ARCHIVED_DETAIL}，已中止执行",
+            code="project_frozen",
+        )
+    decision = evaluate(
+        db,
+        user.id,
+        permission,
+        project_id,
+        project_type=project.type,
+        project_frozen=False,
+    )
+    if not decision.allowed:
+        code = (
+            "unsupported_project_type"
+            if decision.status_code == 422
+            else "permission_revoked"
+        )
+        reason = (
+            decision.reason
+            if decision.status_code == 422
+            else f"任务发起者已失去项目权限（{permission}），已中止执行"
+        )
+        raise BackgroundAuthorizationError(reason, code=code)
+    return Requester(
+        id=user.id,
+        role=user.role,
+        token="",
+        project_id=project_id,
+    )
 
 
 def sync_preset_roles(db) -> None:

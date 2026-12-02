@@ -37,6 +37,7 @@ from .permissions import (
     ensure_explicit_project_managers_remain,
     evaluate,
     platform_permissions,
+    project_ids_with_permission,
     require_permission,
     role_permissions,
 )
@@ -189,25 +190,12 @@ class ProjectNameTaken(ValueError):
 
 
 def _accessible_projects_query(db, requester: Requester):
+    allowed = project_ids_with_permission(db, requester.id, "project.read")
     query = db.query(Project)
-    if not _has_platform_project_read(db, requester):
-        has_member = exists(
-            select(1)
-            .select_from(ProjectMember)
-            .where(
-                ProjectMember.project_id == Project.id,
-                ProjectMember.token_id == requester.id,
-            )
-        )
-        has_binding = exists(
-            select(1)
-            .select_from(ProjectRoleBinding)
-            .where(
-                ProjectRoleBinding.project_id == Project.id,
-                ProjectRoleBinding.user_id == requester.id,
-            )
-        )
-        query = query.filter(or_(has_member, has_binding))
+    if allowed is not None:
+        if not allowed:
+            return query.filter(False)
+        query = query.filter(Project.id.in_(allowed))
     return query.order_by(Project.created_at, Project.id)
 
 
@@ -285,22 +273,40 @@ def require_query_project_access(
     return project
 
 
+def _role_has_permission_sql(permission: str):
+    je = func.json_each(Role.permissions).table_valued("value")
+    return exists(select(1).select_from(je).where(je.c.value == permission))
+
+
 def _authorized_project_token(requester: Requester, project_id: str):
-    member = exists(
+    platform_grant = exists(
         select(1)
-        .select_from(ProjectMember)
+        .select_from(PlatformRoleBinding)
+        .join(Role, Role.id == PlatformRoleBinding.role_id)
         .where(
-            ProjectMember.project_id == project_id, ProjectMember.token_id == Token.id
+            PlatformRoleBinding.user_id == User.id,
+            _role_has_permission_sql("project.read"),
         )
-        .correlate(Token)
+        .correlate(User)
+    )
+    project_grant = exists(
+        select(1)
+        .select_from(ProjectRoleBinding)
+        .join(Role, Role.id == ProjectRoleBinding.role_id)
+        .where(
+            ProjectRoleBinding.user_id == User.id,
+            ProjectRoleBinding.project_id == project_id,
+            _role_has_permission_sql("project.read"),
+        )
+        .correlate(User)
     )
     return exists(
         select(1)
-        .select_from(Token)
+        .select_from(User)
         .where(
-            Token.id == requester.id,
-            Token.revoked.is_(False),
-            or_(Token.role == "admin", member),
+            User.id == requester.id,
+            User.status == "active",
+            or_(platform_grant, project_grant),
         )
     )
 
@@ -343,19 +349,10 @@ def _resolve_project_context(
             project = db.get(Project, project_id)
             if project is None:
                 raise HTTPException(status_code=404, detail="Project not found")
-            if not _has_platform_project_read(db, requester):
-                has_access = (
-                    db.get(ProjectMember, (project_id, requester.id)) is not None
-                    or db.query(ProjectRoleBinding)
-                    .filter(
-                        ProjectRoleBinding.project_id == project_id,
-                        ProjectRoleBinding.user_id == requester.id,
-                    )
-                    .first()
-                    is not None
-                )
-                if not has_access:
-                    raise HTTPException(status_code=404, detail="Project not found")
+            if "project.read" not in effective_permissions(
+                db, requester.id, project_id
+            ):
+                raise HTTPException(status_code=404, detail="Project not found")
             resolved = project_id
         else:
             accessible = _accessible_project_ids(db, requester)
@@ -500,6 +497,63 @@ def admin_project_path_write_scope(
 ) -> ProjectContext:
     scope = _resolve_project_context(project_id, requester)
     return _require_project_admin(scope, requester)
+
+
+def require_project_permission(
+    scope: ProjectContext,
+    requester: Requester,
+    permission: str,
+    *,
+    allow_frozen: bool = False,
+) -> ProjectContext:
+    with sessions()() as db:
+        decision = evaluate(
+            db,
+            requester.id,
+            permission,
+            scope.project_id,
+            project_type=scope.project_type,
+            project_frozen=False if allow_frozen else scope.status in FROZEN_STATUSES,
+        )
+    if not decision.allowed:
+        raise HTTPException(status_code=decision.status_code, detail=decision.reason)
+    if not allow_frozen and scope.status in FROZEN_STATUSES:
+        raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
+    return scope
+
+
+def project_permission_scope(
+    permission: str,
+    *,
+    allow_frozen: bool = False,
+):
+    def _dependency(
+        requester: Annotated[Requester, Depends(current_requester)],
+        project: Annotated[str | None, Query()] = None,
+    ) -> ProjectContext:
+        scope = _resolve_project_context(project, requester, allow_frozen=True)
+        return require_project_permission(
+            scope, requester, permission, allow_frozen=allow_frozen
+        )
+
+    return _dependency
+
+
+def project_path_permission_scope(
+    permission: str,
+    *,
+    allow_frozen: bool = True,
+):
+    def _dependency(
+        project_id: str,
+        requester: Annotated[Requester, Depends(current_requester)],
+    ) -> ProjectContext:
+        scope = _resolve_project_context(project_id, requester, allow_frozen=True)
+        return require_project_permission(
+            scope, requester, permission, allow_frozen=allow_frozen
+        )
+
+    return _dependency
 
 
 ProjectSourceState = Literal["pending", "building", "effective", "failed", "unknown"]

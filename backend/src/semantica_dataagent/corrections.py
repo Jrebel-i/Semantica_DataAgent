@@ -33,7 +33,7 @@ from .db import (
     CorrectionProposal,
     KnowledgeGap,
     MetadataOverride,
-    Token,
+    User,
     sessions,
 )
 from .knowledge_synthesizer import (
@@ -46,7 +46,7 @@ from .knowledge_synthesizer import (
     unified_diff_text,
 )
 from .mcp_context import bind_mcp_context, current_conversation_id, current_requester
-from .project_api import admin_project_scope, project_scope
+from .project_api import project_permission_scope, project_scope
 from .project_context import add_queued_build
 from .semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
@@ -244,7 +244,7 @@ def _validate_git_author(name: str) -> str:
 
 
 def _token_name(db, token_id: str) -> str:
-    row = db.query(Token).filter_by(id=token_id).one_or_none()
+    row = db.get(User, token_id)
     if row is not None and row.name:
         return row.name
     return token_id
@@ -788,7 +788,10 @@ def draft_proposal(
 def create_proposal(
     body: ProposalCreate,
     requester: Annotated[Requester, Depends(rest_requester)],
-    scope: Annotated[project_context.ProjectContext, Depends(project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("correction.submit")),
+    ],
 ):
     if body.structured_patch is None and not body.patch.strip():
         raise HTTPException(
@@ -872,7 +875,10 @@ def _pending(db, proposal_id, project_id=None):
 @router.post("/api/v1/corrections/{proposal_id}/reject", response_model=ProposalView)
 def reject(
     proposal_id: str,
-    scope: Annotated[project_context.ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("correction.review")),
+    ],
     requester: Annotated[object, Depends(rest_requester)],
 ):
     with sessions().begin() as db:
@@ -1562,13 +1568,19 @@ def _apply_proposal(
 @router.post("/api/v1/corrections/{proposal_id}/approve", response_model=ProposalView)
 def approve(
     proposal_id: str,
-    scope: Annotated[project_context.ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("correction.review")),
+    ],
     requester: Annotated[object, Depends(rest_requester)],
     body: Approval | None = None,
 ):
     project_id = scope.project_id
     with sessions()() as db:
-        reviewer_name = db.query(Token).filter_by(id=requester.id).one().name
+        reviewer = db.get(User, requester.id)
+        if reviewer is None or reviewer.status != "active":
+            raise HTTPException(401, "Invalid token")
+        reviewer_name = reviewer.name
     try:
         _validate_git_author(reviewer_name)
     except ValueError as exc:
@@ -1748,7 +1760,10 @@ def recover_reverting(only_id: str | None = None) -> None:
 @router.post("/api/v1/corrections/{proposal_id}/revert", response_model=ProposalView)
 def revert(
     proposal_id: str,
-    scope: Annotated[project_context.ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("correction.review")),
+    ],
     requester: Annotated[object, Depends(rest_requester)],
 ):
     project_id = scope.project_id

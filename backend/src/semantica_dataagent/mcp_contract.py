@@ -274,15 +274,39 @@ def classify_error(exc):
 
 
 def install_contract(server):
+    from .db import sessions
     from .mcp_context import (
         DEFAULT_EVAL_ALLOWED_TOOLS,
+        _requester,
         bind_search_meta_slot,
         current_allowed_tools,
         current_project_id,
         current_project_type,
     )
+    from .permissions import MCP_TOOL_PERMISSIONS, effective_permissions, evaluate
     from .project_types import ensure_tool_supported, supports_tool
     from .telemetry import register_tool_names
+
+    def _caller_permissions(user_id: str, project_id: str) -> frozenset[str]:
+        with sessions()() as db:
+            return effective_permissions(db, user_id, project_id)
+
+    def _check_tool_permission(
+        tool_name: str, user_id: str, project_id: str, project_type: str
+    ) -> None:
+        perm = MCP_TOOL_PERMISSIONS.get(tool_name)
+        if perm is None:
+            return
+        with sessions()() as db:
+            decision = evaluate(
+                db,
+                user_id,
+                perm,
+                project_id,
+                project_type=project_type,
+            )
+        if not decision.allowed:
+            raise ToolInvalidInput(decision.reason)
 
     tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
     register_tool_names(tools)
@@ -305,9 +329,25 @@ def install_contract(server):
         result = await original_list_tools(request)
         try:
             project_type = await asyncio.to_thread(current_project_type)
+            project_id = await asyncio.to_thread(current_project_id)
         except Exception:  # noqa: BLE001 - the capability guard fails closed
             project_type = None
+            project_id = None
         allowed_tools = current_allowed_tools()
+        caller = _requester.get()
+        caller_perms: frozenset[str] | None = None
+        if (
+            allowed_tools is None
+            and caller is not None
+            and project_type is not None
+            and project_id is not None
+        ):
+            try:
+                caller_perms = await asyncio.to_thread(
+                    _caller_permissions, caller.id, project_id
+                )
+            except Exception:  # noqa: BLE001 - fail closed when permissions cannot be checked
+                caller_perms = frozenset()
         result.root.tools = (
             []
             if project_type is None
@@ -315,7 +355,17 @@ def install_contract(server):
                 tool
                 for tool in result.root.tools
                 if supports_tool(project_type, tool.name)
-                and (allowed_tools is None or tool.name in allowed_tools)
+                and (
+                    (allowed_tools is not None and tool.name in allowed_tools)
+                    or (
+                        allowed_tools is None
+                        and (
+                            caller_perms is None
+                            or MCP_TOOL_PERMISSIONS.get(tool.name) is None
+                            or MCP_TOOL_PERMISSIONS[tool.name] in caller_perms
+                        )
+                    )
+                )
             ]
         )
         return result
@@ -342,11 +392,17 @@ def install_contract(server):
                 and isinstance(arguments, dict)
                 and arguments.get("scope") == "docs"
             )
+            caller = _requester.get()
             project_id = (
                 await asyncio.to_thread(current_project_id)
                 if is_warehouse_docs_search
+                or (caller is not None and name in MCP_TOOL_PERMISSIONS)
                 else None
             )
+            if allowed_tools is None and caller is not None and project_id is not None:
+                await asyncio.to_thread(
+                    _check_tool_permission, name, caller.id, project_id, project_type
+                )
         except (ToolInvalidInput, LookupError, ValueError) as exc:
             await asyncio.to_thread(_audit_bound_project_rejection)
             return classify_error(exc)
@@ -522,7 +578,7 @@ def install_contract(server):
         from datetime import UTC, datetime
 
         from .crypto import decrypt
-        from .db import Conversation, Provider, Token, Turn, sessions
+        from .db import Conversation, Provider, Turn, User, sessions
         from .mcp_context import (
             current_conversation_id,
             current_project_id,
@@ -552,7 +608,7 @@ def install_contract(server):
             except ToolInvalidInput:
                 project_id = None
             with sessions()() as db:
-                owner = db.query(Token).filter_by(id=requester.id).first()
+                owner = db.get(User, requester.id)
                 token_name = owner.name if owner else ""
                 if (
                     conversation_id

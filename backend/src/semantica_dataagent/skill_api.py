@@ -19,9 +19,10 @@ from .db import (
     Project,
     SkillAudit,
     SkillSecret,
-    Token,
+    User,
     sessions,
 )
+from .permissions import evaluate
 from .project_api import active_skill_project, project_scope, require_skill_project
 from .project_context import ProjectContext
 from .skill import read_skill, skill_filename
@@ -75,12 +76,12 @@ class SkillAuditView(BaseModel):
 
 def _begin_admin_write(db, actor: Requester):
     db.execute(text("BEGIN IMMEDIATE"))
-    token = (
-        db.query(Token)
-        .filter_by(id=actor.id, revoked=False, role="admin")
-        .one_or_none()
-    )
-    if token is None:
+    user = db.get(User, actor.id)
+    if (
+        user is None
+        or user.status != "active"
+        or not evaluate(db, actor.id, "platform.settings").allowed
+    ):
         raise HTTPException(403, "Admin required")
 
 

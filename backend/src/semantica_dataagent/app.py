@@ -44,13 +44,12 @@ from .db import (
     Setting,
     Token,
     User,
-    digest,
     generation_pointer,
     sessions,
 )
 from .embedding_client import validate_settings
 from .project_api import (
-    admin_project_scope,
+    project_permission_scope,
     project_scope,
     resolve_project_scope,
 )
@@ -915,7 +914,9 @@ def list_generations(
 @app.post("/api/v1/generations/{name}/switch", response_model=GenerationView)
 def switch_generation(
     name: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.publish"))
+    ],
 ):
     with sessions().begin() as db:
         row = db.get(KnowledgeGeneration, name)
@@ -940,18 +941,16 @@ def switch_generation(
 
 @app.post("/api/v1/builds", status_code=202, response_model=BuildView)
 def start_build(
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
-    credentials: Annotated[HTTPAuthorizationCredentials, Depends(bearer)],
+    scope: Annotated[ProjectContext, Depends(project_permission_scope("build.run"))],
+    requester: Annotated[Requester, Depends(current_requester)],
     body: BuildRequest | None = None,
 ):
     build_type = body.build_type if body else "full"
     with sessions()() as db:
-        token_name = (
-            db.query(User)
-            .filter(User.credential_digest == digest(credentials.credentials))
-            .one()
-            .name
-        )
+        user = db.get(User, requester.id)
+        if user is None or user.status != "active":
+            raise HTTPException(status_code=401, detail="Invalid token")
+        token_name = user.name
     build_id = project_context.enqueue_build(
         build_type, token_name, project_id=scope.project_id, notify=False
     )
@@ -1343,7 +1342,14 @@ def create_mcp():
                 projects = accessible_projects(requester)
         except Exception:  # noqa: BLE001 - metadata must not break capabilities
             projects = []
-        from .mcp_context import current_allowed_tools, current_project_type
+        from .mcp_context import (
+            _requester as _mcp_requester_var,
+        )
+        from .mcp_context import (
+            current_allowed_tools,
+            current_project_type,
+        )
+        from .permissions import MCP_TOOL_PERMISSIONS, effective_permissions
         from .project_types import supports_tool
 
         try:
@@ -1351,6 +1357,11 @@ def create_mcp():
         except Exception:  # noqa: BLE001 - the capability guard fails closed
             project_type = None
         allowed_tools = current_allowed_tools()
+        caller = _mcp_requester_var.get()
+        caller_perms: frozenset[str] | None = None
+        if allowed_tools is None and caller is not None and project_type is not None:
+            with sessions()() as db:
+                caller_perms = effective_permissions(db, caller.id, project_id)
         return {
             "application_version": version("semantica-dataagent"),
             "schema_version": "v1",
@@ -1360,7 +1371,17 @@ def create_mcp():
                 for tool in server._tool_manager.list_tools()
                 if project_type is not None
                 and supports_tool(project_type, tool.name)
-                and (allowed_tools is None or tool.name in allowed_tools)
+                and (
+                    (allowed_tools is not None and tool.name in allowed_tools)
+                    or (
+                        allowed_tools is None
+                        and (
+                            caller_perms is None
+                            or MCP_TOOL_PERMISSIONS.get(tool.name) is None
+                            or MCP_TOOL_PERMISSIONS[tool.name] in caller_perms
+                        )
+                    )
+                )
             ),
             "prompts": sorted(
                 prompt.name for prompt in server._prompt_manager.list_prompts()
@@ -1910,8 +1931,10 @@ def validate_source_gap(body, project_id):
 @app.post("/api/v1/source/upload", response_model=SourceCommit)
 def upload_sources(
     body: SourceUpload,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
-    credentials: Annotated[HTTPAuthorizationCredentials, Depends(bearer)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
+    requester: Annotated[Requester, Depends(current_requester)],
 ):
     from . import source_directory as source
 
@@ -1937,11 +1960,9 @@ def upload_sources(
             ):
                 raise HTTPException(409, "该工单与评测题集重合，禁止写入历史工单库")
     with sessions()() as db:
-        user = (
-            db.query(User)
-            .filter(User.credential_digest == digest(credentials.credentials))
-            .one()
-        )
+        user = db.get(User, requester.id)
+        if user is None or user.status != "active":
+            raise HTTPException(status_code=401, detail="Invalid token")
         author = user.name
     with source_repository(scope.project_id) as root:
         commit = source.upload(
@@ -1966,7 +1987,9 @@ def upload_sources(
 @app.post("/api/v1/source/upload/preview", response_model=SourcePreview)
 def preview_sources(
     body: SourceUpload,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 
@@ -1996,7 +2019,9 @@ def preview_sources(
 
 @app.get("/api/v1/source/files", response_model=list[str])
 def source_files(
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 
@@ -2007,7 +2032,9 @@ def source_files(
 @app.get("/api/v1/source/file", response_model=SourceContent)
 def source_file(
     path: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 
@@ -2030,7 +2057,9 @@ def source_file(
 @app.get("/api/v1/source/history", response_model=list[SourceHistory])
 def source_history(
     path: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 
@@ -2043,7 +2072,9 @@ def source_diff(
     path: str,
     before: str,
     after: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 

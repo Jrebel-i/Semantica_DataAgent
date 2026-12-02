@@ -166,7 +166,7 @@ class EvolutionScheduler:
                 run = evolution_runner.create_evolution_run(
                     pid,
                     trigger_type="scheduler",
-                    created_by="scheduler",
+                    created_by=evolution_runner.EVOLUTION_SCHEDULER_ID,
                     claim_scheduled_at=now_utc,
                 )
             except (

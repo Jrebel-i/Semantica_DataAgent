@@ -29,8 +29,6 @@ from .auth import current_requester as rest_requester
 from .db import (
     Conversation,
     CorrectionProposal,
-    ProjectMember,
-    Token,
     Turn,
     TurnEvent,
     sessions,
@@ -44,10 +42,11 @@ from .eval import (
     assign_splits,
     load_questions,
 )
+from .permissions import evaluate
 from .project_api import (
-    admin_project_scope,
-    is_project_admin,
+    project_permission_scope,
     project_scope,
+    require_project_permission,
     resolve_project_scope,
 )
 from .storage_errors import StorageUnavailable
@@ -687,7 +686,14 @@ def list_eval_questions(
     category: Annotated[str | None, Query()] = None,
     source: Annotated[EvalSource | None, Query()] = None,
 ):
-    is_admin = is_project_admin(scope, requester)
+    with sessions()() as db:
+        is_admin = evaluate(
+            db,
+            requester.id,
+            "knowledge.edit",
+            scope.project_id,
+            project_type=scope.project_type,
+        ).allowed
     try:
         _, rows = _read_raw_rows(scope.project_id)
     except (ValueError, TypeError):
@@ -718,7 +724,10 @@ def list_eval_questions(
 @router.post("/api/v1/eval-questions", response_model=EvalQuestionView, status_code=201)
 def create_eval_question(
     body: EvalQuestionCreate,
-    scope: Annotated[project_context.ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("knowledge.edit")),
+    ],
     requester: Annotated[Requester, Depends(rest_requester)],
 ):
     try:
@@ -748,7 +757,10 @@ def create_eval_question(
 def update_eval_question(
     question_id: str,
     body: EvalQuestionPatch,
-    scope: Annotated[project_context.ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("knowledge.edit")),
+    ],
 ):
     fields = body.model_fields_set
     if not fields:
@@ -831,7 +843,10 @@ def update_eval_question(
 @router.delete("/api/v1/eval-questions/{question_id}", status_code=204)
 def delete_eval_question(
     question_id: str,
-    scope: Annotated[project_context.ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("knowledge.edit")),
+    ],
 ):
     with _project_eval_lock(scope.project_id):
         path = project_context.eval_questions_path(scope.project_id)
@@ -1019,7 +1034,10 @@ def record_turn_feedback(
         turn_question = turn.question
         turn_project_id = conversation.project_id
 
-    scope = resolve_project_scope(turn_project_id, requester, allow_frozen=False)
+    scope = resolve_project_scope(turn_project_id, requester, allow_frozen=True)
+    require_project_permission(
+        scope, requester, "correction.submit", allow_frozen=False
+    )
 
     validated = turn_validated_sql(sql_blocks, events)
     chosen_sql: str | None = None
@@ -1096,7 +1114,10 @@ def revoke_turn_feedback(
             raise HTTPException(404, detail="Conversation or turn not found")
         turn_project_id = conversation.project_id
 
-    scope = resolve_project_scope(turn_project_id, requester, allow_frozen=False)
+    scope = resolve_project_scope(turn_project_id, requester, allow_frozen=True)
+    require_project_permission(
+        scope, requester, "correction.submit", allow_frozen=False
+    )
 
     from . import historical_tickets
 
@@ -1142,14 +1163,9 @@ def promote_correction_to_eval_question(
         is_approved = row.status == "approved" and reviewer_id is not None
         author_is_admin = False
         if not is_approved and row.source != "evolution" and owner_id:
-            owner_token = db.query(Token).filter(Token.id == owner_id).first()
-            if owner_token is not None and not owner_token.revoked:
-                if owner_token.role == "admin":
-                    author_is_admin = True
-                else:
-                    member = db.get(ProjectMember, (project_id, owner_id))
-                    if member is not None and member.role == "admin":
-                        author_is_admin = True
+            author_is_admin = evaluate(
+                db, owner_id, "correction.review", project_id
+            ).allowed
         should_confirm = is_approved or author_is_admin
 
     candidate: dict[str, Any] = {}

@@ -173,15 +173,32 @@ def test_only_project_or_system_admins_can_review(tmp_path, monkeypatch):
         other_admin = client.post(
             "/api/v1/tokens", json={"name": "other project admin", "role": "user"}
         ).json()
+        from semantica_dataagent.db import ProjectRoleBinding
+
+        reviewer_role = client.post(
+            "/api/v1/admin/roles",
+            json={
+                "name": "Project Reviewer",
+                "scope": "project",
+                "delegatable": False,
+                "permissions": ["project.read", "correction.review"],
+            },
+        ).json()
         with sessions().begin() as db:
             db.add(ProjectMember(project_id=a.id, token_id=member["id"], role="member"))
             db.add(
-                ProjectMember(
-                    project_id=a.id, token_id=project_admin["id"], role="admin"
+                ProjectRoleBinding(
+                    project_id=a.id,
+                    user_id=project_admin["id"],
+                    role_id=reviewer_role["id"],
                 )
             )
             db.add(
-                ProjectMember(project_id=b.id, token_id=other_admin["id"], role="admin")
+                ProjectRoleBinding(
+                    project_id=b.id,
+                    user_id=other_admin["id"],
+                    role_id=reviewer_role["id"],
+                )
             )
         member_headers = {"Authorization": f"Bearer {member['token']}"}
         admin_headers = {"Authorization": f"Bearer {project_admin['token']}"}

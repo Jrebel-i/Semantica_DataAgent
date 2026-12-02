@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import json
 
-from .db import ProjectAudit, Token
+from .db import ProjectAudit, User
 
 
 def actor_name(db, requester) -> str:
-    row = db.query(Token).filter(Token.id == requester.id).first()
+    row = db.get(User, requester.id)
     return row.name if row is not None else requester.id
 
 
