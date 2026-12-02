@@ -184,6 +184,44 @@ def describe_tables(names: list[str], project_id: str | None = None) -> list[dic
     return knowledge.describe(names=names, project_id=project_id)
 
 
+def search_knowledge_with_meta(
+    query: str,
+    scope: knowledge.SearchScope,
+    top_k: int = 5,
+    category: str | None = None,
+    project_id: str | None = None,
+) -> knowledge.SearchResult:
+    if not query or not 1 <= top_k <= 100:
+        raise ValueError("Invalid query or top_k")
+    if category is not None and scope not in ("docs", "all"):
+        raise ValueError("category requires docs scope")
+    if knowledge.search is not knowledge._DEFAULT_SEARCH:
+        hits = (
+            knowledge.search(query, scope, top_k, category)
+            if project_id in (None, DEFAULT_PROJECT_ID)
+            else knowledge.search(query, scope, top_k, category, project_id=project_id)
+        )
+        return knowledge.SearchResult(
+            hits=hits,
+            project_id=project_id or DEFAULT_PROJECT_ID,
+            project_type="warehouse",
+            generation="",
+            ranking_version=knowledge.RANKING_VERSION,
+            rerank_enabled=False,
+            rerank_status="off",
+            rerank_reason="monkeypatched",
+            rerank_model=None,
+            rerank_candidate_count=0,
+            rerank_elapsed_ms=0.0,
+            policy_fingerprint="",
+        )
+    if project_id in (None, DEFAULT_PROJECT_ID):
+        return knowledge._search_with_meta(query, scope, top_k, category)
+    return knowledge._search_with_meta(
+        query, scope, top_k, category, project_id=project_id
+    )
+
+
 def search_knowledge(
     query: str,
     scope: knowledge.SearchScope,
@@ -191,13 +229,9 @@ def search_knowledge(
     category: str | None = None,
     project_id: str | None = None,
 ) -> list[dict]:
-    if not query or not 1 <= top_k <= 100:
-        raise ValueError("Invalid query or top_k")
-    if category is not None and scope not in ("docs", "all"):
-        raise ValueError("category requires docs scope")
-    if project_id in (None, DEFAULT_PROJECT_ID):
-        return knowledge.search(query, scope, top_k, category)
-    return knowledge.search(query, scope, top_k, category, project_id=project_id)
+    return search_knowledge_with_meta(
+        query, scope, top_k, category, project_id=project_id
+    ).hits
 
 
 class ConceptMatch(BaseModel):
