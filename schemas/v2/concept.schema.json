@@ -29,6 +29,15 @@
       "type": "string",
       "enum": ["overrides", "ossie", "discovery"]
     },
+    "references": {
+      "description": "Document refs linked from this concept.",
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^document:[^/\\s]+/[^/\\s][^\\s]*$",
+        "not": { "pattern": "\\s" }
+      }
+    },
     "maps_to": {
       "type": "array",
       "items": {
