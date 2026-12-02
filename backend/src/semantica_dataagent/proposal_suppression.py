@@ -110,7 +110,32 @@ def _candidate_tables(patch: Mapping[str, Any]) -> set[str]:
                 refs.update(_strings(entry.get("tables")))
                 if entry.get("table"):
                     refs.add(str(entry["table"]))
+    concepts = patch.get("concepts")
+    if isinstance(concepts, Mapping):
+        for entry in concepts.values():
+            if not isinstance(entry, Mapping):
+                continue
+            for mapping in entry.get("maps_to") or ():
+                if not isinstance(mapping, Mapping):
+                    continue
+                table = _concept_mapping_table(mapping.get("ref"))
+                if table:
+                    refs.add(table)
     return {name.lower() for name in refs}
+
+
+def _concept_mapping_table(ref: Any) -> str | None:
+    """Return ``database.table`` for a concept ``maps_to`` ref."""
+    value = str(ref or "").strip()
+    prefix, separator, target = value.partition(":")
+    if not separator:
+        return None
+    parts = [part for part in target.strip().split(".") if part]
+    if prefix.lower() == "table" and len(parts) >= 2:
+        return ".".join(parts).lower()
+    if prefix.lower() == "field" and len(parts) >= 3:
+        return ".".join(parts[:-1]).lower()
+    return None
 
 
 def _matches_candidate_table(table: str, refs: set[str]) -> bool:

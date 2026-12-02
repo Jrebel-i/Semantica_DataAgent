@@ -312,7 +312,10 @@ def _build_system_prompt(allow_multi: bool) -> str:
         "   - 指标覆盖必填 name, expression（以及推荐 dialect, tables, filters, description）。\n"
         '   - 若变更新增业务概念，或补充已有概念的定义、同义词、映射或引用，设置 route="override"，'
         'target 为 concept:<slug>，输出 structured_patch={"version": 1, "concepts": {"<slug>": {...}}}。'
-        "新增概念提供 name，更新概念沿用原 slug 并填写变更字段。\n"
+        "新增概念提供 name，更新概念沿用原 slug 并填写变更字段。"
+        "已有概念清单见 existing_overrides.concepts，必须复用已有 slug，避免同义重复造概念。"
+        "concepts[*].maps_to[*].ref 只能是 table:<database>.<table> 或 field:<database>.<table>.<column>；"
+        "concepts[*].references 只能是 document:<path>。该格式约束对 discovery、feedback、evolution 均适用。\n"
         "2. 若变更属于跨表业务规则、专题口径说明、常见问题排查或文档型项目知识，优先合并进已有最匹配的 Markdown 文档对应章节："
         '设置 route="existing_document"，target 为该文档的 ref（不可选择 generated=true 的派生文档），并在 patch 中输出整合后的完整 Markdown 文档全文。\n'
         "3. 若确实没有匹配的已有非派生 Markdown 文档且不适合语义覆盖，建议新建 Markdown 文档："
@@ -2045,6 +2048,10 @@ def describe_discovery_evidence(
         "\n请结合现有表字段元数据与知识文档归纳高质量知识提案："
         "单表/字段说明、默认过滤约束、外键关系与单一指标口径请路由至 overrides/semantic_overrides.yaml；"
         "跨表业务口径与查询指南请优先合并进已有最匹配 Markdown 文档，无匹配时建议新建 Markdown 文档。"
+        "同时从高频 SQL 归纳可复用的业务概念草稿：给出概念名、同义词候选和 maps_to 候选；"
+        "maps_to 的 ref 使用 table:<database>.<table> 或 field:<database>.<table>.<column>，"
+        "references 只能引用 document:<path>。只提出 SQL 明确支持且与查询相关的概念，"
+        "已有 concepts 中的 slug 必须沿用，不要重复创建同义概念。"
     )
     return "\n".join(lines)
 

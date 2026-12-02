@@ -273,6 +273,21 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
           eval_question_id: null,
           created_at: "2026-05-01T01:01:20Z",
         },
+        {
+          id: "cand-3",
+          run_id: "drun-1",
+          project_id: "default",
+          candidate_kind: "concept",
+          target: "concept:order_gmv",
+          evidence: {
+            sql_clusters: [{ tables: ["shop.dwd_orders"] }],
+          },
+          decision: "deduplicated",
+          reason: "already_exists_or_pending",
+          proposal_id: null,
+          eval_question_id: null,
+          created_at: "2026-05-01T01:01:40Z",
+        },
       ],
     },
   };
@@ -369,6 +384,8 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
   expect(screen.getByText(/shop\.orders\(dt=2026-05-01\)/)).toBeTruthy();
   expect(screen.getByText(/partition_missing_fail_closed/)).toBeTruthy();
   expect(screen.getByText("探活超时：1 个候选跳过")).toBeTruthy();
+  expect(screen.getByText("业务概念")).toBeTruthy();
+  expect(screen.getByText("concept:order_gmv")).toBeTruthy();
 
   const proposalLink = screen.getByRole("link", { name: "前往纠错审批" });
   expect(proposalLink.getAttribute("href")).toBe(

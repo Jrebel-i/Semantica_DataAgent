@@ -2550,7 +2550,7 @@ export interface components {
              * Candidate Kind
              * @enum {string}
              */
-            candidate_kind: "relationship" | "metric" | "filter_rule" | "table" | "field" | "override" | "document" | "synthesized" | "historical_ticket" | "eval_draft";
+            candidate_kind: "relationship" | "metric" | "filter_rule" | "table" | "field" | "concept" | "override" | "document" | "synthesized" | "historical_ticket" | "eval_draft";
             /**
              * Created At
              * Format: date-time

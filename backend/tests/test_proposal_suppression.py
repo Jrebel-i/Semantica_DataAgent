@@ -693,6 +693,47 @@ def test_raw_sample_clusters_compare_only_candidate_tables(matches, blocked):
     )
 
 
+def test_concept_mappings_scope_retry_evidence_to_mapped_tables():
+    previous = {
+        "sql_clusters": [
+            {
+                "fingerprint": "refund",
+                "tables": ["shop.refunds"],
+                "query_history_sample": {"matches": 10, "size": 100},
+            }
+        ]
+    }
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    current = {
+        "sql_clusters": [
+            {
+                "fingerprint": "refund",
+                "tables": ["shop.refunds"],
+                "query_history_sample": {"matches": 10, "size": 100},
+            },
+            {
+                "fingerprint": "sales",
+                "tables": ["shop.sales"],
+                "query_history_sample": {"matches": 40, "size": 100},
+            },
+        ]
+    }
+    patch = {
+        "concepts": {
+            "refund_amount": {
+                "name": "退款金额",
+                "maps_to": [{"ref": "field:shop.refunds.amount"}],
+            }
+        }
+    }
+    assert (
+        proposal_suppression.blocks_retry(proposal, current, structured_patch=patch)
+        is True
+    )
+
+
 @pytest.mark.parametrize("incomplete_side", ["current", "previous"])
 @pytest.mark.parametrize(
     "invalid_count",
