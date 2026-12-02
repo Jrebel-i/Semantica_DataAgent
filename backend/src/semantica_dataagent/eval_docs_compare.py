@@ -13,7 +13,7 @@ from typing import Any
 
 import httpx
 
-from . import rerank_client
+from . import knowledge, rerank_client, rerank_config
 from .eval import _atomic_write, _report_paths
 from .eval_docs import (
     DEFAULT_TOP_K,
@@ -34,7 +34,7 @@ from .eval_docs import (
 )
 from .rerank_config import RerankConfig
 
-DEFAULT_RANKING_VERSION = "5"
+DEFAULT_RANKING_VERSION = knowledge.RANKING_VERSION
 NON_TARGET_MIN_TOPICS = 3
 NON_TARGET_MAX_TOPICS = 5
 NON_TARGET_TOP_K = 5
@@ -122,7 +122,7 @@ def _evaluate_non_target_topics(
     for q in dataset.questions:
         actual_top_k = q.top_k if q.top_k is not None else default_top_k
         entry = frozen_by_id[q.id]
-        baseline_hits = [dict(item) for item in entry.candidates][:actual_top_k]
+        baseline_hits = [dict(item) for item in entry.candidates]
         rerank_hits, outcome = rerank_client.rerank_docs_candidates(
             q.question,
             baseline_hits,
@@ -548,7 +548,7 @@ def evaluate_docs_compare(
     for q in dataset.questions:
         actual_top_k = q.top_k if q.top_k is not None else default_top_k
         entry = frozen_by_id[q.id]
-        baseline_hits = [dict(item) for item in entry.candidates][:actual_top_k]
+        baseline_hits = [dict(item) for item in entry.candidates]
 
         b_score = score_docs_question(
             q,
@@ -965,15 +965,18 @@ def _parse_key_questions_arg(raw: str | None) -> list[str] | None:
 
 
 def _build_rerank_config_from_args(args: Any) -> RerankConfig:
-    return RerankConfig(
-        url=args.rerank_url,
-        model=args.rerank_model,
-        timeout_seconds=float(args.timeout),
-        concurrency=int(args.concurrency),
-        max_candidates=int(args.max_candidates),
-        query_max_tokens=int(args.query_max_tokens),
-        passage_max_tokens=int(args.passage_max_tokens),
-        batch_max_tokens=int(args.batch_max_tokens),
+    return rerank_config.rerank_config_from_values(
+        {
+            rerank_config.RERANK_URL_KEY: args.rerank_url,
+            rerank_config.RERANK_MODEL_KEY: args.rerank_model,
+            rerank_config.RERANK_TIMEOUT_SECONDS_KEY: args.timeout,
+            rerank_config.RERANK_CONCURRENCY_KEY: args.concurrency,
+            rerank_config.RERANK_MAX_CANDIDATES_KEY: args.max_candidates,
+            rerank_config.RERANK_QUERY_MAX_TOKENS_KEY: args.query_max_tokens,
+            rerank_config.RERANK_PASSAGE_MAX_TOKENS_KEY: args.passage_max_tokens,
+            rerank_config.RERANK_BATCH_MAX_TOKENS_KEY: args.batch_max_tokens,
+        },
+        require_configured=True,
     )
 
 

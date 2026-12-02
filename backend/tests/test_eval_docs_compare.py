@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from semantica_dataagent import cli, rerank_config
+from semantica_dataagent import cli, knowledge, rerank_config
 from semantica_dataagent.eval_docs import (
     DocsEvalValidationError,
     load_docs_eval_dataset,
@@ -106,6 +106,7 @@ def test_paired_compare_reuses_online_input_builder_and_computes_deltas():
     )
 
     # Verify exact reuse of rerank_client.build_rerank_inputs (section + content, omit path)
+    assert report["ranking_version"] == knowledge.RANKING_VERSION
     doc01_req = next(
         req for req in captured if req["query"] == "支付销售额是否扣除当日退款？"
     )
@@ -360,3 +361,110 @@ def test_validation_guards_for_key_questions_and_non_target():
                 ],
             }
         )
+
+
+def test_reranks_full_frozen_candidates_before_top_k_slicing():
+    from semantica_dataagent.eval_docs import compute_content_hash
+
+    target_text = "第六位候选包含准确口径：扣除当日退款。"
+    dataset = validate_docs_eval_payload(
+        {
+            "project": "default",
+            "generation": "demo_v1",
+            "questions": [
+                {
+                    "id": "q_full",
+                    "question": "准确口径是什么？",
+                    "top_k": 5,
+                    "acceptable_passages": [
+                        {
+                            "doc_id": "document:metrics/target.md",
+                            "ref": "document:metrics/target.md#chunk-6",
+                            "content_hash": compute_content_hash(target_text),
+                        }
+                    ],
+                }
+            ],
+        }
+    )
+    candidates = {
+        "q_full": [
+            {
+                "doc_id": f"document:metrics/d{i}.md",
+                "ref": f"document:metrics/d{i}.md#chunk-{i}",
+                "content": f"无关段落 {i}",
+                "content_hash": compute_content_hash(f"无关段落 {i}"),
+            }
+            for i in range(1, 6)
+        ]
+        + [
+            {
+                "doc_id": "document:metrics/target.md",
+                "ref": "document:metrics/target.md#chunk-6",
+                "content": target_text,
+                "content_hash": compute_content_hash(target_text),
+            },
+            {
+                "doc_id": "document:metrics/d7.md",
+                "ref": "document:metrics/d7.md#chunk-7",
+                "content": "无关段落 7",
+                "content_hash": compute_content_hash("无关段落 7"),
+            },
+        ]
+    }
+
+    report = evaluate_docs_compare(
+        dataset,
+        candidates,
+        rerank_config_obj=_rerank_cfg(),
+        default_top_k=5,
+        transport=_promote_target_transport(
+            promote_map={"准确口径是什么？": "第六位候选包含准确口径"}
+        ),
+    )
+
+    row = report["results"][0]
+    assert len(row["baseline_refs"]) == 5
+    assert len(row["rerank_refs"]) == 5
+    assert row["baseline_first_rank"] is None
+    assert row["rerank_first_rank"] == 1
+    assert row["outcome_class"] == "improved"
+    assert report["metrics"]["hit_at_5"]["baseline"]["value"] == pytest.approx(0.0)
+    assert report["metrics"]["hit_at_5"]["rerank"]["value"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ["--timeout", "0"],
+        ["--concurrency", "0"],
+        ["--max-candidates", "99"],
+        ["--rerank-url", "http://user:pass@rerank.example.test"],
+    ],
+)
+def test_cli_eval_docs_compare_rejects_invalid_rerank_config(
+    tmp_path: Path, extra_args: list[str]
+):
+    prefix = tmp_path / "bad_cfg"
+    base_args = [
+        "eval-docs-compare",
+        "--questions",
+        str(DEMO_QUESTIONS),
+        "--candidates",
+        str(DEMO_CANDIDATES),
+        "--rerank-url",
+        "https://rerank.example.test",
+        "--rerank-model",
+        "bge-reranker-v2-m3",
+        "--report",
+        str(prefix),
+    ]
+    # Replace --rerank-url if extra_args overrides it
+    if "--rerank-url" in extra_args:
+        idx = base_args.index("--rerank-url")
+        del base_args[idx : idx + 2]
+
+    exit_code = cli.main(base_args + extra_args)
+    assert exit_code == 1
+    assert not (tmp_path / "bad_cfg.json").exists()
+    assert not (tmp_path / "bad_cfg.md").exists()
