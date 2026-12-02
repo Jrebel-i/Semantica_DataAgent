@@ -722,3 +722,33 @@ def test_shared_alias_cap_only_narrows_to_mapped_tables(stores):
 
     assert hits[mapped["ref"]]["confidence"] == "medium"
     assert hits[unrelated["ref"]]["confidence"] == "high"
+
+
+def test_unmapped_neighbors_keep_legacy_relevance():
+    assert (
+        knowledge._mapping_relevance(
+            {"ref": "table:shop.orders", "name": "orders"}, [], "orders"
+        )
+        == 1
+    )
+
+    matches = [
+        {
+            "concept_ref": "concept:carrier",
+            "description": "销售承运人",
+            "condition": "sales_flag = 1",
+            "is_primary": True,
+        }
+    ]
+    assert (
+        knowledge._mapping_relevance(
+            {"ref": "field:shop.sales", "name": "sales"}, matches, "承运人"
+        )
+        == 0
+    )
+    assert (
+        knowledge._mapping_relevance(
+            {"ref": "field:shop.sales", "name": "sales"}, matches, "无关"
+        )
+        == 1
+    )
