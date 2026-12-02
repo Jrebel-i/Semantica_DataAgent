@@ -1,0 +1,12 @@
+[
+  {
+    "database": "shop",
+    "name": "orders",
+    "comment": "订单明细"
+  },
+  {
+    "database": "shop",
+    "name": "dwd_orders",
+    "comment": "订单交易明细"
+  }
+]

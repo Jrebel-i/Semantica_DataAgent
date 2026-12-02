@@ -1,0 +1,18 @@
+[
+  {
+    "database": "shop",
+    "table": "orders",
+    "name": "id",
+    "type": "bigint",
+    "comment": "订单编号",
+    "partition": false
+  },
+  {
+    "database": "shop",
+    "table": "dwd_orders",
+    "name": "amount",
+    "type": "decimal(18,2)",
+    "comment": "实付金额",
+    "partition": false
+  }
+]

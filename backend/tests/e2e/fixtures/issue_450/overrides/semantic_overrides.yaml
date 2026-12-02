@@ -1,0 +1,8 @@
+version: 1
+concepts:
+  order-identifier:
+    name: 订单标识
+    synonyms: [订购编号]
+    maps_to:
+      - ref: field:shop.orders.id
+        is_primary: true
