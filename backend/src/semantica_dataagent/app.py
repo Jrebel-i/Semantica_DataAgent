@@ -20,7 +20,7 @@ from mcp.server.fastmcp import FastMCP
 from neo4j import AsyncGraphDatabase
 from pydantic import BaseModel, Field
 from pymilvus import MilvusClient
-from sqlalchemy import update
+from sqlalchemy import text, update
 
 from . import auto_build, knowledge, project_context, rerank_config
 from .api_time import UtcDatetime

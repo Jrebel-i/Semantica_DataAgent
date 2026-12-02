@@ -712,7 +712,7 @@ def restore_database_backup(backup: Path, target: Path) -> None:
 def _select_rows(
     conn: sqlite3.Connection, table: str, columns: Sequence[str]
 ) -> list[tuple[Any, ...]]:
-    if not _table_exists(conn, table):
+    if not columns or not _table_exists(conn, table):
         return []
     if not all(_column_exists(conn, table, col) for col in columns):
         return []
@@ -781,8 +781,15 @@ def capture_pre_migration_snapshot(db_path: Path) -> dict[str, Any]:
         members = _select_rows(
             conn, "project_members", ("project_id", "token_id", "role")
         )
+        # Earlier revisions can have rows before all attribution columns exist.
+        # Compare the original projection while still verifying the final schema below.
+        attribution_columns = {
+            table: tuple(col for col in cols if _column_exists(conn, table, col))
+            for table, cols in _ATTRIBUTION_TABLE_SPECS
+            if _table_exists(conn, table)
+        }
         tables = {
-            table: _select_rows(conn, table, cols)
+            table: _select_rows(conn, table, attribution_columns.get(table, cols))
             for table, cols in _ATTRIBUTION_TABLE_SPECS
         }
         return {
@@ -790,6 +797,7 @@ def capture_pre_migration_snapshot(db_path: Path) -> dict[str, Any]:
             "tokens": tokens,
             "project_members": members,
             "tables": tables,
+            "attribution_columns": attribution_columns,
         }
 
 
@@ -1245,7 +1253,13 @@ def verify_migrated_database(
             attribution_counts[table] = len(current_rows)
             if baseline is not None:
                 expected_rows = baseline["tables"].get(table, [])
-                if current_rows != expected_rows:
+                source_cols = baseline.get("attribution_columns", {}).get(table, cols)
+                comparable_rows = (
+                    current_rows
+                    if source_cols == cols
+                    else _select_rows(conn, table, source_cols)
+                )
+                if comparable_rows != expected_rows:
                     attribution_ok = False
                     errors.append(
                         f"Attribution table {table} changed during migration "

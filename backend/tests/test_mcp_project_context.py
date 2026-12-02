@@ -53,6 +53,14 @@ def _requester(token: dict):
     return Requester(id=token["id"], role=token["role"], token=token["token"])
 
 
+def _admin_requester(c: TestClient, token: str):
+    response = c.get("/api/v1/me", headers=_headers(token))
+    assert response.status_code == 200, response.text
+    return _requester(
+        {"id": response.json()["user_id"], "role": "admin", "token": token}
+    )
+
+
 def _error(function, *args):
     from semantica_dataagent.mcp_contract import ToolInvalidInput
 
@@ -101,7 +109,7 @@ def test_credential_project_wins_and_cannot_be_overridden(client):
 
     c, admin = client
     project_b = _project(c, admin, "Context B")
-    admin_requester = _requester({"id": "admin", "role": "admin", "token": admin})
+    admin_requester = _admin_requester(c, admin)
 
     assert resolve_mcp_project(admin_requester, DEFAULT, None) == DEFAULT
     assert _error(resolve_mcp_project, admin_requester, DEFAULT, project_b["id"]) == (
@@ -156,7 +164,7 @@ def test_system_administrator_defaults_to_default_but_can_select(client):
 
     c, admin = client
     project_b = _project(c, admin, "Context Admin B")
-    requester = _requester({"id": "admin", "role": "admin", "token": admin})
+    requester = _admin_requester(c, admin)
 
     assert resolve_mcp_project(requester, None, None) == DEFAULT
     assert resolve_mcp_project(requester, None, project_b["id"]) == project_b["id"]

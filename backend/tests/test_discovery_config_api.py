@@ -434,24 +434,6 @@ def test_discovery_config_permissions_archived_and_document_boundaries(env):
     proj_admin_id, proj_admin_tok = _create_token(
         client, admin_token, "proj-admin", [{"project_id": wh_id, "role": "admin"}]
     )
-    from semantica_dataagent.db import ProjectRoleBinding, sessions
-
-    disc_role = client.post(
-        "/api/v1/admin/roles",
-        headers=_headers(admin_token),
-        json={
-            "name": f"discovery-mgr-{wh_id}",
-            "scope": "project",
-            "delegatable": False,
-            "permissions": ["project.read", "discovery.manage"],
-        },
-    ).json()
-    with sessions().begin() as db:
-        db.add(
-            ProjectRoleBinding(
-                project_id=wh_id, user_id=proj_admin_id, role_id=disc_role["id"]
-            )
-        )
     _, member_tok = _create_token(
         client, admin_token, "proj-member", [{"project_id": wh_id, "role": "member"}]
     )

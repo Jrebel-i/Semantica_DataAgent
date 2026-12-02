@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import asyncio
 import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
@@ -366,6 +367,96 @@ def _h(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _assert_mcp_role_matrix(client, tokens_by_role, project_id, monkeypatch):
+    from mcp.types import (
+        CallToolRequest,
+        CallToolRequestParams,
+        ListToolsRequest,
+        TextContent,
+    )
+
+    from semantica_dataagent.app import create_mcp
+    from semantica_dataagent.auth import Requester
+    from semantica_dataagent.mcp_context import bind_mcp_context
+
+    valid_arguments = {
+        "describe_tables": {"names": ["demo.orders"]},
+        "search_knowledge": {"query": "orders", "scope": "tables"},
+        "lookup_dim_values": {"table": "demo.orders", "keyword": "test"},
+        "list_categories": {},
+        "read_category_index": {"category": "metrics"},
+        "read_document": {"doc_id": "document:metrics/orders.md"},
+        "get_lineage": {"table": "demo.orders"},
+        "read_task_sql": {"task_id": "test"},
+        "validate_sql": {"sql": "SELECT 1"},
+        "find_join_path": {"tables": ["demo.orders", "demo.items"]},
+        "request_clarification": {
+            "questions": [
+                {
+                    "question": "Which measure?",
+                    "options": [{"label": "A", "ref": "a"}, {"label": "B", "ref": "b"}],
+                }
+            ],
+        },
+        "report_knowledge_gap": {"question": "Missing?", "missing": "definition"},
+        "propose_correction": {
+            "target": "document:metrics/orders.md",
+            "patch": "fix",
+            "reason": "test",
+        },
+        "ask_dataagent": {"question": "What is an order?"},
+        "sample_table_data": {"table": "demo.orders"},
+        "propose_query": {"sql": "SELECT 1"},
+        "execute_query": {},
+        "get_capabilities": {},
+    }
+    sql_tools = {"sample_table_data", "propose_query", "execute_query"}
+    dispatched = []
+
+    async def record_dispatch(name, arguments):
+        dispatched.append(name)
+        return [TextContent(type="text", text="{}")], {"result": {}}
+
+    server = create_mcp()
+    handlers = server._mcp_server.request_handlers
+    monkeypatch.setattr(server, "call_tool", record_dispatch)
+    assert set(valid_arguments) == {
+        tool.name for tool in server._tool_manager.list_tools()
+    }
+
+    async def check_calls(allowed):
+        listing = await handlers[ListToolsRequest](
+            ListToolsRequest(method="tools/list")
+        )
+        assert {tool.name for tool in listing.root.tools} == allowed
+        for name, arguments in valid_arguments.items():
+            dispatched.clear()
+            result = await handlers[CallToolRequest](
+                CallToolRequest(
+                    method="tools/call",
+                    params=CallToolRequestParams(name=name, arguments=arguments),
+                )
+            )
+            assert bool(result.root.isError) is (name not in allowed), (
+                name,
+                result.root.structuredContent,
+            )
+            assert dispatched == ([name] if name in allowed else [])
+            if name not in allowed:
+                assert result.root.structuredContent["message"] == "Permission required"
+
+    for role, token in tokens_by_role.items():
+        me = client.get("/api/v1/me", headers=_h(token)).json()
+        requester = Requester(id=me["user_id"], role=me["role"], token=token)
+        allowed = set(valid_arguments)
+        if role != "platform_admin":
+            allowed -= sql_tools
+        with bind_mcp_context(
+            requester, project_id=project_id, suppress_trajectory=True
+        ):
+            asyncio.run(check_calls(allowed))
+
+
 def test_four_preset_roles_and_legacy_compat_paths_matrix(tmp_path: Path, monkeypatch):
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "matrix.db"))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -419,6 +510,8 @@ def test_four_preset_roles_and_legacy_compat_paths_matrix(tmp_path: Path, monkey
             "project_manager": pm["token"],
             "platform_user": pu["token"],
         }
+
+        _assert_mcp_role_matrix(c, tokens_by_role, pid, monkeypatch)
 
         # /api/v1/me accessible to all 4 roles
         for rname, tok in tokens_by_role.items():

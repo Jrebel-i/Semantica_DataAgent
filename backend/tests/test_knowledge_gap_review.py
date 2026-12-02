@@ -199,7 +199,6 @@ def test_upgrade_preserves_historical_gaps_as_pending(tmp_path, monkeypatch):
     import sqlite3
 
     from alembic import command
-    from alembic.script import ScriptDirectory
     from cryptography.fernet import Fernet
     from test_cli_migrate import _config
 
@@ -217,6 +216,9 @@ def test_upgrade_preserves_historical_gaps_as_pending(tmp_path, monkeypatch):
         )
         db.execute(
             "INSERT INTO tokens (digest, name, role, id, created_at) VALUES ('digest', 'name', 'user', 'owner', '2026-01-01')"
+        )
+        db.execute(
+            "INSERT INTO tokens (digest, name, role, id, created_at) VALUES ('admindigest', 'admin', 'admin', 'admin', '2026-01-01')"
         )
         db.execute(
             "INSERT INTO project_members (project_id, token_id, role) VALUES ('default', 'owner', 'member')"
@@ -260,21 +262,41 @@ def test_upgrade_preserves_historical_gaps_as_pending(tmp_path, monkeypatch):
             ).fetchall()
             for table in tables
         }
-    assert cli.main(["migrate"]) == 0
-    assert ScriptDirectory.from_config(config).get_heads() == ["0054"]
-    backups = list(tmp_path.glob("old.sqlite.bak-*"))
-    assert len(backups) == 1
-    with sqlite3.connect(backups[0]) as backup:
+    manifest = tmp_path / "triage.json"
+    backup_path = tmp_path / "old.backup.sqlite"
+    assert (
+        cli.main(["migrate-triage", "--db", str(path), "--output", str(manifest)]) == 0
+    )
+    assert (
+        cli.main(
+            [
+                "migrate-offline",
+                "--db",
+                str(path),
+                "--triage-manifest",
+                str(manifest),
+                "--backup",
+                str(backup_path),
+            ]
+        )
+        == 0
+    )
+    with sqlite3.connect(backup_path) as backup:
         assert backup.execute("SELECT version_num FROM alembic_version").fetchone() == (
             "0041",
         )
     with sqlite3.connect(path) as db:
-        assert {
+        after = {
             table: db.execute(
                 f"SELECT {', '.join(columns[table])} FROM {table} ORDER BY rowid"
             ).fetchall()
             for table in tables
-        } == before
+        }
+        settings = dict(after["settings"])
+        assert settings.pop("legacy_migration.requires_offline_verification") == "1"
+        assert settings.pop("legacy_migration.offline_verified_at")
+        after["settings"] = list(settings.items())
+        assert after == before
         assert db.execute(
             "SELECT id, project_id, owner_id, question, missing, status, reviewed_at, reviewer_id, reviewer_name FROM knowledge_gaps"
         ).fetchone() == (

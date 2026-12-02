@@ -520,10 +520,10 @@ def prepare(c, admin: str, scenario: str, executor, conversation_runner):
 @pytest.mark.parametrize(
     ("scenario", "rest_status", "download_status", "link_status", "mcp_detail"),
     [
-        ("removed", 404, 404, 404, "查询不存在"),
+        ("removed", 404, 404, 404, "Permission required"),
         ("archived", 409, 409, 409, "项目已归档"),
         ("deleting", 409, 409, 409, "项目已归档"),
-        ("revoked", 401, 401, 404, "查询不存在"),
+        ("revoked", 401, 401, 404, "Permission required"),
     ],
 )
 def test_permission_revocation_rejects_all_entrances(
@@ -590,12 +590,15 @@ def test_permission_revocation_rejects_all_entrances(
 
     if scenario != "revoked":
         assert_rejected_audit("query", f"rejected_{rest_status}")
-        assert_rejected_audit("mcp", f"rejected_{rest_status}")
+        assert_rejected_audit(
+            "mcp",
+            "rejected_403" if scenario == "removed" else f"rejected_{rest_status}",
+        )
         assert_rejected_audit("download", f"rejected_{download_status}")
         assert_rejected_audit("download_link_created", f"rejected_{download_status}")
         assert_rejected_audit("download_link_used", f"rejected_{link_status}")
     else:
-        assert_rejected_audit("mcp", "rejected_404")
+        assert_rejected_audit("mcp", "rejected_403")
         assert_rejected_audit("download_link_used", "rejected_404")
 
 

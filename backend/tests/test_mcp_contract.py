@@ -241,19 +241,29 @@ def test_sql_tools_follow_the_uniform_registration_contract(monkeypatch):
     assert too_few.structuredContent["retryable"] is False
 
 
-def test_validate_sql_returns_partition_issues_and_propose_explains_invalid_sql(
-    monkeypatch,
-    tmp_path,
-):
+def _initialized_mcp_requester(tmp_path, monkeypatch):
     from cryptography.fernet import Fernet
+    from fastapi.security import HTTPAuthorizationCredentials
 
-    from semantica_dataagent import sql_validation
-    from semantica_dataagent.app import create_mcp
+    from semantica_dataagent.auth import current_requester
     from semantica_dataagent.cli import initialize
 
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
-    initialize()
+    return current_requester(
+        HTTPAuthorizationCredentials(scheme="bearer", credentials=initialize())
+    )
+
+
+def test_validate_sql_returns_partition_issues_and_propose_explains_invalid_sql(
+    monkeypatch,
+    tmp_path,
+):
+    from semantica_dataagent import sql_validation
+    from semantica_dataagent.app import create_mcp
+    from semantica_dataagent.mcp_context import bind_mcp_context
+
+    requester = _initialized_mcp_requester(tmp_path, monkeypatch)
 
     snapshot = sql_validation.Snapshot(
         [
@@ -284,7 +294,8 @@ def test_validate_sql_returns_partition_issues_and_propose_explains_invalid_sql(
     assert "缺少分区条件" in partition["message"]
     assert "MAX(dt)" in partition["suggestion"]
 
-    proposed = call_registered(server, "propose_query", {"sql": sql})
+    with bind_mcp_context(requester, project_id="default"):
+        proposed = call_registered(server, "propose_query", {"sql": sql})
     assert proposed.isError
     assert proposed.structuredContent["code"] == "invalid_input"
     assert "缺少分区条件" in proposed.structuredContent["message"]
@@ -312,19 +323,23 @@ def test_find_join_path_rejects_table_count_without_loading_snapshot(monkeypatch
     assert result.structuredContent["retryable"] is False
 
 
-def test_get_capabilities_lists_sql_tools(monkeypatch):
+def test_get_capabilities_lists_sql_tools(tmp_path, monkeypatch):
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp
 
     monkeypatch.setattr(
         knowledge, "settings", lambda: {"knowledge_generation": "default"}
     )
-    result = call_registered(create_mcp(), "get_capabilities", {})
+    from semantica_dataagent.mcp_context import bind_mcp_context
+
+    requester = _initialized_mcp_requester(tmp_path, monkeypatch)
+    with bind_mcp_context(requester, project_id="default"):
+        result = call_registered(create_mcp(), "get_capabilities", {})
 
     assert not result.isError
     assert {"validate_sql", "find_join_path"} <= set(result.structuredContent["tools"])
     assert result.structuredContent["project"]["id"] == "default"
-    assert result.structuredContent["projects"] == []
+    assert {row["id"] for row in result.structuredContent["projects"]} == {"default"}
 
 
 def test_project_selection_does_not_add_tool_arguments():
