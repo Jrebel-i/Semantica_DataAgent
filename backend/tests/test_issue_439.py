@@ -473,6 +473,49 @@ def test_physical_seed_expands_back_to_mapping_concept(stores):
     ]
 
 
+def test_physical_field_seed_reverse_mapping_respects_generation(stores):
+    stores.add_node("concept:carrier", name="承运人")
+    stores.add_node("concept:carrier_old", name="旧承运人")
+    stores.add_node("table:flt.flight", name="flight")
+    field = stores.add_node(
+        "field:flt.flight.sales", name="sales", comment="销售承运人"
+    )
+    stores.structural = [("HAS_FIELD", "table:flt.flight", field["ref"])]
+    stores.maps = [
+        {
+            "concept_ref": "concept:carrier",
+            "target_ref": field["ref"],
+            "description": "销售承运人",
+            "condition": "sales_flag = 1",
+            "is_primary": True,
+            "generation": "g",
+        },
+        {
+            "concept_ref": "concept:carrier_old",
+            "target_ref": field["ref"],
+            "description": "旧代销售承运人",
+            "condition": "old_sales_flag = 1",
+            "is_primary": False,
+            "generation": "old",
+        },
+    ]
+    stores.fulltext = [field]
+
+    hits = _by_ref(knowledge.search("销售承运人", "fields", 10))
+
+    assert "concept:carrier" in hits
+    assert "concept:carrier_old" not in hits
+    assert hits["concept:carrier"]["concept_matches"] == [
+        {
+            "name": "承运人",
+            "concept_ref": "concept:carrier",
+            "description": "销售承运人",
+            "condition": "sales_flag = 1",
+            "is_primary": True,
+        }
+    ]
+
+
 def test_multiple_concepts_mapping_same_field_merge_deterministically(stores):
     stores.add_node("concept:carrier_b", name="承运人乙", synonyms=["承运人"])
     stores.add_node("concept:carrier_a", name="承运人甲", synonyms=["承运人"])
