@@ -24,6 +24,7 @@ export function ContextDrawer({
   onChooseCandidate,
   token,
   project,
+  onOpenKnowledge,
   onClose,
 }: {
   messages: Messages;
@@ -37,9 +38,11 @@ export function ContextDrawer({
   onChooseCandidate: (candidate: TableCandidate) => void;
   token: string;
   project?: string;
+  onOpenKnowledge?: () => void;
   onClose: () => void;
 }) {
   const t = messages;
+  const conceptLinkOnly = onOpenKnowledge && citationRef.startsWith("concept:");
   return (
     <aside className="chat-context">
       <div className="context-header">
@@ -58,6 +61,9 @@ export function ContextDrawer({
         </Button>
       </div>
       <div className="context-body">
+        {onOpenKnowledge && (
+          <Button onClick={onOpenKnowledge}>{t.openKnowledgeDetail}</Button>
+        )}
         {citationLoading && <p>{t.loadingCitation}</p>}
         {citationError && <Alert type="error" title={citationError} />}
         {citationCandidates.length > 0 && (
@@ -151,9 +157,11 @@ export function ContextDrawer({
             </div>
           </article>
         ) : (
-          <div className="empty-state">{t.emptyContext}</div>
+          !conceptLinkOnly && (
+            <div className="empty-state">{t.emptyContext}</div>
+          )
         )}
-        {citationDetail?.kind === "message" && (
+        {citationDetail?.kind === "message" && !conceptLinkOnly && (
           <Alert type="info" title={citationDetail.message} />
         )}
       </div>

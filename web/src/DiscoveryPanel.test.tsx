@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { EvolutionPage } from "./EvolutionPage";
 import { DiscoveryPage } from "./DiscoveryPage";
@@ -282,9 +283,9 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
           evidence: {
             sql_clusters: [{ tables: ["shop.dwd_orders"] }],
           },
-          decision: "deduplicated",
-          reason: "already_exists_or_pending",
-          proposal_id: null,
+          decision: "proposed",
+          reason: null,
+          proposal_id: "prop-disc-concept",
           eval_question_id: null,
           created_at: "2026-05-01T01:01:40Z",
         },
@@ -384,10 +385,25 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
   expect(screen.getByText(/shop\.orders\(dt=2026-05-01\)/)).toBeTruthy();
   expect(screen.getByText(/partition_missing_fail_closed/)).toBeTruthy();
   expect(screen.getByText("探活超时：1 个候选跳过")).toBeTruthy();
-  expect(screen.getByText("业务概念")).toBeTruthy();
-  expect(screen.getByText("concept:order_gmv")).toBeTruthy();
 
-  const proposalLink = screen.getByRole("link", { name: "前往纠错审批" });
+  const conceptCandidate = within(
+    screen.getByText("concept:order_gmv").closest("article")!,
+  );
+  expect(conceptCandidate.getByText("业务概念")).toBeTruthy();
+  const conceptLink = conceptCandidate.getByRole("link", {
+    name: "前往纠错审批",
+  });
+  expect(conceptLink.getAttribute("href")).toBe(
+    "/corrections?proposal_id=prop-disc-concept",
+  );
+  fireEvent.click(conceptLink);
+  expect(onNavigateCorrections).toHaveBeenCalledWith("prop-disc-concept");
+
+  const proposalLink = within(
+    screen
+      .getByText("relationship:shop.orders:shop.users:fk_orders_users")
+      .closest("article")!,
+  ).getByRole("link", { name: "前往纠错审批" });
   expect(proposalLink.getAttribute("href")).toBe(
     "/corrections?proposal_id=prop-disc-99",
   );

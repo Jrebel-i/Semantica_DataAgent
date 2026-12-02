@@ -48,6 +48,8 @@ import { useCitations } from "./chat/useCitations";
 import { useAsk } from "./chat/useAsk";
 import { turnFailed } from "./chat/turnEvents";
 import { readErrorDetail } from "./httpErrors";
+import { isKnowledgeDetailRef } from "./paths";
+import { tablePartsFromRef } from "./tableDetail";
 
 const CONVERSATION_LOAD_TIMEOUT_MS = 30_000;
 
@@ -89,7 +91,7 @@ export function ChatPage({
   pendingConceptQuestion?: ConceptQuestionDraft | null;
   onConsumeConceptQuestion?: () => void;
   onNavigateChat?: (conversationId?: string, replace?: boolean) => void;
-  onNavigateKnowledge?: () => void;
+  onNavigateKnowledge?: (ref?: string, project?: string) => void;
   onNavigatePersonalSettings?: () => void;
   language?: Language;
   onChangeLanguage?: () => void;
@@ -719,6 +721,14 @@ export function ChatPage({
   );
   const selectedTable =
     citationDetail?.kind === "table" ? citationDetail.table : null;
+  let knowledgeRef = citationRef;
+  const citationTable = tablePartsFromRef(citationRef);
+  if (citationTable && !citationTable.catalog && selectedTable?.catalog) {
+    const separator = citationRef.indexOf(":") + 1;
+    knowledgeRef = `${citationRef.slice(0, separator)}${selectedTable.catalog}.${citationRef.slice(separator)}`;
+  }
+  const canOpenKnowledge =
+    isKnowledgeDetailRef(knowledgeRef) && (!citationTable || selectedTable);
   const citationHeading = citationRef
     ? citationLabel(citationDetail?.ref ?? citationRef)
     : null;
@@ -1113,6 +1123,11 @@ export function ChatPage({
               token={token}
               project={
                 citationProject === "default" ? undefined : citationProject
+              }
+              onOpenKnowledge={
+                canOpenKnowledge && onNavigateKnowledge
+                  ? () => onNavigateKnowledge(knowledgeRef, citationProject)
+                  : undefined
               }
               onClose={closeCitation}
             />

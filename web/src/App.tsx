@@ -18,6 +18,7 @@ import { BuildPage } from "./BuildPage";
 import { getMessages, type Language, type Messages } from "./i18n";
 import { ChatPage } from "./ChatPage";
 import { KnowledgePage } from "./KnowledgePage";
+import { isKnowledgeDetailRef } from "./paths";
 import { SearchPage } from "./SearchPage";
 import { LanguageSwitcher } from "./LanguageSwitcher";
 import { PluginsPage } from "./PluginsPage";
@@ -209,6 +210,9 @@ export function App() {
   const [newTarget, setNewTarget] = useState<HTMLDivElement | null>(null);
   const [personalOpen, setPersonalOpen] = useState(false);
   const [path, setPath] = useState(window.location.pathname);
+  const [knowledgeQuery, setKnowledgeQuery] = useState(() =>
+    path === "/knowledge" ? window.location.search : "",
+  );
   const shareId = shareIdFromPath(path);
   const [pendingConceptQuestion, setPendingConceptQuestion] =
     useState<ConceptQuestionDraft | null>(null);
@@ -298,7 +302,11 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const onPop = () => setPath(window.location.pathname);
+    const onPop = () => {
+      const { pathname, search } = window.location;
+      setPath(pathname);
+      setKnowledgeQuery(pathname === "/knowledge" ? search : "");
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -388,9 +396,20 @@ export function App() {
     }
     history.pushState(null, "", next);
     setPath(nextPath || "/");
+    setKnowledgeQuery(nextPath === "/knowledge" ? (nextQuery ?? "") : "");
     setDrawerOpen(false);
     setPersonalOpen(false);
   };
+
+  const navigateToKnowledge = (ref?: string, project?: string) => {
+    const params = new URLSearchParams();
+    if (ref) params.set("ref", ref);
+    if (project) params.set("project", project);
+    navigate(params.size ? `/knowledge?${params}` : "/knowledge");
+  };
+  const knowledgeParams = new URLSearchParams(knowledgeQuery);
+  const knowledgeRef = knowledgeParams.get("ref") ?? "";
+  const knowledgeProject = knowledgeParams.get("project") ?? undefined;
 
   const navigateChat = useCallback(
     (nextConversationId?: string, replace = false) => {
@@ -858,6 +877,7 @@ export function App() {
       <SearchPage
         token={token}
         messages={t}
+        onNavigateKnowledge={navigateToKnowledge}
         onAskConcept={(draft) => {
           setPendingConceptQuestion(draft);
           navigateChat();
@@ -866,7 +886,15 @@ export function App() {
     ) : path === "/mcp-access" ? (
       <McpAccessPage token={token} messages={t} />
     ) : path === "/knowledge" ? (
-      <KnowledgePage token={token} messages={t} />
+      <KnowledgePage
+        key={JSON.stringify([knowledgeProject, knowledgeRef])}
+        token={token}
+        messages={t}
+        initialProject={knowledgeProject}
+        initialRef={
+          isKnowledgeDetailRef(knowledgeRef) ? knowledgeRef : undefined
+        }
+      />
     ) : (
       <StatusPage
         messages={t}
@@ -1254,7 +1282,7 @@ export function App() {
                     onConsumeConceptQuestion={() =>
                       setPendingConceptQuestion(null)
                     }
-                    onNavigateKnowledge={() => navigate("/knowledge")}
+                    onNavigateKnowledge={navigateToKnowledge}
                     onNavigatePersonalSettings={() =>
                       navigate("/personal-settings")
                     }

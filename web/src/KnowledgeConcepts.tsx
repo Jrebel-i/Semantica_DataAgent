@@ -200,6 +200,7 @@ export function KnowledgeConceptDetail({
   tables,
   onSelectTable,
   onOpenDocument,
+  onProposeCorrection,
   messages: t,
 }: {
   conceptRef: string;
@@ -208,6 +209,7 @@ export function KnowledgeConceptDetail({
   tables: TableSummary[];
   onSelectTable: (table: TableSummary, field?: string) => void;
   onOpenDocument: (ref: string) => void;
+  onProposeCorrection: (ref: string, name: string) => void;
   messages: Messages;
 }) {
   const [detail, setDetail] = useState<ConceptDetail | null | undefined>();
@@ -251,7 +253,12 @@ export function KnowledgeConceptDetail({
             <p className="detail-subtitle">{detail.description}</p>
           )}
         </div>
-        <Tag>{conceptSourceText(detail.source, t)}</Tag>
+        <div>
+          <Tag>{conceptSourceText(detail.source, t)}</Tag>
+          <Button onClick={() => onProposeCorrection(detail.ref, detail.name)}>
+            {t.proposeCorrection}
+          </Button>
+        </div>
       </header>
       {synonyms.length > 0 && (
         <section className="detail-section">
