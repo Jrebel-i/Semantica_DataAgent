@@ -287,12 +287,9 @@ def check_term_correction_appears_in_queue(ctx: CheckContext) -> dict[str, Any]:
 
 
 def check_no_separate_concept_approval_api(ctx: CheckContext) -> None:
-    response = ctx.rest.get("/openapi.json")
-    ctx.require(
-        response.status_code == 200,
-        f"无法读取服务的 /openapi.json: HTTP {response.status_code} {response.text}",
-    )
-    paths = response.json()["paths"]
+    from semantica_dataagent.app import app
+
+    paths = app.openapi()["paths"]
     writes = {
         (path, method)
         for path, operations in paths.items()
@@ -301,6 +298,22 @@ def check_no_separate_concept_approval_api(ctx: CheckContext) -> None:
         if method in operations
     }
     ctx.require(not writes, f"OpenAPI 暴露了独立的概念写接口: {sorted(writes)}")
+
+    for path in ("/api/v1/concepts", "/api/v1/concepts/{ref}"):
+        ctx.require("get" in paths.get(path, {}), f"OpenAPI 缺少只读路由: GET {path}")
+
+    detail_path = f"/api/v1/concepts/concept:{ORDER_SLUG}"
+    for method, path in (
+        ("POST", f"{detail_path}/approve"),
+        ("PUT", detail_path),
+        ("DELETE", detail_path),
+    ):
+        response = ctx.rest.request(method, path, params=PROJECT)
+        ctx.require(
+            response.status_code in {404, 405},
+            f"概念写接口现场探测预期 HTTP 404 或 405: "
+            f"{method} {path} 返回 HTTP {response.status_code}",
+        )
 
 
 def _current_generation(ctx: CheckContext) -> str:

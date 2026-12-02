@@ -11,7 +11,7 @@
 | 批准后下次构建生效，图里出现对应节点 | `check_approved_discovery_concept_build` 批准一条发现提案，核对 Git 提交中的 `semantic_overrides.yaml`，等自动入队的增量构建成功，再从概念详情读取新 slug 和指向 `field:shop.dwd_orders.amount` 的 MAPS_TO 边。 | PASS |
 | 相同草稿在冷却期内不重复入队 | `check_discovery_queue_and_cooldown` 在待审批和驳回后各重提一次，核对 `duplicates_skipped=1`、`proposals_created=0`，列表始终只有原提案。使用隔离项目默认 30 天冷却期。 | PASS |
 | 术语页提交的纠错出现在审批列表 | `check_term_correction_appears_in_queue` 核对结构化提交返回 201、原提案出现在待审批列表，以及仅提供文本 `patch` 时返回 422。术语页提交和待审批角标见 [KnowledgePage.test.tsx](../web/src/KnowledgePage.test.tsx#L2170)。 | REST PASS，前端引用组件测试 |
-| 无新增独立概念审批 API | `check_no_separate_concept_approval_api` 请求 `/openapi.json` 并检查概念路径的写方法。应用关闭 HTTP OpenAPI 路由，两轮实测均返回 404。另用现有 `python -m semantica_dataagent.openapi` 导出同一应用的契约，含 `concept` 的路径只有只读列表和详情。 | REST FAIL（HTTP 404），离线契约 PASS |
+| 无新增独立概念审批 API | 应用关闭 HTTP OpenAPI 路由，故 `check_no_separate_concept_approval_api` 用进程内路由表加现场写方法探测。检查通过 `app.openapi()["paths"]` 确认概念列表和详情的两个 GET 路由存在，且含 `concept` 的路径均无 POST、PUT、PATCH、DELETE。带 `project=default` 探测审批 POST、详情 PUT 和 DELETE，实测分别返回 404、405、405。 | PASS |
 | 补充端到端验收中，批准后发布的业务别名能查回 | `check_approved_alias_is_searchable` 在同一项目提交遗漏的业务别名，批准后等增量构建发布新知识代，核对概念详情的 `synonyms`、指向 `field:shop.orders.id` 的 MAPS_TO，以及 `scope=concepts` 的别名命中。 | REST／图 PASS |
 | 补充端到端验收中，构建失败时能发现失败且旧知识代继续对外服务 | `check_failed_correction_build_keeps_published_aliases` 用非法的 `fields.json` 触发源读取失败，核对批准已写入 YAML、后续增量构建失败、当前知识代及已发布同义词保持一致。 | REST／图 PASS |
 | 补充端到端验收中，从答案引用进入知识详情，并在审批页定位关联构建及状态，以同一项目和原问题复查引用 | #449 的引用深链见 [App.test.tsx](../web/src/App.test.tsx#L1867)。审批后构建追踪与原问题复查缺少提案关联构建、原问题及问答轮次的前端契约和界面。 | 未复验／依赖 #451（待建） |
@@ -41,4 +41,4 @@ uv run --directory backend python tests/e2e/harness.py \
   --log "$scratch/e2e-450-dev.log"
 ```
 
-主轮日志为 `~/wt/sda/scratch/434/e2e-450-dev.log`，6 条检查通过，1 条因 OpenAPI 路由关闭失败。仅复验失败项的日志为 `~/wt/sda/scratch/434/e2e-450-dev-failed-only.log`。两轮均确认 `neo4j.remaining=0` 和 `milvus.remaining=[]`。
+主轮日志为 `.issue-450/rework/e2e-450-rework.log`，7 条检查通过。独立概念审批 API 检查的单独复验日志为 `.issue-450/rework/approval-pass.log`，1 条检查通过。两轮均记录 `checks_ok: true`、`E2E_DONE exit=0`、`cleanup_ok: true`、`neo4j.remaining=0` 和 `milvus.remaining=[]`。
