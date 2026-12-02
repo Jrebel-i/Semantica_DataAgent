@@ -36,6 +36,7 @@ class Stores:
                     item
                     for item in self.concepts
                     if term
+                    and term
                     in {s.strip().lower() for s in [item["name"], *item["synonyms"]]}
                 ),
                 key=lambda item: item["ref"],
@@ -111,6 +112,19 @@ def test_unrecognized_internal_scope_is_rejected(stores):
         table_api.search_knowledge("订单", "concept")
 
 
+def test_tables_scope_does_not_return_concepts(stores):
+    stores.concepts = [SALES]
+    stores.fulltext = [SALES, TABLE]
+    stores.vectors = [SALES, TABLE]
+    hits = knowledge.search("订单", "tables", 5)
+    assert [hit["ref"] for hit in hits] == [TABLE["ref"]]
+
+
+def test_blank_query_does_not_match_blank_alias(stores):
+    stores.concepts = [{"ref": "concept:blank", "name": "   ", "synonyms": []}]
+    assert knowledge.search("   ", "all", 5) == []
+
+
 @pytest.mark.parametrize("vector", [False, True])
 def test_alias_and_fulltext_are_one_confidence_channel(stores, vector):
     stores.concepts = stores.fulltext = [SALES]
@@ -164,11 +178,32 @@ def test_table_sharing_ambiguous_alias_caps_dual_hit(stores):
     )
 
 
+def test_omitted_table_is_still_capped_by_shared_alias(stores):
+    stores.concepts = [
+        {**SALES, "ref": f"concept:orders_{suffix}"} for suffix in "abcd"
+    ]
+    stores.fulltext = stores.vectors = [TABLE]
+    [hit] = knowledge.search("订单", "all", 1)
+    assert (hit["ref"], set(hit["sources"]), hit["confidence"]) == (
+        TABLE["ref"],
+        {"fulltext", "vector"},
+        "medium",
+    )
+
+
 def test_alias_ranking_beats_a_fulltext_only_match(stores):
     stores.concepts = [SALES]
     stores.fulltext = [TABLE]
     hits = knowledge.search("订单", "all", 5)
     assert [h["ref"] for h in hits] == [SALES["ref"], TABLE["ref"]]
+
+
+def test_alias_does_not_outrank_a_dual_channel_match(stores):
+    stores.concepts = [SALES]
+    stores.fulltext = stores.vectors = [TABLE]
+    hits = knowledge.search("订单", "all", 5)
+    assert [h["ref"] for h in hits] == [TABLE["ref"], SALES["ref"]]
+    assert [h["confidence"] for h in hits] == ["high", "medium"]
 
 
 def test_alias_weight_is_measured_between_fulltext_and_exact():
