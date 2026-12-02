@@ -64,7 +64,10 @@ async def lifespan(application):
     from .agent_sandbox import cleanup_orphans
     from .conversation_api import cleanup_expired_sessions
     from .db import QueryAudit, QueryExecution, Turn
+    from .permissions import sync_preset_roles
 
+    with sessions().begin() as db:
+        sync_preset_roles(db)
     await asyncio.to_thread(project_context.recover_projects)
     from .project_deletion import recover_project_deletions
 
@@ -400,9 +403,25 @@ def revoke_token(
     )
 
 
-@app.get("/api/v1/me")
-def me(role: Annotated[str, Depends(current_user)]) -> dict[str, str]:
-    return {"role": role}
+class MeView(BaseModel):
+    role: Literal["user", "admin"]
+    user_id: str
+    name: str
+    permissions: list[str]
+
+
+@app.get("/api/v1/me", response_model=MeView)
+def me(requester: Annotated[Requester, Depends(current_requester)]):
+    from .permissions import platform_permissions
+
+    with sessions()() as db:
+        user = db.get(User, requester.id)
+        return MeView(
+            role=requester.role,
+            user_id=requester.id,
+            name=user.name,
+            permissions=sorted(platform_permissions(db, requester.id)),
+        )
 
 
 @app.get("/api/v1/assistant-defaults")
@@ -1040,9 +1059,11 @@ from .rerank_api import router as rerank_router
 app.include_router(discovery_router)
 app.include_router(pull_instances_router)
 app.include_router(rerank_router)
+from .role_api import router as role_router
 from .user_api import router as user_router
 
 app.include_router(user_router)
+app.include_router(role_router)
 
 
 def _mcp_project_id() -> str:

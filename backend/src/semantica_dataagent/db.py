@@ -58,6 +58,37 @@ class RevokedCredentialDigest(Base):
     )
 
 
+class Role(Base):
+    __tablename__ = "roles"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    scope: Mapped[str]  # "platform" | "project"
+    preset: Mapped[bool] = mapped_column(default=False, server_default="0")
+    delegatable: Mapped[bool] = mapped_column(default=False, server_default="0")
+    permissions: Mapped[str] = mapped_column(default="[]", server_default="[]")
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
+class PlatformRoleBinding(Base):
+    __tablename__ = "platform_role_bindings"
+    user_id: Mapped[str] = mapped_column(primary_key=True)
+    role_id: Mapped[str] = mapped_column(primary_key=True)
+    granted_by: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
+class ProjectRoleBinding(Base):
+    """Project-scoped grants; ``project_id`` is part of the NOT NULL primary key."""
+
+    __tablename__ = "project_role_bindings"
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(primary_key=True)
+    role_id: Mapped[str] = mapped_column(primary_key=True)
+    granted_by: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
 @event.listens_for(Token, "after_insert")
 def _sync_user_after_token_insert(_mapper, connection, target: Token) -> None:
     created = target.created_at or datetime.now(UTC)

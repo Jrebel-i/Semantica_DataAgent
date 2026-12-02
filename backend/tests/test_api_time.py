@@ -478,6 +478,10 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
     assert admin_user_restored.status_code == 200, admin_user_restored.text
 
     payloads = {
+        "admin_roles": c.get("/api/v1/admin/roles", headers=headers).json(),
+        "admin_role": c.get(
+            "/api/v1/admin/roles/platform_admin", headers=headers
+        ).json(),
         "admin_users": c.get("/api/v1/admin/users", headers=headers).json(),
         "admin_user": c.get(
             f"/api/v1/admin/users/{admin_user_id}", headers=headers
