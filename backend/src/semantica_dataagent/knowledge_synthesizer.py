@@ -46,11 +46,13 @@ from .semantic_overrides import (
     empty_overrides_doc,
     load_overrides_file,
     merge_overrides_doc,
+    normalize_override_document,
     normalize_structured_patch,
     override_file_path,
     run_l1_gate,
     scrub_untrusted_text,
     validate_markdown_relpath,
+    validate_override_document,
 )
 from .storage_errors import StorageUnavailable
 
@@ -988,6 +990,15 @@ def _override_matches_existing(
                 )
             ):
                 return False
+        if any(candidate.get(section, {}) != {} for section in _OVERRIDE_SECTIONS):
+            # Mixed patches must be valid and wholly covered. A fuzzy legacy
+            # entry match could hide a real change in the mixed patch.
+            try:
+                base = normalize_override_document(dict(existing_doc))
+                return merge_overrides_doc(base, dict(candidate)) == base
+            except ValueError:
+                return False
+        return not validate_override_document(dict(candidate))
     for section in ("tables", "fields"):
         cand_sec = candidate.get(section) or {}
         exist_sec = existing_doc.get(section) or {}

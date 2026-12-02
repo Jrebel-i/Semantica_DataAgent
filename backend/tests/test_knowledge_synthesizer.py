@@ -1544,6 +1544,25 @@ def test_concept_synthesis_preserves_novel_content_and_detects_duplicates(
     [kept] = synthesize(patch, changed, skip_duplicates=True)
     assert kept.structured_patch["concepts"] == changed["concepts"]
 
+    malformed = {**patch, "tables": ["shop.orders"]}
+    invalid, valid = synthesize(malformed, changed)
+    assert not invalid.gate_report["passed"]
+    assert not invalid.is_duplicate
+    assert valid.gate_report["passed"]
+    assert not valid.is_duplicate
+    invalid_version = {**patch, "version": 2}
+    items = synthesize(invalid_version, skip_duplicates=True)
+    assert len(items) == 1
+    [invalid] = items
+    assert not invalid.is_duplicate
+    assert not invalid.gate_report["passed"]
+
+    same_content = {**changed, "tables": ["shop.orders"]}
+    invalid, valid = synthesize(same_content, changed)
+    assert not invalid.gate_report["passed"]
+    assert valid.gate_report["passed"]
+    assert not valid.is_duplicate
+
 
 def test_concept_explicit_target(tmp_path, monkeypatch):
     from semantica_dataagent import knowledge_synthesizer as synth
@@ -1618,5 +1637,15 @@ def test_mixed_concept_coverage_requires_all_entries():
     assert synth.override_coverage(mixed, concept, None) == (frozenset(), frozenset())
     assert synth.override_coverage(mixed, mixed, None) == (
         frozenset({("concepts", "booking"), ("tables", "shop.orders")}),
+        frozenset(),
+    )
+    changed_table = {
+        **mixed,
+        "tables": {
+            "shop.orders": {**mixed["tables"]["shop.orders"], "comment": "订单明细"}
+        },
+    }
+    assert synth.override_coverage(mixed, changed_table, None) == (
+        frozenset(),
         frozenset(),
     )
