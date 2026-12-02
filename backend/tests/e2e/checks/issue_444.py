@@ -62,14 +62,36 @@ def check_concept_proposal_duplication(ctx):
         repeated["is_duplicate"] and repeated["duplicate_of"] == expected_duplicate,
         f"expected {expected_duplicate} for the resubmission: {repeated}",
     )
-    updated = validate(
-        {
-            "version": 1,
-            "concepts": {slug: {**concept, "description": "包含未出票订单"}},
-        }
-    )
+    changed_patch = {
+        "version": 1,
+        "concepts": {slug: {**concept, "description": "包含未出票订单"}},
+    }
+    updated = validate(changed_patch)
     ctx.require(
         updated["passed"] and not updated["is_duplicate"],
         f"changed concept should remain eligible: {updated}",
     )
-    return {"target": target, "duplicate_of": repeated["duplicate_of"]}
+
+    response = ctx.rest.post(f"/api/v1/corrections/{proposal['id']}/reject")
+    ctx.require(response.is_success, response.text)
+    ctx.require(
+        response.json()["status"] == "rejected",
+        f"concept proposal was not rejected: {response.text}",
+    )
+    cooled_down = validate(structured_patch)
+    expected_suppression = f"suppressed_proposal:{proposal['id']}"
+    ctx.require(
+        cooled_down["is_duplicate"]
+        and cooled_down["duplicate_of"] == expected_suppression,
+        f"expected {expected_suppression} after rejection: {cooled_down}",
+    )
+    updated = validate(changed_patch)
+    ctx.require(
+        updated["passed"] and not updated["is_duplicate"],
+        f"changed concept should remain eligible during cooldown: {updated}",
+    )
+    return {
+        "target": target,
+        "duplicate_of": repeated["duplicate_of"],
+        "cooldown_duplicate_of": cooled_down["duplicate_of"],
+    }
