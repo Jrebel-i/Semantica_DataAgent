@@ -17,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import (
     corrections,
+    knowledge,
     knowledge_synthesizer,
     plugins,
     project_context,
@@ -33,6 +34,7 @@ from .db import (
     Setting,
     sessions,
 )
+from .discovery_runner import _concept_mapping_gate_errors
 from .mcp_context import bind_mcp_context
 from .permissions import (
     SCHEDULED_EVOLUTION_PRINCIPAL_ID,
@@ -452,7 +454,8 @@ def _build_batch_inputs(
 
     description = (
         f"基于 {len(batch)} 条线上人机对话追踪记录（时间窗 {_iso_utc(window_since) or '起始'} ~ "
-        f"{_iso_utc(window_until)}），归纳高频业务指标口径、用户隐性纠偏与缺失表/字段说明：\n\n"
+        f"{_iso_utc(window_until)}），归纳高频业务指标口径、用户隐性纠偏与缺失表/字段说明。"
+        "从对话归纳用户说法对应的业务概念、同义词与字段映射，据此提出新增概念或更新已有概念的映射：\n\n"
         + "\n".join(convo_lines)
     )
     raw_evidence = {
@@ -848,6 +851,7 @@ def execute_evolution_run(
 
             model_returned = True
             proposals_generated += len(synthesized)
+            tables = None
             for cand in synthesized:
                 if cand.is_duplicate:
                     duplicates_skipped += 1
@@ -855,6 +859,16 @@ def execute_evolution_run(
                 if not cand.gate_report.get("passed", False):
                     l1_rejected += 1
                     continue
+                concepts = (cand.structured_patch or {}).get("concepts", {})
+                if any(concept.get("maps_to") for concept in concepts.values()):
+                    if tables is None:
+                        # The model sees a shortlist, which can hide catalog ambiguity.
+                        tables = knowledge.describe(
+                            summary=False, project_id=project_id
+                        )
+                    if _concept_mapping_gate_errors(cand, tables):
+                        l1_rejected += 1
+                        continue
                 try:
                     actor = _authorize_stage()
                     created = _persist_evolution_proposal(

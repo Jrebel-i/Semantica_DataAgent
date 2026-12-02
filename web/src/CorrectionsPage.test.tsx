@@ -1606,62 +1606,80 @@ test("displays explicit source and destination badges and filters feedback propo
   ).toBeTruthy();
 });
 
-test("业务概念提案显示类型标签和结构化 concepts diff", async () => {
-  const structuredPatch = {
-    version: 1,
-    concepts: { "retail-orders": { name: "零售订单", synonyms: ["交易"] } },
-  };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) => {
-      if (url === "/api/v1/projects")
-        return Response.json([
-          {
-            id: "default",
-            name: "业务数据",
-            type: "warehouse",
-            status: "active",
-            my_role: "admin",
-          },
-        ]);
-      if (url === "/api/v1/corrections?project=default")
-        return Response.json([
-          {
-            id: "concept-proposal",
-            target: "concept:retail-orders",
-            reason: "补充术语",
-            diff: "",
-            patch: "",
-            structured_patch: structuredPatch,
-            status: "pending",
-            source: "discovery",
-            target_kind: "override",
-            gate_report: {
-              passed: true,
-              checks: [],
-              errors: [],
-              discovery_evidence: {
-                run_id: "drun-concepts",
-                candidate_kind: "concept",
+test.each(["discovery", "evolution"])(
+  "%s 业务概念提案显示类型标签和结构化 concepts diff",
+  async (source) => {
+    const structuredPatch = {
+      version: 1,
+      concepts: { "retail-orders": { name: "零售订单", synonyms: ["交易"] } },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/v1/projects")
+          return Response.json([
+            {
+              id: "default",
+              name: "业务数据",
+              type: "warehouse",
+              status: "active",
+              my_role: "admin",
+            },
+          ]);
+        if (url === "/api/v1/corrections?project=default")
+          return Response.json([
+            {
+              id: "concept-proposal",
+              target: "concept:retail-orders",
+              reason: "补充术语",
+              diff: "",
+              patch: "",
+              structured_patch: structuredPatch,
+              status: "pending",
+              source,
+              target_kind: "override",
+              gate_report: {
+                passed: true,
+                checks: [],
+                errors: [],
+                ...(source === "evolution"
+                  ? {
+                      evidence: {
+                        trigger_evidence: {
+                          evolution_run_id: "erun-concepts",
+                        },
+                      },
+                    }
+                  : {
+                      discovery_evidence: {
+                        run_id: "drun-concepts",
+                        candidate_kind: "concept",
+                      },
+                    }),
               },
             },
-          },
-        ]);
-      return Response.json([]);
-    }),
-  );
-  const { container } = render(
-    <CorrectionsPage token="token" messages={getMessages("zh")} />,
-  );
-  fireEvent.click(await screen.findByRole("button", { name: /retail-orders/ }));
-  expect(container.querySelector(".diff-viewer-body")?.textContent).toContain(
-    '"concepts"',
-  );
-  expect(container.querySelector(".diff-viewer-body")?.textContent).toContain(
-    '"零售订单"',
-  );
-  expect(await screen.findByText("业务概念")).toBeTruthy();
-  expect((screen.getByLabelText("修改内容") as HTMLTextAreaElement).value).toBe(
-    JSON.stringify(structuredPatch, null, 2),
-  );
-});
+          ]);
+        return Response.json([]);
+      }),
+    );
+    const { container } = render(
+      <CorrectionsPage token="token" messages={getMessages("zh")} />,
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: /retail-orders/ }),
+    );
+    expect(container.querySelector(".diff-viewer-body")?.textContent).toContain(
+      '"concepts"',
+    );
+    expect(container.querySelector(".diff-viewer-body")?.textContent).toContain(
+      '"零售订单"',
+    );
+    expect(await screen.findByText("业务概念")).toBeTruthy();
+    if (source === "evolution") {
+      expect(screen.getByText(/erun-concepts/)).toBeTruthy();
+    }
+    expect(
+      (screen.getByLabelText("修改内容") as HTMLTextAreaElement).value,
+    ).toBe(JSON.stringify(structuredPatch, null, 2));
+  },
+);
