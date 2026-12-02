@@ -31,17 +31,20 @@ from .db import (
     AgentCredential,
     Conversation,
     PersonalDtbToken,
+    Project,
     QueryAudit,
     QueryExecution,
-    Token,
+    RevokedCredentialDigest,
     Turn,
+    User,
     digest,
     sessions,
 )
 from .dtb_ai_gateway import column_names
 from .failure_diagnostics import safe_dtb_category, safe_query_stage
+from .permissions import effective_permissions, evaluate
 from .plugins import ExecutorAuthenticationError, ExecutorError, configured
-from .project_api import require_query_project_access, resolve_project_scope
+from .project_api import require_query_project_access
 from .project_context import DEFAULT_PROJECT_ID, ProjectNotFound, project_is_frozen
 from .project_context import project_type as _project_type
 from .table_catalog import (
@@ -573,6 +576,37 @@ def _cleanup_expired_conversation_results(query_id: str, user: Requester) -> Non
                 db.delete(row)
 
 
+def _resolve_plan_project_id(db, project_id: str | None, user: Requester) -> str:
+    if project_id is not None:
+        return project_id
+    accessible = [
+        row.id
+        for row in db.query(Project).order_by(Project.created_at, Project.id).all()
+        if "project.read" in effective_permissions(db, user.id, row.id)
+    ]
+    if DEFAULT_PROJECT_ID in accessible:
+        return DEFAULT_PROJECT_ID
+    if len(accessible) == 1:
+        return accessible[0]
+    raise HTTPException(status_code=422, detail="请指定项目")
+
+
+def _require_sql_execute_permission(
+    user: Requester,
+    project_id: str,
+    *,
+    not_found_detail: str = "Project not found",
+) -> None:
+    with sessions()() as db:
+        require_query_project_access(
+            db,
+            project_id,
+            user,
+            permission="sql.execute",
+            not_found_detail=not_found_detail,
+        )
+
+
 @router.post("/api/v1/queries/plan")
 async def plan(
     body: PlanInput,
@@ -580,15 +614,19 @@ async def plan(
     request: Request,
 ):
     project = request.query_params.get("project")
-    scope = resolve_project_scope(project, user)
-    return await _create_plan(body, user, project_id=scope.project_id)
+    with sessions()() as db:
+        resolved_project_id = _resolve_plan_project_id(db, project, user)
+    return await _create_plan(body, user, project_id=resolved_project_id)
 
 
 async def _create_plan(
     body, user, conversation_id=None, turn_id=None, source=None, project_id=None
 ):
-    tree = _validate_sql(body.sql)
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
+    _require_sql_execute_permission(
+        user, resolved_project_id, not_found_detail="Project not found"
+    )
+    tree = _validate_sql(body.sql)
     try:
         tables, latest_partition = _partition_analysis(tree, project_id=project_id)
     except HTTPException:
@@ -651,11 +689,13 @@ async def propose_query(sql: str, project_id: str | None = None) -> dict:
     if not isinstance(sql, str) or not sql.strip():
         raise ToolInvalidInput("sql 参数不能为空")
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
+    user = current_requester()
     try:
-        if _project_type(resolved_project_id) == "document":
-            raise ToolInvalidInput("文档型项目不支持查询执行器，仅支持知识问答")
-    except ProjectNotFound as exc:
-        raise ToolInvalidInput("项目不存在") from exc
+        _require_sql_execute_permission(
+            user, resolved_project_id, not_found_detail="项目不存在"
+        )
+    except HTTPException as exc:
+        raise ToolInvalidInput(str(exc.detail)) from exc
     validation = (
         sql_validation.validate_sql(sql, dialect="doris")
         if project_id in (None, "default")
@@ -682,7 +722,7 @@ async def propose_query(sql: str, project_id: str | None = None) -> dict:
     try:
         return await _create_plan(
             PlanInput(sql=sql),
-            current_requester(),
+            user,
             conversation_id,
             int(supplied_turn) if supplied_turn else None,
             project_id=project_id,
@@ -715,11 +755,6 @@ async def execute_query(
     if current_conversation_id():
         raise ToolInvalidInput("在线查询须在会话中确认")
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
-    try:
-        if _project_type(resolved_project_id) == "document":
-            raise ToolInvalidInput("文档型项目不支持查询执行器，仅支持知识问答")
-    except ProjectNotFound as exc:
-        raise ToolInvalidInput("项目不存在") from exc
     user = current_requester()
     try:
         if sql:
@@ -742,9 +777,24 @@ async def execute_query(
             kind="mcp",
             expected_project_id=project_id,
         )
-        result["download_urls"] = _download_links(
-            confirmation_id, user, public_base_url()
-        )
+        can_download = False
+        with sessions()() as db:
+            project_row = db.get(Project, resolved_project_id)
+            if project_row is not None:
+                can_download = evaluate(
+                    db,
+                    user.id,
+                    "result.download",
+                    project_row.id,
+                    project_type=project_row.type,
+                    project_frozen=project_row.status in ("archived", "deleting"),
+                ).allowed
+        if can_download:
+            result["download_urls"] = _download_links(
+                confirmation_id, user, public_base_url()
+            )
+        else:
+            result["download_urls"] = {}
         return result
     except HTTPException as exc:
         if exc.status_code == 503:
@@ -767,7 +817,7 @@ async def _execute(
         saved_plan, project_id = _resolved_plan_project(db, row)
         if expected_project_id is not None and project_id != expected_project_id:
             raise HTTPException(404, "查询不存在")
-        require_query_project_access(db, project_id, user)
+        require_query_project_access(db, project_id, user, permission="sql.execute")
         plugin, config = _call_config(project_id)
         limit = body.limit if body.limit is not None else config.get("row_limit", 1000)
         if limit > config.get("row_limit", 1000):
@@ -921,25 +971,36 @@ def audit_revoked_token_attempt(
     """
     if credentials is None or credentials.scheme.lower() != "bearer":
         return
+    token_digest = digest(credentials.credentials)
     with sessions().begin() as db:
-        token = db.get(Token, digest(credentials.credentials))
-        if token is not None:
-            if not token.revoked:
+        credential_version: int | None = None
+        user = db.query(User).filter(User.credential_digest == token_digest).first()
+        if user is not None:
+            if user.status == "active":
                 return
-            owner_id = token.id
+            owner_id = user.id
+            credential_version = user.credential_version
         else:
-            scoped = db.get(AgentCredential, digest(credentials.credentials))
-            if scoped is None:
-                return
-            owner = db.query(Token).filter_by(id=scoped.owner_id).first()
-            if owner is None or not owner.revoked:
-                return
-            owner_id = owner.id
-        detail = {"entry": kind}
+            revoked = db.get(RevokedCredentialDigest, token_digest)
+            if revoked is not None:
+                owner_id = revoked.user_id
+                credential_version = revoked.credential_version
+            else:
+                scoped = db.get(AgentCredential, token_digest)
+                if scoped is None:
+                    return
+                owner = db.get(User, scoped.owner_id)
+                if owner is None:
+                    return
+                owner_id = owner.id
+                credential_version = scoped.credential_version
+        detail: dict[str, object] = {"entry": kind}
         if query_id is not None:
             detail["query_id"] = query_id
         if stage is not None:
             detail["stage"] = stage
+        if credential_version is not None:
+            detail["credential_version"] = credential_version
         db.add(
             QueryAudit(
                 id=uuid.uuid4().hex,
@@ -953,12 +1014,22 @@ def audit_revoked_token_attempt(
         )
 
 
-def _audit_mcp_rejection(db, owner_id: str, status_code: int, stage: str) -> None:
+def _audit_mcp_rejection(
+    db,
+    owner_id: str,
+    status_code: int,
+    stage: str,
+    *,
+    credential_version: int | None = None,
+) -> None:
+    detail: dict[str, object] = {"entry": "mcp", "stage": stage}
+    if credential_version is not None:
+        detail["credential_version"] = credential_version
     db.add(
         QueryAudit(
             id=uuid.uuid4().hex,
             owner_id=owner_id,
-            sql=json.dumps({"entry": "mcp", "stage": stage}, ensure_ascii=False),
+            sql=json.dumps(detail, ensure_ascii=False),
             kind="mcp",
             status=f"rejected_{status_code}",
             row_count=None,
@@ -977,37 +1048,63 @@ def audit_mcp_authentication_rejection(
     """Audit an MCP rejection that happens before tool dispatch.
 
     The identity always comes from the credential record, never from request
-    headers or the body.  A 401 needs a real revoked token (or the revoked
-    owner of a real agent credential); a 409 needs an agent credential whose
-    stored conversation and turn match the request and whose stored project is
-    frozen.  Unknown credentials and forged header values write no audit.  No
-    query id can be proven at this stage, so none is stored.
+    headers or the body.  A 401 needs a disabled user's token, a replaced login
+    digest in ``revoked_credential_digests``, or a real agent credential whose
+    owner is disabled or rotated credentials; a 409 needs an agent credential
+    whose stored conversation and turn match the request and whose stored
+    project is frozen.  Unknown credentials and forged header values write no
+    audit.  No query id can be proven at this stage, so none is stored.
     """
     if status_code not in (401, 409):
         return
     if credentials is None or credentials.scheme.lower() != "bearer":
         return
+    token_digest = digest(credentials.credentials)
     with sessions().begin() as db:
-        token = db.get(Token, digest(credentials.credentials))
-        if token is not None:
-            if status_code != 401 or not token.revoked:
+        credential_version: int | None = None
+        user = db.query(User).filter(User.credential_digest == token_digest).first()
+        if user is not None:
+            if status_code != 401 or user.status == "active":
                 return
-            owner_id = token.id
+            owner_id = user.id
         else:
-            scoped = db.get(AgentCredential, digest(credentials.credentials))
-            if scoped is None:
-                return
-            if status_code == 409 and (
-                scoped.conversation_id != conversation_id
-                or str(scoped.turn_id) != turn_id
-                or not project_is_frozen(scoped.project_id)
-            ):
-                return
-            owner = db.query(Token).filter_by(id=scoped.owner_id).first()
-            if owner is None or (status_code == 401 and not owner.revoked):
-                return
-            owner_id = owner.id
-        _audit_mcp_rejection(db, owner_id, status_code, "authentication")
+            revoked = db.get(RevokedCredentialDigest, token_digest)
+            if revoked is not None:
+                if status_code != 401:
+                    return
+                owner_id = revoked.user_id
+                credential_version = revoked.credential_version
+            else:
+                scoped = db.get(AgentCredential, token_digest)
+                if scoped is None:
+                    return
+                if status_code == 409 and (
+                    scoped.conversation_id != conversation_id
+                    or str(scoped.turn_id) != turn_id
+                    or not project_is_frozen(scoped.project_id)
+                ):
+                    return
+                owner = db.get(User, scoped.owner_id)
+                if owner is None:
+                    return
+                if status_code == 401 and (
+                    owner.status == "active"
+                    and owner.credential_version == scoped.credential_version
+                ):
+                    return
+                owner_id = owner.id
+                if (
+                    status_code == 401
+                    and owner.credential_version != scoped.credential_version
+                ):
+                    credential_version = scoped.credential_version
+        _audit_mcp_rejection(
+            db,
+            owner_id,
+            status_code,
+            "authentication",
+            credential_version=credential_version,
+        )
 
 
 def audit_mcp_project_rejection(owner_id: str, status_code: int) -> None:
@@ -1015,7 +1112,7 @@ def audit_mcp_project_rejection(owner_id: str, status_code: int) -> None:
     if status_code not in (404, 409):
         return
     with sessions().begin() as db:
-        if db.query(Token).filter_by(id=owner_id).first() is None:
+        if db.get(User, owner_id) is None:
             return
         _audit_mcp_rejection(db, owner_id, status_code, "project_resolution")
 
@@ -1149,16 +1246,34 @@ def get_result(query_id: str, user: Annotated[Requester, Depends(current_request
         row = db.get(QueryExecution, query_id)
         if row is None or row.owner_id != user.id:
             raise HTTPException(404, "查询不存在")
+        saved_plan, project_id = _resolved_plan_project(db, row)
+        try:
+            require_query_project_access(
+                db,
+                project_id,
+                user,
+                permission="history.read_own",
+                allow_archived=True,
+            )
+        except HTTPException as exc:
+            if exc.status_code == 403:
+                raise HTTPException(404, "查询不存在") from None
+            raise
         result = json.loads(row.rows) if row.rows else None
-        project_id = _plan_project_id(db, row)
-        _, config = _call_config(project_id)
+        row_limit = saved_plan.get("row_limit", 1000)
+        try:
+            _, config = _call_config(project_id)
+            row_limit = config.get("row_limit", row_limit)
+        except HTTPException as exc:
+            if exc.status_code not in (422, 503):
+                raise
         return {
             "id": row.id,
             "status": row.status,
             "row_count": row.row_count,
             "elapsed_ms": row.elapsed_ms,
             "columns": result.get("columns") if result else None,
-            "rows": result["data"][: config.get("row_limit", 1000)] if result else None,
+            "rows": result["data"][:row_limit] if result else None,
         }
 
 
@@ -1246,10 +1361,12 @@ def _plan_project_id(db, row, *, not_found_detail: str = "查询不存在") -> s
     return project_id
 
 
-def _require_query_project_access(db, row, user: Requester) -> str:
+def _require_query_project_access(
+    db, row, user: Requester, *, permission: str = "result.download"
+) -> str:
     """All query access follows the project recorded on the plan itself."""
     project_id = _plan_project_id(db, row)
-    require_query_project_access(db, project_id, user)
+    require_query_project_access(db, project_id, user, permission=permission)
     return project_id
 
 
@@ -1343,9 +1460,14 @@ async def download_link(query_id: str, format: str, expires: str, signature: str
         if row is None:
             raise HTTPException(404, "查询结果不存在")
         owner_id = row.owner_id
-        user = Requester(id=row.owner_id, role="user", token="")
+        owner = db.get(User, owner_id)
+        user = Requester(
+            id=owner_id,
+            role=owner.role if owner is not None else "",
+            token="",
+        )
         try:
-            _require_query_project_access(db, row, user)
+            _require_query_project_access(db, row, user, permission="result.download")
         except HTTPException as exc:
             denial = exc
     if denial is not None:

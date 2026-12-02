@@ -40,7 +40,6 @@ from .db import (
     DiscoveryRun,
     Project,
     ProjectDiscoveryConfig,
-    Token,
     sessions,
 )
 from .discovery_executor import (
@@ -51,6 +50,13 @@ from .discovery_executor import (
 )
 from .fk_probing import FkCandidate, FkProbeOutcome
 from .mcp_context import bind_mcp_context
+from .permissions import (
+    SCHEDULED_DISCOVERY_PRINCIPAL_ID,
+    BackgroundAuthorizationError,
+    SystemPrincipal,
+    authorize_background_initiator,
+    authorize_scheduled_principal,
+)
 from .query_history_miner import (
     QueryHistoryMiningResult,
     QueryTemplateCluster,
@@ -60,7 +66,7 @@ from .semantic_overrides import GateValidationError
 
 logger = logging.getLogger(__name__)
 
-DISCOVERY_SCHEDULER_ID = "discovery-scheduler"
+DISCOVERY_SCHEDULER_ID = SCHEDULED_DISCOVERY_PRINCIPAL_ID
 MAX_EVAL_DRAFTS_PER_RUN = 20
 DEFAULT_TOP_TEMPLATES = 20
 MAX_TOP_TEMPLATES = 100
@@ -473,12 +479,16 @@ def _update_run_fields(
             row.config_snapshot = json.dumps(snapshot, ensure_ascii=False)
 
 
-def _requester_for_owner(owner_id: str) -> Requester:
+def _requester_for_owner(
+    owner_id: str | None, project_id: str | None = None
+) -> Requester:
     with sessions()() as db:
-        tok = db.query(Token).filter(Token.id == owner_id).first()
-        if tok is not None:
-            return Requester(id=tok.id, role=tok.role, token="")
-    return Requester(id=owner_id, role="admin", token="")
+        return authorize_background_initiator(
+            db,
+            user_id=owner_id,
+            permission="discovery.manage",
+            project_id=project_id or project_context.DEFAULT_PROJECT_ID,
+        )
 
 
 def _norm_rel_pair(
@@ -1264,15 +1274,14 @@ async def _execute_discovery_run_async(
         if not isinstance(cfg, Mapping):
             cfg = {}
 
+    system_principal: SystemPrincipal | None = None
     if trigger_type == "scheduled":
         owner_id = DISCOVERY_SCHEDULER_ID
-        actor_requester = Requester(
-            id=owner_id, role="user", token="", project_id=project_id
+        system_principal = SystemPrincipal(
+            id=DISCOVERY_SCHEDULER_ID,
+            task="scheduled_discovery",
+            project_id=project_id,
         )
-    else:
-        if owner_id is None:
-            raise ValueError("手动发现运行缺少触发者")
-        actor_requester = _requester_for_owner(owner_id)
     try:
         top_n = max(
             1,
@@ -1307,6 +1316,54 @@ async def _execute_discovery_run_async(
     stage_counts: dict[str, DiscoveryStageCount] = {}
     min_frequency = project_context.DEFAULT_DISCOVERY_MIN_FREQUENCY
 
+    def _authorize_stage() -> Requester:
+        if trigger_type == "scheduled":
+            assert system_principal is not None
+            with sessions()() as db:
+                return authorize_scheduled_principal(
+                    db,
+                    system_principal,
+                    project_id=project_id,
+                    task="scheduled_discovery",
+                )
+        return _requester_for_owner(owner_id, project_id)
+
+    def _record_authorization_block(exc: BackgroundAuthorizationError) -> None:
+        err_msg = _scrub_error_summary(exc.reason) or "后台任务授权校验失败"
+        _update_run_fields(
+            run_id,
+            status="failed",
+            queries_fetched=queries_fetched,
+            templates_clustered=templates_clustered,
+            candidates_recalled=candidates_recalled,
+            candidates_probed=candidates_probed,
+            candidates_passed=candidates_passed,
+            candidates_skipped=candidates_skipped,
+            candidates_failed=candidates_failed,
+            proposals_created=proposals_created,
+            eval_drafts_created=historical_ticket_proposals_created,
+            error=err_msg,
+            finished_at=datetime.now(UTC),
+            run_stats={
+                "templates_synthesized": templates_synthesized,
+                "proposals_merged": proposals_merged,
+                "merged_proposal_ids": merged_proposal_ids,
+                "duplicates_skipped": duplicates_skipped,
+                "l1_rejected": l1_rejected,
+                "proposal_ids": proposal_ids,
+                "llm_used": llm_used,
+                "llm_error": llm_error,
+                "blocked_reason": exc.code,
+                "summary": err_msg,
+            },
+        )
+
+    try:
+        actor_requester = _authorize_stage()
+    except BackgroundAuthorizationError as exc:
+        _record_authorization_block(exc)
+        return
+
     catalog_error = None
     try:
         tables = (
@@ -1339,6 +1396,11 @@ async def _execute_discovery_run_async(
     mining_result: QueryHistoryMiningResult | None = None
     top_clusters: list[QueryTemplateCluster] = []
     if mine_query_history_flag or seed_eval_drafts_flag:
+        try:
+            actor_requester = _authorize_stage()
+        except BackgroundAuthorizationError as exc:
+            _record_authorization_block(exc)
+            return
         try:
             fetched = await discovery_executor.fetch_query_history(
                 owner_id=owner_id,
@@ -1420,6 +1482,11 @@ async def _execute_discovery_run_async(
     probe_outcomes: list[FkProbeOutcome] = []
     max_fk = int(cfg.get("max_fk_candidates", 20))
     if probe_relationships_flag and max_fk > 0:
+        try:
+            actor_requester = _authorize_stage()
+        except BackgroundAuthorizationError as exc:
+            _record_authorization_block(exc)
+            return
         recalled = fk_probing.recall_fk_candidates(
             tables=tables,
             join_pairs=(mining_result.join_pairs if mining_result else ()),
@@ -1515,6 +1582,11 @@ async def _execute_discovery_run_async(
         should_synthesize = has_llm
 
     if should_synthesize:
+        try:
+            actor_requester = _authorize_stage()
+        except BackgroundAuthorizationError as exc:
+            _record_authorization_block(exc)
+            return
         description, raw_evidence, sql_blocks, cluster_summaries, _ = (
             _build_synthesis_inputs(
                 run_id=run_id,
@@ -1643,6 +1715,11 @@ async def _execute_discovery_run_async(
                     continue
 
                 merge_id = cand.merge_proposal_id
+                try:
+                    actor_requester = _authorize_stage()
+                except BackgroundAuthorizationError as exc:
+                    _record_authorization_block(exc)
+                    return
                 try:
                     if merge_id:
                         if cand.structured_patch is None or not cand.new_keys:
@@ -1776,6 +1853,11 @@ async def _execute_discovery_run_async(
         )
         evidence["llm_rationale"] = reason_text
         try:
+            actor_requester = _authorize_stage()
+        except BackgroundAuthorizationError as exc:
+            _record_authorization_block(exc)
+            return
+        try:
             with (
                 bind_mcp_context(actor_requester),
                 corrections.trusted_discovery_source(),
@@ -1840,6 +1922,11 @@ async def _execute_discovery_run_async(
         from . import historical_tickets
 
         for tpl in mining_result.templates[:MAX_EVAL_DRAFTS_PER_RUN]:
+            try:
+                actor_requester = _authorize_stage()
+            except BackgroundAuthorizationError as exc:
+                _record_authorization_block(exc)
+                return
             target_ref = f"historical_ticket:{tpl.fingerprint[:12]}"
             candidate_sql, eval_dialect = _render_synthetic_eval_sql(tpl, tables)
             question, caliber = _build_eval_draft_question(tpl)

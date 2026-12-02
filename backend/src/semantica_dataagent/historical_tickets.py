@@ -27,15 +27,12 @@ from .auth import current_requester as rest_requester
 from .db import (
     Clarification,
     CorrectionProposal,
-    Token,
     Turn,
+    User,
     sessions,
 )
 from .mcp_context import bind_mcp_context
-from .project_api import (
-    admin_project_scope,
-    project_scope,
-)
+from .project_api import project_permission_scope
 from .semantic_overrides import validate_markdown_relpath
 
 logger = logging.getLogger(__name__)
@@ -876,7 +873,7 @@ def _git_author_for_requester(requester: Requester) -> str:
     from . import corrections
 
     with sessions()() as db:
-        tok = db.get(Token, requester.id)
+        tok = db.get(User, requester.id)
         name = tok.name if tok is not None else requester.id
     return corrections._validate_git_author(name)
 
@@ -890,7 +887,10 @@ def _ensure_source_dir(project_id: str) -> str:
 
 @router.get("/api/v1/historical-tickets", response_model=HistoricalTicketListView)
 def list_historical_tickets(
-    scope: Annotated[project_context.ProjectContext, Depends(project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("knowledge.read")),
+    ],
     search: Annotated[str | None, Query()] = None,
 ):
     items = list_historical_tickets_on_disk(scope.project_id)
@@ -937,7 +937,10 @@ def list_historical_tickets(
 )
 def create_historical_ticket(
     body: HistoricalTicketCreate,
-    scope: Annotated[project_context.ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("knowledge.edit")),
+    ],
     requester: Annotated[Requester, Depends(rest_requester)],
 ):
     src_dir = _ensure_source_dir(scope.project_id)
@@ -1029,7 +1032,10 @@ def create_historical_ticket(
 def update_historical_ticket(
     slug: str,
     body: HistoricalTicketPatch,
-    scope: Annotated[project_context.ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("knowledge.edit")),
+    ],
     requester: Annotated[Requester, Depends(rest_requester)],
 ):
     src_dir = _ensure_source_dir(scope.project_id)
@@ -1139,7 +1145,10 @@ def update_historical_ticket(
 @router.delete("/api/v1/historical-tickets/{slug}", status_code=204)
 def delete_historical_ticket(
     slug: str,
-    scope: Annotated[project_context.ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("knowledge.edit")),
+    ],
     requester: Annotated[Requester, Depends(rest_requester)],
 ):
     src_dir = _ensure_source_dir(scope.project_id)

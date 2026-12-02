@@ -56,6 +56,26 @@ def test_evolution_config_exposes_global_capture_status_to_both_admin_roles(
         },
     )
     assert project_admin.status_code == 201, project_admin.text
+    from semantica_dataagent.db import ProjectRoleBinding
+
+    evo_role = client.post(
+        "/api/v1/admin/roles",
+        headers=_headers(token),
+        json={
+            "name": "capture-evo-mgr",
+            "scope": "project",
+            "delegatable": False,
+            "permissions": ["project.read", "evolution.manage"],
+        },
+    ).json()
+    with sessions().begin() as db:
+        db.add(
+            ProjectRoleBinding(
+                project_id="default",
+                user_id=project_admin.json()["id"],
+                role_id=evo_role["id"],
+            )
+        )
     with sessions().begin() as db:
         if stored_value is not None:
             db.add(Setting(key="langfuse_capture_content", value=stored_value))
@@ -195,7 +215,7 @@ def test_evolution_config_crud_secret_masking_cron_validation_and_archived_409(
                 "projects": [{"project_id": pid, "role": "member"}],
             },
         ).json()["token"]
-        padmin_tok = c.post(
+        padmin = c.post(
             "/api/v1/tokens",
             headers=headers,
             json={
@@ -203,7 +223,26 @@ def test_evolution_config_crud_secret_masking_cron_validation_and_archived_409(
                 "role": "user",
                 "projects": [{"project_id": pid, "role": "admin"}],
             },
-        ).json()["token"]
+        ).json()
+        padmin_tok = padmin["token"]
+        from semantica_dataagent.db import ProjectRoleBinding, sessions
+
+        evo_role = c.post(
+            "/api/v1/admin/roles",
+            headers=headers,
+            json={
+                "name": f"evo-mgr-{pid}",
+                "scope": "project",
+                "delegatable": False,
+                "permissions": ["project.read", "evolution.manage"],
+            },
+        ).json()
+        with sessions().begin() as db:
+            db.add(
+                ProjectRoleBinding(
+                    project_id=pid, user_id=padmin["id"], role_id=evo_role["id"]
+                )
+            )
 
         # Unset DB config -> defaults
         cfg_resp = c.get(

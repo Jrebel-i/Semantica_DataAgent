@@ -51,15 +51,17 @@ from .db import (
     Project,
     Provider,
     QueryExecution,
+    RevokedCredentialDigest,
     Setting,
-    Token,
     Turn,
     TurnEvent,
+    User,
     sessions,
 )
 from .failure_diagnostics import failure_details, failure_label
-from .project_api import accessible_projects, resolve_project_scope
-from .project_context import ARCHIVED_DETAIL, FROZEN_STATUSES
+from .permissions import evaluate, require_permission
+from .project_api import require_query_project_access
+from .project_context import ARCHIVED_DETAIL, DEFAULT_PROJECT_ID, FROZEN_STATUSES
 from .provider_api import EFFORT_LEVELS, EffortLevel, provider_config
 from .query_api import query_requester
 from .skill_catalog import NAME as SKILL_NAME_RE
@@ -244,7 +246,13 @@ def cleanup_expired_sessions() -> None:
             .first()
             is not None
         )
-    if not has_expired:
+        has_expired_revoked = (
+            db.query(RevokedCredentialDigest.digest)
+            .filter(RevokedCredentialDigest.revoked_at < cutoff)
+            .first()
+            is not None
+        )
+    if not has_expired and not has_expired_revoked:
         return
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -273,6 +281,9 @@ def cleanup_expired_sessions() -> None:
                 synchronize_session=False
             )
             row.resumable = False
+        db.query(RevokedCredentialDigest).filter(
+            RevokedCredentialDigest.revoked_at < cutoff
+        ).delete(synchronize_session=False)
 
 
 def public_base_url() -> str:
@@ -633,6 +644,92 @@ def _finish_turn(turn_id: int, status: str, event: AgentEvent | None, error=None
             conversation.updated_at = datetime.now(UTC)
 
 
+def _has_project_read(db, user_id: str, project: Project | None) -> bool:
+    if project is None:
+        return False
+    return evaluate(
+        db,
+        user_id,
+        "project.read",
+        project.id,
+        project_type=project.type,
+        project_frozen=False,
+    ).allowed
+
+
+def _has_history_access(db, user_id: str, project: Project | None) -> bool:
+    if project is None or project.status == "deleting":
+        return False
+    frozen = project.status in FROZEN_STATUSES
+    return (
+        evaluate(
+            db,
+            user_id,
+            "project.read",
+            project.id,
+            project_type=project.type,
+            project_frozen=frozen,
+        ).allowed
+        and evaluate(
+            db,
+            user_id,
+            "history.read_own",
+            project.id,
+            project_type=project.type,
+            project_frozen=frozen,
+        ).allowed
+    )
+
+
+def _require_owned_conversation(
+    db,
+    conversation_id: str,
+    requester: Requester,
+    *,
+    allow_archived: bool = True,
+) -> tuple[Conversation, Project]:
+    row = db.get(Conversation, conversation_id)
+    if row is None or row.owner_id != requester.id:
+        raise HTTPException(404, "Conversation not found")
+    project = db.get(Project, row.project_id)
+    if not _has_history_access(db, requester.id, project):
+        raise HTTPException(404, "Conversation not found")
+    if not allow_archived and project.status in FROZEN_STATUSES:
+        raise HTTPException(409, ARCHIVED_DETAIL)
+    return row, project
+
+
+def _resolve_ask_project(db, project_id: str | None, requester: Requester) -> Project:
+    if project_id is not None:
+        project = db.get(Project, project_id)
+        if not _has_project_read(db, requester.id, project):
+            raise HTTPException(404, "Project not found")
+    else:
+        accessible = [
+            item
+            for item in db.query(Project).order_by(Project.created_at, Project.id).all()
+            if _has_project_read(db, requester.id, item)
+        ]
+        by_id = {item.id: item for item in accessible}
+        if DEFAULT_PROJECT_ID in by_id:
+            project = by_id[DEFAULT_PROJECT_ID]
+        elif len(accessible) == 1:
+            project = accessible[0]
+        else:
+            raise HTTPException(422, "请指定项目")
+    require_permission(
+        db,
+        requester.id,
+        "knowledge.query",
+        project.id,
+        project_type=project.type,
+        project_frozen=project.status in FROZEN_STATUSES,
+    )
+    if project.status in FROZEN_STATUSES:
+        raise HTTPException(409, ARCHIVED_DETAIL)
+    return project
+
+
 @router.get("/api/v1/conversations", response_model=list[ConversationView])
 def conversations(
     requester: Annotated[Requester, Depends(current_requester)],
@@ -640,15 +737,23 @@ def conversations(
     project: str | None = None,
 ):
     cleanup_expired_sessions()
-    if project is not None:
-        allowed = [
-            resolve_project_scope(project, requester, allow_frozen=True).project_id
-        ]
-    else:
-        allowed = [row.id for row in accessible_projects(requester)]
-    if not allowed:
-        return []
     with sessions()() as db:
+        if project is not None:
+            target = db.get(Project, project)
+            if not _has_history_access(db, requester.id, target):
+                raise HTTPException(404, "Project not found")
+            allowed = [target.id]
+        else:
+            all_projects = (
+                db.query(Project).order_by(Project.created_at, Project.id).all()
+            )
+            allowed = [
+                item.id
+                for item in all_projects
+                if _has_history_access(db, requester.id, item)
+            ]
+        if not allowed:
+            return []
         rows = (
             db.query(Conversation)
             .filter(
@@ -705,9 +810,9 @@ def conversation_detail(
 ):
     cleanup_expired_sessions()
     with sessions()() as db:
-        row = db.get(Conversation, conversation_id)
-        if row is None or row.owner_id != requester.id:
-            raise HTTPException(404, "Conversation not found")
+        row, project = _require_owned_conversation(
+            db, conversation_id, requester, allow_archived=True
+        )
         turns, by_turn = _load_turns_and_events(db, conversation_id)
         from .historical_tickets import list_feedback_proposals_by_turn
 
@@ -718,7 +823,7 @@ def conversation_detail(
             **_view(
                 row,
                 len(turns),
-                _project_name(db, row.project_id),
+                project.name,
                 shared=_is_conversation_shared(db, row.id),
             ).model_dump(),
             turns=[
@@ -741,9 +846,7 @@ async def end_conversation(
     from .agent_sandbox import end_session
 
     with sessions()() as db:
-        row = db.get(Conversation, conversation_id)
-        if row is None or row.owner_id != requester.id:
-            raise HTTPException(404, "Conversation not found")
+        _require_owned_conversation(db, conversation_id, requester, allow_archived=True)
     await asyncio.to_thread(end_session, conversation_id)
 
 
@@ -757,9 +860,9 @@ def patch_conversation(
 ):
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        row = db.get(Conversation, conversation_id)
-        if row is None or row.owner_id != requester.id:
-            raise HTTPException(404, "Conversation not found")
+        row, project = _require_owned_conversation(
+            db, conversation_id, requester, allow_archived=False
+        )
         if body.archived is True and (
             db.query(Turn)
             .filter_by(conversation_id=conversation_id, status="running")
@@ -790,7 +893,7 @@ def patch_conversation(
         return _view(
             row,
             count,
-            _project_name(db, row.project_id),
+            project.name,
             shared=_is_conversation_shared(db, row.id),
         )
 
@@ -801,9 +904,9 @@ def delete_conversation(
 ):
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        conversation = db.get(Conversation, conversation_id)
-        if conversation is None or conversation.owner_id != requester.id:
-            raise HTTPException(404, "Conversation not found")
+        conversation, _project = _require_owned_conversation(
+            db, conversation_id, requester, allow_archived=True
+        )
         turns = db.query(Turn).filter_by(conversation_id=conversation_id)
         if (
             turns.filter_by(status="running").first()
@@ -836,9 +939,7 @@ def get_conversation_share(
     conversation_id: str, requester: Annotated[Requester, Depends(current_requester)]
 ):
     with sessions()() as db:
-        row = db.get(Conversation, conversation_id)
-        if row is None or row.owner_id != requester.id:
-            raise HTTPException(404, "Conversation not found")
+        _require_owned_conversation(db, conversation_id, requester, allow_archived=True)
         share = (
             db.query(ConversationShare)
             .filter(ConversationShare.conversation_id == conversation_id)
@@ -854,22 +955,22 @@ def get_conversation_share(
 def create_conversation_share(
     conversation_id: str, requester: Annotated[Requester, Depends(current_requester)]
 ):
-    with sessions()() as db:
-        row = db.get(Conversation, conversation_id)
-        if row is None or row.owner_id != requester.id:
-            raise HTTPException(404, "Conversation not found")
-        project_id = row.project_id
-    resolve_project_scope(project_id, requester, allow_frozen=False)
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(Conversation, conversation_id)
         if row is None or row.owner_id != requester.id:
             raise HTTPException(404, "Conversation not found")
         project = db.get(Project, row.project_id)
-        if project is None:
-            raise HTTPException(404, "Project not found")
-        if project.status in FROZEN_STATUSES:
-            raise HTTPException(409, ARCHIVED_DETAIL)
+        if not _has_project_read(db, requester.id, project):
+            raise HTTPException(404, "Conversation not found")
+        require_permission(
+            db,
+            requester.id,
+            "conversation.share",
+            project.id,
+            project_type=project.type,
+            project_frozen=project.status in FROZEN_STATUSES,
+        )
         share = (
             db.query(ConversationShare)
             .filter(ConversationShare.conversation_id == conversation_id)
@@ -893,9 +994,7 @@ def delete_conversation_share(
 ):
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        row = db.get(Conversation, conversation_id)
-        if row is None or row.owner_id != requester.id:
-            raise HTTPException(404, "Conversation not found")
+        _require_owned_conversation(db, conversation_id, requester, allow_archived=True)
         db.query(ConversationShare).filter(
             ConversationShare.conversation_id == conversation_id
         ).delete(synchronize_session=False)
@@ -912,11 +1011,30 @@ def shared_conversation_detail(share_id: str, response: Response):
         conv = db.get(Conversation, share.conversation_id)
         if conv is None or conv.owner_id != share.owner_id:
             raise _share_not_found()
-        owner = db.query(Token).filter(Token.id == conv.owner_id).first()
-        if owner is None or owner.revoked:
+        owner = db.get(User, conv.owner_id)
+        if owner is None or owner.status != "active":
             raise _share_not_found()
         project = db.get(Project, conv.project_id)
         if project is None or project.status == "deleting":
+            raise _share_not_found()
+        if not (
+            evaluate(
+                db,
+                owner.id,
+                "project.read",
+                project.id,
+                project_type=project.type,
+                project_frozen=False,
+            ).allowed
+            and evaluate(
+                db,
+                owner.id,
+                "conversation.share",
+                project.id,
+                project_type=project.type,
+                project_frozen=False,
+            ).allowed
+        ):
             raise _share_not_found()
         turns, by_turn = _load_turns_and_events(db, conv.id)
         response.headers.update(_SHARED_RESPONSE_HEADERS)
@@ -1020,9 +1138,9 @@ async def _start_turn(
     cleanup_expired_sessions()
     if body.conversation_id:
         with sessions()() as db:
-            existing = db.get(Conversation, body.conversation_id)
-            if existing is None or existing.owner_id != requester.id:
-                raise HTTPException(404, "Conversation not found")
+            existing, existing_project = _require_owned_conversation(
+                db, body.conversation_id, requester, allow_archived=True
+            )
             if not existing.resumable:
                 raise HTTPException(
                     409, "Conversation session expired and cannot be resumed"
@@ -1036,10 +1154,12 @@ async def _start_turn(
                 )
             except AssistantResolutionError as exc:
                 raise HTTPException(exc.status_code, exc.message) from None
-            bound_project = existing.project_id
-        if body.project is not None and body.project != bound_project:
-            raise HTTPException(409, "对话已绑定其它项目，请新建对话")
-        scope = resolve_project_scope(bound_project, requester)
+            bound_project = existing_project.id
+            if body.project is not None and body.project != bound_project:
+                raise HTTPException(409, "对话已绑定其它项目，请新建对话")
+            resolved_project = _resolve_ask_project(db, bound_project, requester)
+            project_id = resolved_project.id
+            project_type = resolved_project.type or "warehouse"
     else:
         with sessions()() as db:
             try:
@@ -1050,13 +1170,13 @@ async def _start_turn(
                 )
             except AssistantResolutionError as exc:
                 raise HTTPException(exc.status_code, exc.message) from None
-        scope = resolve_project_scope(body.project, requester)
-    project_id = scope.project_id
+            resolved_project = _resolve_ask_project(db, body.project, requester)
+            project_id = resolved_project.id
+            project_type = resolved_project.type or "warehouse"
     from .mcp_context import resolve_eval_binding
 
     eval_binding = resolve_eval_binding(request.headers.get("x-dataagent-eval-token"))
     source = "eval" if eval_binding and eval_binding[0] == project_id else "online"
-    project_type = getattr(scope, "project_type", "warehouse") or "warehouse"
 
     if body.skill_name is not None and not bool(
         getattr(expected_runner, "supports_skills", False)
@@ -1309,6 +1429,10 @@ async def confirm_query(
         ):
             raise HTTPException(404, "Conversation not found")
         if turn.status != "awaiting_confirmation":
+            if not _has_project_read(
+                db, requester.id, db.get(Project, conversation.project_id)
+            ):
+                raise HTTPException(404, "Conversation not found")
             raise HTTPException(409, "查询不在等待确认状态")
         plans = db.query(TurnEvent).filter_by(turn_id=turn_id, type="query_plan").all()
         if not any(json.loads(event.data).get("id") == query_id for event in plans):
@@ -1317,6 +1441,9 @@ async def confirm_query(
         provider_id = turn.provider_id or conversation.provider_id
         provider = db.get(Provider, provider_id)
         if runner is None or not runner.available() or provider is None:
+            require_query_project_access(
+                db, conversation.project_id, requester, permission="sql.execute"
+            )
             raise HTTPException(503, "Agent runtime is unavailable")
         provider_settings = provider_config(provider)
         model = turn.model or conversation.model

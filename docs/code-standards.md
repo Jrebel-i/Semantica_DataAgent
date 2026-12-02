@@ -39,6 +39,13 @@
 - 新增或修改返回时间的接口时，把该接口加进 `backend/tests/test_api_time.py` 的接口清单；该测试同时检查 OpenAPI 把时间字段声明为 `date-time`。
 - 前端直接用服务端返回值构造 `Date`，不再为缺时区的值补 `Z`。
 
+## 用户、唯一登录令牌与作用域角色权限（Spec #510）
+
+- **用户与登录凭据严格 1:1 绑定**：`users` 表以稳定 `id` 为身份，在同一行保存 `NOT NULL UNIQUE` 的 `credential_digest`、显示名、`status`（`active`/`disabled`）、`credential_version`、`issued_at`、`last_used_at` 与 `created_at`；旧摘要在重置/恢复事务内写入 `revoked_credential_digests` 仅用于 401 审计归因，随查询审计保留周期清理，两处均不存明文。
+- **短 `BEGIN IMMEDIATE` 事务与乐观锁**：`/api/v1/admin/users` 支持创建（明文仅展示一次）、列表、停用、带预期 `credential_version` 的乐观锁重置令牌（并发冲突返回 409）与同步旋转凭据的恢复；所有停用/撤权/角色修改在 `BEGIN IMMEDIATE` 事务中串行保护最后一位活跃平台管理员，以及已显式存在项目级管理者的项目的最后一位项目管理者（返回 409）。兼容期 `/api/v1/tokens` 仅支持 `admin`/`user` 两档并走统一用户与停用事务。
+- **作用域角色与统一评估器**：`roles`、`platform_role_bindings` 与 `project_role_bindings`（`project_id NOT NULL`）分表存储；内置四类预置角色（`platform_admin`、`knowledge_maintainer`、`project_manager`、`platform_user`），由 `/api/v1/admin/roles` 提供目录与自定义角色管理（预置角色不可改；扩充自定义角色导致已有非管理员项目委派越界时返回 409 与冲突列表）。`GET /api/v1/me` 返回 `user_id`、`name`、`permissions` 与兼容 `role`；`GET /api/v1/projects` 返回兼容 `my_role` 与当前项目有效 `permissions`。
+- **权限拆分与入口矩阵守护**：新建项目对 `platform_admin` 与 `knowledge_maintainer` 开放（后者不自动获 `member.manage`）；归档/恢复/永久删除仅 `platform_admin` 可用；项目改名对有 `project.rename` 者开放但冻结项目一律返回 409；数据源（`datasource.manage`）、执行器（`executor.manage`）、发现（`discovery.manage`）、演化（`evolution.manage`）、取数（`sql.execute`）、下载（`result.download`）与分享（`conversation.share`）各自独立鉴权。`AgentCredential` 绑定 `credential_version`，`EvalCredential`（`eval_credentials`）限时限项目限只读工具，均不可登录工作台/REST。新增 REST 路由或 MCP 工具必须同步登记到 `backend/tests/test_permission_matrix_guard.py` 与 `permissions.py`，业务模块不得新增对旧 `db.Token` 表的直读。
+
 ## 项目接口
 
 Skill 目录、上传包格式、管理员权限及运行时查询契约见 [skill-catalog.md](skill-catalog.md)。上传包是不可信内容；目录状态、包与审计须在同一事务中写入，项目删除须清理项目授权关联。
@@ -118,6 +125,7 @@ MCP 请求必须解析出**一个**项目，所有读知识库的工具都只经
 - `0052_discovery_query_audit`（#391 B2）为查询审计增加可空的项目、运行与触发类型字段，并为发现运行记录触发类型。降回 `0051` 会移除新字段并丢失这些关联，保留运行、审计行和已有 `kind`。部署升级和回退均由维护者确认，降级前先备份。
 - `0053_turn_attachments_and_conversation_shares`（#453）为对话轮次增加附件元数据，并新增会话分享表。降回 `0052` 会删除附件元数据和分享记录，保留原有对话轮次。
 - `0054_discovery_schedule`（#396 D1）新增项目发现调度表。降回 `0053` 会删除表及其中的 Cron、时区、启停状态和时隙认领记录。发现运行与查询审计保留。
+- `0055_users_and_revoked_credential_digests` / `0056_roles_and_scoped_bindings` / `0057_eval_credentials_and_legacy_grants` / `0058_user_audit`（#510–#513）引入唯一登录用户表、拒绝审计摘要表、作用域角色与绑定表、专用评测凭据表、旧项目角色兼容授权与事务内用户生命周期审计表 `user_audit`。升级前须在全量停写窗口执行一致性备份、评测候选分流确认与只读核验；验收失败可直接恢复停写备份，开放业务写入后默认向前修复，不建议直接降级。
 
 ## 平台与环境矩阵
 

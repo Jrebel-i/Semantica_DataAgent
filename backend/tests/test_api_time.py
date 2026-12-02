@@ -452,7 +452,44 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         json={"provider_id": "provider", "model": "model"},
     )
     assert me_default_put.status_code == 200, me_default_put.text
+    admin_user_created = c.post(
+        "/api/v1/admin/users",
+        headers=headers,
+        json={"name": "Time User", "role": "user"},
+    )
+    assert admin_user_created.status_code == 201, admin_user_created.text
+    admin_user_id = admin_user_created.json()["id"]
+    admin_user_reset = c.post(
+        f"/api/v1/admin/users/{admin_user_id}/reset-token",
+        headers=headers,
+        json={"expected_credential_version": 1},
+    )
+    assert admin_user_reset.status_code == 200, admin_user_reset.text
+    admin_user_disabled = c.post(
+        f"/api/v1/admin/users/{admin_user_id}/disable",
+        headers=headers,
+    )
+    assert admin_user_disabled.status_code == 200, admin_user_disabled.text
+    admin_user_restored = c.post(
+        f"/api/v1/admin/users/{admin_user_id}/restore",
+        headers=headers,
+        json={"expected_credential_version": 2},
+    )
+    assert admin_user_restored.status_code == 200, admin_user_restored.text
+
     payloads = {
+        "admin_roles": c.get("/api/v1/admin/roles", headers=headers).json(),
+        "admin_role": c.get(
+            "/api/v1/admin/roles/platform_admin", headers=headers
+        ).json(),
+        "admin_users": c.get("/api/v1/admin/users", headers=headers).json(),
+        "admin_user": c.get(
+            f"/api/v1/admin/users/{admin_user_id}", headers=headers
+        ).json(),
+        "admin_user_created": admin_user_created.json(),
+        "admin_user_reset": admin_user_reset.json(),
+        "admin_user_disabled": admin_user_disabled.json(),
+        "admin_user_restored": admin_user_restored.json(),
         "token_issued": issued.json(),
         "tokens": c.get("/api/v1/tokens", headers=headers).json(),
         "corrections": c.get("/api/v1/corrections", headers=headers).json(),
@@ -519,6 +556,11 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         "eval_question_created": eval_created.json(),
         "eval_questions": c.get("/api/v1/eval-questions", headers=headers).json(),
         "eval_question_patched": eval_patched.json(),
+        "eval_token_issued": c.post(
+            "/api/v1/eval-tokens",
+            headers=headers,
+            json={"project_id": "default"},
+        ).json(),
     }
     failures = {
         name: problems

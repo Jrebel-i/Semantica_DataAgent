@@ -4,6 +4,145 @@
  */
 
 export interface paths {
+    "/api/v1/admin/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Roles */
+        get: operations["list_roles_api_v1_admin_roles_get"];
+        put?: never;
+        /** Create Role */
+        post: operations["create_role_api_v1_admin_roles_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/roles/{role_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Role */
+        get: operations["get_role_api_v1_admin_roles__role_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update Role */
+        patch: operations["update_role_api_v1_admin_roles__role_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/admin/users": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Admin Users */
+        get: operations["list_admin_users_api_v1_admin_users_get"];
+        put?: never;
+        /** Create Admin User */
+        post: operations["create_admin_user_api_v1_admin_users_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Admin User */
+        get: operations["get_admin_user_api_v1_admin_users__user_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/disable": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Disable Admin User */
+        post: operations["disable_admin_user_api_v1_admin_users__user_id__disable_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/reset-token": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reset Admin User Token */
+        post: operations["reset_admin_user_token_api_v1_admin_users__user_id__reset_token_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Restore Admin User */
+        post: operations["restore_admin_user_api_v1_admin_users__user_id__restore_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/users/{user_id}/roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Set Admin User Platform Roles */
+        put: operations["set_admin_user_platform_roles_api_v1_admin_users__user_id__roles_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/agent-profiles": {
         parameters: {
             query?: never;
@@ -921,6 +1060,23 @@ export interface paths {
         get: operations["get_project_auto_build_api_v1_projects__project_id__auto_build_get"];
         /** Set Project Auto Build */
         put: operations["set_project_auto_build_api_v1_projects__project_id__auto_build_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/delegatable-roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Project Delegatable Roles */
+        get: operations["list_project_delegatable_roles_api_v1_projects__project_id__delegatable_roles_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1952,6 +2108,127 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AdminUserCreate */
+        AdminUserCreate: {
+            /** Name */
+            name: string;
+            /** Projects */
+            projects?: components["schemas"]["AdminUserProjectInput"][] | null;
+            /**
+             * Role
+             * @default user
+             * @enum {string}
+             */
+            role: "user" | "admin";
+        };
+        /** AdminUserIssued */
+        AdminUserIssued: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Credential Version */
+            credential_version: number;
+            /** Id */
+            id: string;
+            /**
+             * Issued At
+             * Format: date-time
+             */
+            issued_at: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+            /** Platform Role Ids */
+            platform_role_ids: string[];
+            /** Project Bindings */
+            project_bindings: components["schemas"]["AdminUserProjectBindingView"][];
+            /** Projects */
+            projects: components["schemas"]["AdminUserProjectView"][];
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "admin";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "disabled";
+            /** Token */
+            token: string;
+        };
+        /** AdminUserProjectBindingView */
+        AdminUserProjectBindingView: {
+            /**
+             * Compat Role
+             * @enum {string}
+             */
+            compat_role: "admin" | "member";
+            /** Project Id */
+            project_id: string;
+            /** Role Ids */
+            role_ids: string[];
+        };
+        /** AdminUserProjectInput */
+        AdminUserProjectInput: {
+            /** Project Id */
+            project_id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "admin" | "member";
+        };
+        /** AdminUserProjectView */
+        AdminUserProjectView: {
+            /** Project Id */
+            project_id: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "admin" | "member";
+        };
+        /** AdminUserView */
+        AdminUserView: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Credential Version */
+            credential_version: number;
+            /** Id */
+            id: string;
+            /**
+             * Issued At
+             * Format: date-time
+             */
+            issued_at: string;
+            /** Last Used At */
+            last_used_at: string | null;
+            /** Name */
+            name: string;
+            /** Platform Role Ids */
+            platform_role_ids: string[];
+            /** Project Bindings */
+            project_bindings: components["schemas"]["AdminUserProjectBindingView"][];
+            /** Projects */
+            projects: components["schemas"]["AdminUserProjectView"][];
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "admin";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "disabled";
+        };
         /** AgentModelPair */
         AgentModelPair: {
             /** Model */
@@ -2543,6 +2820,11 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** CredentialVersionRequest */
+        CredentialVersionRequest: {
+            /** Expected Credential Version */
+            expected_credential_version: number;
         };
         /** DiscoveryCandidateView */
         DiscoveryCandidateView: {
@@ -3366,6 +3648,8 @@ export interface components {
         };
         /** EvalTokenCreate */
         EvalTokenCreate: {
+            /** Allowed Tools */
+            allowed_tools?: string[] | null;
             /** Generation */
             generation?: string | null;
             /** Project Id */
@@ -3375,6 +3659,24 @@ export interface components {
              * @default 86400
              */
             ttl_seconds: number;
+        };
+        /** EvalTokenIssued */
+        EvalTokenIssued: {
+            /** Allowed Tools */
+            allowed_tools: string[];
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Generation */
+            generation?: string | null;
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Token */
+            token: string;
         };
         /** EvalTokenRevoke */
         EvalTokenRevoke: {
@@ -3791,6 +4093,20 @@ export interface components {
              */
             updated_at: string;
         };
+        /** MeView */
+        MeView: {
+            /** Name */
+            name: string;
+            /** Permissions */
+            permissions: string[];
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "admin";
+            /** User Id */
+            user_id: string;
+        };
         /** ModelCapability */
         ModelCapability: {
             /**
@@ -3805,6 +4121,22 @@ export interface components {
              * @default false
              */
             vision: boolean;
+        };
+        /** PermissionPointView */
+        PermissionPointView: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Project Types */
+            project_types: string[] | null;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "platform" | "project";
+            /** Write */
+            write: boolean;
         };
         /** PlanInput */
         PlanInput: {
@@ -3986,11 +4318,10 @@ export interface components {
         };
         /** ProjectMemberUpdate */
         ProjectMemberUpdate: {
-            /**
-             * Role
-             * @enum {string}
-             */
-            role: "admin" | "member";
+            /** Role */
+            role?: ("admin" | "member") | null;
+            /** Role Ids */
+            role_ids?: string[] | null;
         };
         /** ProjectMemberView */
         ProjectMemberView: {
@@ -4003,6 +4334,12 @@ export interface components {
              * @enum {string}
              */
             role: "admin" | "member";
+            /** Role Ids */
+            role_ids?: string[];
+            /** Token Id */
+            token_id: string;
+            /** User Id */
+            user_id: string;
         };
         /** ProjectRerankUpdate */
         ProjectRerankUpdate: {
@@ -4116,6 +4453,8 @@ export interface components {
             my_role: "admin" | "member";
             /** Name */
             name: string;
+            /** Permissions */
+            permissions?: string[];
             /**
              * Status
              * @enum {string}
@@ -4553,6 +4892,68 @@ export interface components {
             to_columns: string[];
             /** To Table */
             to_table: string;
+        };
+        /** RoleCatalog */
+        RoleCatalog: {
+            /** Permissions */
+            permissions: components["schemas"]["PermissionPointView"][];
+            /** Roles */
+            roles: components["schemas"]["RoleView"][];
+        };
+        /** RoleCreate */
+        RoleCreate: {
+            /**
+             * Delegatable
+             * @default false
+             */
+            delegatable: boolean;
+            /** Name */
+            name: string;
+            /** Permissions */
+            permissions: string[];
+            /**
+             * Scope
+             * @default project
+             * @enum {string}
+             */
+            scope: "platform" | "project";
+        };
+        /** RoleUpdate */
+        RoleUpdate: {
+            /** Delegatable */
+            delegatable?: boolean | null;
+            /** Name */
+            name?: string | null;
+            /** Permissions */
+            permissions?: string[] | null;
+        };
+        /** RoleView */
+        RoleView: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Delegatable */
+            delegatable: boolean;
+            /** Id */
+            id: string;
+            /** Name */
+            name: string;
+            /** Permissions */
+            permissions: string[];
+            /** Preset */
+            preset: boolean;
+            /**
+             * Scope
+             * @enum {string}
+             */
+            scope: "platform" | "project";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** SearchHit */
         SearchHit: {
@@ -5137,6 +5538,11 @@ export interface components {
              */
             updated_at: string;
         };
+        /** UserPlatformRolesUpdate */
+        UserPlatformRolesUpdate: {
+            /** Role Ids */
+            role_ids: string[];
+        };
         /** ValidationError */
         ValidationError: {
             /** Context */
@@ -5159,6 +5565,345 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    list_roles_api_v1_admin_roles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleCatalog"];
+                };
+            };
+        };
+    };
+    create_role_api_v1_admin_roles_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_role_api_v1_admin_roles__role_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_role_api_v1_admin_roles__role_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RoleUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_admin_users_api_v1_admin_users_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserView"][];
+                };
+            };
+        };
+    };
+    create_admin_user_api_v1_admin_users_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminUserCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserIssued"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_admin_user_api_v1_admin_users__user_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    disable_admin_user_api_v1_admin_users__user_id__disable_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reset_admin_user_token_api_v1_admin_users__user_id__reset_token_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CredentialVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserIssued"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    restore_admin_user_api_v1_admin_users__user_id__restore_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CredentialVersionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserIssued"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    set_admin_user_platform_roles_api_v1_admin_users__user_id__roles_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UserPlatformRolesUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminUserView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_agent_profiles_api_v1_agent_profiles_get: {
         parameters: {
             query?: never;
@@ -6666,7 +7411,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["EvalTokenIssued"];
                 };
             };
             /** @description Validation Error */
@@ -7046,9 +7791,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: string;
-                    };
+                    "application/json": components["schemas"]["MeView"];
                 };
             };
         };
@@ -7529,6 +8272,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AutoBuildView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_project_delegatable_roles_api_v1_projects__project_id__delegatable_roles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleView"][];
                 };
             };
             /** @description Validation Error */
@@ -9938,7 +10712,9 @@ export interface operations {
     };
     list_users_api_v1_users_get: {
         parameters: {
-            query?: never;
+            query?: {
+                project?: string | null;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -9952,6 +10728,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProjectUserView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

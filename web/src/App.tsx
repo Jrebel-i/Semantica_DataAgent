@@ -25,6 +25,7 @@ import { SourcePage } from "./SourcePage";
 import { Login } from "./Login";
 import { StatusPage, type Health } from "./StatusPage";
 import { TokensPage } from "./TokensPage";
+import { UsersPage } from "./UsersPage";
 import { ProjectsPage } from "./ProjectsPage";
 import { PersonalSettingsPage } from "./PersonalSettingsPage";
 import { McpAccessPage } from "./McpAccessPage";
@@ -35,9 +36,11 @@ import { SharedConversationPage } from "./chat/SharedConversationPage";
 import { PlatformSettings } from "./PlatformSettings";
 import { SkillsPage } from "./SkillsPage";
 import {
+  PROJECT_CHANGE_EVENT,
   ProjectSelector,
   loadProjects,
   storedProject,
+  type Project,
 } from "./ProjectSelector";
 import type { components } from "./api";
 import type { ConceptQuestionDraft } from "./chat/types";
@@ -154,6 +157,10 @@ export function App() {
   const [loggedIn, setLoggedIn] = useState(false);
   const [role, setRole] = useState("");
   const [userName, setUserName] = useState("");
+  const [platformPermissions, setPlatformPermissions] = useState<
+    string[] | null
+  >(null);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [refreshKey, setRefreshKey] = useState(0);
   const [expanded, setExpanded] = useState(() => {
     try {
@@ -241,9 +248,14 @@ export function App() {
         role: string;
         username?: string;
         name?: string;
+        user_id?: string;
+        permissions?: string[];
       };
       setUserName(user.username || user.name || user.role);
       setRole(user.role);
+      setPlatformPermissions(
+        Array.isArray(user.permissions) ? user.permissions : null,
+      );
       setToken(value);
       setLoggedIn(true);
       setError("");
@@ -259,17 +271,31 @@ export function App() {
   useEffect(() => {
     if (!loggedIn || !token || shareId) return;
     let active = true;
-    void loadProjects(token).then((projects) => {
+    void loadProjects(token).then((loadedProjects) => {
       if (!active) return;
-      setProjectAdmin(projects.some((project) => project.my_role === "admin"));
+      setProjects(loadedProjects);
+      setProjectAdmin(
+        loadedProjects.some((project) => project.my_role === "admin"),
+      );
       setProjectMember(
-        projects.some((project) => project.my_role === "member"),
+        loadedProjects.some((project) => project.my_role === "member"),
       );
     });
     return () => {
       active = false;
     };
   }, [loggedIn, refreshKey, token, shareId]);
+
+  useEffect(() => {
+    const onProjectChange = (event: Event) => {
+      const next = (event as CustomEvent<string>).detail;
+      if (next) setGlobalProject(next);
+    };
+    window.addEventListener(PROJECT_CHANGE_EVENT, onProjectChange);
+    return () => {
+      window.removeEventListener(PROJECT_CHANGE_EVENT, onProjectChange);
+    };
+  }, []);
 
   useEffect(() => {
     const onPop = () => setPath(window.location.pathname);
@@ -385,8 +411,52 @@ export function App() {
     [],
   );
 
-  const canManageProject = role === "admin" || projectAdmin;
-  const canViewProjects = role === "admin" || projectAdmin || projectMember;
+  const currentProject =
+    projects.find((project) => project.id === globalProject) ??
+    projects[0] ??
+    null;
+
+  const hasPlatformPerm = (permission: string) =>
+    platformPermissions !== null
+      ? platformPermissions.includes(permission)
+      : role === "admin";
+
+  const hasProjectPerm = (permission: string) => {
+    if (currentProject && Array.isArray(currentProject.permissions)) {
+      return currentProject.permissions.includes(permission);
+    }
+    if (platformPermissions !== null) {
+      return platformPermissions.includes(permission);
+    }
+    return (
+      role === "admin" ||
+      (currentProject ? currentProject.my_role === "admin" : projectAdmin)
+    );
+  };
+
+  const canManageUsers = hasPlatformPerm("user.manage");
+  const canManagePlatform = hasPlatformPerm("platform.settings");
+  const canCreateProject = hasPlatformPerm("project.create");
+  const canProjectLifecycle = hasPlatformPerm("project.lifecycle");
+  const canBuild = hasProjectPerm("build.run");
+  const canEditKnowledge = hasProjectPerm("knowledge.edit");
+  const canReviewCorrections = hasProjectPerm("correction.review");
+  const canManageDiscovery = hasProjectPerm("discovery.manage");
+  const canManageEvolution = hasProjectPerm("evolution.manage");
+  const canManageMembers = hasProjectPerm("member.manage");
+  const canManageProject =
+    canBuild ||
+    canEditKnowledge ||
+    canReviewCorrections ||
+    canManageDiscovery ||
+    canManageEvolution ||
+    canManageMembers;
+  const canViewProjects =
+    role === "admin" ||
+    projectAdmin ||
+    projectMember ||
+    projects.length > 0 ||
+    canCreateProject;
 
   const isChat = path === "/" || path === "/chat" || path.startsWith("/chat/");
   const activeGroup: PrimaryGroupId = (() => {
@@ -459,7 +529,11 @@ export function App() {
 
   const settingsItem = {
     id: "settings" as const,
-    path: role === "admin" ? "/agents" : "/personal-settings",
+    path: canManagePlatform
+      ? "/agents"
+      : canManageUsers
+        ? "/users"
+        : "/personal-settings",
     label: t.sidebarSettings,
     icon: <SettingOutlined />,
   };
@@ -494,25 +568,31 @@ export function App() {
           },
         ];
       }
+      const dataOpsItems: SubNavItem[] = [
+        ...(canBuild ? [{ path: "/builds", label: t.builds }] : []),
+        ...(canEditKnowledge ? [{ path: "/source", label: t.source }] : []),
+      ];
+      const governanceItems: SubNavItem[] = [
+        { path: "/knowledge-gaps", label: t.gapTitle },
+        ...(canReviewCorrections
+          ? [{ path: "/corrections", label: t.correctionTitle }]
+          : []),
+        { path: "/historical-tickets", label: t.historicalTicketsTab },
+        ...(canEditKnowledge || canReviewCorrections
+          ? [{ path: "/evaluations", label: t.evalQuestionsTab }]
+          : []),
+        ...(canManageEvolution
+          ? [{ path: "/evolution", label: t.evolutionTitle }]
+          : []),
+        ...(canManageDiscovery
+          ? [{ path: "/discovery", label: t.discoveryTitle }]
+          : []),
+      ];
       return [
-        {
-          title: t.sidebarDataOps,
-          items: [
-            { path: "/builds", label: t.builds },
-            { path: "/source", label: t.source },
-          ],
-        },
-        {
-          title: t.sidebarGovernance,
-          items: [
-            { path: "/knowledge-gaps", label: t.gapTitle },
-            { path: "/corrections", label: t.correctionTitle },
-            { path: "/historical-tickets", label: t.historicalTicketsTab },
-            { path: "/evaluations", label: t.evalQuestionsTab },
-            { path: "/evolution", label: t.evolutionTitle },
-            { path: "/discovery", label: t.discoveryTitle },
-          ],
-        },
+        ...(dataOpsItems.length > 0
+          ? [{ title: t.sidebarDataOps, items: dataOpsItems }]
+          : []),
+        { title: t.sidebarGovernance, items: governanceItems },
       ];
     }
     if (activeGroup === "projects") {
@@ -524,8 +604,26 @@ export function App() {
       ];
     }
     if (activeGroup === "settings") {
+      const platformItems: SubNavItem[] = [
+        ...(canManagePlatform
+          ? [
+              { path: "/platform", label: t.platformSettings },
+              { path: "/plugins", label: t.plugins },
+              { path: "/skills", label: t.skills },
+            ]
+          : []),
+        ...(canManageUsers
+          ? [{ path: "/users", label: t.usersManagement }]
+          : []),
+        ...(canManagePlatform
+          ? [
+              { path: "/tokens", label: t.tokens },
+              { path: "/status", label: t.statusPage },
+            ]
+          : []),
+      ];
       return [
-        ...(role === "admin"
+        ...(canManagePlatform
           ? [
               {
                 title: t.settingsGroupAgents,
@@ -539,17 +637,10 @@ export function App() {
                   { path: "/agent-runners", label: t.agentRunnersNav },
                 ],
               },
-              {
-                title: t.settingsGroupPlatform,
-                items: [
-                  { path: "/platform", label: t.platformSettings },
-                  { path: "/plugins", label: t.plugins },
-                  { path: "/skills", label: t.skills },
-                  { path: "/tokens", label: t.tokens },
-                  { path: "/status", label: t.statusPage },
-                ],
-              },
             ]
+          : []),
+        ...(platformItems.length > 0
+          ? [{ title: t.settingsGroupPlatform, items: platformItems }]
           : []),
         {
           title: t.settingsGroupPersonal,
@@ -616,7 +707,7 @@ export function App() {
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/corrections" ? (
-      canManageProject ? (
+      canReviewCorrections ? (
         <CorrectionsPage
           token={token}
           messages={t}
@@ -628,7 +719,7 @@ export function App() {
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/evaluations" ? (
-      canManageProject ? (
+      canEditKnowledge || canReviewCorrections ? (
         <EvaluationsPage
           token={token}
           messages={t}
@@ -638,11 +729,11 @@ export function App() {
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/evolution" ? (
-      canManageProject ? (
+      canManageEvolution ? (
         <EvolutionPage
           token={token}
           messages={t}
-          isSystemAdmin={role === "admin"}
+          isSystemAdmin={canManagePlatform}
           onNavigateCorrections={(proposalId) =>
             navigate(
               proposalId
@@ -656,7 +747,7 @@ export function App() {
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/discovery" ? (
-      canManageProject ? (
+      canManageDiscovery ? (
         <DiscoveryPage
           token={token}
           messages={t}
@@ -674,13 +765,13 @@ export function App() {
         <Alert title={t.forbidden} type="warning" />
       )
     ) : isChat ? null : path === "/builds" ? (
-      canManageProject ? (
+      canBuild ? (
         <BuildPage token={token} messages={t} />
       ) : (
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/source" ? (
-      canManageProject ? (
+      canEditKnowledge ? (
         <SourcePage
           token={token}
           messages={t}
@@ -692,19 +783,19 @@ export function App() {
     ) : path === "/config" ||
       path === "/agent-settings" ||
       path === "/agents" ? (
-      role === "admin" ? (
+      canManagePlatform ? (
         <AgentProfilesPage token={token} messages={t} />
       ) : (
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/providers" ? (
-      role === "admin" ? (
+      canManagePlatform ? (
         <ProviderSettingsPage token={token} role={role} messages={t} />
       ) : (
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/agent-runners" ? (
-      role === "admin" ? (
+      canManagePlatform ? (
         <AgentRunnersPage
           token={token}
           messages={t}
@@ -714,25 +805,31 @@ export function App() {
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/platform" ? (
-      role === "admin" ? (
+      canManagePlatform ? (
         <PlatformSettings token={token} messages={t} />
       ) : (
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/plugins" ? (
-      role === "admin" ? (
+      canManagePlatform ? (
         <PluginsPage token={token} messages={t} />
       ) : (
         <Alert title={t.forbidden} type="warning" />
       )
     ) : path === "/skills" ? (
-      role === "admin" ? (
+      canManagePlatform ? (
         <SkillsPage token={token} messages={t} />
       ) : (
         <Alert title={t.forbidden} type="warning" />
       )
+    ) : path === "/users" ? (
+      canManageUsers ? (
+        <UsersPage token={token} messages={t} />
+      ) : (
+        <Alert title={t.forbidden} type="warning" />
+      )
     ) : path === "/tokens" ? (
-      role === "admin" ? (
+      canManagePlatform ? (
         <TokensPage token={token} messages={t} />
       ) : (
         <Alert title={t.forbidden} type="warning" />
@@ -742,7 +839,8 @@ export function App() {
         <ProjectsPage
           token={token}
           messages={t}
-          canCreate={role === "admin"}
+          canCreate={canCreateProject}
+          canLifecycle={canProjectLifecycle}
           includeMemberProjects={!projectAdmin}
         />
       ) : (
@@ -1124,7 +1222,7 @@ export function App() {
                       onChange={setGlobalProject}
                       messages={t}
                       ariaLabel={t.currentProject}
-                      includeMemberProjects={role !== "admin" && !projectAdmin}
+                      includeMemberProjects
                       includeArchived={
                         path === "/evolution" || path === "/discovery"
                       }

@@ -5,7 +5,6 @@ import logging
 import math
 import os
 import re
-import secrets
 import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
@@ -21,7 +20,7 @@ from mcp.server.fastmcp import FastMCP
 from neo4j import AsyncGraphDatabase
 from pydantic import BaseModel, Field
 from pymilvus import MilvusClient
-from sqlalchemy import text, update
+from sqlalchemy import update
 
 from . import auto_build, knowledge, project_context, rerank_config
 from .api_time import UtcDatetime
@@ -29,6 +28,7 @@ from .attachments import MAX_REQUEST_BYTES
 from .auth import (
     Requester,
     admin,
+    admin_requester,
     authenticate_mcp,
     bearer,
     current_requester,
@@ -42,15 +42,13 @@ from .db import (
     Project,
     ProjectMember,
     Setting,
-    Token,
-    digest,
+    User,
     generation_pointer,
     sessions,
 )
 from .embedding_client import validate_settings
 from .project_api import (
-    admin_project_scope,
-    ensure_default_project_member,
+    project_permission_scope,
     project_scope,
     resolve_project_scope,
 )
@@ -63,7 +61,10 @@ async def lifespan(application):
     from .agent_sandbox import cleanup_orphans
     from .conversation_api import cleanup_expired_sessions
     from .db import QueryAudit, QueryExecution, Turn
+    from .permissions import sync_preset_roles
 
+    with sessions().begin() as db:
+        sync_preset_roles(db)
     await asyncio.to_thread(project_context.recover_projects)
     from .project_deletion import recover_project_deletions
 
@@ -289,7 +290,7 @@ class TokenIssued(TokenInfo):
     token: str
 
 
-def token_view(db, row: Token) -> TokenInfo:
+def token_view(db, row: User) -> TokenInfo:
     projects = [
         TokenProjectView(project_id=member.project_id, role=member.role)
         for member in db.query(ProjectMember)
@@ -303,7 +304,7 @@ def token_view(db, row: Token) -> TokenInfo:
         role=row.role,
         created_at=row.created_at,
         last_used_at=row.last_used_at,
-        revoked=row.revoked,
+        revoked=row.status != "active",
         projects=projects,
     )
 
@@ -312,25 +313,54 @@ class EvalTokenCreate(BaseModel):
     project_id: str = Field(min_length=1, max_length=200)
     ttl_seconds: int = Field(default=86400, ge=1, le=86400)
     generation: str | None = Field(default=None, min_length=1, max_length=64)
+    allowed_tools: list[str] | None = None
+
+
+class EvalTokenIssued(BaseModel):
+    id: str
+    token: str
+    project_id: str
+    generation: str | None = None
+    allowed_tools: list[str]
+    expires_at: UtcDatetime
 
 
 class EvalTokenRevoke(BaseModel):
     token: str = Field(min_length=1, max_length=256)
 
 
-@app.post("/api/v1/eval-tokens", status_code=201)
-def issue_eval_token(body: EvalTokenCreate, _: Annotated[str, Depends(admin)]):
-    from .mcp_context import register_eval_token
+@app.post("/api/v1/eval-tokens", response_model=EvalTokenIssued, status_code=201)
+def issue_eval_token(
+    body: EvalTokenCreate,
+    actor: Annotated[Requester, Depends(admin_requester)],
+):
+    from .mcp_context import issue_eval_credential, validate_eval_allowed_tools
 
+    try:
+        validate_eval_allowed_tools(body.allowed_tools)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     if body.generation and not project_context.generation_is_built(
         body.project_id, body.generation
     ):
         raise HTTPException(404, "Generation not found")
-    token = secrets.token_urlsafe(32)
-    register_eval_token(
-        token, body.project_id, body.generation, ttl_seconds=body.ttl_seconds
+    token, binding = issue_eval_credential(
+        body.project_id,
+        generation=body.generation,
+        allowed_tools=body.allowed_tools,
+        ttl_seconds=body.ttl_seconds,
+        created_by=actor.id,
+        require_project_exists=False,
     )
-    return {"token": token}
+    assert binding.expires_at is not None
+    return EvalTokenIssued(
+        id=binding.id,
+        token=token,
+        project_id=binding.project_id,
+        generation=binding.generation,
+        allowed_tools=sorted(binding.allowed_tools),
+        expires_at=binding.expires_at,
+    )
 
 
 @app.post("/api/v1/eval-tokens/revoke", status_code=204)
@@ -341,37 +371,39 @@ def revoke_eval_token(body: EvalTokenRevoke, _: Annotated[str, Depends(admin)]):
 
 
 @app.post("/api/v1/tokens", response_model=TokenIssued, status_code=201)
-def create_token(body: TokenCreate, _: Annotated[str, Depends(admin)]):
-    plaintext = secrets.token_urlsafe(32)
-    with sessions().begin() as db:
-        row = Token(digest=digest(plaintext), name=body.name, role=body.role)
-        db.add(row)
-        db.flush()
-        if body.role == "user":
-            if body.projects is None:
-                ensure_default_project_member(db, row)
-            else:
-                requested: set[str] = set()
-                for item in body.projects:
-                    if item.project_id in requested:
-                        raise HTTPException(
-                            status_code=422,
-                            detail="Duplicate project in token membership",
-                        )
-                    requested.add(item.project_id)
-                    if db.get(Project, item.project_id) is None:
-                        raise HTTPException(
-                            status_code=422,
-                            detail=f"Project not found: {item.project_id}",
-                        )
-                    db.add(
-                        ProjectMember(
-                            project_id=item.project_id,
-                            token_id=row.id,
-                            role=item.role,
-                        )
-                    )
-        return TokenIssued(**token_view(db, row).model_dump(), token=plaintext)
+def create_token(
+    body: TokenCreate,
+    actor: Annotated[Requester, Depends(admin_requester)],
+):
+    from .user_api import AdminUserProjectInput, create_user_tx
+
+    projects = (
+        [
+            AdminUserProjectInput(project_id=item.project_id, role=item.role)
+            for item in body.projects
+        ]
+        if body.projects is not None
+        else None
+    )
+    issued = create_user_tx(
+        name=body.name,
+        role=body.role,
+        projects=projects,
+        actor=actor,
+    )
+    return TokenIssued(
+        id=issued.id,
+        name=issued.name,
+        role=issued.role,
+        created_at=issued.created_at,
+        last_used_at=issued.last_used_at,
+        revoked=issued.status != "active",
+        projects=[
+            TokenProjectView(project_id=item.project_id, role=item.role)
+            for item in issued.projects
+        ],
+        token=issued.token,
+    )
 
 
 @app.get("/api/v1/tokens", response_model=list[TokenInfo])
@@ -379,32 +411,44 @@ def list_tokens(_: Annotated[str, Depends(admin)]):
     with sessions()() as db:
         return [
             token_view(db, row)
-            for row in db.query(Token).order_by(Token.created_at, Token.id).all()
+            for row in db.query(User).order_by(User.created_at, User.id).all()
         ]
 
 
 @app.delete("/api/v1/tokens/{token_id}", status_code=204)
-def revoke_token(token_id: str, _: Annotated[str, Depends(admin)]):
+def revoke_token(
+    token_id: str,
+    actor: Annotated[Requester, Depends(admin_requester)],
+):
+    from .user_api import disable_user_tx
+
+    disable_user_tx(
+        user_id=token_id,
+        actor=actor,
+        not_found_detail="Token not found",
+        last_admin_detail="Cannot revoke the last active admin token",
+    )
+
+
+class MeView(BaseModel):
+    role: Literal["user", "admin"]
+    user_id: str
+    name: str
+    permissions: list[str]
+
+
+@app.get("/api/v1/me", response_model=MeView)
+def me(requester: Annotated[Requester, Depends(current_requester)]):
+    from .permissions import platform_permissions
+
     with sessions()() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
-        row = db.query(Token).filter_by(id=token_id).first()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Token not found")
-        if (
-            not row.revoked
-            and row.role == "admin"
-            and db.query(Token).filter_by(role="admin", revoked=False).count() <= 1
-        ):
-            raise HTTPException(
-                status_code=409, detail="Cannot revoke the last active admin token"
-            )
-        row.revoked = True
-        db.commit()
-
-
-@app.get("/api/v1/me")
-def me(role: Annotated[str, Depends(current_user)]) -> dict[str, str]:
-    return {"role": role}
+        user = db.get(User, requester.id)
+        return MeView(
+            role=requester.role,
+            user_id=requester.id,
+            name=user.name,
+            permissions=sorted(platform_permissions(db, requester.id)),
+        )
 
 
 @app.get("/api/v1/assistant-defaults")
@@ -456,7 +500,7 @@ def _scoped_cooldown_values(db, project_id: str) -> dict[str, str]:
 def get_settings(
     request: Request, requester: Annotated[Requester, Depends(current_requester)]
 ) -> dict[str, str | None]:
-    admin(requester.role)
+    admin(requester)
     project = request.query_params.get("project")
     if project is not None:
         scope = resolve_project_scope(project, requester, allow_frozen=True)
@@ -540,7 +584,7 @@ def put_settings(
     request: Request,
     requester: Annotated[Requester, Depends(current_requester)],
 ) -> dict[str, str | None]:
-    admin(requester.role)
+    admin(requester)
     project = request.query_params.get("project")
     cooldown_key = project_context.PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY
     allowed_keys = KEYS if project is None else {cooldown_key}
@@ -944,7 +988,9 @@ def list_generations(
 @app.post("/api/v1/generations/{name}/switch", response_model=GenerationView)
 def switch_generation(
     name: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.publish"))
+    ],
 ):
     with sessions().begin() as db:
         row = db.get(KnowledgeGeneration, name)
@@ -969,13 +1015,16 @@ def switch_generation(
 
 @app.post("/api/v1/builds", status_code=202, response_model=BuildView)
 def start_build(
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
-    credentials: Annotated[HTTPAuthorizationCredentials, Depends(bearer)],
+    scope: Annotated[ProjectContext, Depends(project_permission_scope("build.run"))],
+    requester: Annotated[Requester, Depends(current_requester)],
     body: BuildRequest | None = None,
 ):
     build_type = body.build_type if body else "full"
     with sessions()() as db:
-        token_name = db.get(Token, digest(credentials.credentials)).name
+        user = db.get(User, requester.id)
+        if user is None or user.status != "active":
+            raise HTTPException(status_code=401, detail="Invalid token")
+        token_name = user.name
     build_id = project_context.enqueue_build(
         build_type, token_name, project_id=scope.project_id, notify=False
     )
@@ -1111,6 +1160,11 @@ from .rerank_api import router as rerank_router
 app.include_router(discovery_router)
 app.include_router(pull_instances_router)
 app.include_router(rerank_router)
+from .role_api import router as role_router
+from .user_api import router as user_router
+
+app.include_router(user_router)
+app.include_router(role_router)
 
 
 def _mcp_project_id() -> str:
@@ -1352,17 +1406,37 @@ def create_mcp():
                     name, project_type = row.name, row.type
         except Exception:  # noqa: BLE001, S110 - metadata is advisory
             pass
+        requester = current_requester()
         try:
-            projects = accessible_projects(current_requester())
+            if requester.credential_type == "eval":
+                with sessions()() as db:
+                    bound = db.get(Project, project_id)
+                projects = [bound] if bound is not None else []
+            else:
+                projects = accessible_projects(requester)
         except Exception:  # noqa: BLE001 - metadata must not break capabilities
             projects = []
-        from .mcp_context import current_project_type
+        from .mcp_context import (
+            _requester as _mcp_requester_var,
+        )
+        from .mcp_context import (
+            current_allowed_tools,
+            current_project_type,
+        )
+        from .permissions import MCP_TOOL_PERMISSIONS, effective_permissions
         from .project_types import supports_tool
 
         try:
             project_type = current_project_type()
         except Exception:  # noqa: BLE001 - the capability guard fails closed
             project_type = None
+        allowed_tools = current_allowed_tools()
+        caller = _mcp_requester_var.get()
+        is_eval_cred = caller is not None and caller.credential_type == "eval"
+        caller_perms: frozenset[str] | None = None
+        if not is_eval_cred and caller is not None and project_type is not None:
+            with sessions()() as db:
+                caller_perms = effective_permissions(db, caller.id, project_id)
         return {
             "application_version": version("semantica-dataagent"),
             "schema_version": "v1",
@@ -1370,7 +1444,15 @@ def create_mcp():
             "tools": sorted(
                 tool.name
                 for tool in server._tool_manager.list_tools()
-                if project_type is not None and supports_tool(project_type, tool.name)
+                if project_type is not None
+                and supports_tool(project_type, tool.name)
+                and (allowed_tools is None or tool.name in allowed_tools)
+                and (
+                    is_eval_cred
+                    or caller_perms is None
+                    or MCP_TOOL_PERMISSIONS.get(tool.name) is None
+                    or MCP_TOOL_PERMISSIONS[tool.name] in caller_perms
+                )
             ),
             "prompts": sorted(
                 prompt.name for prompt in server._prompt_manager.list_prompts()
@@ -1416,13 +1498,21 @@ def _audit_mcp_auth_rejection(
 
 
 def _mcp_redirect_user(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> str:
+    conversation_id = request.headers.get("x-dataagent-conversation-id")
+    turn_id = request.headers.get("x-dataagent-turn-id")
     try:
-        return current_requester(credentials).role
+        return authenticate_mcp(credentials, conversation_id, turn_id).role
     except HTTPException as exc:
-        if exc.status_code == 401:
-            _audit_mcp_auth_rejection(credentials, exc.status_code)
+        if exc.status_code in (401, 409):
+            _audit_mcp_auth_rejection(
+                credentials,
+                exc.status_code,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+            )
         raise
 
 
@@ -1470,9 +1560,98 @@ class MCPAuthentication:
                 TURN_HEADER,
                 bind_mcp_context,
                 resolve_eval_binding,
+                resolve_eval_credential,
             )
             from .mcp_contract import ToolInvalidInput
             from .mcp_project import resolve_mcp_project
+
+            if requester.credential_type == "eval":
+                query_project = request.query_params.get(PROJECT_QUERY)
+                header_project = request.headers.get(PROJECT_HEADER)
+                if (
+                    query_project is not None
+                    and header_project is not None
+                    and query_project != header_project
+                ):
+                    project_id, project_error, project_error_status = (
+                        None,
+                        "请只提供一种项目选择",
+                        None,
+                    )
+                else:
+                    requested = (
+                        query_project if query_project is not None else header_project
+                    )
+                    if requested is not None and requested != requester.project_id:
+                        project_id, project_error, project_error_status = (
+                            None,
+                            "项目不存在",
+                            404,
+                        )
+                    else:
+                        project_id, project_error, project_error_status = (
+                            requester.project_id,
+                            None,
+                            None,
+                        )
+                bound_generation = requester.generation
+                effective_tools = requester.allowed_tools
+                marker = request.headers.get(EVAL_HEADER)
+                if marker is not None:
+                    marker_cred = resolve_eval_credential(marker)
+                    if marker_cred is None or marker_cred.generation is None:
+                        await JSONResponse(
+                            {"detail": "Invalid evaluation token"}, status_code=401
+                        )(scope, receive, send)
+                        return
+                    if (
+                        project_error
+                        or marker_cred.project_id != requester.project_id
+                        or (
+                            bound_generation is not None
+                            and bound_generation != marker_cred.generation
+                        )
+                    ):
+                        await JSONResponse(
+                            {"detail": "Generation not found"}, status_code=404
+                        )(scope, receive, send)
+                        return
+                    bound_generation = marker_cred.generation
+                    effective_tools = (
+                        effective_tools & marker_cred.allowed_tools
+                        if effective_tools is not None
+                        else marker_cred.allowed_tools
+                    )
+                if (
+                    bound_generation
+                    and project_error is None
+                    and not await asyncio.to_thread(
+                        project_context.generation_is_built,
+                        requester.project_id,
+                        bound_generation,
+                    )
+                ):
+                    await JSONResponse(
+                        {"detail": "Generation not found"}, status_code=404
+                    )(scope, receive, send)
+                    return
+                with bind_mcp_context(
+                    requester,
+                    project_id=project_id,
+                    project_error=project_error,
+                    project_error_status=project_error_status,
+                    suppress_trajectory=True,
+                    evaluation_read_only=True,
+                    allowed_tools=effective_tools,
+                ):
+                    if bound_generation and project_error is None:
+                        with project_context.bind_generation(
+                            requester.project_id, bound_generation
+                        ):
+                            await self.inner.state.mcp_app(scope, receive, send)
+                    else:
+                        await self.inner.state.mcp_app(scope, receive, send)
+                return
 
             eval_binding = resolve_eval_binding(
                 credentials.credentials if credentials else None
@@ -1525,13 +1704,16 @@ class MCPAuthentication:
 
             marker = request.headers.get(EVAL_HEADER)
             if marker is not None:
-                binding = resolve_eval_binding(marker)
-                if binding is None or binding[1] is None:
+                marker_cred = resolve_eval_credential(marker)
+                if marker_cred is None or marker_cred.generation is None:
                     await JSONResponse(
                         {"detail": "Invalid evaluation token"}, status_code=401
                     )(scope, receive, send)
                     return
-                bound_project, generation = binding
+                bound_project, generation = (
+                    marker_cred.project_id,
+                    marker_cred.generation,
+                )
                 if (
                     project_error
                     or project_id != bound_project
@@ -1546,9 +1728,12 @@ class MCPAuthentication:
                 with (
                     bind_mcp_context(
                         requester,
+                        request.headers.get(CONVERSATION_HEADER),
+                        request.headers.get(TURN_HEADER),
                         project_id=bound_project,
                         suppress_trajectory=True,
                         evaluation_read_only=True,
+                        allowed_tools=marker_cred.allowed_tools,
                     ),
                     project_context.bind_generation(bound_project, generation),
                 ):
@@ -1819,8 +2004,10 @@ def validate_source_gap(body, project_id):
 @app.post("/api/v1/source/upload", response_model=SourceCommit)
 def upload_sources(
     body: SourceUpload,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
-    credentials: Annotated[HTTPAuthorizationCredentials, Depends(bearer)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
+    requester: Annotated[Requester, Depends(current_requester)],
 ):
     from . import source_directory as source
 
@@ -1846,7 +2033,9 @@ def upload_sources(
             ):
                 raise HTTPException(409, "该工单与评测题集重合，禁止写入历史工单库")
     with sessions()() as db:
-        user = db.get(Token, digest(credentials.credentials))
+        user = db.get(User, requester.id)
+        if user is None or user.status != "active":
+            raise HTTPException(status_code=401, detail="Invalid token")
         author = user.name
     with source_repository(scope.project_id) as root:
         commit = source.upload(
@@ -1871,7 +2060,9 @@ def upload_sources(
 @app.post("/api/v1/source/upload/preview", response_model=SourcePreview)
 def preview_sources(
     body: SourceUpload,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 
@@ -1901,7 +2092,9 @@ def preview_sources(
 
 @app.get("/api/v1/source/files", response_model=list[str])
 def source_files(
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 
@@ -1912,7 +2105,9 @@ def source_files(
 @app.get("/api/v1/source/file", response_model=SourceContent)
 def source_file(
     path: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 
@@ -1935,7 +2130,9 @@ def source_file(
 @app.get("/api/v1/source/history", response_model=list[SourceHistory])
 def source_history(
     path: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 
@@ -1948,7 +2145,9 @@ def source_diff(
     path: str,
     before: str,
     after: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.edit"))
+    ],
 ):
     from . import source_directory as source
 

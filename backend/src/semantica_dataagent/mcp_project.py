@@ -17,7 +17,9 @@ from __future__ import annotations
 from fastapi import HTTPException
 
 from .auth import Requester
+from .db import sessions
 from .mcp_contract import ToolInvalidInput
+from .permissions import platform_permissions
 from .project_api import accessible_projects, resolve_project_scope
 from .project_context import ARCHIVED_DETAIL, DEFAULT_PROJECT_ID
 
@@ -63,7 +65,9 @@ def resolve_mcp_project(
     if requested_project_id is not None:
         return _resolve(requester, requested_project_id)
     projects = accessible_projects(requester)
-    if requester.role == "admin":
+    with sessions()() as db:
+        has_platform_read = "project.read" in platform_permissions(db, requester.id)
+    if has_platform_read:
         return _resolve(requester, DEFAULT_PROJECT_ID)
     if len(projects) == 1:
         return _resolve(requester, projects[0].id)

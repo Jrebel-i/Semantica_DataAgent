@@ -23,6 +23,15 @@ def _setup_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     initialize()
 
 
+def _admin_id() -> str:
+    from semantica_dataagent.db import User, sessions
+
+    with sessions()() as db:
+        user = db.query(User).order_by(User.created_at.asc()).first()
+        assert user is not None
+        return user.id
+
+
 def _init_git_repo(root: Path, files: dict[str, str]) -> str:
     root.mkdir(parents=True, exist_ok=True)
     for rel, content in files.items():
@@ -167,7 +176,9 @@ def test_missing_trace_source_fails_with_actionable_error_without_watermark_chan
     _setup_env(tmp_path, monkeypatch)
     from semantica_dataagent import evolution_runner
 
-    res = evolution_runner.run_evolution("default", trigger_type="manual")
+    res = evolution_runner.run_evolution(
+        "default", trigger_type="manual", created_by=_admin_id()
+    )
     assert res["status"] == "failed"
     assert res["stop_reason"] == "config_error"
     assert "未配置对话追踪源" in (res["error"] or "")
@@ -221,7 +232,9 @@ def test_zero_trace_noop_advances_watermark_and_global_langfuse_fallback_works(
         )
 
     t_now = datetime(2026, 11, 24, 10, 0, tzinfo=UTC)
-    res = evolution_runner.run_evolution("default", trigger_type="manual", now=t_now)
+    res = evolution_runner.run_evolution(
+        "default", trigger_type="manual", created_by=_admin_id(), now=t_now
+    )
     assert res["status"] == "succeeded", (
         f"error={res.get('error')} summary={res.get('summary')}"
     )
@@ -503,6 +516,7 @@ def test_trace_evolution_synthesizes_pending_proposals_dedups_and_isolates_legac
     res_hist = evolution_runner.run_evolution(
         "projalpha",
         trigger_type="manual",
+        created_by=_admin_id(),
         since=hist_since,
         until=hist_until,
         llm_fn=fake_llm,
@@ -526,7 +540,10 @@ def test_trace_evolution_synthesizes_pending_proposals_dedups_and_isolates_legac
             return {"proposals": [fake_llm(ctx)["proposals"][index]]}
 
         outcome = evolution_runner.run_evolution(
-            "projalpha", llm_fn=single_proposal, now=run_time
+            "projalpha",
+            created_by=_admin_id(),
+            llm_fn=single_proposal,
+            now=run_time,
         )
         assert outcome["stop_reason"] == "no_proposals"
         assert outcome["proposals_generated"] == 1
@@ -539,6 +556,7 @@ def test_trace_evolution_synthesizes_pending_proposals_dedups_and_isolates_legac
     res_fail = evolution_runner.run_evolution(
         "projalpha",
         trigger_type="manual",
+        created_by=_admin_id(),
         llm_fn=failing_llm,
         now=run_time + timedelta(hours=1),
     )
@@ -647,6 +665,7 @@ def test_legacy_truncation_preserves_watermark_and_scheduled_claim_is_atomic(
     res1 = evolution_runner.run_evolution(
         "default",
         trigger_type="manual",
+        created_by=_admin_id(),
         max_traces=2,
         llm_fn=lambda _ctx: {"proposals": []},
         now=run_now,
@@ -663,6 +682,7 @@ def test_legacy_truncation_preserves_watermark_and_scheduled_claim_is_atomic(
     res2 = evolution_runner.run_evolution(
         "default",
         trigger_type="manual",
+        created_by=_admin_id(),
         since=wm0 + timedelta(minutes=1),
         max_traces=2,
         llm_fn=lambda _ctx: {"proposals": []},
@@ -799,7 +819,7 @@ def test_langfuse_run_reports_scan_terminal_state(
 
     _run_with_langfuse(monkeypatch, handler, page_size=7)
     monkeypatch.setattr(knowledge_synthesizer, "synthesize_proposals", synthesize)
-    result = evolution_runner.run_evolution("default", now=now)
+    result = evolution_runner.run_evolution("default", created_by=_admin_id(), now=now)
     assert result["stop_reason"] == reason
     assert result["trace_total"] == (7 if rows == 2 else rows)
     assert result["no_content_count"] == no_content
@@ -902,7 +922,7 @@ def test_delayed_update_cannot_skip_older_page_and_same_second_traces(
 
     _run_with_langfuse(monkeypatch, handler)
     first = evolution_runner.run_evolution(
-        "default", now=now, max_traces=1, llm_fn=fake_llm
+        "default", created_by=_admin_id(), now=now, max_traces=1, llm_fn=fake_llm
     )
     assert first["status"] == "succeeded"
     with sessions()() as db:
@@ -915,7 +935,11 @@ def test_delayed_update_cannot_skip_older_page_and_same_second_traces(
         _trace("arrived-late", shared - timedelta(seconds=30), input="late arrival")
     )
     second = evolution_runner.run_evolution(
-        "default", now=now + timedelta(minutes=1), max_traces=3, llm_fn=fake_llm
+        "default",
+        created_by=_admin_id(),
+        now=now + timedelta(minutes=1),
+        max_traces=3,
+        llm_fn=fake_llm,
     )
     assert second["status"] == "succeeded"
     assert analyzed == ["same-a", "arrived-late", "same-b", "delayed"]
@@ -983,7 +1007,7 @@ def test_legacy_empty_result_preserves_unknown_statistics(
                 updated_at=now,
             )
         )
-    result = evolution_runner.run_evolution("default", now=now)
+    result = evolution_runner.run_evolution("default", created_by=_admin_id(), now=now)
     assert result["summary"] == "未返回可用对话，来源未提供统计"
     assert result.get("trace_total") is None
     assert result["stop_reason"] != "no_traces"
@@ -1004,7 +1028,9 @@ def test_stats_fetch_failure_does_not_fall_back_or_report_zero(tmp_path, monkeyp
         def fetch_traces_with_stats(self, query):
             raise ValueError("gateway unavailable")
 
-    result = evolution_runner.run_evolution("default", trace_source=Source())
+    result = evolution_runner.run_evolution(
+        "default", created_by=_admin_id(), trace_source=Source()
+    )
     assert result["status"] == "failed"
     assert result["trace_total"] is None
     assert result["error"] == "gateway unavailable"
@@ -1075,7 +1101,7 @@ def test_cursor_loop_splits_windows_and_preserves_contiguous_coverage(
 
     _run_with_langfuse(monkeypatch, handler)
     monkeypatch.setattr(knowledge_synthesizer, "synthesize_proposals", synthesize)
-    first = evolution_runner.run_evolution("default", now=end)
+    first = evolution_runner.run_evolution("default", created_by=_admin_id(), now=end)
     assert first["status"] == "incomplete"
     assert first["traces_fetched"] == 1
     assert first["trace_total"] == 2
@@ -1095,7 +1121,9 @@ def test_cursor_loop_splits_windows_and_preserves_contiguous_coverage(
 
     next_run = True
     traces.append(_trace("late", boundary - timedelta(seconds=10), input="Late"))
-    evolution_runner.run_evolution("default", now=end + timedelta(minutes=1))
+    evolution_runner.run_evolution(
+        "default", created_by=_admin_id(), now=end + timedelta(minutes=1)
+    )
     assert intervals[4][0] == overlap_lower
     assert analyzed == ["a", "late", "b"]
 
@@ -1138,7 +1166,7 @@ def test_later_batch_failure_retains_earlier_batch_progress(
             conversations, complete=True, trace_total=2
         )
     monkeypatch.setattr(knowledge_synthesizer, "synthesize_proposals", synthesize)
-    created = evolution_runner.create_evolution_run("default")
+    created = evolution_runner.create_evolution_run("default", created_by=_admin_id())
     result = evolution_runner.execute_evolution_run(
         created["id"], trace_source=source, now=now, batch_size=1
     )
@@ -1147,7 +1175,9 @@ def test_later_batch_failure_retains_earlier_batch_progress(
     assert result["duplicates_skipped"] == 1
     if has_stats:
         fail = False
-        created = evolution_runner.create_evolution_run("default")
+        created = evolution_runner.create_evolution_run(
+            "default", created_by=_admin_id()
+        )
         retried = evolution_runner.execute_evolution_run(
             created["id"], trace_source=source, now=now, batch_size=1
         )

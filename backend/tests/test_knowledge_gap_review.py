@@ -118,10 +118,25 @@ def test_review_permissions_and_concurrent_decisions(tmp_path, monkeypatch):
         reviewer = client.post(
             "/api/v1/tokens", json={"name": "reviewer", "role": "user"}
         ).json()
+        from semantica_dataagent.db import ProjectRoleBinding
+
+        reviewer_role = client.post(
+            "/api/v1/admin/roles",
+            json={
+                "name": "Gap Reviewer",
+                "scope": "project",
+                "delegatable": False,
+                "permissions": ["project.read", "correction.review"],
+            },
+        ).json()
         with sessions().begin() as db:
             db.add(ProjectMember(project_id=a.id, token_id=member["id"], role="member"))
             db.add(
-                ProjectMember(project_id=a.id, token_id=reviewer["id"], role="admin")
+                ProjectRoleBinding(
+                    project_id=a.id,
+                    user_id=reviewer["id"],
+                    role_id=reviewer_role["id"],
+                )
             )
         member_headers = {"Authorization": f"Bearer {member['token']}"}
         reviewer_headers = {"Authorization": f"Bearer {reviewer['token']}"}

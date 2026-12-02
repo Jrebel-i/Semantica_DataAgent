@@ -21,8 +21,8 @@ from .dtb_ai_gateway import column_names
 from .mcp_context import current_requester
 from .mcp_contract import ToolInvalidInput, ToolUnavailable
 from .plugins import ExecutorAuthenticationError, ExecutorError
-from .project_context import DEFAULT_PROJECT_ID, ProjectNotFound
-from .project_context import project_type as _project_type
+from .project_api import require_query_project_access
+from .project_context import DEFAULT_PROJECT_ID
 from .query_api import _config, _tables_and_partitions, _validate_sql
 from .table_catalog import match_table, table_lookup
 
@@ -469,6 +469,20 @@ async def _run_sql(
     return names, rows[:limit], len(rows), key
 
 
+def _require_sample_permission(user: Requester, project_id: str) -> None:
+    with sessions()() as db:
+        try:
+            require_query_project_access(
+                db,
+                project_id,
+                user,
+                permission="sql.execute",
+                not_found_detail="项目不存在",
+            )
+        except HTTPException as exc:
+            raise ToolInvalidInput(str(exc.detail)) from exc
+
+
 async def sample_table_data(
     table: Annotated[str, Field(min_length=1)],
     columns: Annotated[list[str] | None, Field(default=None)] = None,
@@ -496,11 +510,7 @@ async def sample_table_data(
     ):
         raise ToolInvalidInput(f"limit 必须在 1 到 {MAX_LIMIT} 之间")
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
-    try:
-        if _project_type(resolved_project_id) == "document":
-            raise ToolInvalidInput("文档型项目不支持查询执行器，仅支持知识问答")
-    except ProjectNotFound as exc:
-        raise ToolInvalidInput("项目不存在") from exc
+    _require_sample_permission(user, resolved_project_id)
     table = table.strip()
     metadata = _table_metadata(table, project_id=project_id)
     if not exp.to_table(table, dialect="doris").catalog and metadata.get("catalog"):

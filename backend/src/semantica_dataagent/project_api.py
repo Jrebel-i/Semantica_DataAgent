@@ -19,14 +19,29 @@ from .auth import Requester, admin, current_requester
 from .db import (
     GenerationPointer,
     KnowledgeGeneration,
+    PlatformRoleBinding,
     Project,
     ProjectAudit,
     ProjectDeletion,
     ProjectMember,
+    ProjectRoleBinding,
     ProjectSetting,
-    Setting,
-    Token,
+    Role,
+    User,
     sessions,
+)
+from .permissions import (
+    delegatable_permissions,
+    delegatable_project_roles,
+    effective_permissions,
+    ensure_explicit_project_managers_remain,
+    evaluate,
+    is_active_platform_admin,
+    platform_permissions,
+    project_ids_with_permission,
+    project_permissions,
+    require_permission,
+    role_permissions,
 )
 from .project_audit import actor_name, record_project_audit
 from .project_context import (
@@ -42,6 +57,7 @@ from .project_context import (
     project_source_directory,
     projects_root,
 )
+from .role_api import RoleView, role_view
 
 router = APIRouter()
 
@@ -73,12 +89,16 @@ class ProjectView(BaseModel):
     status: ProjectStatus
     created_at: UtcDatetime
     my_role: ProjectRole
+    permissions: list[str] = Field(default_factory=list)
 
 
 class ProjectMemberView(BaseModel):
     id: str
+    user_id: str
+    token_id: str
     name: str
     role: ProjectRole
+    role_ids: list[str] = Field(default_factory=list)
 
 
 class ProjectDeleteRequest(BaseModel):
@@ -90,7 +110,8 @@ class ProjectDeleteRequest(BaseModel):
 class ProjectMemberUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    role: ProjectRole
+    role: ProjectRole | None = None
+    role_ids: list[str] | None = None
 
 
 class ProjectUserView(BaseModel):
@@ -109,7 +130,7 @@ class ProjectAuditView(BaseModel):
     created_at: UtcDatetime
 
 
-def ensure_default_project_member(db, token: Token) -> None:
+def ensure_default_project_member(db, token: User) -> None:
     """Add a new regular user token to the default project.
 
     System administrators are implicit administrators of every project and do
@@ -128,7 +149,11 @@ def ensure_default_project_member(db, token: Token) -> None:
         )
 
 
-def _view(project: Project, my_role: ProjectRole) -> ProjectView:
+def _view(
+    project: Project,
+    my_role: ProjectRole,
+    permissions: list[str] | None = None,
+) -> ProjectView:
     return ProjectView(
         id=project.id,
         name=project.name,
@@ -136,7 +161,42 @@ def _view(project: Project, my_role: ProjectRole) -> ProjectView:
         status=project.status,
         created_at=project.created_at,
         my_role=my_role,
+        permissions=permissions or [],
     )
+
+
+def _view_for_user(db, project: Project, requester: Requester) -> ProjectView:
+    perms = sorted(effective_permissions(db, requester.id, project.id))
+    my_role: ProjectRole = (
+        "admin" if requester.role == "admin" or "member.manage" in perms else "member"
+    )
+    return _view(project, my_role, perms)
+
+
+def _reverify_project_write_auth(
+    db, caller_id: str, project_id: str, permission: str
+) -> Project:
+    """Re-verify live caller status, project permissions, and freeze state inside a write lock."""
+    caller = db.get(User, caller_id)
+    if caller is None or caller.status != "active":
+        raise HTTPException(status_code=401, detail="Invalid token")
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Project not found")
+    perms = effective_permissions(db, caller_id, project_id)
+    if "project.read" not in perms:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if permission not in perms:
+        raise HTTPException(status_code=403, detail="Permission required")
+    if project.status in FROZEN_STATUSES:
+        raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
+    return project
+
+
+def _has_platform_project_read(db, requester: Requester) -> bool:
+    return is_active_platform_admin(
+        db, requester.id
+    ) or "project.read" in platform_permissions(db, requester.id)
 
 
 class ProjectNameTaken(ValueError):
@@ -144,11 +204,12 @@ class ProjectNameTaken(ValueError):
 
 
 def _accessible_projects_query(db, requester: Requester):
+    allowed = project_ids_with_permission(db, requester.id, "project.read")
     query = db.query(Project)
-    if requester.role != "admin":
-        query = query.join(
-            ProjectMember, ProjectMember.project_id == Project.id
-        ).filter(ProjectMember.token_id == requester.id)
+    if allowed is not None:
+        if not allowed:
+            return query.filter(False)
+        query = query.filter(Project.id.in_(allowed))
     return query.order_by(Project.created_at, Project.id)
 
 
@@ -167,43 +228,99 @@ def require_query_project_access(
     project_id: str,
     requester: Requester,
     *,
+    permission: str | None = None,
+    allow_archived: bool = False,
     not_found_detail: str = "查询不存在",
 ) -> Project:
-    """Recheck a saved query's project against the caller's current authority.
+    """Recheck a query's project against the caller's live user status and permissions.
 
-    The project id comes from the query plan itself.  Access requires an
-    existing project, a non-revoked token, and either the system administrator
-    role or a current membership row.  Archived and deleting projects are
-    frozen.  Kept here so REST, conversation, MCP and download entries share
-    one rule.
+    The project id comes from the query plan (or explicit request target).
+    Access requires an active ``User``, an existing project, and live
+    ``project.read`` permission in that project evaluated through
+    ``permissions.py``.  When ``permission`` is given, the evaluator checks the
+    operation grant along with frozen-project and project-type rules.  Kept
+    here so REST, conversation, MCP, sampling and download entries share one
+    rule.
     """
-    token = db.query(Token).filter(Token.id == requester.id).one_or_none()
+    user = db.get(User, requester.id)
     project = db.get(Project, project_id)
-    if token is None or token.revoked or project is None:
+    if user is None or user.status != "active" or project is None:
         raise HTTPException(status_code=404, detail=not_found_detail)
-    if token.role != "admin" and db.get(ProjectMember, (project_id, token.id)) is None:
+    perms = effective_permissions(db, user.id, project_id)
+    if "project.read" not in perms:
         raise HTTPException(status_code=404, detail=not_found_detail)
-    if project.status in FROZEN_STATUSES:
+    if allow_archived and project.status == "deleting":
+        raise HTTPException(status_code=404, detail=not_found_detail)
+    frozen = project.status in FROZEN_STATUSES
+    if permission is not None:
+        grant = evaluate(db, user.id, permission, project_id)
+        if not grant.allowed:
+            raise HTTPException(status_code=grant.status_code, detail=grant.reason)
+        if not allow_archived and frozen:
+            frozen_decision = evaluate(
+                db, user.id, permission, project_id, project_frozen=True
+            )
+            if not frozen_decision.allowed:
+                raise HTTPException(
+                    status_code=frozen_decision.status_code,
+                    detail=frozen_decision.reason,
+                )
+        decision = evaluate(
+            db,
+            user.id,
+            permission,
+            project_id,
+            project_type=project.type,
+            project_frozen=False if allow_archived else frozen,
+        )
+        if not decision.allowed:
+            if decision.status_code == 422 and project.type == "document":
+                raise HTTPException(
+                    status_code=422,
+                    detail="文档型项目不支持查询执行器，仅支持知识问答",
+                )
+            raise HTTPException(
+                status_code=decision.status_code, detail=decision.reason
+            )
+    elif not allow_archived and frozen:
         raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
     return project
 
 
+def _role_has_permission_sql(permission: str):
+    je = func.json_each(Role.permissions).table_valued("value")
+    return exists(select(1).select_from(je).where(je.c.value == permission))
+
+
 def _authorized_project_token(requester: Requester, project_id: str):
-    member = exists(
+    platform_grant = exists(
         select(1)
-        .select_from(ProjectMember)
+        .select_from(PlatformRoleBinding)
+        .join(Role, Role.id == PlatformRoleBinding.role_id)
         .where(
-            ProjectMember.project_id == project_id, ProjectMember.token_id == Token.id
+            PlatformRoleBinding.user_id == User.id,
+            _role_has_permission_sql("project.read"),
         )
-        .correlate(Token)
+        .correlate(User)
+    )
+    project_grant = exists(
+        select(1)
+        .select_from(ProjectRoleBinding)
+        .join(Role, Role.id == ProjectRoleBinding.role_id)
+        .where(
+            ProjectRoleBinding.user_id == User.id,
+            ProjectRoleBinding.project_id == project_id,
+            _role_has_permission_sql("project.read"),
+        )
+        .correlate(User)
     )
     return exists(
         select(1)
-        .select_from(Token)
+        .select_from(User)
         .where(
-            Token.id == requester.id,
-            Token.revoked.is_(False),
-            or_(Token.role == "admin", member),
+            User.id == requester.id,
+            User.status == "active",
+            or_(platform_grant, project_grant),
         )
     )
 
@@ -246,9 +363,8 @@ def _resolve_project_context(
             project = db.get(Project, project_id)
             if project is None:
                 raise HTTPException(status_code=404, detail="Project not found")
-            if (
-                requester.role != "admin"
-                and db.get(ProjectMember, (project_id, requester.id)) is None
+            if "project.read" not in effective_permissions(
+                db, requester.id, project_id
             ):
                 raise HTTPException(status_code=404, detail="Project not found")
             resolved = project_id
@@ -287,8 +403,62 @@ def is_project_admin(scope: ProjectContext, requester: Requester) -> bool:
     if requester.role == "admin":
         return True
     with sessions()() as db:
+        if "member.manage" in effective_permissions(db, requester.id, scope.project_id):
+            return True
         member = db.get(ProjectMember, (scope.project_id, requester.id))
         return member is not None and member.role == "admin"
+
+
+def project_permission_path_scope(
+    permission: str,
+    *,
+    allow_frozen: bool = True,
+):
+    """FastAPI dependency requiring ``permission`` on path ``{project_id}``."""
+
+    def dependency(
+        project_id: str,
+        requester: Annotated[Requester, Depends(current_requester)],
+    ) -> ProjectContext:
+        scope = _resolve_project_context(
+            project_id, requester, allow_frozen=allow_frozen
+        )
+        with sessions()() as db:
+            require_permission(
+                db,
+                requester.id,
+                permission,
+                scope.project_id,
+                project_frozen=scope.status in FROZEN_STATUSES and not allow_frozen,
+            )
+        return scope
+
+    return dependency
+
+
+def project_permission_query_scope(
+    permission: str,
+    *,
+    allow_frozen: bool = False,
+):
+    """FastAPI dependency requiring ``permission`` on query ``?project=``."""
+
+    def dependency(
+        requester: Annotated[Requester, Depends(current_requester)],
+        project: Annotated[str | None, Query()] = None,
+    ) -> ProjectContext:
+        scope = _resolve_project_context(project, requester, allow_frozen=allow_frozen)
+        with sessions()() as db:
+            require_permission(
+                db,
+                requester.id,
+                permission,
+                scope.project_id,
+                project_frozen=scope.status in FROZEN_STATUSES and not allow_frozen,
+            )
+        return scope
+
+    return dependency
 
 
 def _require_project_admin(
@@ -341,6 +511,63 @@ def admin_project_path_write_scope(
 ) -> ProjectContext:
     scope = _resolve_project_context(project_id, requester)
     return _require_project_admin(scope, requester)
+
+
+def require_project_permission(
+    scope: ProjectContext,
+    requester: Requester,
+    permission: str,
+    *,
+    allow_frozen: bool = False,
+) -> ProjectContext:
+    with sessions()() as db:
+        decision = evaluate(
+            db,
+            requester.id,
+            permission,
+            scope.project_id,
+            project_type=scope.project_type,
+            project_frozen=False if allow_frozen else scope.status in FROZEN_STATUSES,
+        )
+    if not decision.allowed:
+        raise HTTPException(status_code=decision.status_code, detail=decision.reason)
+    if not allow_frozen and scope.status in FROZEN_STATUSES:
+        raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
+    return scope
+
+
+def project_permission_scope(
+    permission: str,
+    *,
+    allow_frozen: bool = False,
+):
+    def _dependency(
+        requester: Annotated[Requester, Depends(current_requester)],
+        project: Annotated[str | None, Query()] = None,
+    ) -> ProjectContext:
+        scope = _resolve_project_context(project, requester, allow_frozen=True)
+        return require_project_permission(
+            scope, requester, permission, allow_frozen=allow_frozen
+        )
+
+    return _dependency
+
+
+def project_path_permission_scope(
+    permission: str,
+    *,
+    allow_frozen: bool = True,
+):
+    def _dependency(
+        project_id: str,
+        requester: Annotated[Requester, Depends(current_requester)],
+    ) -> ProjectContext:
+        scope = _resolve_project_context(project_id, requester, allow_frozen=True)
+        return require_project_permission(
+            scope, requester, permission, allow_frozen=allow_frozen
+        )
+
+    return _dependency
 
 
 ProjectSourceState = Literal["pending", "building", "effective", "failed", "unknown"]
@@ -424,7 +651,10 @@ def _schedule_view(state: project_context.BuildScheduleState) -> ProjectSchedule
 )
 def get_project_schedule(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("project.settings", allow_frozen=True)),
+    ],
 ):
     with sessions()() as db:
         state = project_context.read_build_schedule(db, scope.project_id)
@@ -437,17 +667,23 @@ def get_project_schedule(
 def set_project_schedule(
     project_id: str,
     body: ProjectScheduleUpdate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("project.settings", allow_frozen=False)),
+    ],
+    requester: Annotated[Requester, Depends(current_requester)],
 ):
     from .scheduler import build_cron_scheduler, scheduler
 
     cron_fields = body.model_fields_set & {"enabled", "schedule_cron", "timezone"}
     if not cron_fields:
         if body.interval_seconds is None:
-            raise HTTPException(
-                status_code=422, detail="必须提供调度配置参数"
-            )
+            raise HTTPException(status_code=422, detail="必须提供调度配置参数")
         with sessions().begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            _reverify_project_write_auth(
+                db, requester.id, scope.project_id, "project.settings"
+            )
             project_context.write_project_setting_value(
                 db, scope.project_id, SCHEDULE_INTERVAL_KEY, str(body.interval_seconds)
             )
@@ -457,6 +693,10 @@ def set_project_schedule(
 
     try:
         with sessions().begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            _reverify_project_write_auth(
+                db, requester.id, scope.project_id, "project.settings"
+            )
             state = project_context.save_build_schedule(
                 db,
                 scope.project_id,
@@ -477,7 +717,10 @@ def set_project_schedule(
 @router.get("/api/v1/projects/{project_id}/auto-build", response_model=AutoBuildView)
 def get_project_auto_build(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("project.settings", allow_frozen=True)),
+    ],
 ):
     return AutoBuildView(enabled=auto_build.auto_build_enabled(scope.project_id))
 
@@ -486,9 +729,17 @@ def get_project_auto_build(
 def set_project_auto_build(
     project_id: str,
     body: AutoBuildUpdate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("project.settings", allow_frozen=False)),
+    ],
+    requester: Annotated[Requester, Depends(current_requester)],
 ):
     with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        _reverify_project_write_auth(
+            db, requester.id, scope.project_id, "project.settings"
+        )
         row = db.get(ProjectSetting, (scope.project_id, auto_build.AUTO_BUILD_KEY))
         value = "true" if body.enabled else "false"
         if row is None:
@@ -522,7 +773,10 @@ class EvolutionPolicyUpdate(BaseModel):
 )
 def get_project_evolution_policy(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("evolution.manage", allow_frozen=True)),
+    ],
 ):
     policy = project_context.evolution_policy(scope.project_id)
     return EvolutionPolicyView(
@@ -537,7 +791,10 @@ def get_project_evolution_policy(
 def set_project_evolution_policy(
     project_id: str,
     body: EvolutionPolicyUpdate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("evolution.manage", allow_frozen=True)),
+    ],
     requester: Annotated[Requester, Depends(current_requester)],
 ):
     if scope.status in FROZEN_STATUSES:
@@ -644,7 +901,10 @@ def list_project_adapters(
 def put_project_adapters(
     project_id: str,
     body: ProjectAdaptersUpdate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_write_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("project.settings", allow_frozen=False)),
+    ],
 ):
     from jsonschema import Draft202012Validator
 
@@ -912,7 +1172,7 @@ def archive_project_route(
         project = db.get(Project, project_id)
         if project is None:
             raise HTTPException(status_code=404, detail="Project not found")
-        return _view(project, "admin")
+        return _view_for_user(db, project, requester)
 
 
 @router.post("/api/v1/projects/{project_id}/restore", response_model=ProjectView)
@@ -930,7 +1190,7 @@ def restore_project_route(
         project = db.get(Project, project_id)
         if project is None:
             raise HTTPException(status_code=404, detail="Project not found")
-        return _view(project, "admin")
+        return _view_for_user(db, project, requester)
 
 
 @router.post("/api/v1/projects/{project_id}/delete", status_code=204)
@@ -961,32 +1221,19 @@ def list_projects(
     requester: Annotated[Requester, Depends(current_requester)],
 ):
     with sessions()() as db:
-        projects = db.query(Project).order_by(Project.created_at, Project.id)
-        if requester.role == "admin":
-            return [_view(project, "admin") for project in projects.all()]
-        memberships = {
-            member.project_id: member.role
-            for member in db.query(ProjectMember)
-            .filter(ProjectMember.token_id == requester.id)
-            .all()
-        }
-        if not memberships:
-            return []
-        return [
-            _view(project, memberships[project.id])
-            for project in projects.filter(Project.id.in_(memberships)).all()
-        ]
+        rows = list(_accessible_projects_query(db, requester))
+        return [_view_for_user(db, project, requester) for project in rows]
 
 
 @router.post("/api/v1/projects", response_model=ProjectView, status_code=201)
 def create_project(
     body: ProjectCreate,
     requester: Annotated[Requester, Depends(current_requester)],
-    _: Annotated[str, Depends(admin)],
 ):
+    with sessions()() as db:
+        require_permission(db, requester.id, "project.create")
+        name = actor_name(db, requester)
     try:
-        with sessions()() as db:
-            name = actor_name(db, requester)
         project = create_project_record(
             body.name,
             body.type,
@@ -1002,46 +1249,64 @@ def create_project(
     from .scheduler import scheduler
 
     scheduler.configure(0, project_id=project.id)
-    return _view(project, "admin")
+    with sessions()() as db:
+        return _view_for_user(db, project, requester)
 
 
 @router.patch("/api/v1/projects/{project_id}", response_model=ProjectView)
 def rename_project(
     project_id: str,
     body: ProjectUpdate,
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("project.rename", allow_frozen=False)),
+    ],
     requester: Annotated[Requester, Depends(current_requester)],
-    _: Annotated[str, Depends(admin)],
 ):
     with sessions().begin() as db:
-        project = db.get(Project, project_id)
+        project = db.get(Project, scope.project_id)
         if project is None:
             raise HTTPException(status_code=404, detail="Project not found")
+        if project.status in FROZEN_STATUSES:
+            raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
         previous = project.name
         project.name = body.name
         db.flush()
         if body.name != previous:
             record_project_audit(
                 db,
-                project_id=project_id,
+                project_id=scope.project_id,
                 actor_id=requester.id,
                 actor_name=actor_name(db, requester),
                 action="project.rename",
                 detail={"from": previous, "to": body.name},
             )
-        return _view(project, "admin")
+        return _view_for_user(db, project, requester)
 
 
-def _member_admin_count(db, project_id: str) -> int:
-    return (
-        db.query(ProjectMember)
-        .join(Token, Token.id == ProjectMember.token_id)
+def _member_role_ids(db, project_id: str, user_id: str) -> list[str]:
+    rows = (
+        db.query(ProjectRoleBinding.role_id)
         .filter(
-            ProjectMember.project_id == project_id,
-            ProjectMember.role == "admin",
-            Token.revoked.is_(False),
+            ProjectRoleBinding.project_id == project_id,
+            ProjectRoleBinding.user_id == user_id,
         )
-        .count()
+        .all()
     )
+    if rows:
+        return sorted({row[0] for row in rows})
+    legacy = db.get(ProjectMember, (project_id, user_id))
+    if legacy is None:
+        return []
+    return ["project_manager" if legacy.role == "admin" else "platform_user"]
+
+
+def _member_compat_role(db, role_ids: list[str]) -> ProjectRole:
+    for role_id in role_ids:
+        role = db.get(Role, role_id)
+        if role is not None and "member.manage" in role_permissions(role):
+            return "admin"
+    return "member"
 
 
 @router.get(
@@ -1050,28 +1315,77 @@ def _member_admin_count(db, project_id: str) -> int:
 )
 def list_project_members(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("member.manage", allow_frozen=True)),
+    ],
 ):
     with sessions()() as db:
-        rows = (
-            db.query(Token)
-            .join(ProjectMember, ProjectMember.token_id == Token.id)
-            .filter(
-                ProjectMember.project_id == scope.project_id,
-                Token.revoked.is_(False),
-            )
-            .order_by(Token.name, Token.id)
-            .all()
-        )
-        roles = {
-            member.token_id: member.role
-            for member in db.query(ProjectMember)
+        member_ids = {
+            row[0]
+            for row in db.query(ProjectMember.token_id)
             .filter(ProjectMember.project_id == scope.project_id)
             .all()
+        } | {
+            row[0]
+            for row in db.query(ProjectRoleBinding.user_id)
+            .filter(ProjectRoleBinding.project_id == scope.project_id)
+            .all()
         }
+        if not member_ids:
+            return []
+        users = (
+            db.query(User)
+            .filter(User.id.in_(member_ids), User.status == "active")
+            .order_by(User.name, User.id)
+            .all()
+        )
+        result = []
+        for user in users:
+            role_ids = _member_role_ids(db, scope.project_id, user.id)
+            compat_role = _member_compat_role(db, role_ids)
+            result.append(
+                ProjectMemberView(
+                    id=user.id,
+                    user_id=user.id,
+                    token_id=user.id,
+                    name=user.name,
+                    role=compat_role,
+                    role_ids=role_ids,
+                )
+            )
+        return result
+
+
+def _resolve_target_role_ids(body: ProjectMemberUpdate) -> list[str]:
+    if body.role_ids is not None:
+        cleaned = sorted(set(body.role_ids))
+        if not cleaned:
+            raise HTTPException(
+                status_code=422, detail="At least one role_id is required"
+            )
+        return cleaned
+    if body.role is not None:
+        return ["project_manager" if body.role == "admin" else "platform_user"]
+    raise HTTPException(status_code=422, detail="role or role_ids is required")
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/delegatable-roles",
+    response_model=list[RoleView],
+)
+def list_project_delegatable_roles(
+    project_id: str,
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("member.manage", allow_frozen=True)),
+    ],
+    requester: Annotated[Requester, Depends(current_requester)],
+):
+    with sessions()() as db:
         return [
-            ProjectMemberView(id=row.id, name=row.name, role=roles[row.id])
-            for row in rows
+            role_view(role)
+            for role in delegatable_project_roles(db, requester.id, scope.project_id)
         ]
 
 
@@ -1083,44 +1397,131 @@ def put_project_member(
     project_id: str,
     token_id: str,
     body: ProjectMemberUpdate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("member.manage", allow_frozen=False)),
+    ],
     requester: Annotated[Requester, Depends(current_requester)],
 ):
+    if body.role_ids is None and body.role is None:
+        raise HTTPException(status_code=422, detail="role or role_ids is required")
+    if body.role_ids is not None and not sorted(set(body.role_ids)):
+        raise HTTPException(status_code=422, detail="At least one role_id is required")
+
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        token = (
-            db.query(Token)
-            .filter(Token.id == token_id, Token.revoked.is_(False))
-            .first()
+        _reverify_project_write_auth(
+            db, requester.id, scope.project_id, "member.manage"
         )
-        if token is None:
+        target = (
+            db.query(User).filter(User.id == token_id, User.status == "active").first()
+        )
+        if target is None:
             raise HTTPException(status_code=404, detail="Token not found")
-        if token.role == "admin":
+        if is_active_platform_admin(db, target.id):
             raise HTTPException(
                 status_code=422,
                 detail="System administrator tokens cannot be project members",
             )
+
+        prev_role_ids = _member_role_ids(db, scope.project_id, token_id)
+        prev_compat_role = (
+            _member_compat_role(db, prev_role_ids) if prev_role_ids else None
+        )
+        preserving_compat = (
+            body.role_ids is None
+            and bool(prev_role_ids)
+            and body.role == prev_compat_role
+        )
+        if preserving_compat:
+            target_role_ids = list(prev_role_ids)
+        else:
+            target_role_ids = _resolve_target_role_ids(body)
+
+        target_roles: list[Role] = []
+        for role_id in target_role_ids:
+            role = db.get(Role, role_id)
+            if role is None:
+                raise HTTPException(status_code=422, detail=f"Unknown role: {role_id}")
+            if role.scope != "project":
+                raise HTTPException(
+                    status_code=422,
+                    detail="Only project-scoped roles can be assigned to project members",
+                )
+            if not preserving_compat and not role_permissions(role):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Role has no permissions: {role.id}",
+                )
+            target_roles.append(role)
+
+        is_admin_caller = is_active_platform_admin(db, requester.id)
+        if not is_admin_caller and not preserving_compat:
+            allowed = delegatable_permissions(db, requester.id, scope.project_id)
+            for role in target_roles:
+                if not role.delegatable:
+                    raise HTTPException(
+                        status_code=403,
+                        detail=f"Role is not delegatable: {role.id}",
+                    )
+                if not role_permissions(role) <= allowed:
+                    raise HTTPException(
+                        status_code=403,
+                        detail="Cannot delegate permissions beyond your own in this project",
+                    )
+
+        new_compat_role = _member_compat_role(db, target_role_ids)
+
+        ensure_explicit_project_managers_remain(
+            db,
+            [scope.project_id],
+            project_role_ids_override={token_id: frozenset(target_role_ids)},
+        )
+
+        prior_grantors = dict(
+            db.query(ProjectRoleBinding.role_id, ProjectRoleBinding.granted_by)
+            .filter_by(project_id=scope.project_id, user_id=token_id)
+            .all()
+        )
+
         member = db.get(ProjectMember, (scope.project_id, token_id))
-        previous = member.role if member is not None else None
-        if (
-            previous == "admin"
-            and body.role != "admin"
-            and _member_admin_count(db, scope.project_id) <= 1
-        ):
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot remove or demote the last project administrator",
-            )
         if member is None:
             member = ProjectMember(
-                project_id=scope.project_id, token_id=token_id, role=body.role
+                project_id=scope.project_id,
+                token_id=token_id,
+                role=new_compat_role,
             )
             db.add(member)
             action = "member.add"
         else:
-            member.role = body.role
+            member.role = new_compat_role
             action = "member.update"
         db.flush()
+
+        # Compatibility triggers can change bindings while the member row is flushed.
+        bindings = {
+            binding.role_id: binding
+            for binding in db.query(ProjectRoleBinding)
+            .filter_by(project_id=scope.project_id, user_id=token_id)
+            .all()
+        }
+        for role_id in bindings.keys() - set(target_role_ids):
+            db.delete(bindings[role_id])
+        for role_id in target_role_ids:
+            grantor = prior_grantors.get(role_id, requester.id)
+            if role_id in bindings:
+                bindings[role_id].granted_by = grantor
+            else:
+                db.add(
+                    ProjectRoleBinding(
+                        project_id=scope.project_id,
+                        user_id=token_id,
+                        role_id=role_id,
+                        granted_by=grantor,
+                    )
+                )
+        db.flush()
+
         record_project_audit(
             db,
             project_id=scope.project_id,
@@ -1129,12 +1530,21 @@ def put_project_member(
             action=action,
             detail={
                 "token_id": token_id,
-                "token_name": token.name,
-                "from": previous,
-                "to": body.role,
+                "user_id": token_id,
+                "token_name": target.name,
+                "from": prev_compat_role,
+                "to": new_compat_role,
+                "role_ids": target_role_ids,
             },
         )
-        return ProjectMemberView(id=token.id, name=token.name, role=body.role)
+        return ProjectMemberView(
+            id=target.id,
+            user_id=target.id,
+            token_id=target.id,
+            name=target.name,
+            role=new_compat_role,
+            role_ids=target_role_ids,
+        )
 
 
 @router.delete(
@@ -1144,27 +1554,38 @@ def put_project_member(
 def delete_project_member(
     project_id: str,
     token_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("member.manage", allow_frozen=False)),
+    ],
     requester: Annotated[Requester, Depends(current_requester)],
 ):
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        token = (
-            db.query(Token)
-            .filter(Token.id == token_id, Token.revoked.is_(False))
-            .first()
+        _reverify_project_write_auth(
+            db, requester.id, scope.project_id, "member.manage"
         )
-        if token is None:
+        target = (
+            db.query(User).filter(User.id == token_id, User.status == "active").first()
+        )
+        if target is None:
             raise HTTPException(status_code=404, detail="Token not found")
+        prev_role_ids = _member_role_ids(db, scope.project_id, token_id)
         member = db.get(ProjectMember, (scope.project_id, token_id))
-        if member is None:
+        if member is None and not prev_role_ids:
             raise HTTPException(status_code=404, detail="Membership not found")
-        if member.role == "admin" and _member_admin_count(db, scope.project_id) <= 1:
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot remove or demote the last project administrator",
-            )
-        db.delete(member)
+        prev_compat_role = _member_compat_role(db, prev_role_ids)
+        ensure_explicit_project_managers_remain(
+            db,
+            [scope.project_id],
+            excluding_user_id=token_id,
+        )
+        db.query(ProjectRoleBinding).filter(
+            ProjectRoleBinding.project_id == scope.project_id,
+            ProjectRoleBinding.user_id == token_id,
+        ).delete(synchronize_session=False)
+        if member is not None:
+            db.delete(member)
         db.flush()
         record_project_audit(
             db,
@@ -1174,33 +1595,92 @@ def delete_project_member(
             action="member.remove",
             detail={
                 "token_id": token_id,
-                "token_name": token.name,
-                "from": member.role,
+                "user_id": token_id,
+                "token_name": target.name,
+                "from": prev_compat_role,
                 "to": None,
             },
         )
 
 
 @router.get("/api/v1/users", response_model=list[ProjectUserView])
-def list_users(requester: Annotated[Requester, Depends(current_requester)]):
+def list_users(
+    requester: Annotated[Requester, Depends(current_requester)],
+    project: Annotated[str | None, Query()] = None,
+):
     with sessions()() as db:
-        if requester.role != "admin":
-            manages = (
-                db.query(ProjectMember)
-                .filter(
-                    ProjectMember.token_id == requester.id,
-                    ProjectMember.role == "admin",
+        is_admin_caller = is_active_platform_admin(db, requester.id)
+        if is_admin_caller:
+            if project is not None:
+                _resolve_project_context(project, requester, allow_frozen=True)
+                platform_admin_ids = {
+                    row[0]
+                    for row in db.query(PlatformRoleBinding.user_id)
+                    .filter(PlatformRoleBinding.role_id == "platform_admin")
+                    .all()
+                }
+                candidates = (
+                    db.query(User)
+                    .filter(User.status == "active", User.role != "admin")
+                    .order_by(User.name, User.id)
+                    .all()
                 )
-                .first()
+                return [
+                    ProjectUserView(id=row.id, name=row.name, role=row.role)
+                    for row in candidates
+                    if row.id not in platform_admin_ids
+                ]
+            candidates = (
+                db.query(User)
+                .filter(User.status == "active")
+                .order_by(User.name, User.id)
+                .all()
             )
-            if manages is None:
+            return [
+                ProjectUserView(id=row.id, name=row.name, role=row.role)
+                for row in candidates
+            ]
+
+        if project is not None:
+            scope = _resolve_project_context(project, requester, allow_frozen=True)
+            require_permission(db, requester.id, "member.manage", scope.project_id)
+            target_project_id = scope.project_id
+        else:
+            project_ids = [row[0] for row in db.query(Project.id).all()]
+            managed = [
+                pid
+                for pid in project_ids
+                if {"project.read", "member.manage"}
+                <= effective_permissions(db, requester.id, pid)
+            ]
+            if not managed:
                 raise HTTPException(status_code=403, detail="Project admin required")
+            if len(managed) > 1:
+                raise HTTPException(status_code=422, detail="请指定项目")
+            target_project_id = managed[0]
+
+        if not delegatable_project_roles(db, requester.id, target_project_id):
+            return []
+        caller_delegatable = delegatable_permissions(
+            db, requester.id, target_project_id
+        )
+        platform_admin_ids = {
+            row[0]
+            for row in db.query(PlatformRoleBinding.user_id)
+            .filter(PlatformRoleBinding.role_id == "platform_admin")
+            .all()
+        }
+        candidates = (
+            db.query(User)
+            .filter(User.status == "active", User.role != "admin")
+            .order_by(User.name, User.id)
+            .all()
+        )
         return [
             ProjectUserView(id=row.id, name=row.name, role=row.role)
-            for row in db.query(Token)
-            .filter(Token.revoked.is_(False))
-            .order_by(Token.name, Token.id)
-            .all()
+            for row in candidates
+            if row.id not in platform_admin_ids
+            and project_permissions(db, row.id, target_project_id) <= caller_delegatable
         ]
 
 
@@ -1210,7 +1690,10 @@ def list_users(requester: Annotated[Requester, Depends(current_requester)]):
 )
 def list_project_audit(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("member.manage", allow_frozen=True)),
+    ],
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ):

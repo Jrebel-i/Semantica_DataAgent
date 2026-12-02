@@ -6,7 +6,7 @@ import json
 import math
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 
@@ -24,11 +24,19 @@ from .discovery_executor import DiscoveryStageCount
 from .discovery_filters import DiscoveryFilterConfigError, ExcludeSources, ExtraFilters
 from .discovery_scheduler import discovery_scheduler
 from .project_api import (
-    _require_project_admin,
     actor_name,
-    admin_project_path_scope,
-    admin_project_scope,
-    resolve_project_scope,
+    project_permission_path_scope,
+    project_permission_query_scope,
+)
+
+_discovery_path_scope = project_permission_path_scope(
+    "discovery.manage", allow_frozen=True
+)
+_discovery_query_write_scope = project_permission_query_scope(
+    "discovery.manage", allow_frozen=False
+)
+_discovery_query_read_scope = project_permission_query_scope(
+    "discovery.manage", allow_frozen=True
 )
 from .project_audit import record_project_audit
 from .project_context import (
@@ -307,7 +315,7 @@ def _build_config_view(project_id: str, db=None) -> DiscoveryConfigView:
 )
 def get_project_discovery_config(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_discovery_path_scope)],
 ):
     _require_warehouse_project(scope)
     return _build_config_view(scope.project_id)
@@ -320,7 +328,7 @@ def get_project_discovery_config(
 def put_project_discovery_config(
     project_id: str,
     body: DiscoveryConfigUpdate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_discovery_path_scope)],
     requester: Annotated[Requester, Depends(current_requester)],
 ):
     if scope.status in FROZEN_STATUSES:
@@ -470,7 +478,7 @@ _DORIS_PRESET_HINT = "管理员可改选 Doris 审计日志预设。"
     response_model=DiscoveryHistoryCheckView,
 )
 async def check_project_discovery_history(
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_discovery_path_scope)],
     requester: Annotated[Requester, Depends(current_requester)],
 ):
     if scope.status in FROZEN_STATUSES:
@@ -646,14 +654,6 @@ class DiscoveryRunDetailView(DiscoveryRunView):
     candidates: list[DiscoveryCandidateView] = Field(default_factory=list)
 
 
-def _admin_read_project_scope(
-    requester: Annotated[Requester, Depends(current_requester)],
-    project: Annotated[str | None, Query()] = None,
-) -> ProjectContext:
-    scope = resolve_project_scope(project, requester, allow_frozen=True)
-    return _require_project_admin(scope, requester)
-
-
 def _trigger_discovery_run_for_scope(
     scope: ProjectContext,
     requester: Requester,
@@ -779,7 +779,7 @@ def _get_discovery_run_for_scope(
     response_model=DiscoveryRunView,
 )
 def trigger_discovery_run(
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[ProjectContext, Depends(_discovery_query_write_scope)],
     requester: Annotated[Requester, Depends(current_requester)],
     body: DiscoveryRunTrigger | None = None,
 ):
@@ -793,7 +793,7 @@ def trigger_discovery_run(
 )
 def trigger_project_discovery_run(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_discovery_path_scope)],
     requester: Annotated[Requester, Depends(current_requester)],
     body: DiscoveryRunTrigger | None = None,
 ):
@@ -802,7 +802,7 @@ def trigger_project_discovery_run(
 
 @router.get("/api/v1/discovery/runs", response_model=list[DiscoveryRunView])
 def list_discovery_runs(
-    scope: Annotated[ProjectContext, Depends(_admin_read_project_scope)],
+    scope: Annotated[ProjectContext, Depends(_discovery_query_read_scope)],
 ):
     return _list_discovery_runs_for_scope(scope)
 
@@ -813,7 +813,7 @@ def list_discovery_runs(
 )
 def list_project_discovery_runs(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_discovery_path_scope)],
 ):
     return _list_discovery_runs_for_scope(scope)
 
@@ -821,7 +821,7 @@ def list_project_discovery_runs(
 @router.get("/api/v1/discovery/runs/{run_id}", response_model=DiscoveryRunDetailView)
 def get_discovery_run(
     run_id: str,
-    scope: Annotated[ProjectContext, Depends(_admin_read_project_scope)],
+    scope: Annotated[ProjectContext, Depends(_discovery_query_read_scope)],
 ):
     return _get_discovery_run_for_scope(run_id, scope)
 
@@ -833,6 +833,6 @@ def get_discovery_run(
 def get_project_discovery_run(
     project_id: str,
     run_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_discovery_path_scope)],
 ):
     return _get_discovery_run_for_scope(run_id, scope)

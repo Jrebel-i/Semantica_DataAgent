@@ -209,7 +209,7 @@ test("lists members, adds a user, changes roles and confirms removal", async () 
       if (url === "/api/v1/projects/default/members") {
         return Response.json(members);
       }
-      if (url === "/api/v1/users") {
+      if (url.startsWith("/api/v1/users")) {
         return Response.json([
           { id: "ua", name: "Ua", role: "user" },
           { id: "pa", name: "Pa", role: "user" },
@@ -281,7 +281,7 @@ test("disables demoting or removing the last project admin", async () => {
       if (url === "/api/v1/projects/default/adapters") return Response.json([]);
       if (url === "/api/v1/projects/default/members")
         return Response.json([{ id: "pa", name: "Pa", role: "admin" }]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       return Response.json({});
     }),
   );
@@ -543,7 +543,7 @@ test("shows incompatible adapters disabled with a reason", async () => {
         ]);
       }
       if (url === "/api/v1/projects/docs/members") return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       return Response.json({});
     }),
   );
@@ -594,7 +594,7 @@ test("saves enabled source adapters without legacy pull payloads", async () => {
       if (url === "/api/v1/projects/default/executors")
         return Response.json([]);
       if (url === "/api/v1/projects/default/members") return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       return Response.json({});
     }),
   );
@@ -639,7 +639,7 @@ test("renders adapters, puller instances and executors read-only for project mem
       if (url === "/api/v1/projects/default/executors")
         return Response.json(sampleExecutors());
       if (url === "/api/v1/projects/default/members") return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       return Response.json({});
     }),
   );
@@ -677,7 +677,7 @@ test("manages puller instances CRUD with JSON Schema form and *** secret masking
       if (url === "/api/v1/projects/default/adapters")
         return Response.json(adapterRows());
       if (url === "/api/v1/projects/default/members") return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       if (url === "/api/v1/puller-plugins")
         return Response.json([dtbPullerPlugin()]);
       if (url === "/api/v1/projects/default/executors")
@@ -891,7 +891,7 @@ test("configures project-level query executors with mutual exclusion and disable
       if (url === "/api/v1/projects/default/adapters")
         return Response.json(adapterRows());
       if (url === "/api/v1/projects/default/members") return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       if (url === "/api/v1/puller-plugins") return Response.json([]);
       if (url === "/api/v1/projects/default/pull-instances")
         return Response.json([]);
@@ -1017,7 +1017,7 @@ test("omits unconfigured disabled executors while sending previously-enabled exe
       if (url === "/api/v1/projects/default/adapters")
         return Response.json(adapterRows());
       if (url === "/api/v1/projects/default/members") return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       if (url === "/api/v1/puller-plugins") return Response.json([]);
       if (url === "/api/v1/projects/default/pull-instances")
         return Response.json([]);
@@ -1124,7 +1124,7 @@ test("displays FastAPI { loc, msg } 422 validation errors in puller instance mod
       if (url === "/api/v1/projects/default/adapters")
         return Response.json(adapterRows());
       if (url === "/api/v1/projects/default/members") return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       if (url === "/api/v1/puller-plugins")
         return Response.json([dtbPullerPlugin()]);
       if (url === "/api/v1/projects/default/executors")
@@ -1183,7 +1183,7 @@ test("hides puller instances and executors on document projects and enforces arc
         ]);
       if (url.endsWith("/adapters")) return Response.json(adapterRows());
       if (url.endsWith("/members")) return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       if (url === "/api/v1/puller-plugins")
         return Response.json([dtbPullerPlugin()]);
       if (url === "/api/v1/projects/arch/pull-instances")
@@ -1264,7 +1264,8 @@ test("drops stale pull-instances and executors responses on rapid project switch
       }
       if (url.endsWith("/adapters")) return Promise.resolve(Response.json([]));
       if (url.endsWith("/members")) return Promise.resolve(Response.json([]));
-      if (url === "/api/v1/users") return Promise.resolve(Response.json([]));
+      if (url.startsWith("/api/v1/users"))
+        return Promise.resolve(Response.json([]));
       if (url === "/api/v1/puller-plugins")
         return Promise.resolve(Response.json([dtbPullerPlugin()]));
       if (url === "/api/v1/projects/alpha/pull-instances") {
@@ -1334,7 +1335,7 @@ test("exports Ossie YAML and JSON from active warehouse project detail and surfa
       if (url === "/api/v1/projects/default/adapters")
         return Response.json(adapterRows());
       if (url === "/api/v1/projects/default/members") return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       if (url.startsWith("/api/v1/projects/default/export/ossie")) {
         if (failExport) {
           return Response.json(
@@ -1384,7 +1385,7 @@ test("admin can view and toggle correction review policy switch without obsolete
       if (url === "/api/v1/projects/default/adapters")
         return Response.json(adapterRows());
       if (url === "/api/v1/projects/default/members") return Response.json([]);
-      if (url === "/api/v1/users") return Response.json([]);
+      if (url.startsWith("/api/v1/users")) return Response.json([]);
       if (
         url === "/api/v1/projects/default/evolution-policy" &&
         options?.method === "PUT"
@@ -1428,4 +1429,39 @@ test("admin can view and toggle correction review policy switch without obsolete
   fireEvent.click(corrSwitch);
   expect(await screen.findByText("项目已归档")).toBeTruthy();
   expect(corrSwitch.getAttribute("aria-checked")).toBe("false");
+});
+
+test("loads delegatable roles and gates each project setting on its own permission", async () => {
+  const t = getMessages("zh");
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === "/api/v1/projects") {
+      return Response.json([
+        projectRow({
+          my_role: "member",
+          permissions: ["project.read", "member.manage", "executor.manage"],
+        }),
+      ]);
+    }
+    if (url.endsWith("/delegatable-roles")) {
+      return Response.json([{ id: "custom_reader", name: "自定义只读" }]);
+    }
+    return Response.json([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<ProjectsPage token="test" messages={t} includeMemberProjects />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: t.projectMembers }),
+  );
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/v1/projects/default/delegatable-roles",
+      expect.anything(),
+    ),
+  );
+  expect(screen.queryByRole("button", { name: t.adapterSave })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: t.addPullerInstance }),
+  ).toBeNull();
+  expect(screen.getByRole("button", { name: t.executorSave })).toBeTruthy();
+  await chooseOption(t.selectProjectRole, "自定义只读");
 });

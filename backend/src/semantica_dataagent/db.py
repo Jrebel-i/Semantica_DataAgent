@@ -23,6 +23,130 @@ class Token(Base):
     revoked: Mapped[bool] = mapped_column(default=False)
 
 
+class User(Base):
+    __tablename__ = "users"
+    id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid.uuid4().hex)
+    credential_digest: Mapped[str] = mapped_column(unique=True, nullable=False)
+    name: Mapped[str] = mapped_column(nullable=False)
+    role: Mapped[str] = mapped_column(
+        default="user", server_default="user", nullable=False
+    )
+    status: Mapped[str] = mapped_column(
+        default="active", server_default="active", nullable=False
+    )
+    credential_version: Mapped[int] = mapped_column(
+        default=1, server_default="1", nullable=False
+    )
+    issued_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), nullable=False
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), nullable=False
+    )
+
+
+class RevokedCredentialDigest(Base):
+    """Replaced login credential digests kept solely for 401 audit attribution."""
+
+    __tablename__ = "revoked_credential_digests"
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(index=True, nullable=False)
+    credential_version: Mapped[int] = mapped_column(nullable=False)
+    revoked_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), index=True, nullable=False
+    )
+
+
+class Role(Base):
+    __tablename__ = "roles"
+    id: Mapped[str] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(unique=True)
+    scope: Mapped[str]  # "platform" | "project"
+    preset: Mapped[bool] = mapped_column(default=False, server_default="0")
+    delegatable: Mapped[bool] = mapped_column(default=False, server_default="0")
+    permissions: Mapped[str] = mapped_column(default="[]", server_default="[]")
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
+class PlatformRoleBinding(Base):
+    __tablename__ = "platform_role_bindings"
+    user_id: Mapped[str] = mapped_column(primary_key=True)
+    role_id: Mapped[str] = mapped_column(primary_key=True)
+    granted_by: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
+class ProjectRoleBinding(Base):
+    """Project-scoped grants; ``project_id`` is part of the NOT NULL primary key."""
+
+    __tablename__ = "project_role_bindings"
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    user_id: Mapped[str] = mapped_column(primary_key=True)
+    role_id: Mapped[str] = mapped_column(primary_key=True)
+    granted_by: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
+@event.listens_for(Token, "after_insert")
+def _sync_user_after_token_insert(_mapper, connection, target: Token) -> None:
+    created = target.created_at or datetime.now(UTC)
+    if created.tzinfo is not None:
+        created = created.astimezone(UTC).replace(tzinfo=None)
+    last_used = target.last_used_at
+    if last_used is not None and last_used.tzinfo is not None:
+        last_used = last_used.astimezone(UTC).replace(tzinfo=None)
+    connection.execute(
+        text(
+            "INSERT OR IGNORE INTO users "
+            "(id, credential_digest, name, role, status, credential_version, "
+            "issued_at, last_used_at, created_at) "
+            "VALUES (:id, :digest, :name, :role, :status, 1, :issued_at, :last_used_at, :created_at)"
+        ),
+        {
+            "id": target.id,
+            "digest": target.digest,
+            "name": target.name,
+            "role": target.role,
+            "status": "disabled" if target.revoked else "active",
+            "issued_at": created,
+            "last_used_at": last_used,
+            "created_at": created,
+        },
+    )
+
+
+@event.listens_for(Token, "after_update")
+def _sync_user_after_token_update(_mapper, connection, target: Token) -> None:
+    last_used = target.last_used_at
+    if last_used is not None and last_used.tzinfo is not None:
+        last_used = last_used.astimezone(UTC).replace(tzinfo=None)
+    connection.execute(
+        text(
+            "UPDATE users SET name = :name, role = :role, status = :status, "
+            "last_used_at = :last_used_at "
+            "WHERE id = :id AND credential_digest = :digest"
+        ),
+        {
+            "id": target.id,
+            "digest": target.digest,
+            "name": target.name,
+            "role": target.role,
+            "status": "disabled" if target.revoked else "active",
+            "last_used_at": last_used,
+        },
+    )
+
+
+@event.listens_for(Token, "after_delete")
+def _sync_user_after_token_delete(_mapper, connection, target: Token) -> None:
+    connection.execute(
+        text("DELETE FROM users WHERE id = :id AND credential_digest = :digest"),
+        {"id": target.id, "digest": target.digest},
+    )
+
+
 class Project(Base):
     __tablename__ = "projects"
     id: Mapped[str] = mapped_column(primary_key=True)
@@ -63,6 +187,18 @@ class ProjectAudit(Base):
     action: Mapped[str]
     detail: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
+class UserAudit(Base):
+    __tablename__ = "user_audit"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    actor_id: Mapped[str]
+    target_user_id: Mapped[str] = mapped_column(index=True)
+    action: Mapped[str]
+    detail: Mapped[str] = mapped_column(default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), index=True
+    )
 
 
 class CatalogSkill(Base):
@@ -121,6 +257,30 @@ class AgentCredential(Base):
     conversation_id: Mapped[str]
     turn_id: Mapped[int]
     project_id: Mapped[str] = mapped_column(default="default", server_default="default")
+    credential_version: Mapped[int] = mapped_column(
+        default=1, server_default="1", nullable=False
+    )
+
+
+class EvalCredential(Base):
+    """Scoped, TTL-limited, project- and tool-bound evaluation credential.
+
+    Stored separately from ``users`` and ``tokens`` so evaluation runs never
+    create human accounts and cannot authenticate on workbench/REST logins.
+    """
+
+    __tablename__ = "eval_credentials"
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    id: Mapped[str] = mapped_column(unique=True, nullable=False)
+    project_id: Mapped[str] = mapped_column(index=True, nullable=False)
+    generation: Mapped[str | None] = mapped_column(nullable=True)
+    allowed_tools: Mapped[str] = mapped_column(nullable=False)
+    created_by: Mapped[str | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(index=True, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
 
 class Setting(Base):

@@ -162,7 +162,7 @@ def test_existing_tokens_survive_upgrade(tmp_path, monkeypatch):
     command.upgrade(config, "head")
     with TestClient(app) as c:
         headers = {"Authorization": "Bearer old-token"}
-        assert c.get("/api/v1/me", headers=headers).json() == {"role": "admin"}
+        assert c.get("/api/v1/me", headers=headers).json()["role"] == "admin"
         row = c.get("/api/v1/tokens", headers=headers).json()[0]
         assert row["name"] == "existing" and row["created_at"] and not row["revoked"]
 

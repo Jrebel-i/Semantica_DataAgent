@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from . import knowledge, project_context
 from .auth import current_user
-from .project_api import project_scope
+from .project_api import project_permission_scope
 from .project_context import ProjectContext
 
 router = APIRouter()
@@ -131,7 +131,9 @@ class TableLineageView(BaseModel):
 def table_lineage(
     table: str,
     _: Annotated[str, Depends(current_user)],
-    scope: Annotated[ProjectContext, Depends(project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.read"))
+    ],
 ):
     values = (
         knowledge.settings()
@@ -156,7 +158,9 @@ def column_lineage(
     table: Annotated[str, Query(min_length=1)],
     column: Annotated[str, Query(min_length=1)],
     _: Annotated[str, Depends(current_user)],
-    scope: Annotated[ProjectContext, Depends(project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.read"))
+    ],
     depth: Annotated[int, Query(ge=1, le=3)] = 1,
 ):
     return {
