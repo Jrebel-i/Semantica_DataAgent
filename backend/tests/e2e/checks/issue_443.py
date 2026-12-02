@@ -1,0 +1,72 @@
+"""Check that concept corrections are approved and published as overrides."""
+
+from time import monotonic, sleep
+
+from semantica_dataagent.semantic_overrides import load_overrides_file
+
+
+def _wait_for_correction_build(ctx, previous_id):
+    deadline = monotonic() + ctx.config.build_timeout
+    while monotonic() < deadline:
+        response = ctx.rest.get("/api/v1/builds", params={"limit": 1})
+        ctx.require(response.status_code == 200, response.text)
+        build = response.json()[0]
+        if build["id"] > previous_id:
+            ctx.require(build["status"] not in {"failed", "cancelled"}, str(build))
+            if build["status"] == "succeeded":
+                ctx.require(build["build_type"] == "incremental", str(build))
+                return build["id"]
+        sleep(ctx.config.poll_interval)
+    raise AssertionError(f"Timed out waiting for correction build after {previous_id}")
+
+
+def check_concept_correction_round_trip(ctx):
+    ctx.require(
+        ctx.source_dir.is_relative_to(ctx.config.scratch),
+        "Pass a disposable --source-dir under --scratch for correction writeback",
+    )
+    build_id = ctx.build_id
+    refs = []
+    for mode, kind in (("inferred", {}), ("explicit", {"target_kind": "override"})):
+        slug = f"{ctx.config.generation.lower()}_{mode}"
+        ref = f"concept:{slug}"
+        entry = {"name": f"已完成退款 {mode}", "synonyms": ["退款完成"]}
+        base = {"target": ref, "reason": "补充退款口径术语", **kind}
+        payload = {
+            **base,
+            "structured_patch": {"version": 1, "concepts": {slug: entry}},
+        }
+
+        created = ctx.rest.post("/api/v1/corrections", json=payload)
+        ctx.require(created.status_code == 201, f"Create {ref}: {created.text}")
+        proposal = created.json()
+        ctx.require(proposal["target_kind"] == "override", str(proposal))
+        ctx.require(proposal["status"] == "pending", str(proposal))
+        approved = ctx.rest.post(f"/api/v1/corrections/{proposal['id']}/approve")
+        ctx.require(approved.status_code == 200, f"Approve {ref}: {approved.text}")
+        result = approved.json()
+        ctx.require(
+            result["status"] == "approved" and result["commit_sha"], str(result)
+        )
+
+        doc, _ = load_overrides_file(ctx.source_dir)
+        ctx.require(doc["concepts"].get(slug) == entry, f"Missing YAML entry for {ref}")
+        build_id = _wait_for_correction_build(ctx, build_id)
+        readback = ctx.rest.get(f"/api/v1/concepts/{ref}")
+        ctx.require(readback.status_code == 200, f"Read {ref}: {readback.text}")
+        concept = readback.json()
+        ctx.require(
+            concept["ref"] == ref and concept["name"] == entry["name"], str(concept)
+        )
+
+        for patch, detail in (
+            ({"patch": ""}, "patch must not be blank"),
+            ({"patch": entry["name"]}, "Concept corrections require structured_patch"),
+            (payload, "does not change semantic_overrides.yaml"),
+        ):
+            rejected = ctx.rest.post("/api/v1/corrections", json={**base, **patch})
+            ctx.require(rejected.status_code == 422, f"Reject {ref}: {rejected.text}")
+            ctx.require(detail in rejected.json()["detail"], rejected.text)
+        refs.append(ref)
+
+    return {"concept_refs": refs, "last_build_id": build_id}

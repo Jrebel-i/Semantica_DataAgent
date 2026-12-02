@@ -288,7 +288,9 @@ def _resolve_target_kind(
         if requested_kind == "document" and structured_patch is not None:
             raise ValueError("Document corrections cannot carry structured_patch")
         return requested_kind  # type: ignore[return-value]
-    if structured_patch is not None or target.startswith(("table:", "field:")):
+    if structured_patch is not None or target.startswith(
+        ("table:", "field:", "concept:")
+    ):
         return "override"
     return "document"
 
@@ -414,6 +416,8 @@ def propose_in_project(
         ):
             if not patch_text.strip():
                 raise ValueError("Correction patch must not be blank")
+        elif target.startswith("concept:"):
+            raise ValueError("Concept corrections require structured_patch")
         elif not target.startswith(("table:", "field:")):
             raise ValueError("Unsupported correction target")
         elif not patch_text.strip():
@@ -525,11 +529,11 @@ def propose_in_project(
             if src_root.is_dir()
             else ({"version": 1}, None)
         )
-        merged_yaml = dump_overrides_yaml(
-            merge_overrides_doc(base_doc, stored_structured_patch)
+        merged_doc = merge_overrides_doc(base_doc, stored_structured_patch)
+        diff = _unified_diff(
+            OVERRIDE_RELATIVE_PATH, original, dump_overrides_yaml(merged_doc)
         )
-        diff = _unified_diff(OVERRIDE_RELATIVE_PATH, original, merged_yaml)
-        if not diff:
+        if not diff or (target.startswith("concept:") and merged_doc == base_doc):
             raise ValueError("Correction does not change semantic_overrides.yaml")
     else:
         if resolved_kind == "ossie" and not project.source_directory_value:
@@ -1330,14 +1334,15 @@ def _apply_proposal(
         row_reason = row.reason
         row_project_id = row.project_id
         row_source = row.source or "manual"
-        row_kind = row.target_kind or (
-            "override"
-            if (
-                effective_structured is not None
-                or row_target.startswith(("table:", "field:"))
-            )
-            else "document"
+        row_kind = row.target_kind or _resolve_target_kind(
+            row_target, None, effective_structured
         )
+        if (
+            row_kind == "override"
+            and row_target.startswith("concept:")
+            and effective_structured is None
+        ):
+            raise HTTPException(422, "Concept corrections require structured_patch")
 
     gate_report = run_l1_gate(
         target=row_target,
@@ -1506,7 +1511,9 @@ def _apply_proposal(
                 base_doc, _ = load_overrides_file(root)
                 merged_doc = merge_overrides_doc(base_doc, effective_structured)
                 new_content = dump_overrides_yaml(merged_doc)
-                if new_content == before_content:
+                if new_content == before_content or (
+                    row_target.startswith("concept:") and merged_doc == base_doc
+                ):
                     raise ValueError(
                         "Correction does not change semantic_overrides.yaml"
                     )
