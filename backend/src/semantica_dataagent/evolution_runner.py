@@ -44,7 +44,9 @@ from .permissions import (
     authorize_scheduled_principal,
 )
 from .plugins import TraceBatch, TraceConversation, TraceMessage, TraceQuery
+from .refs import bounded_ref
 from .semantic_overrides import GateValidationError
+from .storage_errors import StorageUnavailable
 
 logger = logging.getLogger(__name__)
 
@@ -852,6 +854,8 @@ def execute_evolution_run(
             model_returned = True
             proposals_generated += len(synthesized)
             tables = None
+            endpoint_refs: set[str] = set()
+            schema_error: StorageUnavailable | KeyError | None = None
             for cand in synthesized:
                 if cand.is_duplicate:
                     duplicates_skipped += 1
@@ -860,13 +864,32 @@ def execute_evolution_run(
                     l1_rejected += 1
                     continue
                 concepts = (cand.structured_patch or {}).get("concepts", {})
-                if any(concept.get("maps_to") for concept in concepts.values()):
+                mapping_refs = {
+                    bounded_ref(mapping["ref"])
+                    for concept in concepts.values()
+                    for mapping in concept.get("maps_to", ())
+                }
+                if mapping_refs:
                     if tables is None:
                         # The model sees a shortlist, which can hide catalog ambiguity.
-                        tables = knowledge.describe(
-                            summary=False, project_id=project_id
-                        )
-                    if _concept_mapping_gate_errors(cand, tables):
+                        try:
+                            tables = knowledge.describe(
+                                summary=False, project_id=project_id
+                            )
+                        except (StorageUnavailable, KeyError) as exc:
+                            schema_error = exc
+                            tables = []
+                        endpoint_refs = {
+                            endpoint["ref"]
+                            for table in tables
+                            for endpoint in (table, *(table.get("fields") or ()))
+                        }
+                    if schema_error is not None:
+                        continue
+                    # The graph attaches mappings using the stored ref verbatim.
+                    if _concept_mapping_gate_errors(cand, tables) or not (
+                        mapping_refs <= endpoint_refs
+                    ):
                         l1_rejected += 1
                         continue
                 try:
@@ -893,6 +916,9 @@ def execute_evolution_run(
                     else:
                         raise
 
+            if schema_error is not None:
+                # Preserve independent proposals and leave this batch eligible for retry.
+                raise schema_error
             if has_stats:
                 processed_ids.extend(trace_ids)
 

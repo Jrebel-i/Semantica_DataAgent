@@ -1187,7 +1187,12 @@ def test_later_batch_failure_retains_earlier_batch_progress(
 
 @pytest.fixture
 def run_concept_evolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    from semantica_dataagent import corrections, evolution_runner, project_context
+    from semantica_dataagent import (
+        corrections,
+        evolution_runner,
+        knowledge,
+        project_context,
+    )
     from semantica_dataagent.plugins import TraceConversation, TraceMessage
 
     _setup_env(tmp_path, monkeypatch)
@@ -1205,15 +1210,22 @@ def run_concept_evolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             )
         },
     )
-    tables = [
-        {
-            "catalog": catalog,
-            "database": "shop",
-            "name": "orders",
-            "fields": [{"name": "amount"}, {"name": "net_amount"}],
-        }
-        for catalog in ("hive", "spark")
-    ]
+    tables = []
+    for catalog, name in (
+        ("hive", "orders"),
+        ("spark", "orders"),
+        ("hive", "refunds"),
+        (None, "payments"),
+        (None, "orders"),
+    ):
+        table = {"catalog": catalog, "database": "shop", "name": name}
+        fields = []
+        for column in ("amount", "net_amount"):
+            field = {**table, "table": name, "name": column}
+            fields.append({**field, "ref": knowledge.reference("field", field)})
+        tables.append(
+            {**table, "ref": knowledge.reference("table", table), "fields": fields}
+        )
     _mock_graph(monkeypatch, [], tables)
 
     class TraceSource:
@@ -1277,8 +1289,12 @@ def _concept_proposal(slug, **concept):
         ),
         ("order-value", {"maps_to": []}),
         ("net-order-value", {"name": "成交金额"}),
+        (
+            "payment-value",
+            {"name": "支付金额", "maps_to": [{"ref": "field:shop.payments.amount"}]},
+        ),
     ],
-    ids=["new", "update", "clear-mappings", "unmapped"],
+    ids=["new", "update", "clear-mappings", "unmapped", "catalogless"],
 )
 def test_trace_evolution_queues_linked_concept_proposal(
     run_concept_evolution, slug, concept
@@ -1346,6 +1362,8 @@ def test_trace_evolution_counts_pending_concept_and_noop_as_duplicates(
         "field:extra.hive.shop.orders.amount",
         "field:shop.orders.amount",
         "table:missing.shop.orders",
+        "field:shop.refunds.amount",
+        "field:hive.shop.orders.AMOUNT",
     ],
     ids=[
         "missing-table",
@@ -1353,6 +1371,8 @@ def test_trace_evolution_counts_pending_concept_and_noop_as_duplicates(
         "extra-segment",
         "ambiguous",
         "wrong-catalog",
+        "omitted-catalog",
+        "wrong-case",
     ],
 )
 def test_trace_evolution_rejects_invalid_concept_mapping(run_concept_evolution, ref):
@@ -1392,6 +1412,43 @@ def test_trace_evolution_requires_schema_only_for_concept_mappings(
         assert result["status"] == "succeeded", result
         assert [proposal.id for proposal in queued] == result["proposal_ids"]
         assert len(queued) == 1
+
+
+def test_trace_evolution_preserves_document_proposal_when_schema_is_unavailable(
+    run_concept_evolution, monkeypatch
+):
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.storage_errors import StorageUnavailable
+
+    def unavailable(*args, **kwargs):
+        raise StorageUnavailable("schema unavailable")
+
+    monkeypatch.setattr(knowledge, "describe", unavailable)
+    result, queued = run_concept_evolution(
+        {
+            "proposals": [
+                _concept_proposal(
+                    "net-order-value",
+                    name="成交金额",
+                    maps_to=[{"ref": "field:hive.shop.orders.net_amount"}],
+                ),
+                {
+                    "route": "new_document",
+                    "new_doc_path": "knowledge/rules/order-value.md",
+                    "reason": "记录成交金额的定义",
+                    "patch": "# 成交金额\n\n成交金额按订单净额统计。\n",
+                },
+            ]
+        }
+    )
+    assert result["status"] == "failed", result
+    assert "schema unavailable" in result["error"]
+    assert result["l1_rejected"] == 0
+    assert result["proposals_created"] == 1
+    (proposal,) = queued
+    assert result["proposal_ids"] == [proposal.id]
+    assert proposal.target_kind == "document"
+    assert proposal.status == "pending"
 
 
 def test_trace_evolution_document_project_skips_concept_override(run_concept_evolution):

@@ -1287,6 +1287,8 @@ test("filters by discovery source and renders structured discovery_evidence veri
   // Open detail and verify structured discovery_evidence card
   fireEvent.click(screen.getByRole("button", { name: /fk_orders_users/ }));
   expect(screen.getByText("历史发现核验证据")).toBeTruthy();
+  expect(screen.getByText("外键关系")).toBeTruthy();
+  expect(screen.queryByText("业务概念")).toBeNull();
   expect(screen.getByText(/drun-42/)).toBeTruthy();
   expect(screen.getByText(/历史查询频次: 25/)).toBeTruthy();
   expect(screen.getByText(/去重调用方: 6/)).toBeTruthy();
