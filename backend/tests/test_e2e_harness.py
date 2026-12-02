@@ -248,6 +248,26 @@ def test_a_passing_ticket_check_exits_zero(harness, monkeypatch, tmp_path):
     assert report["checks"][0]["info"] == {"seen": True}
 
 
+def test_issue_437_requires_isolation_before_starting_a_build(
+    harness, monkeypatch, tmp_path
+):
+    events = []
+    install_fake_boundaries(harness, monkeypatch, events)
+    monkeypatch.delenv("SDA_E2E437_FIXTURE", raising=False)
+    config = harness.parse_args(
+        [
+            "--scratch",
+            str(tmp_path),
+            "--checks",
+            str(Path(harness.__file__).parent / "checks" / "issue_437.py"),
+            "--no-builtin-checks",
+        ]
+    )
+
+    assert harness.run(config) == 1
+    assert not events, f"unsafe check reached service or storage: {events}"
+
+
 def test_stop_service_terminates_a_local_process(harness):
     process = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
     result = harness._stop_service(process)

@@ -35,7 +35,7 @@ from pymilvus.exceptions import (
 from semantica.graph_store import GraphStore
 from semantica.vector_store.milvus_store import MilvusStore
 
-from . import project_context
+from . import knowledge_fulltext, project_context
 from .canonical import KINDS
 from .db import (
     Build,
@@ -2356,24 +2356,28 @@ def search(query, scope, top_k, category=None, project_id=None):
     def lexical():
         # The fulltext index is shared. Apply the project generation filter
         # before limiting the hits returned by Neo4j.
-        lexical_query = """CALL {
-          MATCH (n:SDAEntity {generation:$generation})
+        read_index = knowledge_fulltext.read_index_clause()
+        lexical_query = f"""CALL {{
+          MATCH (n:SDAEntity {{generation:$generation}})
           WHERE ((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes))
             AND (toLower(n.name) = toLower($query) OR toLower(coalesce(n.database,'') + '.' + n.name) = toLower($query) OR (n:SDATable AND n.catalog IS NOT NULL AND toLower(n.catalog + '.' + n.database + '.' + n.name) = toLower($query)))
             AND $category IS NULL
           RETURN 'exact' AS source, properties(n) AS item LIMIT $limit
           UNION ALL
-          CALL db.index.fulltext.queryNodes('__KNOWLEDGE_INDEX__', $term) YIELD node, score
+          {read_index}
+          CALL db.index.fulltext.queryNodes(knowledgeIndex, $term) YIELD node, score
           WHERE node.generation = $generation AND ((node:SDATable AND 'tables' IN $scopes) OR (node:SDAField AND 'fields' IN $scopes) OR (node:SDATask AND 'tasks' IN $scopes) OR (node:SDAChunk AND 'docs' IN $scopes))
             AND ($category IS NULL OR node.category = $category)
           RETURN 'fulltext' AS source, properties(node) AS item ORDER BY score DESC LIMIT $limit
-        } RETURN source, item"""
+        }} RETURN source, item"""
         return execute(
             read_graph(values),
-            lexical_query.replace(
-                "__KNOWLEDGE_INDEX__", project_context.index_name("knowledge")
-            ),
-            params,
+            lexical_query,
+            {
+                **params,
+                "knowledge_v1": knowledge_fulltext.INDEX_V1,
+                "knowledge_v2": knowledge_fulltext.INDEX_V2,
+            },
         )
 
     def semantic():

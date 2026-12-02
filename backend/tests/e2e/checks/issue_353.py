@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from neo4j import GraphDatabase
 
-from semantica_dataagent import project_context
+from semantica_dataagent import knowledge_fulltext
 
 
 def _search(ctx, query, *, scope="tables", top_k=5):
@@ -45,9 +45,11 @@ def check_cross_project_fulltext(ctx):
                 "CALL db.index.fulltext.awaitEventuallyConsistentIndexRefresh()"
             )
             rows, _, _ = driver.execute_query(
-                """CALL db.index.fulltext.queryNodes($index, $term, {limit:50})
+                f"""{knowledge_fulltext.read_index_clause()}
+                   CALL db.index.fulltext.queryNodes(knowledgeIndex, $term, {{limit:50}})
                    YIELD node RETURN node.generation AS generation""",
-                index=project_context.index_name("knowledge"),
+                knowledge_v1=knowledge_fulltext.INDEX_V1,
+                knowledge_v2=knowledge_fulltext.INDEX_V2,
                 term=term,
             )
             ctx.require(

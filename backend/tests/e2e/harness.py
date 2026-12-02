@@ -1033,24 +1033,10 @@ def _open_mcp(runtime: Runtime) -> McpSession:
     return session
 
 
-def _run_checks(runtime: Runtime) -> list[dict[str, Any]]:
-    checks: list[tuple[str, Any]] = []
-    failures: list[dict[str, Any]] = []
-    if runtime.config.builtin_checks:
-        checks.extend(_builtin_checks())
-    if runtime.config.checks:
-        try:
-            checks.extend(_load_check_functions(runtime.config.checks))
-        except Exception as exc:  # noqa: BLE001 - report as a failed check
-            failures.append(
-                {
-                    "name": "load_checks",
-                    "ok": False,
-                    "info": f"{type(exc).__name__}: {exc}",
-                    "elapsed_ms": 0,
-                }
-            )
-    if not checks and not failures:
+def _run_checks(
+    runtime: Runtime, checks: list[tuple[str, Any]]
+) -> list[dict[str, Any]]:
+    if not checks:
         runtime.logger.line("checks: none requested")
         return []
 
@@ -1064,7 +1050,7 @@ def _run_checks(runtime: Runtime) -> list[dict[str, Any]]:
             mcp_error = f"{type(exc).__name__}: {exc}"
             runtime.logger.line(f"MCP session unavailable: {mcp_error}")
     context = CheckContext(runtime, mcp, mcp_error)
-    results = list(failures)
+    results = []
     try:
         for name, function in checks:
             results.append(_run_check(name, function, context))
@@ -1263,6 +1249,8 @@ def run(config: Config) -> int:
     }
     error: str | None = None
     try:
+        checks = _builtin_checks() if config.builtin_checks else []
+        checks.extend(_load_check_functions(config.checks))
         run_dir = _create_run_dir(config)
         runtime = Runtime(
             config=config,
@@ -1284,7 +1272,7 @@ def run(config: Config) -> int:
         report["health"] = runtime.health
         runtime.build = _run_build(runtime)
         report["build"] = runtime.build
-        report["checks"] = _run_checks(runtime)
+        report["checks"] = _run_checks(runtime, checks)
     except KeyboardInterrupt:
         error = "KeyboardInterrupt"
         logger.line("error: interrupted")

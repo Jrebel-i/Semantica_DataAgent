@@ -25,19 +25,12 @@ def vector_texts(records) -> list[str]:
 
 
 def write(records, generation, storage):
-    from . import project_context
+    from . import knowledge_fulltext
     from .knowledge import reference
     from .stage_contract import StageResult
 
     truncations = {}
-    index = project_context.index_name("knowledge")
-    storage.execute(
-        "CREATE FULLTEXT INDEX __KNOWLEDGE_INDEX__ IF NOT EXISTS FOR (n:SDATable|SDAField|SDATask|SDAChunk) ON EACH [n.name, n.comment, n.description, n.content] OPTIONS {indexConfig: {`fulltext.analyzer`: 'cjk'}}".replace(
-            "__KNOWLEDGE_INDEX__", index
-        ),
-        {},
-    )
-    storage.execute(f"CALL db.awaitIndex('{index}', 120)", {})
+    knowledge_fulltext.upgrade(storage.execute)
     tables = [
         dict(
             r.data,
