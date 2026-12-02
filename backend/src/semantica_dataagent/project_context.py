@@ -464,21 +464,18 @@ def write_discovery_schedule(db, project_id: str, values: Mapping[str, Any]) -> 
 
 
 def doc_source_categories(value: Any) -> list[str]:
-    if not isinstance(value, list):
-        return ["metrics"]
-    return list(
-        dict.fromkeys(
-            item.strip() for item in value if isinstance(item, str) and item.strip()
-        )
-    )
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return []
+    return list(dict.fromkeys(item.strip() for item in value if item.strip()))
 
 
 def _read_doc_source_categories(raw: str | None) -> list[str]:
+    if raw is None:
+        return ["metrics"]
     try:
-        value = json.loads(raw) if raw is not None else None
+        return doc_source_categories(json.loads(raw))
     except ValueError:
-        value = None
-    return doc_source_categories(value)
+        return []
 
 
 def discovery_config(project_id: str, db=None) -> dict[str, Any]:

@@ -5246,6 +5246,8 @@ def test_discovery_document_drafts_enter_pending_with_chunk_evidence(
     [
         ({"table": "shop.invented"}, "does not exist"),
         ({"expression": "SUM(invented)"}, "does not exist"),
+        ({"expression": "SUM(invented) AS invented"}, "别名"),
+        ({"expression": "COUNT(invented.*)"}, "通配符"),
         ({"expression": "SUM(amount); SELECT 1"}, "exactly one statement"),
         ({"expression": "DROP TABLE shop.dwd_orders"}, "Disallowed SQL"),
         ({"expression": "DELETE FROM shop.dwd_orders"}, "Disallowed SQL"),
@@ -5354,29 +5356,36 @@ def test_document_discovery_budgets_batches_and_scrubs_chunks(document_discovery
     calls = []
 
     def llm(ctx):
-        calls.append(ctx["chunks"])
+        calls.append((ctx["chunks"], ctx["sections"]))
         return {"proposals": []}
 
     run = _run_document_discovery(
-        env, llm, overrides={"doc_source_max_chunks": 3, "doc_source_max_chars": 40}
+        env, llm, overrides={"doc_source_max_chunks": 3, "doc_source_max_chars": 46}
     )
     assert run["status"] == "completed"
-    assert calls == [["[FILTERED] " + "文" * 29], ["B" * 20, "C" * 20]]
-    assert [sum(map(len, batch)) for batch in calls] == [40, 40]
+    assert calls == [
+        (["[FILTERED] " + "文" * 35], [""]),
+        (["B" * 20, "C" * 20], ["订单数", "订单数"]),
+    ]
+    assert [sum(map(len, body + headings)) for body, headings in calls] == [46, 46]
     assert run["stage_counts"] == {
         "doc_chunks_selected": {"count": 3, "of": 4},
-        "doc_characters_sent": {"count": 80, "of": 121},
+        "doc_characters_sent": {"count": 92, "of": 130},
         "doc_llm_batches": {"count": 2, "of": 2},
     }
-    assert "文档块 3/4，文档字符 80/121" in run["summary"]
+    assert "文档块 3/4，文档字符 92/130" in run["summary"]
 
 
 @pytest.mark.parametrize(
     ("case", "message"),
     [
         ("no-source", "缺少 source_directory"),
+        ("missing-source", "缺少 source_directory"),
+        ("unreadable-categories", "未配置有效文档类别"),
         ("no-generation", "缺少已构建的知识代"),
         ("no-category", "未找到匹配类别"),
+        ("invalid-category", "未配置有效文档类别"),
+        ("empty-category", "未配置有效文档类别"),
         ("disabled", ""),
         ("default", ""),
     ],
@@ -5391,6 +5400,17 @@ def test_document_discovery_disabled_or_unavailable(
     if case == "no-source":
         with sessions().begin() as db:
             db.delete(db.get(Setting, "source_directory"))
+    if case == "missing-source":
+        with sessions().begin() as db:
+            db.get(Setting, "source_directory").value = str(env[-1] / "missing")
+    if case == "unreadable-categories":
+        with sessions().begin() as db:
+            project_context.write_discovery_setting(
+                db,
+                "default",
+                project_context.DISCOVERY_DOC_SOURCE_CATEGORIES_KEY,
+                "[broken",
+            )
     if case == "no-generation":
         monkeypatch.setattr(project_context, "generation_is_built", lambda *_: False)
     if case != "no-category":
@@ -5410,13 +5430,12 @@ def test_document_discovery_disabled_or_unavailable(
         )
         run = _wait_run_terminal(env[0], env[1], created["id"])
     else:
-        overrides = (
-            {"doc_source_enabled": False}
-            if case == "disabled"
-            else {"doc_source_categories": ["operations"]}
-            if case == "no-category"
-            else None
-        )
+        overrides = {
+            "disabled": {"doc_source_enabled": False},
+            "no-category": {"doc_source_categories": ["operations"]},
+            "invalid-category": {"doc_source_categories": ["metrics", False]},
+            "empty-category": {"doc_source_categories": []},
+        }.get(case)
         run = _run_document_discovery(env, llm, overrides=overrides)
     assert run["status"] == "completed"
     assert run["proposals_created"] == 0
@@ -5434,10 +5453,20 @@ def test_document_discovery_disabled_or_unavailable(
     ("item", "error"),
     [
         (False, "必须是对象"),
-        ({"chunk_index": True}, "chunk_index"),
+        ({"chunk_index": False}, "chunk_index"),
         ({"chunk_index": -1}, "chunk_index"),
         ({"chunk_index": 1}, "chunk_index"),
         ({"chunk_index": 0, "structured_patch": {}}, "补丁版本"),
+        (
+            {
+                "chunk_index": 0,
+                "structured_patch": {
+                    "version": 2,
+                    "concepts": {"bad": {"name": "不支持版本"}},
+                },
+            },
+            "补丁版本",
+        ),
         (
             {"chunk_index": 0, "structured_patch": {"version": 1, "concepts": {}}},
             "缺少概念或指标",
@@ -5560,11 +5589,10 @@ def test_document_discovery_reports_source_failures(
     assert run["proposals_created"] == (2 if failure == "partial" else 0)
     if failure in {"graph", "yaml", "provider"}:
         assert not calls
-        assert (
-            "读取文档来源或语义覆盖文件失败" in run["error"]
-            if failure != "provider"
-            else "缺少可用" in run["error"]
+        message = (
+            "缺少可用" if failure == "provider" else "读取文档来源或语义覆盖文件失败"
         )
+        assert message in run["error"]
     else:
         assert "未返回有效的提案列表" in run["error"]
         assert bool(run["llm_error"])
@@ -5607,3 +5635,91 @@ def test_document_discovery_changing_budget_does_not_release_cooldown(
     )
     assert second["duplicates_skipped"] == 2
     assert second["proposals_created"] == 0
+
+
+def test_document_discovery_config_api_enables_document_only_run(
+    document_discovery, monkeypatch
+):
+    from semantica_dataagent import discovery_runner
+
+    env, _ = document_discovery
+    client, token, _, _, _ = env
+    config_url = "/api/v1/projects/default/discovery-config"
+    run_url = "/api/v1/projects/default/discovery/runs"
+    headers = _headers(token)
+    config = client.get(config_url, headers=headers)
+    assert config.status_code == 200, config.text
+    assert config.json()["doc_source_enabled"] is False
+    assert (
+        client.post(
+            run_url, headers=headers, json={"mine_query_history": False}
+        ).status_code
+        == 422
+    )
+    saved = client.put(
+        config_url,
+        headers=headers,
+        json={
+            "doc_source_enabled": True,
+            "doc_source_categories": ["metrics"],
+            "doc_source_max_chunks": 3,
+            "doc_source_max_chars": 800,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["doc_source_enabled"] is True
+    config = client.get(config_url, headers=headers)
+    assert config.json()["doc_source_max_chars"] == 800
+    assert config.json()["doc_source_max_chunks"] == 3
+    assert config.json()["doc_source_categories"] == ["metrics"]
+
+    monkeypatch.setattr(
+        discovery_runner.discovery_dispatcher,
+        "dispatch_run",
+        lambda *args, **kwargs: None,
+    )
+    started = client.post(run_url, headers=headers, json={"mine_query_history": False})
+    assert started.status_code == 202, started.text
+    run = started.json()
+    assert run["config_snapshot"]["doc_source_enabled"] is True
+    discovery_runner.execute_discovery_run(
+        run["id"], owner_id=env[2], llm_fn=lambda _: _document_drafts()
+    )
+    detail = _wait_run_terminal(client, token, run["id"])
+    assert detail["proposals_created"] == 2
+
+
+@pytest.mark.parametrize("failure", ["authentication", "schema"])
+def test_document_discovery_respects_terminal_history_errors(
+    document_discovery, monkeypatch, failure
+):
+    from semantica_dataagent import discovery_executor, discovery_runner
+
+    env, _ = document_discovery
+    monkeypatch.setattr(
+        discovery_executor, "resolve_executor_plugin", lambda **_: ("fixture", {})
+    )
+    history_error = (
+        discovery_executor.DiscoveryAuthenticationError()
+        if failure == "authentication"
+        else discovery_executor.DiscoveryExecutionError(
+            "查询历史架构异常", category="schema"
+        )
+    )
+
+    async def fetch(**_):
+        raise history_error
+
+    def llm(_):
+        pytest.fail("terminal history failure must skip document synthesis")
+
+    monkeypatch.setattr(discovery_executor, "fetch_query_history", fetch)
+    run = discovery_runner.create_discovery_run(
+        "default", owner_id=env[2], overrides={"doc_source_enabled": True}
+    )
+    discovery_runner.execute_discovery_run(run["id"], owner_id=env[2], llm_fn=llm)
+    detail = _wait_run_terminal(env[0], env[1], run["id"])
+    assert detail["status"] == "failed"
+    assert detail["error"] == detail["summary"] == history_error.detail
+    assert detail["proposals_created"] == 0
+    assert detail["stage_counts"] == {}

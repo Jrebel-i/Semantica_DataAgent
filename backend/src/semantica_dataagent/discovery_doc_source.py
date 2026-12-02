@@ -84,11 +84,13 @@ def _batches(
     size = 0
     for chunk in chunks:
         content = chunk["content"][:max_chars]
-        if batch and size + len(content) > max_chars:
+        section = chunk["section_excerpt"][: max_chars - len(content)]
+        chunk_size = len(content) + len(section)
+        if batch and size + chunk_size > max_chars:
             yield batch
             batch, size = [], 0
-        batch.append({**chunk, "content": content})
-        size += len(content)
+        batch.append({**chunk, "content": content, "section_excerpt": section})
+        size += chunk_size
     if batch:
         yield batch
 
@@ -132,8 +134,15 @@ def _metric_error(slug: str, entry: dict, concepts: set[str]) -> str | None:
             nodes = sqlglot.parse(fragment, read=dialect)
         except sqlglot.errors.SqlglotError:
             continue  # L1 reports SQL syntax errors.
-        if len(nodes) == 1 and nodes[0] and nodes[0].find(exp.Query):
+        if len(nodes) != 1 or nodes[0] is None:
+            continue  # L1 reports invalid statement counts.
+        node = nodes[0]
+        if node.find(exp.Query):
             return "指标表达式和过滤条件不能包含查询或子查询"
+        if node.find(exp.Alias) or any(
+            isinstance(column.this, exp.Star) for column in node.find_all(exp.Column)
+        ):
+            return "指标表达式和过滤条件不能使用别名或带表限定符的通配符"
     return None
 
 
@@ -212,7 +221,9 @@ def _submit_draft(
         decision: Literal["deduplicated", "rejected"] = (
             "deduplicated" if "does not change" in str(exc) else "rejected"
         )
-        return DocumentDraft(kind, audit_target, evidence, decision, str(exc))
+        return DocumentDraft(
+            kind, audit_target, evidence, decision, scrub_untrusted_text(str(exc))
+        )
     if kind == "concept":
         concepts.add(slug)
     return DocumentDraft(
@@ -251,7 +262,7 @@ def _process_batch(
             "discovery_run_id": run_id,
             "document_ref": chunk["document_ref"],
             "chunk_ref": chunk["chunk_ref"],
-            "section": scrub_untrusted_text(chunk["section"]),
+            "section": chunk["section"],
             "chunk_sha256": chunk["chunk_sha256"],
         }
         reason = str(item.get("reason") or "").strip() or "从 Markdown 文档提取定义"
@@ -317,6 +328,9 @@ def run_document_source(
             config.get("doc_source_categories")
         ),
     }
+    if not params["categories"]:
+        result.message = "文档来源已跳过（未配置有效文档类别）"
+        return result
     try:
         graph = knowledge.read_graph(project.values)
         total = knowledge.execute(
@@ -376,14 +390,19 @@ def run_document_source(
     clean_chunks = []
     for chunk in chunks:
         content = scrub_untrusted_text(chunk["content"])
+        section = scrub_untrusted_text(chunk["section"])
         clean_chunks.append(
             {
                 **chunk,
                 "content": content,
+                "section": section,
+                "section_excerpt": section[:200],
                 "chunk_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
             }
         )
-    available_chars = sum(len(chunk["content"]) for chunk in clean_chunks)
+    available_chars = sum(
+        len(chunk["content"]) + len(chunk["section"]) for chunk in clean_chunks
+    )
     sent_chars = attempted = completed = 0
     concepts = {item["ref"].removeprefix("concept:") for item in known_concepts}
     concepts.update(existing["concepts"])
@@ -414,14 +433,14 @@ def run_document_source(
         for batch in _batches(clean_chunks, max_chars):
             payload = {
                 "chunks": [chunk["content"] for chunk in batch],
-                "sections": [
-                    scrub_untrusted_text(chunk["section"])[:200] for chunk in batch
-                ],
+                "sections": [chunk["section_excerpt"] for chunk in batch],
                 "concepts": concept_context,
                 "tables": table_context,
             }
             attempted += 1
-            sent_chars += sum(map(len, payload["chunks"]))
+            sent_chars += sum(map(len, payload["chunks"])) + sum(
+                map(len, payload["sections"])
+            )
             output = (
                 llm_fn(
                     {

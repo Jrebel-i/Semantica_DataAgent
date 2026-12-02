@@ -2870,6 +2870,14 @@ export interface components {
             database_column?: string | null;
             /** Dialect Column */
             dialect_column?: string | null;
+            /** Doc Source Categories */
+            doc_source_categories?: string[] | null;
+            /** Doc Source Enabled */
+            doc_source_enabled?: boolean | null;
+            /** Doc Source Max Chars */
+            doc_source_max_chars?: number | null;
+            /** Doc Source Max Chunks */
+            doc_source_max_chunks?: number | null;
             exclude_sources?: components["schemas"]["ExcludeSources"];
             extra_filters?: components["schemas"]["ExtraFilters"];
             /** Fetch Timeout Seconds */
@@ -2927,6 +2935,23 @@ export interface components {
             database_column?: string | null;
             /** Dialect Column */
             dialect_column?: string | null;
+            /** Doc Source Categories */
+            doc_source_categories?: string[];
+            /**
+             * Doc Source Enabled
+             * @default false
+             */
+            doc_source_enabled: boolean;
+            /**
+             * Doc Source Max Chars
+             * @default 4000
+             */
+            doc_source_max_chars: number;
+            /**
+             * Doc Source Max Chunks
+             * @default 20
+             */
+            doc_source_max_chunks: number;
             exclude_sources: components["schemas"]["ExcludeSources"];
             extra_filters: components["schemas"]["ExtraFilters"];
             /** Fetch Timeout Seconds */
