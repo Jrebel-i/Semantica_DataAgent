@@ -1,0 +1,42 @@
+version: 1
+concepts:
+  carrier:
+    name: 承运人
+    description: 航班订单的销售或运营承运人
+    synonyms: [航司, carrier, 航空公司]
+    maps_to:
+      - ref: field:flights.flight.sales_carrier
+        description: 销售承运人
+        is_primary: true
+        condition: sales_flag = 1
+      - ref: field:flights.flight.operating_carrier
+        description: 运营承运人
+        is_primary: false
+        condition: operating_flag = 1
+    references:
+      - document:e2e442/operations.md
+      - document:e2e442/dispatch.md
+  shared_a:
+    name: 联运验收候选 a
+    synonyms: [联运验收, 联运验收 机坪调度]
+    maps_to:
+      - ref: table:flights.carrier_a
+        is_primary: true
+  shared_b:
+    name: 联运验收候选 b
+    synonyms: [联运验收, 联运验收 机坪调度]
+    maps_to:
+      - ref: table:flights.carrier_b
+        is_primary: true
+  shared_c:
+    name: 联运验收候选 c
+    synonyms: [联运验收, 联运验收 机坪调度]
+    maps_to:
+      - ref: table:flights.carrier_c
+        is_primary: true
+  shared_d:
+    name: 联运验收候选 d
+    synonyms: [联运验收, 联运验收 机坪调度]
+    maps_to:
+      - ref: table:flights.carrier_d
+        is_primary: true

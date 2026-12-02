@@ -1,0 +1,58 @@
+[
+  {
+    "table": "flight",
+    "name": "sales_carrier",
+    "type": "string",
+    "comment": "销售承运人代码",
+    "database": "flights",
+    "partition": false
+  },
+  {
+    "table": "flight",
+    "name": "operating_carrier",
+    "type": "string",
+    "comment": "运营承运人代码",
+    "database": "flights",
+    "partition": false
+  },
+  {
+    "table": "flight",
+    "name": "sales_flag",
+    "type": "int",
+    "comment": "销售口径标识",
+    "database": "flights",
+    "partition": false
+  },
+  {
+    "table": "flight",
+    "name": "operating_flag",
+    "type": "int",
+    "comment": "运营口径标识",
+    "database": "flights",
+    "partition": false
+  },
+  {
+    "table": "flight",
+    "name": "order_id",
+    "type": "string",
+    "comment": "每行一个订单，订单唯一标识",
+    "database": "flights",
+    "partition": false
+  },
+  {
+    "table": "flight",
+    "name": "dt",
+    "type": "string",
+    "comment": "订单日期分区，格式 yyyy-MM-dd",
+    "partition": true,
+    "database": "flights"
+  },
+  {
+    "table": "service_log",
+    "name": "shift_code",
+    "type": "string",
+    "comment": "独有业务词 晨峰轮值码",
+    "database": "flights",
+    "partition": false
+  }
+]

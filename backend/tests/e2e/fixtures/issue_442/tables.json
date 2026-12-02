@@ -1,0 +1,32 @@
+[
+  {
+    "database": "flights",
+    "name": "flight",
+    "comment": "航班订单明细"
+  },
+  {
+    "database": "flights",
+    "name": "service_log",
+    "comment": "航班服务事件"
+  },
+  {
+    "database": "flights",
+    "name": "carrier_a",
+    "comment": "联运验收 样本 a"
+  },
+  {
+    "database": "flights",
+    "name": "carrier_b",
+    "comment": "联运验收 样本 b"
+  },
+  {
+    "database": "flights",
+    "name": "carrier_c",
+    "comment": "联运验收 样本 c"
+  },
+  {
+    "database": "flights",
+    "name": "carrier_d",
+    "comment": "联运验收 机坪调度"
+  }
+]
