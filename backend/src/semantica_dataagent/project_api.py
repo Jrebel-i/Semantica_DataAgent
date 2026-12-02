@@ -27,7 +27,6 @@ from .db import (
     ProjectRoleBinding,
     ProjectSetting,
     Role,
-    Token,
     User,
     sessions,
 )
@@ -127,7 +126,7 @@ class ProjectAuditView(BaseModel):
     created_at: UtcDatetime
 
 
-def ensure_default_project_member(db, token: Token) -> None:
+def ensure_default_project_member(db, token: User) -> None:
     """Add a new regular user token to the default project.
 
     System administrators are implicit administrators of every project and do

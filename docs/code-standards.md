@@ -39,6 +39,13 @@
 - 新增或修改返回时间的接口时，把该接口加进 `backend/tests/test_api_time.py` 的接口清单；该测试同时检查 OpenAPI 把时间字段声明为 `date-time`。
 - 前端直接用服务端返回值构造 `Date`，不再为缺时区的值补 `Z`。
 
+## 用户、唯一登录令牌与作用域角色权限（Spec #510）
+
+- **用户与登录凭据严格 1:1 绑定**：`users` 表以稳定 `id` 为身份，在同一行保存 `NOT NULL UNIQUE` 的 `credential_digest`、显示名、`status`（`active`/`disabled`）、`credential_version`、`issued_at`、`last_used_at` 与 `created_at`；旧摘要在重置/恢复事务内写入 `revoked_credential_digests` 仅用于 401 审计归因，随查询审计保留周期清理，两处均不存明文。
+- **短 `BEGIN IMMEDIATE` 事务与乐观锁**：`/api/v1/admin/users` 支持创建（明文仅展示一次）、列表、停用、带预期 `credential_version` 的乐观锁重置令牌（并发冲突返回 409）与同步旋转凭据的恢复；所有停用/撤权/角色修改在 `BEGIN IMMEDIATE` 事务中串行保护最后一位活跃平台管理员，以及已显式存在项目级管理者的项目的最后一位项目管理者（返回 409）。兼容期 `/api/v1/tokens` 仅支持 `admin`/`user` 两档并走统一用户与停用事务。
+- **作用域角色与统一评估器**：`roles`、`platform_role_bindings` 与 `project_role_bindings`（`project_id NOT NULL`）分表存储；内置四类预置角色（`platform_admin`、`knowledge_maintainer`、`project_manager`、`platform_user`），由 `/api/v1/admin/roles` 提供目录与自定义角色管理（预置角色不可改；扩充自定义角色导致已有非管理员项目委派越界时返回 409 与冲突列表）。`GET /api/v1/me` 返回 `user_id`、`name`、`permissions` 与兼容 `role`；`GET /api/v1/projects` 返回兼容 `my_role` 与当前项目有效 `permissions`。
+- **权限拆分与入口矩阵守护**：新建项目对 `platform_admin` 与 `knowledge_maintainer` 开放（后者不自动获 `member.manage`）；归档/恢复/永久删除仅 `platform_admin` 可用；项目改名对有 `project.rename` 者开放但冻结项目一律返回 409；数据源（`datasource.manage`）、执行器（`executor.manage`）、发现（`discovery.manage`）、演化（`evolution.manage`）、取数（`sql.execute`）、下载（`result.download`）与分享（`conversation.share`）各自独立鉴权。`AgentCredential` 绑定 `credential_version`，`EvalCredential`（`eval_credentials`）限时限项目限只读工具，均不可登录工作台/REST。新增 REST 路由或 MCP 工具必须同步登记到 `backend/tests/test_permission_matrix_guard.py` 与 `permissions.py`，业务模块不得新增对旧 `db.Token` 表的直读。
+
 ## 项目接口
 
 Skill 目录、上传包格式、管理员权限及运行时查询契约见 [skill-catalog.md](skill-catalog.md)。上传包是不可信内容；目录状态、包与审计须在同一事务中写入，项目删除须清理项目授权关联。

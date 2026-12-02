@@ -306,6 +306,11 @@ def install_contract(server):
                 project_type=project_type,
             )
         if not decision.allowed:
+            if decision.status_code == 403:
+                from .query_api import _audit_mcp_rejection
+
+                with sessions().begin() as audit_db:
+                    _audit_mcp_rejection(audit_db, user_id, 403, "tool_permission")
             raise ToolInvalidInput(decision.reason)
 
     tools = {tool.name: tool for tool in server._tool_manager.list_tools()}

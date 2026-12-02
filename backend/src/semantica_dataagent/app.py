@@ -42,7 +42,6 @@ from .db import (
     Project,
     ProjectMember,
     Setting,
-    Token,
     User,
     generation_pointer,
     sessions,
@@ -289,7 +288,7 @@ class TokenIssued(TokenInfo):
     token: str
 
 
-def token_view(db, row: Token | User) -> TokenInfo:
+def token_view(db, row: User) -> TokenInfo:
     projects = [
         TokenProjectView(project_id=member.project_id, role=member.role)
         for member in db.query(ProjectMember)
@@ -297,14 +296,13 @@ def token_view(db, row: Token | User) -> TokenInfo:
         .order_by(ProjectMember.project_id)
         .all()
     ]
-    revoked = row.status != "active" if isinstance(row, User) else row.revoked
     return TokenInfo(
         id=row.id,
         name=row.name,
         role=row.role,
         created_at=row.created_at,
         last_used_at=row.last_used_at,
-        revoked=revoked,
+        revoked=row.status != "active",
         projects=projects,
     )
 
