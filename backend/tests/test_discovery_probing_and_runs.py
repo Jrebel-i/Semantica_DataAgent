@@ -1361,7 +1361,18 @@ def test_scheduled_history_produces_readable_pending_proposals(
             )
 
 
-def test_create_discovery_run_without_warehouse_queries_needs_no_dtb(env, monkeypatch):
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"enable_fk_probing": False, "probe_relationships": True},
+        {"generate_eval_drafts": False, "seed_eval_drafts": True},
+    ],
+    ids=["default", "override-legacy-probing", "override-legacy-drafts"],
+)
+def test_create_discovery_run_without_warehouse_queries_needs_no_dtb(
+    env, monkeypatch, options
+):
     from semantica_dataagent import discovery_runner, knowledge
     from semantica_dataagent.discovery_executor import DiscoveryExecutionError
 
@@ -1370,7 +1381,7 @@ def test_create_discovery_run_without_warehouse_queries_needs_no_dtb(env, monkey
     monkeypatch.setattr(knowledge, "describe", lambda **kwargs: _sample_tables())
     try:
         run = discovery_runner.create_discovery_run(
-            "default", owner_id=owner_id, mine_query_history=False
+            "default", owner_id=owner_id, mine_query_history=False, **options
         )
     except DiscoveryExecutionError as exc:
         pytest.fail(
@@ -1402,9 +1413,10 @@ def test_create_discovery_run_fk_probing_requires_personal_dtb_token(env):
     [
         {"mine_query_history": True},
         {"generate_eval_drafts": True},
+        {"seed_eval_drafts": True},
         {"enable_fk_probing": True},
     ],
-    ids=["history", "eval-drafts", "fk-probing"],
+    ids=["history", "eval-drafts", "legacy-eval-drafts", "fk-probing"],
 )
 def test_create_discovery_run_warehouse_queries_require_executor(env, options):
     from semantica_dataagent.discovery_executor import DiscoveryExecutorUnavailableError
