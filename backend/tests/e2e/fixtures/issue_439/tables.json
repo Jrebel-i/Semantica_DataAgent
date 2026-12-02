@@ -1,0 +1,17 @@
+[
+  {
+    "database": "flights",
+    "name": "flight",
+    "comment": "航班承运信息"
+  },
+  {
+    "database": "wide",
+    "name": "t_wide",
+    "comment": "宽表测试数据集"
+  },
+  {
+    "database": "shop",
+    "name": "orders",
+    "comment": "订单"
+  }
+]
