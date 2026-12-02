@@ -1806,7 +1806,6 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
 
     client, admin_token, owner_id, _, _ = env
-    _save_personal_token(owner_id, "tok-eval-seed")
     _enable_dtb_executor()
 
     tables = _sample_tables()
@@ -1915,6 +1914,7 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
     ]
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["X-Agent-Key"] == "fixture-history-key"
         if request.url.path == "/async-execute":
             return httpx.Response(200, json={"data": {"queryKey": "qk-eval"}})
         return httpx.Response(
