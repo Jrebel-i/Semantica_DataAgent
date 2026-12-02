@@ -1,0 +1,666 @@
+[
+  {
+    "database": "flights",
+    "table": "flight",
+    "name": "sales_carrier",
+    "type": "string",
+    "comment": "销售承运人代码",
+    "partition": false
+  },
+  {
+    "database": "flights",
+    "table": "flight",
+    "name": "operating_carrier",
+    "type": "string",
+    "comment": "运营承运人代码",
+    "partition": false
+  },
+  {
+    "database": "shop",
+    "table": "orders",
+    "name": "block_time",
+    "type": "string",
+    "comment": "业务时段",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c001",
+    "type": "string",
+    "comment": "column 1",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c002",
+    "type": "string",
+    "comment": "column 2",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c003",
+    "type": "string",
+    "comment": "column 3",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c004",
+    "type": "string",
+    "comment": "column 4",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c005",
+    "type": "string",
+    "comment": "column 5",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c006",
+    "type": "string",
+    "comment": "column 6",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c007",
+    "type": "string",
+    "comment": "column 7",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c008",
+    "type": "string",
+    "comment": "column 8",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c009",
+    "type": "string",
+    "comment": "column 9",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c010",
+    "type": "string",
+    "comment": "column 10",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c011",
+    "type": "string",
+    "comment": "column 11",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c012",
+    "type": "string",
+    "comment": "column 12",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c013",
+    "type": "string",
+    "comment": "column 13",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c014",
+    "type": "string",
+    "comment": "column 14",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c015",
+    "type": "string",
+    "comment": "column 15",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c016",
+    "type": "string",
+    "comment": "column 16",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c017",
+    "type": "string",
+    "comment": "column 17",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c018",
+    "type": "string",
+    "comment": "column 18",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c019",
+    "type": "string",
+    "comment": "column 19",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c020",
+    "type": "string",
+    "comment": "column 20",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c021",
+    "type": "string",
+    "comment": "column 21",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c022",
+    "type": "string",
+    "comment": "column 22",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c023",
+    "type": "string",
+    "comment": "column 23",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c024",
+    "type": "string",
+    "comment": "column 24",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c025",
+    "type": "string",
+    "comment": "column 25",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c026",
+    "type": "string",
+    "comment": "column 26",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c027",
+    "type": "string",
+    "comment": "column 27",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c028",
+    "type": "string",
+    "comment": "column 28",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c029",
+    "type": "string",
+    "comment": "column 29",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c030",
+    "type": "string",
+    "comment": "column 30",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c031",
+    "type": "string",
+    "comment": "column 31",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c032",
+    "type": "string",
+    "comment": "column 32",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c033",
+    "type": "string",
+    "comment": "column 33",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c034",
+    "type": "string",
+    "comment": "column 34",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c035",
+    "type": "string",
+    "comment": "column 35",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c036",
+    "type": "string",
+    "comment": "column 36",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c037",
+    "type": "string",
+    "comment": "column 37",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c038",
+    "type": "string",
+    "comment": "column 38",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c039",
+    "type": "string",
+    "comment": "column 39",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c040",
+    "type": "string",
+    "comment": "column 40",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c041",
+    "type": "string",
+    "comment": "column 41",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c042",
+    "type": "string",
+    "comment": "column 42",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c043",
+    "type": "string",
+    "comment": "column 43",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c044",
+    "type": "string",
+    "comment": "column 44",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c045",
+    "type": "string",
+    "comment": "column 45",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c046",
+    "type": "string",
+    "comment": "column 46",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c047",
+    "type": "string",
+    "comment": "column 47",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c048",
+    "type": "string",
+    "comment": "column 48",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c049",
+    "type": "string",
+    "comment": "column 49",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c050",
+    "type": "string",
+    "comment": "column 50",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c051",
+    "type": "string",
+    "comment": "column 51",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c052",
+    "type": "string",
+    "comment": "column 52",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c053",
+    "type": "string",
+    "comment": "column 53",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c054",
+    "type": "string",
+    "comment": "column 54",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c055",
+    "type": "string",
+    "comment": "column 55",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c056",
+    "type": "string",
+    "comment": "column 56",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c057",
+    "type": "string",
+    "comment": "column 57",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c058",
+    "type": "string",
+    "comment": "column 58",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c059",
+    "type": "string",
+    "comment": "column 59",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c060",
+    "type": "string",
+    "comment": "column 60",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c061",
+    "type": "string",
+    "comment": "column 61",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c062",
+    "type": "string",
+    "comment": "column 62",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c063",
+    "type": "string",
+    "comment": "column 63",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c064",
+    "type": "string",
+    "comment": "column 64",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c065",
+    "type": "string",
+    "comment": "column 65",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c066",
+    "type": "string",
+    "comment": "column 66",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c067",
+    "type": "string",
+    "comment": "column 67",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c068",
+    "type": "string",
+    "comment": "column 68",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c069",
+    "type": "string",
+    "comment": "column 69",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c070",
+    "type": "string",
+    "comment": "column 70",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c071",
+    "type": "string",
+    "comment": "column 71",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c072",
+    "type": "string",
+    "comment": "column 72",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c073",
+    "type": "string",
+    "comment": "column 73",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c074",
+    "type": "string",
+    "comment": "column 74",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c075",
+    "type": "string",
+    "comment": "column 75",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c076",
+    "type": "string",
+    "comment": "column 76",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c077",
+    "type": "string",
+    "comment": "column 77",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c078",
+    "type": "string",
+    "comment": "column 78",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c079",
+    "type": "string",
+    "comment": "column 79",
+    "partition": false
+  },
+  {
+    "database": "wide",
+    "table": "t_wide",
+    "name": "c080",
+    "type": "string",
+    "comment": "宽表目标字段统计",
+    "partition": false
+  }
+]

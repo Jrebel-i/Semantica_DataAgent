@@ -2287,6 +2287,7 @@ SOURCE_WEIGHTS = {
     "vector": 1.0,
     "graph": 0.5,
 }
+MAPPING_EXPANSION_LIMIT = 200
 SearchScope = Literal["tables", "fields", "docs", "tasks", "concepts", "all"]
 
 
@@ -2337,6 +2338,75 @@ def mark_ambiguity(results, query):
     return results
 
 
+def _scope_for_item(item):
+    """Return the search scope a graph item belongs to."""
+    kind = item.get("ref", "").split(":", 1)[0]
+    return "docs" if kind == "chunk" else kind + "s"
+
+
+def _item_in_scopes(item, scopes):
+    return _scope_for_item(item) in scopes
+
+
+def _merge_concept_matches(matches):
+    """Merge mappings for one physical target deterministically.
+
+    A field may be mapped by several Concepts. Prefer the primary mapping and
+    then the Concept ref, so fusion order cannot change the answer.
+    """
+    normalized = [
+        {
+            "name": match.get("name"),
+            "concept_ref": match["concept_ref"],
+            "description": match.get("description"),
+            "condition": match.get("condition"),
+            "is_primary": bool(match.get("is_primary", False)),
+        }
+        for match in matches
+        if match.get("concept_ref")
+    ]
+    normalized.sort(
+        key=lambda match: (
+            match["concept_ref"],
+            str(match.get("description") or ""),
+            str(match.get("condition") or ""),
+            not match["is_primary"],
+        )
+    )
+    unique = {}
+    for match in normalized:
+        unique.setdefault(match["concept_ref"], match)
+    return sorted(
+        unique.values(),
+        key=lambda match: (
+            not match["is_primary"],
+            match["concept_ref"],
+            str(match.get("description") or ""),
+            str(match.get("condition") or ""),
+        ),
+    )
+
+
+def _mapping_relevance(item, matches, query):
+    """Rank mapped fields by how directly their mapping text explains the query."""
+    if not matches:
+        # Unmapped neighbours keep the historical seed-then-ref ordering.
+        return 1
+    term = query.strip().casefold()
+    if not term:
+        return 1
+    parts = [item.get("name"), item.get("comment"), item.get("description")]
+    for match in matches:
+        # The concept name is shared by every field it maps, so it does not
+        # distinguish which mapped field actually explains the query.
+        parts.extend((match.get("description"), match.get("condition")))
+    text = " ".join(str(part) for part in parts if part).casefold()
+    if term in text:
+        return 0
+    tokens = [token for token in term.split() if len(token) >= 2]
+    return 0 if any(token in text for token in tokens) else 1
+
+
 def escape_lucene(text: str) -> str:
     """Escape Lucene syntax, including upper-case boolean operators."""
     return re.sub(r'[+\-&|!(){}\[\]^"~*?:\\/]|\b(?:AND|OR|NOT)\b', r"\\\g<0>", text)
@@ -2362,7 +2432,9 @@ def search(query, scope: SearchScope, top_k, category=None, project_id=None):
         "all": ["tables", "fields", "tasks", "docs", "concepts"],
         "fields": ["fields", "concepts"],
     }.get(scope, [scope])
-    search_scopes = ["tables", "docs"] if scope == "tables" else scopes
+    # A field comment can be the only clue for its owning table. Retrieve
+    # fields as seeds in table scope, then expand them to the parent table.
+    search_scopes = ["tables", "fields", "docs"] if scope == "tables" else scopes
     alias_term = query.strip().lower()
     params = {
         "generation": generation,
@@ -2457,45 +2529,150 @@ def search(query, scope: SearchScope, top_k, category=None, project_id=None):
         else:
             sources[source].append(item)
     seeds = [x["ref"] for x in fuse(sources, max(10, top_k))]
+    graph_matches = {}
+    mapped_targets = {}
+    mapped_tables = {}
+    has_maps_to = False
     if seeds:
         rows = execute(
             read_graph(values),
-            """MATCH (seed:SDAEntity {generation:$generation}) WHERE seed.ref IN $seeds
-        CALL {
-          WITH seed
-          MATCH (seed)-[:HAS_FIELD|PRODUCES|DEPENDS_ON]-(n:SDAEntity {generation:$generation})
-          RETURN n
-          UNION
-          WITH seed
-          MATCH (seed:SDATable)-[:HAS_DOCUMENT]->(:SDADocument {generation:$generation})-[:HAS_CHUNK]->(n:SDAChunk {generation:$generation})
-          RETURN n
-          UNION
-          WITH seed
-          MATCH (seed:SDAChunk)<-[:HAS_CHUNK]-(:SDADocument {generation:$generation})<-[:HAS_DOCUMENT]-(n:SDATable {generation:$generation})
-          RETURN n
-        }
-        WITH seed, n
-        WHERE ((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)
-        WITH DISTINCT seed, n
-        ORDER BY seed.ref, n.ref
-        WITH seed, collect(n)[..$limit] AS neighbors
-        UNWIND neighbors AS n
-        RETURN seed.ref AS seed_ref, properties(n) AS item""",
-            {**params, "limit": graph_limit, "scopes": scopes, "seeds": seeds},
+            """CALL {
+              MATCH (c:SDAConcept {generation:$generation})-[m:MAPS_TO]->()
+              RETURN count(m) > 0 AS has_maps_to
+            }
+            MATCH (seed:SDAEntity {generation:$generation}) WHERE seed.ref IN $seeds
+            CALL {
+              WITH seed
+              MATCH (seed)-[:HAS_FIELD|PRODUCES|DEPENDS_ON]-(n:SDAEntity {generation:$generation})
+              RETURN n AS item, null AS concept_ref, null AS concept_name,
+                null AS mapping_description, null AS mapping_condition,
+                null AS mapping_is_primary, null AS target_ref, null AS table_ref,
+                'structural' AS row_kind,
+                (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)) AS visible
+              UNION
+              WITH seed
+              MATCH (seed:SDATable)-[:HAS_DOCUMENT]->(:SDADocument {generation:$generation})-[:HAS_CHUNK]->(n:SDAChunk {generation:$generation})
+              RETURN n AS item, null AS concept_ref, null AS concept_name,
+                null AS mapping_description, null AS mapping_condition,
+                null AS mapping_is_primary, null AS target_ref, null AS table_ref,
+                'structural' AS row_kind,
+                (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)) AS visible
+              UNION
+              WITH seed
+              MATCH (seed:SDAChunk)<-[:HAS_CHUNK]-(:SDADocument {generation:$generation})<-[:HAS_DOCUMENT]-(n:SDATable {generation:$generation})
+              RETURN n AS item, null AS concept_ref, null AS concept_name,
+                null AS mapping_description, null AS mapping_condition,
+                null AS mapping_is_primary, null AS target_ref, null AS table_ref,
+                'structural' AS row_kind,
+                (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)) AS visible
+              UNION
+              WITH seed
+              MATCH (seed:SDAConcept {generation:$generation})-[m:MAPS_TO]->(n:SDAEntity {generation:$generation})
+              WHERE n:SDAField OR n:SDATable
+              OPTIONAL MATCH (n)<-[:HAS_FIELD]-(t:SDATable {generation:$generation})
+              RETURN n AS item, seed.ref AS concept_ref, seed.name AS concept_name,
+                m.description AS mapping_description, m.condition AS mapping_condition,
+                m.is_primary AS mapping_is_primary, n.ref AS target_ref,
+                coalesce(t.ref, n.ref) AS table_ref, 'mapping' AS row_kind, true AS visible
+              UNION
+              WITH seed
+              MATCH (concept:SDAConcept {generation:$generation})-[m:MAPS_TO]->(seed:SDAEntity {generation:$generation})
+              WHERE seed:SDAField OR seed:SDATable
+              OPTIONAL MATCH (seed)<-[:HAS_FIELD]-(t:SDATable {generation:$generation})
+              RETURN concept AS item, concept.ref AS concept_ref, concept.name AS concept_name,
+                m.description AS mapping_description, m.condition AS mapping_condition,
+                m.is_primary AS mapping_is_primary, seed.ref AS target_ref,
+                coalesce(t.ref, seed.ref) AS table_ref, 'mapping' AS row_kind, true AS visible
+              UNION
+              WITH seed
+              MATCH (seed:SDATable {generation:$generation})-[:HAS_FIELD]->(field:SDAField {generation:$generation})<-[m:MAPS_TO]-(concept:SDAConcept {generation:$generation})
+              RETURN concept AS item, concept.ref AS concept_ref, concept.name AS concept_name,
+                m.description AS mapping_description, m.condition AS mapping_condition,
+                m.is_primary AS mapping_is_primary, field.ref AS target_ref,
+                seed.ref AS table_ref, 'mapping' AS row_kind, true AS visible
+              UNION
+              WITH seed
+              RETURN null AS item, null AS concept_ref, null AS concept_name,
+                null AS mapping_description, null AS mapping_condition,
+                null AS mapping_is_primary, null AS target_ref, null AS table_ref,
+                'none' AS row_kind, true AS visible
+            }
+            WITH seed, has_maps_to, {
+              item:item, concept_ref:concept_ref, concept_name:concept_name,
+              mapping_description:mapping_description, mapping_condition:mapping_condition,
+              mapping_is_primary:mapping_is_primary, target_ref:target_ref,
+              table_ref:table_ref, row_kind:row_kind, visible:visible
+            } AS row
+            WHERE row.row_kind = 'none' OR row.visible
+            WITH seed, has_maps_to, row
+            ORDER BY seed.ref,
+              CASE row.row_kind WHEN 'structural' THEN 0 WHEN 'mapping' THEN 1 ELSE 2 END,
+              coalesce(row.item.ref, ''), coalesce(row.concept_ref, ''), coalesce(row.target_ref, '')
+            WITH seed, has_maps_to, collect(row) AS all_rows
+            WITH seed, has_maps_to,
+              [r IN all_rows WHERE r.row_kind = 'structural'][..$limit] AS structural,
+              [r IN all_rows WHERE r.row_kind = 'mapping'][..$mapping_limit] AS mapped
+            WITH seed, has_maps_to, structural + mapped AS selected
+            UNWIND selected AS row
+            RETURN seed.ref AS seed_ref,
+              CASE WHEN row.item IS NULL THEN null ELSE properties(row.item) END AS item,
+              row.concept_ref AS concept_ref, row.concept_name AS concept_name,
+              row.mapping_description AS mapping_description,
+              row.mapping_condition AS mapping_condition,
+              row.mapping_is_primary AS mapping_is_primary,
+              row.target_ref AS target_ref, row.table_ref AS table_ref,
+              row.row_kind AS row_kind, has_maps_to AS has_maps_to""",
+            {
+                **params,
+                "limit": graph_limit,
+                "mapping_limit": MAPPING_EXPANSION_LIMIT,
+                "scopes": scopes,
+                "seeds": seeds,
+            },
         )
-        seed_order = {ref: i for i, ref in enumerate(seeds)}
-        rows.sort(
-            key=lambda row: (
-                seed_order.get(row.get("seed_ref"), len(seeds)),
-                row["item"]["ref"],
-            )
-        )
-        seen = set()
         for row in rows:
-            item = row["item"]
-            if item["ref"] not in seen:
-                sources["graph"].append(item)
-                seen.add(item["ref"])
+            has_maps_to = has_maps_to or bool(row.get("has_maps_to"))
+            item = row.get("item")
+            if not item:
+                continue
+            concept_ref = row.get("concept_ref")
+            if concept_ref:
+                match = {
+                    "name": row.get("concept_name"),
+                    "concept_ref": concept_ref,
+                    "description": row.get("mapping_description"),
+                    "condition": row.get("mapping_condition"),
+                    "is_primary": bool(row.get("mapping_is_primary", False)),
+                }
+                graph_matches.setdefault(item["ref"], []).append(match)
+                target_ref = row.get("target_ref")
+                if target_ref:
+                    mapped_targets.setdefault(target_ref, set()).add(concept_ref)
+                table_ref = row.get("table_ref")
+                if table_ref:
+                    mapped_tables.setdefault(table_ref, set()).add(concept_ref)
+        for ref, matches in graph_matches.items():
+            graph_matches[ref] = _merge_concept_matches(matches)
+        seed_order = {ref: i for i, ref in enumerate(seeds)}
+        candidates = {}
+        for row in rows:
+            item = row.get("item")
+            if not item or not _item_in_scopes(item, scopes):
+                continue
+            matches = graph_matches.get(item["ref"], [])
+            key = (
+                seed_order.get(row.get("seed_ref"), len(seeds)),
+                _mapping_relevance(item, matches, query),
+                0 if any(match["is_primary"] for match in matches) else 1,
+                item["ref"],
+            )
+            current = candidates.get(item["ref"])
+            if current is None or key < current[0]:
+                candidates[item["ref"]] = (key, item)
+        sources["graph"] = [
+            {**item, "concept_matches": graph_matches.get(item["ref"], [])}
+            for _, item in sorted(candidates.values(), key=lambda pair: pair[0])
+        ]
     if scope == "tables":
         for source in ("exact", "fulltext", "vector"):
             sources[source] = [
@@ -2513,6 +2690,12 @@ def search(query, scope: SearchScope, top_k, category=None, project_id=None):
     # The cap only lowers high confidence; it must not raise a low one.
     # Exact matches are authoritative and must not be demoted.
     if len(alias_refs) > 1:
+        shared_targets = {
+            ref for ref, concepts in mapped_targets.items() if concepts & alias_refs
+        }
+        shared_tables = {
+            ref for ref, concepts in mapped_tables.items() if concepts & alias_refs
+        }
         for item in results:
             if (
                 item["confidence"] == "high"
@@ -2520,7 +2703,18 @@ def search(query, scope: SearchScope, top_k, category=None, project_id=None):
                 and (
                     item["ref"] in alias_refs
                     or (
-                        item["type"] == "table"
+                        has_maps_to
+                        and (
+                            (item["type"] == "table" and item["ref"] in shared_tables)
+                            or (
+                                item["type"] == "field"
+                                and item["ref"] in shared_targets
+                            )
+                        )
+                    )
+                    or (
+                        not has_maps_to
+                        and item["type"] == "table"
                         and {"fulltext", "vector"}.issubset(item["sources"])
                     )
                 )
@@ -2533,6 +2727,10 @@ def search(query, scope: SearchScope, top_k, category=None, project_id=None):
                 -item["score"],
                 item["ref"],
             )
+        )
+    for item in results:
+        item["concept_matches"] = _merge_concept_matches(
+            graph_matches.get(item["ref"], [])
         )
     return mark_ambiguity(results, query)[:top_k]
 
