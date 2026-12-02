@@ -7,10 +7,10 @@ CONCEPT_NAME = "orders"
 ORDERS_TABLE = "table:retail.dw.orders"
 
 
-def _search(ctx, query, top_k):
+def _search(ctx, query, top_k, scope="all"):
     response = ctx.rest.get(
         "/api/v1/search",
-        params={"query": query, "scope": "all", "top_k": top_k},
+        params={"query": query, "scope": scope, "top_k": top_k},
     )
     ctx.require(
         response.is_success,
@@ -71,6 +71,21 @@ def check_concept_alias_scope_and_confidence(ctx):
         ctx.require(ref in named, f"Concept name alias missed {ref}: {named.get(ref)}")
         _require_alias_hit(ctx, named[ref], CONCEPT_NAME, "concept name")
 
+    fields = _by_ref(_search(ctx, SHARED_ALIAS, 10, scope="fields"))
+    for ref in (SALES, EVENTS):
+        ctx.require(ref in fields, f"fields scope dropped Concept {ref}: {fields}")
+        _require_alias_hit(ctx, fields[ref], SHARED_ALIAS, "fields concept")
+
+    tables = _search(ctx, SHARED_ALIAS, 10, scope="tables")
+    ctx.require(
+        tables and all(row["type"] == "table" for row in tables),
+        f"tables scope returned non-table hits: {tables}",
+    )
+    ctx.require(
+        all("alias" not in row["sources"] for row in tables),
+        f"tables scope returned an alias source: {tables}",
+    )
+
     mcp_hits = ctx.mcp_call(
         "search_knowledge",
         {"query": SHARED_ALIAS, "scope": "all", "top_k": 10},
@@ -98,4 +113,6 @@ def check_concept_alias_scope_and_confidence(ctx):
             "confidence": top["confidence"],
         },
         "mcp_alias_refs": [SALES, EVENTS],
+        "fields_scope_refs": [SALES, EVENTS],
+        "tables_scope_refs": [row["ref"] for row in tables],
     }
