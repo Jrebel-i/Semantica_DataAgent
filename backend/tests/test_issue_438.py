@@ -22,8 +22,10 @@ class Stores:
         self.vectors = []
         self.exact = []
         self.neighbors = []
+        self.queries = []
 
     def execute_query(self, query, params):
+        self.queries.append((query, params))
         if "db.index.fulltext.queryNodes" not in query:
             return {"success": True, "records": self.neighbors}
 
@@ -34,15 +36,23 @@ class Stores:
             if self.in_scope(item, scopes)
         ]
         if "RETURN 'alias' AS source" in query and "concepts" in scopes:
-            term = params["query"].strip().lower()
+            term = params["alias_term"]
+            generation = params["generation"]
+            uses_contains = "CONTAINS" in query
+
+            def matches_alias(item):
+                if item.get("generation", "g") != generation:
+                    return False
+                values = {
+                    value.strip().lower() for value in [item["name"], *item["synonyms"]]
+                }
+                return bool(term) and any(
+                    term in value if uses_contains else term == value
+                    for value in values
+                )
+
             matches = sorted(
-                (
-                    item
-                    for item in self.concepts
-                    if term
-                    and term
-                    in {s.strip().lower() for s in [item["name"], *item["synonyms"]]}
-                ),
+                (item for item in self.concepts if matches_alias(item)),
                 key=lambda item: item["ref"],
             )
             rows.append(
@@ -109,6 +119,26 @@ def test_normalized_name_or_whole_synonym_is_alias(stores, query):
         (SALES["ref"], ["alias"], "medium")
     ]
     assert table_api.SearchHit.model_validate(hits[0]).sources == ["alias"]
+
+
+def test_alias_query_uses_normalized_term_and_generation(stores):
+    current = {**SALES, "ref": "concept:current__orders", "synonyms": [" Orders "]}
+    stale = {**current, "ref": "concept:stale__orders", "generation": "old"}
+    stores.concepts = [current, stale]
+    hits = knowledge.search("  oRdErS  ", "all", 5)
+    assert [(hit["ref"], hit["sources"], hit["confidence"]) for hit in hits] == [
+        (current["ref"], ["alias"], "medium")
+    ]
+    alias_query, alias_params = next(
+        (query, params)
+        for query, params in stores.queries
+        if "RETURN 'alias' AS source" in query
+    )
+    assert alias_params["alias_term"] == "orders"
+    assert alias_params["generation"] == "g"
+    assert "MATCH (n:SDAConcept {generation:$generation})" in alias_query
+    assert "toLower(trim(n.name)) = $alias_term" in alias_query
+    assert "CONTAINS" not in alias_query
 
 
 def test_unrecognized_internal_scope_is_rejected(stores):
@@ -195,6 +225,19 @@ def test_omitted_table_is_still_capped_by_shared_alias(stores):
     )
 
 
+def test_shared_alias_does_not_cap_exact_table(stores):
+    exact = {"ref": TABLE["ref"], "name": "订单"}
+    stores.concepts = [SALES, OPS]
+    stores.exact = [exact]
+    stores.fulltext = stores.vectors = [exact]
+    hit = _one(knowledge.search("订单", "all", 1))
+    assert (hit["ref"], set(hit["sources"]), hit["confidence"]) == (
+        TABLE["ref"],
+        {"exact", "fulltext", "vector"},
+        "high",
+    )
+
+
 def test_alias_ranking_beats_a_fulltext_only_match(stores):
     stores.concepts = [SALES]
     stores.fulltext = [TABLE]
@@ -211,6 +254,7 @@ def test_alias_does_not_outrank_a_dual_channel_match(stores):
 
 
 def test_alias_weight_is_measured_between_fulltext_and_exact():
+    assert knowledge.RANKING_VERSION == "5"
     weight = knowledge.SOURCE_WEIGHTS["alias"]
     assert 1.0 < weight <= 1.5
     alias_only = weight / (knowledge.RRF_K + 1)

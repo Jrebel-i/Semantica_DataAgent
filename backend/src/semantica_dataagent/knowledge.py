@@ -2511,13 +2511,18 @@ def search(query, scope: SearchScope, top_k, category=None, project_id=None):
     # A shared alias can be absent from a candidate's sources after the
     # lexical limit, even when other channels still return that candidate.
     # The cap only lowers high confidence; it must not raise a low one.
+    # Exact matches are authoritative and must not be demoted.
     if len(alias_refs) > 1:
         for item in results:
-            if item["confidence"] == "high" and (
-                item["ref"] in alias_refs
-                or (
-                    item["type"] == "table"
-                    and {"fulltext", "vector"}.issubset(item["sources"])
+            if (
+                item["confidence"] == "high"
+                and "exact" not in item["sources"]
+                and (
+                    item["ref"] in alias_refs
+                    or (
+                        item["type"] == "table"
+                        and {"fulltext", "vector"}.issubset(item["sources"])
+                    )
                 )
             ):
                 item["confidence"] = "medium"
