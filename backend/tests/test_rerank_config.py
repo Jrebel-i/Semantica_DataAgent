@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
@@ -974,4 +975,269 @@ def test_document_project_carries_real_project_type_and_stays_disabled(env):
             f"/api/v1/projects/{doc_id}/rerank", headers=_headers(admin_token)
         ).json()["enabled"]
         is False
+    )
+
+
+def test_scheme_a_http_https_loopback_policy(env, monkeypatch: pytest.MonkeyPatch):
+    from semantica_dataagent import rerank_config
+
+    client, admin_token, _ = env
+    headers = _headers(admin_token)
+    wh_id = _create_project(client, admin_token, "WH Scheme A", "warehouse")
+    _install_ok_transport(monkeypatch)
+
+    # 1. No API key -> internal non-loopback http:// is allowed
+    monkeypatch.delenv("DATAAGENT_RERANK_API_KEY", raising=False)
+    r_no_key = client.put(
+        "/api/v1/settings",
+        headers=headers,
+        json={
+            "values": {
+                "rerank_url": "http://internal.rerank.local/v1/rerank",
+                "rerank_model": "m1",
+            }
+        },
+    )
+    assert r_no_key.status_code == 200, r_no_key.text
+    assert (
+        client.get(f"/api/v1/projects/{wh_id}/rerank", headers=headers).json()[
+            "platform_configured"
+        ]
+        is True
+    )
+
+    # Clear first before setting env secret, then test with secret configured
+    client.put("/api/v1/settings", headers=headers, json={"values": {"rerank_url": ""}})
+    monkeypatch.setenv("DATAAGENT_RERANK_API_KEY", "sk-prod-secret-token")
+
+    # 2. With API key -> remote http:// rejected with 422 and 0 probe calls
+    probe_calls = 0
+
+    def fail_probe(_req):
+        nonlocal probe_calls
+        probe_calls += 1
+        return httpx.Response(200, json={})
+
+    monkeypatch.setattr(
+        rerank_config, "_rerank_transport", httpx.MockTransport(fail_probe)
+    )
+    r_bad_http = client.put(
+        "/api/v1/settings",
+        headers=headers,
+        json={
+            "values": {
+                "rerank_url": "http://internal.rerank.local/v1/rerank",
+                "rerank_model": "m1",
+            }
+        },
+    )
+    assert r_bad_http.status_code == 422
+    with pytest.raises(ValueError, match="HTTPS"):
+        rerank_config.probe_rerank_endpoint(
+            rerank_config.rerank_config_from_values(
+                {
+                    "rerank_url": "http://internal.rerank.local/v1/rerank",
+                    "rerank_model": "m1",
+                },
+                require_configured=True,
+            ),
+            api_key="sk-prod-secret-token",
+        )
+    assert probe_calls == 0
+
+    # 3. With API key -> loopback http://127.0.0.1 and https:// are allowed
+    _install_ok_transport(monkeypatch)
+    for ok_url in ("http://127.0.0.1:9000/v1/rerank", "https://rerank.example.test"):
+        resp = client.put(
+            "/api/v1/settings",
+            headers=headers,
+            json={"values": {"rerank_url": ok_url, "rerank_model": "m1"}},
+        )
+        assert resp.status_code == 200, (ok_url, resp.text)
+        assert (
+            client.get(f"/api/v1/projects/{wh_id}/rerank", headers=headers).json()[
+                "platform_configured"
+            ]
+            is True
+        )
+
+
+def test_probe_hardening_overflow_slow_stream_and_no_upstream_body_echo(
+    env, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+):
+
+    from semantica_dataagent import rerank_config
+
+    client, admin_token, _ = env
+    headers = _headers(admin_token)
+    _configure_valid_platform(
+        client,
+        admin_token,
+        extra={"rerank_timeout_seconds": "0.15"},
+    )
+
+    huge_int = "1" + ("0" * 400)
+    overflow_json = (
+        '{"results":[{"index":0,"relevance_score":'
+        + huge_int
+        + '},{"index":1,"relevance_score":0.2}]}'
+    ).encode("utf-8")
+    deep_json = (b"[" * 1500) + b"0" + (b"]" * 1500)
+    oversized_json = b'{"results": [], "pad": "' + (b"x" * 1_048_600) + b'"}'
+
+    for bad_bytes in (overflow_json, deep_json, oversized_json):
+        monkeypatch.setattr(
+            rerank_config,
+            "_rerank_transport",
+            httpx.MockTransport(lambda _r, b=bad_bytes: httpx.Response(200, content=b)),
+        )
+        resp = client.put(
+            "/api/v1/projects/default/rerank",
+            headers=headers,
+            json={"enabled": True},
+        )
+        assert resp.status_code == 502
+
+    # Upstream error body echoing probe query or arbitrary sensitive details must NOT appear in logs/detail
+    upstream_leak = f"UPSTREAM_ERR_{rerank_config.PROBE_QUERY}_SECRET_BODY"
+    monkeypatch.setattr(
+        rerank_config,
+        "_rerank_transport",
+        httpx.MockTransport(
+            lambda _r: httpx.Response(500, json={"error": {"message": upstream_leak}})
+        ),
+    )
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=rerank_config.LOGGER.name):
+        err_resp = client.put(
+            "/api/v1/projects/default/rerank",
+            headers=headers,
+            json={"enabled": True},
+        )
+    assert err_resp.status_code == 502
+    assert err_resp.json()["detail"] == "重排服务返回 HTTP 500"
+    assert upstream_leak not in err_resp.text
+    assert rerank_config.PROBE_QUERY not in err_resp.text
+    for rec in caplog.records:
+        msg = rec.getMessage()
+        assert upstream_leak not in msg
+        assert rerank_config.PROBE_QUERY not in msg
+
+    # Slow trickle streaming response exceeding total deadline -> 503 timeout
+    class _SlowProbeStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(5):
+                await asyncio.sleep(0.06)
+                yield b'{"results":[]}'
+
+    monkeypatch.setattr(
+        rerank_config,
+        "_rerank_transport",
+        httpx.MockTransport(lambda _r: httpx.Response(200, stream=_SlowProbeStream())),
+    )
+    timed_out = client.put(
+        "/api/v1/projects/default/rerank",
+        headers=headers,
+        json={"enabled": True},
+    )
+    assert timed_out.status_code == 503
+
+
+def test_access_log_redacts_search_query_and_settings_probe_binding(
+    env, monkeypatch: pytest.MonkeyPatch
+):
+    from semantica_dataagent import rerank_api, rerank_config
+    from semantica_dataagent.app import _RedactDownloadAccess
+
+    # 1. Access log filter must strip query string on /api/v1/search?
+    filt = _RedactDownloadAccess()
+    rec = logging.LogRecord(
+        "uvicorn.access",
+        logging.INFO,
+        "",
+        0,
+        '%s - "%s %s HTTP/%s" %d',
+        (
+            "127.0.0.1:1234",
+            "GET",
+            "/api/v1/search?query=秘密口径&scope=docs",
+            "1.1",
+            200,
+        ),
+        None,
+    )
+    assert filt.filter(rec) is True
+    assert rec.args[2] == "/api/v1/search?[redacted]"
+    assert "秘密口径" not in rec.getMessage()
+
+    client, admin_token, _ = env
+    headers = _headers(admin_token)
+    wh_id = _create_project(client, admin_token, "WH Config Bind", "warehouse")
+    _configure_valid_platform(client, admin_token, model="model-v1")
+
+    # 2. Racing platform config change during enable probe -> 409 and project stays disabled
+    def racing_probe(_config, **_kw):
+        client.put(
+            "/api/v1/settings",
+            headers=headers,
+            json={"values": {"rerank_model": "model-v2"}},
+        )
+
+    monkeypatch.setattr(rerank_api, "probe_rerank_endpoint", racing_probe)
+    raced = client.put(
+        f"/api/v1/projects/{wh_id}/rerank",
+        headers=headers,
+        json={"enabled": True},
+    )
+    assert raced.status_code == 409
+    assert (
+        client.get(f"/api/v1/projects/{wh_id}/rerank", headers=headers).json()[
+            "enabled"
+        ]
+        is False
+    )
+
+    # Restore real probe and enable wh_id cleanly
+    monkeypatch.setattr(
+        rerank_api, "probe_rerank_endpoint", rerank_config.probe_rerank_endpoint
+    )
+    _install_ok_transport(monkeypatch)
+    enabled = client.put(
+        f"/api/v1/projects/{wh_id}/rerank",
+        headers=headers,
+        json={"enabled": True},
+    )
+    assert enabled.status_code == 200
+
+    # Archived projects keep their switch when restored, so their settings still require a probe.
+    assert (
+        client.post(f"/api/v1/projects/{wh_id}/archive", headers=headers).status_code
+        == 200
+    )
+    monkeypatch.setattr(
+        rerank_config,
+        "_rerank_transport",
+        httpx.MockTransport(lambda _r: httpx.Response(502, json={"error": "bad"})),
+    )
+    bad_update = client.put(
+        "/api/v1/settings",
+        headers=headers,
+        json={"values": {"rerank_url": "https://broken.example.test"}},
+    )
+    assert bad_update.status_code == 502
+    assert (
+        client.get("/api/v1/settings", headers=headers).json()["rerank_url"]
+        == "https://rerank.example.test"
+    )
+
+    _install_ok_transport(monkeypatch)
+    good_update = client.put(
+        "/api/v1/settings",
+        headers=headers,
+        json={"values": {"rerank_url": "https://new-good.example.test"}},
+    )
+    assert good_update.status_code == 200
+    assert (
+        client.get("/api/v1/settings", headers=headers).json()["rerank_url"]
+        == "https://new-good.example.test"
     )

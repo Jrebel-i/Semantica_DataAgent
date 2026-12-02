@@ -1074,3 +1074,189 @@ def test_retrieval_error_on_one_question_is_isolated_and_counted():
     assert by_id["q_err"]["status"] == "retrieval_error"
     assert "RuntimeError: milvus timeout" in by_id["q_err"]["retrieval_error"]
     assert by_id["q_ok"]["status"] == "hit_top5"
+
+
+def test_eval_docs_capture_post_fusion_pre_rerank_into_paired_compare(
+    tmp_path: Path, monkeypatch, capsys
+):
+    from semantica_dataagent import eval_docs_compare, knowledge, rerank_config
+    from semantica_dataagent.db import ProjectSetting
+
+    project_id = _init_db(
+        tmp_path,
+        monkeypatch,
+        project_name="wh-export-compare",
+        generation="gen_export",
+        project_type="warehouse",
+    )
+    # Enable rerank on project + set a failing/reordering transport to prove export bypasses rerank!
+    rerank_calls = 0
+
+    def fail_rerank(_req):
+        nonlocal rerank_calls
+        rerank_calls += 1
+        raise AssertionError("eval-docs capture must not trigger online rerank")
+
+    import httpx
+
+    monkeypatch.setattr(
+        rerank_config, "_rerank_transport", httpx.MockTransport(fail_rerank)
+    )
+    with sessions().begin() as db:
+        db.add(
+            ProjectSetting(project_id=project_id, key="rerank_enabled", value="true")
+        )
+
+    chunks = [
+        {
+            "ref": f"document:noise/d{i}.md#chunk-{i}",
+            "doc_id": f"document:noise/d{i}.md",
+            "section": f"噪音 {i}",
+            "content": f"无关背景说明第 {i} 条",
+            "category": "metrics",
+        }
+        for i in range(1, 6)
+    ]
+    target_content = "准确口径答案：第6条在重排前处于融合第6位，重排后应进入第1位。"
+    chunks.append(
+        {
+            "ref": "document:metrics/target.md#chunk-6",
+            "doc_id": "document:metrics/target.md",
+            "section": "核心口径",
+            "content": target_content,
+            "category": "metrics",
+        }
+    )
+    chunks.append(
+        {
+            "ref": "document:noise/d7.md#chunk-7",
+            "doc_id": "document:noise/d7.md",
+            "section": "噪音 7",
+            "content": "无关背景说明第 7 条",
+            "category": "metrics",
+        }
+    )
+
+    class _Stores:
+        def execute_query(self, query: str, _params: dict):
+            if "db.index.fulltext.queryNodes" in query:
+                # Reverse order so target lands at fused rank 6 (below top_k=5!)
+                return {
+                    "success": True,
+                    "records": [
+                        {"source": "fulltext", "item": dict(c)} for c in chunks
+                    ],
+                }
+            return {"success": True, "records": []}
+
+        def search(self, **_kwargs):
+            return [[{"entity": {"metadata": dict(c)}} for c in chunks]]
+
+    stores = _Stores()
+    monkeypatch.setattr(knowledge, "read_graph", lambda _v: stores)
+    monkeypatch.setattr(knowledge, "read_vectors", lambda _v: stores)
+    monkeypatch.setattr(knowledge, "embedding_embed", lambda *_a: [[1.0, 0.0]])
+
+    dataset_path = tmp_path / "export_q.yaml"
+    dataset_path.write_text(
+        yaml.safe_dump(
+            {
+                "project": project_id,
+                "generation": "gen_export",
+                "questions": [
+                    {
+                        "id": "q_rank6",
+                        "question": "第6位融合候选重排后能进前五吗？",
+                        "category": "metrics",
+                        "top_k": 5,
+                        "key_question": True,
+                        "acceptable_passages": [
+                            _passage(
+                                "document:metrics/target.md",
+                                "document:metrics/target.md#chunk-6",
+                                target_content,
+                            )
+                        ],
+                    }
+                ],
+            },
+            allow_unicode=True,
+        ),
+        encoding="utf-8",
+    )
+
+    frozen_path = tmp_path / "frozen_pre_rerank.json"
+    baseline_prefix = tmp_path / "baseline"
+    rc = cli.main(
+        [
+            "eval-docs",
+            "--questions",
+            str(dataset_path),
+            "--top-k",
+            "5",
+            "--save-candidates",
+            str(frozen_path),
+            "--report",
+            str(baseline_prefix),
+        ]
+    )
+    assert rc == 0, capsys.readouterr().err
+    assert rerank_calls == 0
+
+    snapshot_payload = json.loads(frozen_path.read_text(encoding="utf-8"))
+    assert snapshot_payload["candidate_stage"] == "post_fusion_pre_rerank"
+    assert snapshot_payload["rerank_applied"] is False
+    saved_entry = snapshot_payload["questions"][0]
+    assert saved_entry["top_k"] == 5
+    assert len(saved_entry["candidates"]) == 7
+
+    baseline_report = json.loads(
+        (tmp_path / "baseline.json").read_text(encoding="utf-8")
+    )
+    row_base = baseline_report["results"][0]
+    assert row_base["window_covered"] is False
+    assert row_base["prefix_covered"] is True
+    assert row_base["recalled_outside_window"] is True
+    assert row_base["status"] == "recalled_below_5"
+    assert baseline_report["metrics"]["window_coverage"]["value"] == pytest.approx(0.0)
+    assert baseline_report["metrics"]["fusion_prefix_coverage"][
+        "value"
+    ] == pytest.approx(1.0)
+
+    # Now feed the saved snapshot into paired compare and verify rank 6 -> rank 1!
+    frozen_obj = load_frozen_candidates(frozen_path)
+
+    def promote_rank6(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        scores = [
+            {
+                "index": idx,
+                "relevance_score": 0.99 if "准确口径答案" in doc else 0.2 - idx * 0.01,
+            }
+            for idx, doc in enumerate(body["documents"])
+        ]
+        return httpx.Response(200, json={"results": scores})
+
+    compare_report = eval_docs_compare.evaluate_docs_compare(
+        load_docs_eval_dataset(dataset_path),
+        frozen_obj,
+        rerank_config_obj=rerank_config.RerankConfig(
+            url="https://rerank.example.test",
+            model="m1",
+            timeout_seconds=5.0,
+            concurrency=2,
+            max_candidates=30,
+            query_max_tokens=64,
+            passage_max_tokens=128,
+            batch_max_tokens=4096,
+        ),
+        transport=httpx.MockTransport(promote_rank6),
+    )
+    assert compare_report["metrics"]["hit_at_5"]["baseline"]["value"] == pytest.approx(
+        0.0
+    )
+    assert compare_report["metrics"]["hit_at_5"]["rerank"]["value"] == pytest.approx(
+        1.0
+    )
+    assert compare_report["results"][0]["rerank_first_rank"] == 1
+    assert compare_report["results"][0]["sent_batch_covered"] is True

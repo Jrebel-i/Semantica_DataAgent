@@ -6,6 +6,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import text
 
 from . import project_context
 from .auth import Requester, current_requester
@@ -21,6 +22,8 @@ from .rerank_config import (
     RerankProbeError,
     probe_rerank_endpoint,
     rerank_config_from_values,
+    resolve_rerank_api_key,
+    validate_rerank_transport_security,
 )
 
 router = APIRouter()
@@ -49,7 +52,11 @@ def _platform_values(db) -> dict[str, str]:
 
 def _platform_rerank_configured(db) -> bool:
     try:
-        rerank_config_from_values(_platform_values(db), require_configured=True)
+        cfg = rerank_config_from_values(_platform_values(db), require_configured=True)
+        if cfg.url is not None:
+            validate_rerank_transport_security(
+                cfg.url, secret=resolve_rerank_api_key() or ""
+            )
         return True
     except ValueError:
         return False
@@ -101,23 +108,24 @@ def put_project_rerank(
     if scope.status in FROZEN_STATUSES:
         raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
 
+    probed_config = None
     if body.enabled:
         if scope.project_type != "warehouse":
             raise HTTPException(status_code=422, detail=DOCUMENT_RERANK_DETAIL)
         with sessions()() as db:
             values = _platform_values(db)
         try:
-            config = rerank_config_from_values(values, require_configured=True)
+            probed_config = rerank_config_from_values(values, require_configured=True)
+            probe_rerank_endpoint(probed_config, project_id=scope.project_id)
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from None
-        try:
-            probe_rerank_endpoint(config, project_id=scope.project_id)
         except RerankProbeError as exc:
             raise HTTPException(
                 status_code=exc.status_code, detail=exc.detail
             ) from None
 
     with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
         project = db.get(Project, scope.project_id)
         if project is None:
             raise HTTPException(status_code=404, detail="Project not found")
@@ -125,6 +133,18 @@ def put_project_rerank(
             raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
         if body.enabled and project.type != "warehouse":
             raise HTTPException(status_code=422, detail=DOCUMENT_RERANK_DETAIL)
+        if probed_config is not None:
+            try:
+                current_config = rerank_config_from_values(
+                    _platform_values(db), require_configured=True
+                )
+            except ValueError:
+                current_config = None
+            if current_config != probed_config:
+                raise HTTPException(
+                    status_code=409,
+                    detail="平台重排配置已变更，请重新启用",
+                )
         project_context.write_rerank_enabled(db, scope.project_id, body.enabled)
         db.flush()
         record_project_audit(
