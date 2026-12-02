@@ -75,11 +75,57 @@ def _mapping_rows(mappings, generation, storage):
     return list(rows.values()), dangling, duplicate, warnings
 
 
+def _write_references(references, generation, storage):
+    unique = {}
+    warnings = []
+    duplicate = 0
+    for concept_ref, document_ref in references:
+        key = (bounded_ref(concept_ref), bounded_ref(document_ref))
+        if key in unique:
+            duplicate += 1
+            if len(warnings) < _WARNING_LIMIT:
+                warnings.append(
+                    f"concept {concept_ref} references 重复指向 {document_ref}"
+                )
+        else:
+            unique[key] = (concept_ref, document_ref)
+
+    found = set()
+    if unique:
+        rows = storage.execute(
+            """UNWIND $rows AS row
+            MATCH (c:SDAConcept {generation:$generation, ref:row.concept_ref})
+            MATCH (d:SDADocument {generation:$generation, ref:row.target_ref})
+            CREATE (c)-[:REFERENCED_BY]->(d)
+            RETURN c.ref AS concept_ref, d.ref AS target_ref""",
+            {
+                "generation": generation,
+                "rows": [
+                    {"concept_ref": concept_ref, "target_ref": target_ref}
+                    for concept_ref, target_ref in unique
+                ],
+            },
+        )
+        found.update((row["concept_ref"], row["target_ref"]) for row in rows)
+
+    dangling = len(unique) - len(found)
+    for key, (concept_ref, document_ref) in unique.items():
+        if len(warnings) == _WARNING_LIMIT:
+            break
+        if key not in found:
+            warnings.append(
+                f"concept {concept_ref} references 指向不存在的文档 {document_ref}"
+            )
+    if omitted := dangling + duplicate - len(warnings):
+        warnings.append(f"concept references 另有 {omitted} 条")
+    return len(found), dangling, duplicate, warnings
+
+
 def write(records, generation, storage):
     if storage.is_incremental and storage.all_records is not None:
         records = storage.all_records
 
-    concepts, metrics, mappings = {}, {}, []
+    concepts, metrics, mappings, references = {}, {}, [], []
     for record in records:
         if record.kind not in {"concept", "metric_definition"}:
             continue
@@ -96,6 +142,8 @@ def write(records, generation, storage):
             raise ValueError(f"Duplicate ontology ref: {ref}")
         row["ref"] = bounded_ref(ref)
         mappings.extend((ref, mapping) for mapping in row.pop("maps_to", ()))
+        if record.kind == "concept":
+            references.extend((ref, target) for target in row.pop("references", ()))
         nodes[ref] = row
     if not concepts and not metrics:
         return StageResult()
@@ -154,6 +202,10 @@ def write(records, generation, storage):
             CREATE (c)-[:HAS_METRIC]->(m)""",
             {"generation": generation, "rows": has_metric},
         )
+    referenced_by, dangling_references, duplicate_references, reference_warnings = (
+        _write_references(references, generation, storage)
+    )
+    warnings.extend(reference_warnings)
     if concepts:
         storage.add_vectors(
             [row["ref"] for row in concepts.values()],
@@ -165,9 +217,12 @@ def write(records, generation, storage):
             "concept": len(concepts),
             "metric_definition": len(metrics),
             "maps_to_edge": len(maps_to),
+            "referenced_by_edge": referenced_by,
             "has_metric_edge": len(has_metric),
             "concept_dangling_maps_to": dangling,
             "concept_duplicate_maps_to": duplicate,
+            "concept_dangling_references": dangling_references,
+            "concept_duplicate_references": duplicate_references,
             "metric_definition_orphan": orphans,
         },
         warnings=warnings,
