@@ -181,3 +181,69 @@ semantica-dataagent eval --project warehouse-a --questions data/eval/questions.y
 - 显式 `--generation` 可用于单次 `eval`，读取该项目保留的已构建知识代。冻结和配对命令从项目与 Build 记录推导代。
 - 两次运行使用同一份题集和设置。加 `--agent pi --model MODEL` 时，每题三遍，并使用 `DATAAGENT_EVAL_ADMIN_TOKEN` 取得服务端代绑定标记。Agent MCP 的常规身份仍由 `DATAAGENT_EVAL_MCP_TOKEN` 或项目临时令牌提供。冻结评测的 MCP 使用知识读取和临时澄清，结果准确率一栏标注是否完成独立数据验证。
 - 配对表按两端都有可比较结果的题计算变化。源提交含多个批准提案时使用批次归因。出现其他同项目构建、来源无法核实或构建配置变化时，报告保守标注「不可单独归因」。
+
+## 业务文档段落基线评测
+
+用于对固定项目、固定知识代的 `docs` 检索记录段落级基线（`semantica-dataagent eval-docs`），支持多条可接受段落、分类过滤、`top_k < 5` 与无答案题单独统计，以及正文 `content_hash` 锚点漂移检测。业务评测题集同样只放在仓库外（如 `data/eval/`），仓库内 `eval/demo/` 只保留基于 `samples/demo/knowledge/` 的合成最小样例。
+
+### 段落标注格式
+
+标注文件为 YAML 对象，顶层与逐题字段如下：
+
+| 层级 | 字段 | 必填 | 含义 |
+| --- | --- | --- | --- |
+| 顶层 | `project` | 是 | 目标项目 id（无空白非空字符串） |
+| 顶层 | `generation` | 是 | 锚定的知识代名称（无空白非空字符串） |
+| 顶层 | `questions` | 是 | 非空题目列表 |
+| 顶层 | `notes` | 否 | 可选说明 |
+| 题目 | `id` | 是 | 题号，题集内唯一、无空白非空字符串 |
+| 题目 | `question` | 是 | 用户业务问题 |
+| 题目 | `acceptable_passages` | 是 | 可接受段落列表；无答案题必须显式写为空列表 `[]` |
+| 题目 | `category` | 否 | 传递给 `docs` 检索的分类过滤条件；省略或 `null` 表示不过滤 |
+| 题目 | `top_k` | 否 | 单题检索条数上限（`1`–`100`）；省略时使用 `--top-k`（默认 `5`） |
+| 题目 | `notes` | 否 | 可选备注 |
+| 段落 | `doc_id` | 是 | 文档引用（如 `document:metrics/definitions/sales.md`） |
+| 段落 | `ref` | 是 | 段落引用（如 `document:metrics/definitions/sales.md#chunk-6`），同题内不可重复 |
+| 段落 | `content_hash` | 是 | 段落正文 `content` 的 UTF-8 SHA-256 64 位十六进制摘要 |
+
+示例见仓库内的合成最小样例 [eval/demo/docs_questions.yaml](../eval/demo/docs_questions.yaml) 与对应离线候选快照 [eval/demo/docs_candidates.json](../eval/demo/docs_candidates.json)（覆盖单答案、多可接受段落、分类过滤、`top_k < 5`、排名靠后、未召回与无答案题）。
+
+### 运行基线回放
+
+1. **离线回放（固定候选快照，不连接存储与 embedding）**：
+
+```sh
+uv run --directory backend semantica-dataagent eval-docs \
+  --questions ../eval/demo/docs_questions.yaml \
+  --candidates ../eval/demo/docs_candidates.json \
+  --report "$HOME/wt/sda/scratch/eval-docs/demo"
+```
+
+2. **在线回放（针对已构建的项目与知识代执行 `docs` 检索，并可导出冻结候选快照供后续配对对照）**：
+
+```sh
+uv run --directory backend semantica-dataagent eval-docs \
+  --questions data/eval/docs_questions.yaml \
+  --project default \
+  --generation demo_v1 \
+  --top-k 5 \
+  --save-candidates "$HOME/wt/sda/scratch/eval-docs/frozen-candidates.json" \
+  --report "$HOME/wt/sda/scratch/eval-docs/baseline"
+```
+
+常用参数：
+
+- `--project` / `--generation`：可选覆盖标注里的项目或知识代（例如知识代重建后加 `--generation <新代>` 复核段落 `content_hash` 是否漂移）。离线 `--candidates` 回放时要求候选快照与目标项目、知识代一致。
+- `--top-k`：默认检索条数（`1`–`100`，默认 `5`）；单题显式配置了 `top_k` 时以单题为准。
+- `--save-candidates`：原子保存本次各题实际候选列表（含 `project`、`generation`、`doc_id`、`ref`、`content_hash`、`content`、`section`、`score`、`sources`），供重排对照复用同一批固定候选。
+- `--strict-content-hash`：开启后，若命中段落 `ref` 的正文哈希与标注 `content_hash` 不一致或缺少正文，则不计为命中。默认模式仍按 `ref` 计算命中并在报告中明确标记漂移以便重建后复核。
+
+### 指标与单独统计口径
+
+- **可回答题核心指标（仅统计 `acceptable_passages` 非空且实际 `top_k >= 5` 的题目）**：
+  - `candidate_coverage`：可用候选内至少命中 1 条可接受段落的题数占比（输出显式分子/分母）。
+  - `Hit@5`：前 5 条内至少命中 1 条可接受段落的题数占比（输出显式分子/分母）。
+  - `MRR`：首个命中可接受段落排名的倒数均值，未命中记 `0`（输出显式分子/分母）。
+- **`top_k < 5` 查询单独统计**：放入独立的 `top_k_lt_5` 汇总块（报告其 `candidate_coverage` 与 `MRR`，`Hit@5` 记为 `N/A`），绝不进入 `Hit@5` 或主可回答 `MRR` 分母。
+- **无答案题单独统计**：`acceptable_passages: []` 放入独立的 `unanswerable` 汇总块（记录召回至少 1 段题数、零召回题数及逐题有序 `ref` 供人工审阅），绝不进入任何可回答题分母。
+- **哈希漂移检测**：若命中段落的 `content_hash` 与标注锚点不一致（或 `doc_id` 冲突），会在 `drift` 汇总、`results` 逐题记录与 Markdown“正文哈希漂移（需复核标注）”一节中显式标出。

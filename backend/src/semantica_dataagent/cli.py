@@ -278,6 +278,46 @@ def _parser() -> argparse.ArgumentParser:
         help="external browser origin used to add or refresh conversation links; "
         "path prefixes are rejected because the UI serves /chat/<id> at the site root",
     )
+    eval_docs_cmd = commands.add_parser(
+        "eval-docs",
+        help="evaluate docs passage retrieval baseline against annotated passage anchors",
+    )
+    eval_docs_cmd.add_argument("--questions", required=True, type=Path)
+    eval_docs_cmd.add_argument(
+        "--report",
+        required=True,
+        type=Path,
+        help="report prefix; writes <prefix>.md and <prefix>.json",
+    )
+    eval_docs_cmd.add_argument(
+        "--project",
+        help="project id override (default: project declared in annotation YAML)",
+    )
+    eval_docs_cmd.add_argument(
+        "--generation",
+        help="knowledge generation override (default: generation declared in annotation YAML)",
+    )
+    eval_docs_cmd.add_argument(
+        "--top-k",
+        type=int,
+        default=5,
+        help="default top_k for questions without per-question top_k (default: 5)",
+    )
+    eval_docs_cmd.add_argument(
+        "--candidates",
+        type=Path,
+        help="replay against a frozen candidates JSON/YAML snapshot instead of live retrieval",
+    )
+    eval_docs_cmd.add_argument(
+        "--save-candidates",
+        type=Path,
+        help="save evaluated candidates as a frozen JSON snapshot for paired #485 replay",
+    )
+    eval_docs_cmd.add_argument(
+        "--strict-content-hash",
+        action="store_true",
+        help="require retrieved passage content_hash to match the annotation anchor to count as a hit",
+    )
     export_ossie_cmd = commands.add_parser(
         "export-ossie",
         help="export the current knowledge generation as an Apache Ossie model",
@@ -603,6 +643,10 @@ def main(argv: list[str] | None = None) -> int:
         from .eval_exec import run_report
 
         return run_report(args)
+    if args.command == "eval-docs":
+        from .eval_docs import run_cli
+
+        return run_cli(args)
     if args.command == "export-ossie":
         from sqlalchemy.exc import SQLAlchemyError
 
