@@ -923,3 +923,28 @@ def test_previous_cluster_total_above_sample_size_is_unknown(monkeypatch):
 
     assert proposal_suppression.blocks_retry(proposal, current) is True
     compare.assert_called_once_with(None, (100, 100))
+
+
+@pytest.mark.parametrize(
+    ("previous", "current", "blocked"),
+    [
+        ({"chunk_sha256": "a" * 64}, {"chunk_sha256": "b" * 64}, False),
+        ({"chunk_sha256": "a" * 64}, {"chunk_sha256": "a" * 64}, True),
+        (
+            {"chunk_sha256": "a" * 64},
+            {"chunk_sha256": "b" * 64, "chunk_ref": "another"},
+            True,
+        ),
+        ({"chunk_sha256": None}, {"chunk_sha256": "b" * 64}, True),
+        ({"chunk_sha256": "a" * 64}, {"chunk_sha256": None}, True),
+    ],
+)
+def test_document_retry_requires_a_changed_hash_for_the_same_chunk(
+    previous, current, blocked
+):
+    identity = {"chunk_ref": "document:metrics/orders.md#chunk-2"}
+    proposal = CorrectionProposal(
+        status="rejected",
+        gate_report=json.dumps({"evidence": {"trigger_evidence": identity | previous}}),
+    )
+    assert proposal_suppression.blocks_retry(proposal, identity | current) is blocked
