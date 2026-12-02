@@ -51,6 +51,10 @@ def _fake_llm(_context):
 
 
 def check_evolution_concept_is_linked_and_visible_in_corrections(ctx):
+    response = ctx.rest.get("/api/v1/me")
+    ctx.require(response.is_success, response.text)
+    admin_id = response.json()["user_id"]
+
     server = ctx.runtime.server
     ctx.require(server is not None, "端到端测试服务未启动")
     server_env = dict(
@@ -66,7 +70,10 @@ def check_evolution_concept_is_linked_and_visible_in_corrections(ctx):
         },
     ):
         result = evolution_runner.run_evolution(
-            "default", trace_source=_TraceSource(), llm_fn=_fake_llm
+            "default",
+            created_by=admin_id,
+            trace_source=_TraceSource(),
+            llm_fn=_fake_llm,
         )
 
     run_id = result["id"]
