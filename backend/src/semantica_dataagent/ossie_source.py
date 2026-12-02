@@ -19,6 +19,7 @@ from sqlglot import exp
 from sqlglot.errors import ParseError
 
 from .canonical import ReadResult, Record
+from .markdown import doc_ref
 from .source_directory import category_path, safe, safe_name
 
 OSSIE_TARGET_VERSION = "0.3.0.dev0"
@@ -875,6 +876,7 @@ def _derive_dataset_records(
     dataset: dict[str, Any],
     meta: _DatasetMeta,
     rel_file: str,
+    model_doc_ref: str,
     candidates: dict[tuple[str, ...], Record],
     stats: Counter[str],
 ) -> None:
@@ -905,6 +907,7 @@ def _derive_dataset_records(
     data = {
         "name": dataset["name"],
         "source": "ossie",
+        "references": [model_doc_ref],
         "maps_to": sorted(maps_to, key=lambda mapping: mapping["ref"]),
     }
     if description:
@@ -1073,6 +1076,8 @@ class OssieAdapter:
             model_source_files.append(rel_file)
             stats["models"] += 1
 
+            doc_path = f"{_safe_doc_stem(model_name, used_doc_stems)}.md"
+            model_doc_ref = doc_ref(category, doc_path)
             dataset_meta: dict[str, _DatasetMeta] = {}
             computed_by_ds: dict[str, list[dict[str, Any]]] = {}
             synonyms_by_ds: dict[str, list[str]] = {}
@@ -1093,7 +1098,13 @@ class OssieAdapter:
                     table_instances=table_instances,
                 )
                 _derive_dataset_records(
-                    model_name, ds, meta, rel_file, ontology_candidates, stats
+                    model_name,
+                    ds,
+                    meta,
+                    rel_file,
+                    model_doc_ref,
+                    ontology_candidates,
+                    stats,
                 )
                 dataset_meta[ds_name] = meta
                 if computed:
@@ -1116,7 +1127,6 @@ class OssieAdapter:
             )
             relationships.extend(rel_items)
 
-            doc_path = f"{_safe_doc_stem(model_name, used_doc_stems)}.md"
             doc_content = _render_model_document(
                 model=model,
                 source_file=rel_file,

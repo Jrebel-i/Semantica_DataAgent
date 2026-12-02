@@ -1,4 +1,4 @@
-"""Ontology stage contract tests, with Cypher execution covered by issue_426 e2e."""
+"""Ontology stage contract tests, with Cypher execution covered by the e2e harness."""
 
 from types import SimpleNamespace
 
@@ -36,6 +36,10 @@ class RecordingStorage:
         self.calls.append((" ".join(query.split()), params))
         if "refs" in params and params["generation"] == GENERATION:
             return [{"ref": ref} for ref in params["refs"] if ref in self.endpoints]
+        if ":REFERENCED_BY" in query:
+            return [
+                row for row in params["rows"] if row["target_ref"] in self.endpoints
+            ]
         return []
 
     def add_vectors(self, refs, texts, metadata):
@@ -103,6 +107,9 @@ def test_writes_ontology_nodes_and_validated_edges_with_provenance():
             "concept": 1,
             "metric_definition": 1,
             "maps_to_edge": 2,
+            "referenced_by_edge": 0,
+            "concept_dangling_references": 0,
+            "concept_duplicate_references": 0,
             "has_metric_edge": 1,
             "concept_dangling_maps_to": 1,
             "concept_duplicate_maps_to": 1,
@@ -384,3 +391,58 @@ def test_precompute_without_concepts_keeps_legacy_texts():
     storage = RecordingStorage()
     _stage()(records, GENERATION, storage)
     assert storage.vectors == []
+
+
+def test_incremental_concept_snapshot_writes_bounded_document_links():
+    concept_ref = CONCEPT + "a" * 2100
+    category = "a" * 1800
+    path = "nested/" + "b" * 300 + ".md"
+    raw_doc_ref = f"document:{category}/{path}"
+    storage = RecordingStorage()
+    stage = _stage()
+    document_stage = STAGES[STAGES.index(stage) - 1]
+    storage.rebuilt_doc_refs = set()
+    document_stage(
+        [Record("document", {"category": category, "path": path, "content": "# 订单"})],
+        GENERATION,
+        storage,
+    )
+    storage.endpoints.update(storage.rebuilt_doc_refs)
+    (stored_doc_ref,) = storage.rebuilt_doc_refs
+    assert stored_doc_ref != raw_doc_ref
+
+    storage.is_incremental = True
+    storage.all_records = [
+        Record(
+            "concept",
+            {
+                "ref": concept_ref,
+                "name": "订单",
+                "references": [raw_doc_ref, stored_doc_ref],
+            },
+        )
+    ]
+    result = stage([], GENERATION, storage)
+    assert result.counts.get("referenced_by_edge") == 1
+    assert result.counts["concept_duplicate_references"] == 1
+    assert result.counts["concept_dangling_references"] == 0
+    (concept,) = storage.params_for("CREATE (n:SDAEntity:SDAConcept)")["rows"]
+    assert concept["ref"] == bounded_ref(concept_ref)
+    assert "references" not in concept
+    assert storage.params_for(":REFERENCED_BY") == {
+        "generation": GENERATION,
+        "rows": [{"concept_ref": concept["ref"], "target_ref": stored_doc_ref}],
+    }
+
+
+def test_missing_document_refs_are_counted_and_diagnostics_are_bounded():
+    refs = [f"document:ossie/missing-{i}.md" for i in range(30)]
+    concept = Record("concept", {"ref": CONCEPT, "name": "订单", "references": refs})
+    result = _stage()([concept], GENERATION, RecordingStorage())
+
+    assert result.counts.get("concept_dangling_references") == 30
+    assert result.counts["referenced_by_edge"] == 0
+    assert not result.errors
+    assert len(result.warnings) == 21
+    assert CONCEPT in result.warnings[0] and refs[0] in result.warnings[0]
+    assert result.warnings[-1] == "concept references 另有 10 条"

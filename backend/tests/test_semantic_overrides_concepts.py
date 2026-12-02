@@ -732,3 +732,52 @@ def test_discovery_does_not_treat_a_mixed_patch_as_relationship_only():
     mixed = {**patch, "concepts": {SLUG: {"name": "航班预订"}}}
     candidate = replace(candidate, patch=yaml.safe_dump(mixed), structured_patch=mixed)
     assert not _proposal_duplicates_existing_relationship(candidate, {pair})
+
+
+@pytest.mark.parametrize("references", [None, [], ["document:manual/orders.md"]])
+def test_concept_override_inherits_clears_or_replaces_document_references(
+    source, references
+):
+    derived = ["document:ossie/flights.md"]
+    base = Record("concept", {"ref": REF, "name": "预订", "references": derived})
+    patch = {} if references is None else {"references": references}
+    doc = {"concepts": {SLUG: {"name": "航班预订", **patch}}}
+
+    errors = overrides.validate_override_document(doc)
+    assert errors == []
+    (result,) = apply(source, doc, [base]).records
+    expected = derived if references is None else references
+    assert result.data["references"] == expected
+    assert base.data["references"] == derived
+    _load_schema_and_validator("concept")[1].validate(result.data)
+
+    merged = overrides.merge_overrides_doc(
+        {"concepts": {SLUG: {"references": derived}}}, doc
+    )
+    assert merged["concepts"][SLUG]["references"] == expected
+
+
+def test_override_only_concept_accepts_explicit_document_references(source):
+    references = ["document:manual/nested/orders.md"]
+    doc = {"concepts": {SLUG: {"name": "航班预订", "references": references}}}
+    assert overrides.validate_override_document(doc) == []
+    (result,) = apply(source, doc).records
+    assert result.data["references"] == references
+
+
+@pytest.mark.parametrize(
+    "references",
+    [
+        None,
+        "document:manual/orders.md",
+        [42],
+        ["table:db.orders"],
+        ["document:/orders.md"],
+        ["document:manual/"],
+        ["document:manual/orders.md\n"],
+    ],
+)
+def test_canonical_and_override_schemas_reject_invalid_document_references(references):
+    data = {"name": "航班预订", "references": references}
+    assert overrides.validate_override_document({"concepts": {SLUG: data}})
+    assert not _load_schema_and_validator("concept")[1].is_valid({"ref": REF, **data})

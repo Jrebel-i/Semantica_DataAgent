@@ -286,7 +286,7 @@ def compute_entity_hashes(records) -> dict[str, str]:
         elif record.kind in _ONTOLOGY_KINDS:
             snapshot = _record_snapshot(record)
             if record.kind == "concept":
-                # Aliases and mapping edges have no positional meaning.
+                # Aliases and edges have no positional meaning.
                 concept = data.copy()
                 if "synonyms" in concept:
                     concept["synonyms"] = sorted(concept["synonyms"])
@@ -295,6 +295,8 @@ def compute_entity_hashes(records) -> dict[str, str]:
                         concept["maps_to"],
                         key=lambda mapping: json.dumps(mapping, sort_keys=True),
                     )
+                if "references" in concept:
+                    concept["references"] = sorted(concept["references"])
                 snapshot["data"] = concept
             hashes[data["ref"]] = _canonical_sha256(snapshot)
         elif record.kind == "relationship":

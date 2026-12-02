@@ -53,6 +53,15 @@
         "name": { "$ref": "#/$defs/NonEmptyString" },
         "description": { "type": "string" },
         "synonyms": { "$ref": "#/$defs/StringList" },
+        "references": {
+          "description": "Omit to inherit document refs, or provide a list to replace them (empty clears).",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^document:[^/\\s]+/[^/\\s][^\\s]*$",
+            "not": { "pattern": "\\s" }
+          }
+        },
         "maps_to": {
           "type": "array",
           "items": {

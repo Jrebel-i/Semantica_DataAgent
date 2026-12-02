@@ -3,6 +3,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+
 from semantica_dataagent import knowledge, project_context
 from semantica_dataagent.canonical import CanonicalAdapter, Record
 from semantica_dataagent.markdown import MarkdownAdapter
@@ -64,6 +65,7 @@ def test_canonical_reads_and_validates_each_ontology_row(tmp_path, record, inval
         (CONCEPT, "synonyms", ["预订"]),
         (CONCEPT, "maps_to", [{"ref": "field:shop.bookings.id", "is_primary": False}]),
         (CONCEPT, "source", "discovery"),
+        (CONCEPT, "references", ["document:manual/booking.md"]),
         (METRIC, "name", "出票量"),
         (METRIC, "expression", "COUNT(DISTINCT id)"),
         (METRIC, "dialect", "doris"),
@@ -193,3 +195,15 @@ def test_legacy_canonical_and_markdown_records_keep_baseline_results():
     assert knowledge.select_incremental_records(
         records, {"table:shop.orders", "document:metrics/sales.md"}
     ) == [*table_records, document]
+
+
+def test_reference_list_order_is_ignored_but_clearing_changes_hash():
+    refs = ["document:manual/booking.md", "document:ossie/flights.md"]
+    original = replace(CONCEPT, data={**CONCEPT.data, "references": refs})
+    reordered = replace(original, data={**original.data, "references": refs[::-1]})
+    cleared = replace(original, data={**original.data, "references": []})
+    before = knowledge.compute_entity_hashes([original])
+    assert knowledge.compute_entity_hashes([reordered]) == before
+    assert knowledge.hash_difference(
+        before, knowledge.compute_entity_hashes([cleared])
+    )["changed"] == {CONCEPT.data["ref"]}
