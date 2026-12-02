@@ -3,7 +3,6 @@
 import math
 
 import pytest
-
 from semantica_dataagent import knowledge, table_api
 
 SALES = {"ref": "concept:sales__orders", "name": "销售订单", "synonyms": ["订单"]}
