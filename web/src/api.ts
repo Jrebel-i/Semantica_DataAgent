@@ -2370,6 +2370,19 @@ export interface components {
             /** Ref */
             ref: string;
         };
+        /** ConceptMatch */
+        ConceptMatch: {
+            /** Concept Ref */
+            concept_ref: string;
+            /** Condition */
+            condition: string | null;
+            /** Description */
+            description: string | null;
+            /** Is Primary */
+            is_primary: boolean;
+            /** Name */
+            name: string | null;
+        };
         /** ConceptMetric */
         ConceptMetric: {
             /** Dialect */
@@ -4499,6 +4512,8 @@ export interface components {
             ambiguous: boolean;
             /** Comment */
             comment?: string | null;
+            /** Concept Matches */
+            concept_matches?: components["schemas"]["ConceptMatch"][] | null;
             /**
              * Confidence
              * @enum {string}
@@ -4517,7 +4532,7 @@ export interface components {
             /** Score */
             score: number;
             /** Sources */
-            sources: ("exact" | "fulltext" | "vector" | "graph")[];
+            sources: ("exact" | "fulltext" | "vector" | "graph" | "alias")[];
             /** Type */
             type: string;
         } & {
@@ -8912,7 +8927,7 @@ export interface operations {
         parameters: {
             query: {
                 query: string;
-                scope?: "tables" | "fields" | "docs" | "tasks" | "all";
+                scope?: "tables" | "fields" | "docs" | "tasks" | "concepts" | "all";
                 top_k?: number;
                 category?: string | null;
                 project?: string | null;

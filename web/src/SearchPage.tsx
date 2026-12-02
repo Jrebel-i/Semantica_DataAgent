@@ -124,7 +124,7 @@ export function SearchPage({
         setLoading(false);
     }
   }
-  const sources = {
+  const sources: Partial<Record<Hit["sources"][number], string>> = {
     exact: t.sourceExact,
     fulltext: t.sourceFulltext,
     vector: t.sourceVector,
@@ -243,7 +243,9 @@ export function SearchPage({
                     </p>
                     <p>
                       {t.sources}:{" "}
-                      {hit.sources.map((source) => sources[source]).join(", ")}
+                      {hit.sources
+                        .map((source) => sources[source] ?? source)
+                        .join(", ")}
                     </p>
                     <p>
                       {t.confidence}:{" "}

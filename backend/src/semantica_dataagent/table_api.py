@@ -200,13 +200,23 @@ def search_knowledge(
     return knowledge.search(query, scope, top_k, category, project_id=project_id)
 
 
+class ConceptMatch(BaseModel):
+    name: str | None
+    concept_ref: str
+    description: str | None
+    condition: str | None
+    is_primary: bool
+
+
 class SearchHit(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     ref: str
     type: str
     score: float
-    sources: list[Literal["exact", "fulltext", "vector", "graph", "alias"]]
+    sources: list[Literal["exact", "fulltext", "vector", "graph", "alias"]] = Field(
+        min_length=1
+    )
     confidence: Literal["high", "medium", "low"]
     ambiguous: bool
     ambiguity_refs: list[str]
@@ -215,6 +225,7 @@ class SearchHit(BaseModel):
     comment: str | None = None
     description: str | None = None
     path: str | None = None
+    concept_matches: list[ConceptMatch] | None = None
 
 
 @router.get(
@@ -224,7 +235,7 @@ def search_route(
     _: Annotated[str, Depends(current_user)],
     context: Annotated[ProjectContext, Depends(project_scope)],
     query: Annotated[str, Query(min_length=1)],
-    scope: Literal["tables", "fields", "docs", "tasks", "all"] = "all",
+    scope: knowledge.SearchScope = "all",
     top_k: Annotated[int, Query(ge=1, le=100)] = 5,
     category: str | None = None,
 ):
