@@ -35,7 +35,7 @@ export type DocumentView =
 export type SqlBlock = { sql: string; dialect?: string };
 export type Citation = { ref: string; type: string };
 export type CitationLabel = {
-  kind: "table" | "document" | "lineage" | "other";
+  kind: "table" | "document" | "lineage" | "concept" | "other";
   label: string;
   category?: string;
   title: string;
@@ -63,6 +63,11 @@ export type Clarification = {
 export type ClarificationChoice = {
   question: Clarification;
   option: NonNullable<Clarification["options"]>[number];
+};
+export type ConceptQuestionDraft = {
+  project: string;
+  question: string;
+  option: { id: string; label: string; ref: string };
 };
 export type TurnAttachment = components["schemas"]["TurnAttachmentView"];
 export type LiveAttachment = TurnAttachment & { previewUrl?: string };

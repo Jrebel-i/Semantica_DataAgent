@@ -48,10 +48,16 @@ class ConceptMetric(BaseModel):
     grain: str | None = None
 
 
+class ConceptDocument(BaseModel):
+    ref: str
+    name: str
+
+
 class ConceptDetail(ConceptIdentity):
     description: str | None = None
     maps_to: list[ConceptMapping]
     metrics: list[ConceptMetric]
+    documents: list[ConceptDocument]
 
 
 def _warehouse_scope(
@@ -97,8 +103,10 @@ WITH c, collect(CASE WHEN target IS NOT NULL THEN {
     edge: properties(edge)
 } END) AS mappings
 OPTIONAL MATCH (c)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
-RETURN c {.ref, .name, .description, .synonyms, .source} AS concept, mappings,
-       collect(metric {.ref, .name, .expression, .dialect, .grain}) AS metrics
+WITH c, mappings, collect(metric {.ref, .name, .expression, .dialect, .grain}) AS metrics
+OPTIONAL MATCH (c)-[:REFERENCED_BY]->(doc:SDADocument {generation: $generation})
+RETURN c {.ref, .name, .description, .synonyms, .source} AS concept, mappings, metrics,
+       collect(DISTINCT doc {.ref, name: coalesce(doc.path, doc.ref)}) AS documents
 """
 
 
@@ -178,4 +186,8 @@ def concept_detail(
             key=lambda mapping: (not mapping.is_primary, mapping.ref),
         ),
         metrics=sorted(metrics, key=lambda metric: (metric.name, metric.ref)),
+        documents=sorted(
+            (ConceptDocument.model_validate(doc) for doc in row["documents"]),
+            key=lambda doc: (doc.name, doc.ref),
+        ),
     )

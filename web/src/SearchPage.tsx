@@ -4,7 +4,8 @@ import { Alert, Button } from "antd";
 import type { paths } from "./api";
 import type { Messages } from "./i18n";
 import { safeDecodePath } from "./paths";
-import { citationDisplayName, citationLabel } from "./ChatPage";
+import { citationDisplayName, citationLabel } from "./chat/citations";
+import type { ConceptQuestionDraft } from "./chat/types";
 import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
 
 type Category =
@@ -16,9 +17,11 @@ type Scope = "all" | "tables" | "fields" | "tasks" | "docs";
 export function SearchPage({
   token,
   messages: t,
+  onAskConcept,
 }: {
   token: string;
   messages: Messages;
+  onAskConcept: (draft: ConceptQuestionDraft) => void;
 }) {
   const [project, setProject] = useState(storedProject);
   const { projects } = useProjects(token);
@@ -31,7 +34,14 @@ export function SearchPage({
   const [categoryError, setCategoryError] = useState(false);
   const [error, setError] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [results, setResults] = useState<Hit[] | null>(null);
+  const [results, setResults] = useState<{
+    hits: Hit[];
+    project: string;
+    question: string;
+  } | null>(null);
+  const [selection, setSelection] = useState<ConceptQuestionDraft | null>(null);
+  const visibleResults = results?.project === project ? results : null;
+  const selected = selection?.project === project ? selection : null;
   const pending = useRef<AbortController | null>(null);
   const previousProject = useRef(project);
   const projectGeneration = useRef(0);
@@ -41,6 +51,7 @@ export function SearchPage({
     projectGeneration.current += 1;
     pending.current?.abort();
     setResults(null);
+    setSelection(null);
     setCategories([]);
     setCategory("");
     setError(false);
@@ -83,7 +94,8 @@ export function SearchPage({
   }, [scope, warehouse]);
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (!query.trim()) return;
+    const question = query.trim();
+    if (!question) return;
     pending.current?.abort();
     const controller = new AbortController();
     pending.current = controller;
@@ -91,8 +103,9 @@ export function SearchPage({
     setLoading(true);
     setError(false);
     setResults(null);
+    setSelection(null);
     const params = new URLSearchParams({
-      query: query.trim(),
+      query: question,
       scope,
     });
     if (category && (scope === "docs" || scope === "all"))
@@ -109,7 +122,7 @@ export function SearchPage({
         !controller.signal.aborted &&
         generation === projectGeneration.current
       )
-        setResults(hits);
+        setResults({ hits, project, question });
     } catch {
       if (
         !controller.signal.aborted &&
@@ -124,9 +137,10 @@ export function SearchPage({
         setLoading(false);
     }
   }
-  const sources: Partial<Record<Hit["sources"][number], string>> = {
+  const sources: Record<Hit["sources"][number], string> = {
     exact: t.sourceExact,
     fulltext: t.sourceFulltext,
+    alias: t.sourceAlias,
     vector: t.sourceVector,
     graph: t.sourceGraph,
   };
@@ -216,12 +230,12 @@ export function SearchPage({
           {loading ? t.searching : t.searchSubmit}
         </Button>
       </form>
-      {results &&
-        (results.length === 0 ? (
+      {visibleResults &&
+        (visibleResults.hits.length === 0 ? (
           <div className="empty-state">{t.noResults}</div>
         ) : (
           <ol className="search-results">
-            {results.map((hit) => {
+            {visibleResults.hits.map((hit) => {
               const citation = citationLabel(hit.ref);
               return (
                 <li key={hit.ref}>
@@ -251,6 +265,14 @@ export function SearchPage({
                       {t.confidence}:{" "}
                       <strong>{confidence[hit.confidence]}</strong>
                     </p>
+                    <SearchConceptMatches
+                      hit={hit}
+                      search={visibleResults}
+                      selected={selected}
+                      onSelect={setSelection}
+                      onAskConcept={onAskConcept}
+                      messages={t}
+                    />
                     {hit.ambiguous && (
                       <div className="search-ambiguity">
                         <strong>{t.possibleAmbiguity}</strong>
@@ -273,6 +295,98 @@ export function SearchPage({
             })}
           </ol>
         ))}
+    </section>
+  );
+}
+
+function SearchConceptMatches({
+  hit,
+  search,
+  selected,
+  onSelect,
+  onAskConcept,
+  messages: t,
+}: {
+  hit: Hit;
+  search: Pick<ConceptQuestionDraft, "project" | "question">;
+  selected: ConceptQuestionDraft | null;
+  onSelect: (draft: ConceptQuestionDraft) => void;
+  onAskConcept: (draft: ConceptQuestionDraft) => void;
+  messages: Messages;
+}) {
+  const matches = hit.concept_matches ?? [];
+  if (matches.length === 0) return null;
+
+  const mappingRef =
+    hit.ref.startsWith("field:") || hit.ref.startsWith("table:")
+      ? hit.ref
+      : null;
+  return (
+    <section className="search-concept-matches">
+      <h4>{t.conceptMatch}</h4>
+      <ul className="concept-items">
+        {matches.map((match) => {
+          const name = match.name || citationLabel(match.concept_ref).label;
+          const draft = mappingRef
+            ? {
+                project: search.project,
+                question: search.question,
+                option: {
+                  id: match.concept_ref,
+                  label: [name, mappingRef, match.condition]
+                    .filter(Boolean)
+                    .join(" · "),
+                  ref: mappingRef,
+                },
+              }
+            : null;
+          const chosen =
+            selected?.option.id === match.concept_ref &&
+            selected.option.ref === mappingRef;
+          return (
+            <li key={match.concept_ref}>
+              <div className="concept-item-heading">
+                {draft ? (
+                  <label>
+                    <input
+                      type="radio"
+                      name="concept-mapping"
+                      aria-label={`${name} · ${match.concept_ref} · ${mappingRef}`}
+                      checked={chosen}
+                      onChange={() => onSelect(draft)}
+                    />{" "}
+                    <strong>{name}</strong>
+                  </label>
+                ) : (
+                  <strong>{name}</strong>
+                )}
+                <code className="ref">{match.concept_ref}</code>
+                <span className="muted">
+                  {match.is_primary
+                    ? t.conceptMatchPrimary
+                    : t.conceptMatchSecondary}
+                </span>
+              </div>
+              {match.description && <p>{match.description}</p>}
+              {match.condition && (
+                <p>
+                  {t.conceptCondition} <code>{match.condition}</code>
+                </p>
+              )}
+              {draft && (
+                <p>
+                  {t.conceptMatchEvidence} <code>{mappingRef}</code>
+                </p>
+              )}
+              {draft && chosen && (
+                <Button size="small" onClick={() => onAskConcept(draft)}>
+                  {t.conceptMatchAsk}
+                </Button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
     </section>
   );
 }

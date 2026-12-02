@@ -95,6 +95,9 @@ export function citationLabel(ref: string): CitationLabel {
     }
     return { kind: "document", label, category, title: fullPath };
   }
+  if (type === "concept") {
+    return { kind: "concept", label: safeDecodePath(value), title: ref };
+  }
   if (type === "table" || type === "field") {
     const parts = tablePartsFromRef(ref);
     if (parts) {
@@ -227,7 +230,7 @@ export function stripMatchingSql(
 
 const CITATION_HEADER =
   /^(?:引用\s*[:：]|citations?\s*[:：]|references?\s*[:：])\s*/i;
-const CITATION_REF = /^(?:document|table|field|lineage|task):\S+$/i;
+const CITATION_REF = /^(?:document|table|field|lineage|task|concept):\S+$/i;
 
 function normalizeCitationLine(line: string): string {
   return line

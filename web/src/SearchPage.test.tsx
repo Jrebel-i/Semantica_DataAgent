@@ -9,7 +9,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { SearchPage } from "./SearchPage";
-import { getMessages } from "./i18n";
+import { getMessages, type Language } from "./i18n";
 import { PROJECT_STORAGE_KEY } from "./ProjectSelector";
 
 type ProjectRow = {
@@ -41,6 +41,16 @@ const projects = [
   project("default", "业务数据"),
   project("docs", "Platform Docs", "document"),
 ];
+
+function renderSearch(language: Language = "zh") {
+  return render(
+    <SearchPage
+      token="token"
+      onAskConcept={vi.fn()}
+      messages={getMessages(language)}
+    />,
+  );
+}
 
 function deferredResponse() {
   let resolve!: (value: Response) => void;
@@ -110,7 +120,7 @@ test("searches selected scope and category and displays fusion evidence", async 
         ]);
   });
   vi.stubGlobal("fetch", fetcher);
-  render(<SearchPage token="token" messages={getMessages("zh")} />);
+  renderSearch();
   await screen.findByRole("option", { name: "metrics" });
   fireEvent.change(screen.getByLabelText("查询内容"), {
     target: { value: "销售额" },
@@ -151,7 +161,7 @@ test("clears category when changing scope and reports search failure", async () 
       : new Response("failure", { status: 503 });
   });
   vi.stubGlobal("fetch", fetcher);
-  render(<SearchPage token="token" messages={getMessages("en")} />);
+  renderSearch("en");
   await screen.findByRole("option", { name: "metrics" });
   fireEvent.change(screen.getByLabelText("Categories"), {
     target: { value: "metrics" },
@@ -228,7 +238,7 @@ test("切换项目清空检索结果、类别与范围选项，并给检索请�
     return Response.json({});
   });
   vi.stubGlobal("fetch", fetcher);
-  render(<SearchPage token="token" messages={getMessages("zh")} />);
+  renderSearch();
 
   await screen.findByRole("option", { name: "metrics" });
   fireEvent.change(screen.getByLabelText("查询内容"), {
@@ -286,7 +296,7 @@ test("只有一个可访问项目时仍显示项目选择器，请求带该项�
     return Response.json([]);
   });
   vi.stubGlobal("fetch", fetcher);
-  render(<SearchPage token="token" messages={getMessages("zh")} />);
+  renderSearch();
 
   expect(await screen.findByRole("combobox", { name: "项目" })).toBeTruthy();
   expect(await screen.findByText("唯一项目")).toBeTruthy();
@@ -330,7 +340,7 @@ test("切换项目清空旧类别并丢弃迟到的类别响应", async () => {
     return Response.json([]);
   });
   vi.stubGlobal("fetch", fetcher);
-  render(<SearchPage token="token" messages={getMessages("zh")} />);
+  renderSearch();
 
   await waitFor(() =>
     expect(
@@ -382,7 +392,7 @@ test("切换项目后不用旧项目的检索词向新项目自动发起检索",
     return Response.json([]);
   });
   vi.stubGlobal("fetch", fetcher);
-  render(<SearchPage token="token" messages={getMessages("zh")} />);
+  renderSearch();
 
   await screen.findByRole("option", { name: "指标" });
   fireEvent.change(screen.getByLabelText("查询内容"), {
@@ -444,7 +454,7 @@ test("切换项目时中止旧检索且不向新项目复用旧检索词", async
     return Response.json([]);
   });
   vi.stubGlobal("fetch", fetcher);
-  render(<SearchPage token="token" messages={getMessages("zh")} />);
+  renderSearch();
 
   await screen.findByRole("option", { name: "指标" });
   fireEvent.change(screen.getByLabelText("查询内容"), {
@@ -496,4 +506,77 @@ test("切换项目时中止旧检索且不向新项目复用旧检索词", async
             "docs",
       ),
   ).toEqual([]);
+});
+
+test("无概念命中时不显示卡片，alias 使用本地化标签", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/v1/projects") return Response.json(projects);
+      if (url.startsWith("/api/v1/categories")) return Response.json([]);
+      return Response.json([
+        {
+          ref: "concept:retail-orders",
+          type: "concept",
+          name: "零售订单",
+          score: 0.02,
+          sources: ["alias"],
+          confidence: "medium",
+          ambiguous: false,
+          ambiguity_refs: [],
+          concept_matches: [],
+        },
+      ]);
+    }),
+  );
+  renderSearch();
+  fireEvent.change(screen.getByLabelText("查询内容"), {
+    target: { value: "订单" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /检\s*索/ }));
+  expect(await screen.findByRole("heading", { name: "零售订单" })).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "业务术语命中" })).toBeNull();
+  expect(screen.getByText(/来源.*别名/)).toBeTruthy();
+});
+
+test("反向展开命中的概念可查看口径，字段或表才能作为映射依据", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/v1/projects") return Response.json(projects);
+      if (url.startsWith("/api/v1/categories")) return Response.json([]);
+      return Response.json([
+        {
+          ref: "concept:retail-orders",
+          type: "concept",
+          name: "零售订单",
+          score: 0.02,
+          sources: ["graph"],
+          confidence: "low",
+          ambiguous: false,
+          ambiguity_refs: [],
+          concept_matches: [
+            {
+              name: "零售订单",
+              concept_ref: "concept:retail-orders",
+              description: "订单统计口径",
+              condition: "id IS NOT NULL",
+              is_primary: true,
+            },
+          ],
+        },
+      ]);
+    }),
+  );
+  renderSearch();
+  fireEvent.change(screen.getByLabelText("查询内容"), {
+    target: { value: "订单" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /检\s*索/ }));
+  expect(
+    await screen.findByRole("heading", { name: "业务术语命中" }),
+  ).toBeTruthy();
+  expect(screen.getByText("订单统计口径")).toBeTruthy();
+  expect(screen.queryByRole("radio")).toBeNull();
+  expect(screen.queryByText(/映射依据/)).toBeNull();
 });
