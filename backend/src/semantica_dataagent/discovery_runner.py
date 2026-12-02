@@ -21,6 +21,7 @@ from sqlglot import exp
 
 from . import (
     corrections,
+    discovery_doc_source,
     discovery_executor,
     eval_questions,
     fk_probing,
@@ -1917,6 +1918,41 @@ async def _execute_discovery_run_async(
                 proposal_id=prop_id,
             )
 
+    doc_summary = ""
+    if cfg.get("doc_source_enabled") is True:
+        documents = discovery_doc_source.run_document_source(
+            project_id, run_id, actor_requester, cfg, tables, llm_fn=llm_fn
+        )
+        stage_counts.update(documents.counts)
+        doc_summary = documents.message
+        llm_used |= documents.llm_used
+        if documents.errors:
+            had_partial_error = True
+            partial_reasons.extend(documents.errors)
+            llm_error = llm_error or (
+                "；".join(documents.errors)
+                if "doc_llm_batches" in documents.counts
+                else None
+            )
+        for draft in documents.drafts:
+            if draft.proposal_id:
+                proposals_created += 1
+                proposal_ids.append(draft.proposal_id)
+            elif draft.decision == "deduplicated":
+                duplicates_skipped += 1
+            elif draft.decision == "rejected":
+                l1_rejected += 1
+            _record_candidate(
+                run_id=run_id,
+                project_id=project_id,
+                candidate_kind=draft.kind,
+                target=draft.target,
+                evidence=draft.evidence,
+                decision=draft.decision,
+                reason=draft.reason,
+                proposal_id=draft.proposal_id,
+            )
+
     # Stage 3: Optional cold-start historical ticket proposal seeding (OFF by default)
     if seed_eval_drafts_flag and mining_result is not None:
         from . import historical_tickets
@@ -2026,6 +2062,9 @@ async def _execute_discovery_run_async(
         llm_error=llm_error,
     )
 
+    if doc_summary:
+        summary_text = "；".join(filter(None, (summary_text, doc_summary)))
+
     _update_run_fields(
         run_id,
         status=final_status,
@@ -2052,6 +2091,11 @@ async def _execute_discovery_run_async(
             "llm_error": llm_error,
             "synthesis_batches": synthesis_batches,
             "summary": summary_text,
+            **(
+                {"stage_counts": stage_counts}
+                if cfg.get("doc_source_enabled") is True
+                else {}
+            ),
         },
     )
 

@@ -404,6 +404,17 @@ def retry_evidence(
     previous = trigger_evidence(proposal.gate_report)
     if not previous:
         return None
+    if "chunk_ref" in current:
+        old_hash = previous.get("chunk_sha256")
+        new_hash = current.get("chunk_sha256")
+        if (
+            current["chunk_ref"] == previous.get("chunk_ref")
+            and isinstance(old_hash, str)
+            and isinstance(new_hash, str)
+            and old_hash != new_hash
+        ):
+            return current
+        return None
     current = _scope_concept_retry_evidence(previous, current, structured_patch)
     return current if _has_new_evidence(previous, current, structured_patch) else None
 

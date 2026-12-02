@@ -41,9 +41,15 @@ _discovery_query_read_scope = project_permission_query_scope(
 from .project_audit import record_project_audit
 from .project_context import (
     ARCHIVED_DETAIL,
+    DEFAULT_DOC_SOURCE_MAX_CHARS,
+    DEFAULT_DOC_SOURCE_MAX_CHUNKS,
     DISCOVERY_CALLER_COLUMN_KEY,
     DISCOVERY_DATABASE_COLUMN_KEY,
     DISCOVERY_DIALECT_COLUMN_KEY,
+    DISCOVERY_DOC_SOURCE_CATEGORIES_KEY,
+    DISCOVERY_DOC_SOURCE_ENABLED_KEY,
+    DISCOVERY_DOC_SOURCE_MAX_CHARS_KEY,
+    DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY,
     DISCOVERY_EXCLUDE_SOURCES_KEY,
     DISCOVERY_EXTRA_FILTERS_KEY,
     DISCOVERY_FETCH_TIMEOUT_SECONDS_KEY,
@@ -64,6 +70,8 @@ from .project_context import (
     DISCOVERY_TIME_COLUMN_KEY,
     DTB_AUDIT_DISCOVERY_PRESET,
     FROZEN_STATUSES,
+    MAX_DOC_SOURCE_CHARS,
+    MAX_DOC_SOURCE_CHUNKS,
     ProjectContext,
     is_valid_sql_identifier,
     is_valid_status_literal,
@@ -136,6 +144,10 @@ class DiscoveryConfigView(BaseModel):
     schedule_cron: str | None = None
     timezone: str = "Asia/Shanghai"
     schedule_enabled: bool = False
+    doc_source_enabled: bool = False
+    doc_source_categories: list[str] = Field(default_factory=lambda: ["metrics"])
+    doc_source_max_chunks: int = DEFAULT_DOC_SOURCE_MAX_CHUNKS
+    doc_source_max_chars: int = DEFAULT_DOC_SOURCE_MAX_CHARS
     presets: dict[str, DiscoveryPresetTemplate] = Field(default_factory=dict)
 
 
@@ -167,6 +179,14 @@ class DiscoveryConfigUpdate(BaseModel):
     schedule_cron: str | None = None
     timezone: str = "Asia/Shanghai"
     schedule_enabled: bool = False
+    doc_source_enabled: bool | None = Field(default=None, strict=True)
+    doc_source_categories: list[str] | None = None
+    doc_source_max_chunks: int | None = Field(
+        default=None, ge=1, le=MAX_DOC_SOURCE_CHUNKS, strict=True
+    )
+    doc_source_max_chars: int | None = Field(
+        default=None, ge=1, le=MAX_DOC_SOURCE_CHARS, strict=True
+    )
 
     @field_validator("schedule_cron")
     @classmethod
@@ -429,6 +449,23 @@ def put_project_discovery_config(
         ):
             updates.append((DISCOVERY_MODEL_KEY, body.model))
 
+        for field_name, setting_key in (
+            ("doc_source_enabled", DISCOVERY_DOC_SOURCE_ENABLED_KEY),
+            ("doc_source_categories", DISCOVERY_DOC_SOURCE_CATEGORIES_KEY),
+            ("doc_source_max_chunks", DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY),
+            ("doc_source_max_chars", DISCOVERY_DOC_SOURCE_MAX_CHARS_KEY),
+        ):
+            if field_name in body.model_fields_set:
+                value = getattr(body, field_name)
+                updates.append(
+                    (
+                        setting_key,
+                        json.dumps(value, ensure_ascii=False)
+                        if value is not None
+                        else None,
+                    )
+                )
+
         for setting_key, val in updates:
             project_context.write_discovery_setting(
                 db, scope.project_id, setting_key, val
@@ -683,10 +720,14 @@ def _trigger_discovery_run_for_scope(
     else:
         effective_eval_drafts = False
 
-    if (
+    document_only = (
         not req.mine_query_history
         and not effective_fk_probing
         and not effective_eval_drafts
+    )
+    if (
+        document_only
+        and not _read_discovery_config(scope.project_id)["doc_source_enabled"]
     ):
         raise HTTPException(status_code=422, detail="请至少开启一项知识发现步骤")
 

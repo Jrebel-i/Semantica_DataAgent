@@ -104,6 +104,10 @@ DISCOVERY_PROBE_TIMEOUT_SECONDS_KEY = "discovery_probe_timeout_seconds"
 DISCOVERY_PROBE_CONCURRENCY_KEY = "discovery_probe_concurrency"
 DISCOVERY_PROVIDER_ID_KEY = "discovery_provider_id"
 DISCOVERY_MODEL_KEY = "discovery_model"
+DISCOVERY_DOC_SOURCE_ENABLED_KEY = "discovery_doc_source_enabled"
+DISCOVERY_DOC_SOURCE_CATEGORIES_KEY = "discovery_doc_source_categories"
+DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY = "discovery_doc_source_max_chunks"
+DISCOVERY_DOC_SOURCE_MAX_CHARS_KEY = "discovery_doc_source_max_chars"
 
 DISCOVERY_SETTING_KEYS = (
     DISCOVERY_PRESET_KEY,
@@ -129,6 +133,10 @@ DISCOVERY_SETTING_KEYS = (
     DISCOVERY_PROBE_CONCURRENCY_KEY,
     DISCOVERY_PROVIDER_ID_KEY,
     DISCOVERY_MODEL_KEY,
+    DISCOVERY_DOC_SOURCE_ENABLED_KEY,
+    DISCOVERY_DOC_SOURCE_CATEGORIES_KEY,
+    DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY,
+    DISCOVERY_DOC_SOURCE_MAX_CHARS_KEY,
 )
 
 DEFAULT_DISCOVERY_PRESET = "doris_audit_log"
@@ -143,6 +151,10 @@ DEFAULT_DISCOVERY_MIN_INCLUSION_RATIO = 0.8
 DEFAULT_DISCOVERY_FETCH_TIMEOUT_SECONDS = 90
 DEFAULT_DISCOVERY_PROBE_TIMEOUT_SECONDS = 30
 DEFAULT_DISCOVERY_PROBE_CONCURRENCY = 2
+DEFAULT_DOC_SOURCE_MAX_CHUNKS = 20
+MAX_DOC_SOURCE_CHUNKS = 100
+DEFAULT_DOC_SOURCE_MAX_CHARS = 4000
+MAX_DOC_SOURCE_CHARS = 12000
 
 DISCOVERY_PRESETS: dict[str, dict[str, Any]] = {
     "doris_audit_log": {
@@ -451,6 +463,21 @@ def write_discovery_schedule(db, project_id: str, values: Mapping[str, Any]) -> 
     row.updated_at = datetime.now(UTC)
 
 
+def doc_source_categories(value: Any) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return []
+    return list(dict.fromkeys(item.strip() for item in value if item.strip()))
+
+
+def _read_doc_source_categories(raw: str | None) -> list[str]:
+    if raw is None:
+        return ["metrics"]
+    try:
+        return doc_source_categories(json.loads(raw))
+    except ValueError:
+        return []
+
+
 def discovery_config(project_id: str, db=None) -> dict[str, Any]:
     """Return a project's query-history and data-probing config with safe defaults."""
     if db is None:
@@ -581,6 +608,24 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
         ),
         "provider_id": _optional_str_setting(rows.get(DISCOVERY_PROVIDER_ID_KEY)),
         "model": _optional_str_setting(rows.get(DISCOVERY_MODEL_KEY)),
+        "doc_source_enabled": parse_bool_setting(
+            rows.get(DISCOVERY_DOC_SOURCE_ENABLED_KEY), default=False
+        ),
+        "doc_source_categories": _read_doc_source_categories(
+            rows.get(DISCOVERY_DOC_SOURCE_CATEGORIES_KEY)
+        ),
+        "doc_source_max_chunks": _parse_int_setting(
+            rows.get(DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY),
+            default=DEFAULT_DOC_SOURCE_MAX_CHUNKS,
+            minimum=1,
+            maximum=MAX_DOC_SOURCE_CHUNKS,
+        ),
+        "doc_source_max_chars": _parse_int_setting(
+            rows.get(DISCOVERY_DOC_SOURCE_MAX_CHARS_KEY),
+            default=DEFAULT_DOC_SOURCE_MAX_CHARS,
+            minimum=1,
+            maximum=MAX_DOC_SOURCE_CHARS,
+        ),
     }
 
 

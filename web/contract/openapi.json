@@ -2397,6 +2397,57 @@
             ],
             "title": "Dialect Column"
           },
+          "doc_source_categories": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doc Source Categories"
+          },
+          "doc_source_enabled": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doc Source Enabled"
+          },
+          "doc_source_max_chars": {
+            "anyOf": [
+              {
+                "maximum": 12000.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doc Source Max Chars"
+          },
+          "doc_source_max_chunks": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doc Source Max Chunks"
+          },
           "exclude_sources": {
             "$ref": "#/components/schemas/ExcludeSources"
           },
@@ -2676,6 +2727,28 @@
               }
             ],
             "title": "Dialect Column"
+          },
+          "doc_source_categories": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Doc Source Categories",
+            "type": "array"
+          },
+          "doc_source_enabled": {
+            "default": false,
+            "title": "Doc Source Enabled",
+            "type": "boolean"
+          },
+          "doc_source_max_chars": {
+            "default": 4000,
+            "title": "Doc Source Max Chars",
+            "type": "integer"
+          },
+          "doc_source_max_chunks": {
+            "default": 20,
+            "title": "Doc Source Max Chunks",
+            "type": "integer"
           },
           "exclude_sources": {
             "$ref": "#/components/schemas/ExcludeSources"

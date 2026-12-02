@@ -84,6 +84,10 @@ export const DEFAULT_DISCOVERY_CONFIG: DiscoveryConfig = {
   provider_id: null,
   model: null,
   schedule_enabled: false,
+  doc_source_enabled: false,
+  doc_source_categories: ["metrics"],
+  doc_source_max_chunks: 20,
+  doc_source_max_chars: 4000,
   timezone: "Asia/Shanghai",
   presets: FALLBACK_DISCOVERY_PRESETS,
 };
