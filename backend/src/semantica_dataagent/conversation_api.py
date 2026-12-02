@@ -51,6 +51,7 @@ from .db import (
     Project,
     Provider,
     QueryExecution,
+    RevokedCredentialDigest,
     Setting,
     Token,
     Turn,
@@ -244,7 +245,13 @@ def cleanup_expired_sessions() -> None:
             .first()
             is not None
         )
-    if not has_expired:
+        has_expired_revoked = (
+            db.query(RevokedCredentialDigest.digest)
+            .filter(RevokedCredentialDigest.revoked_at < cutoff)
+            .first()
+            is not None
+        )
+    if not has_expired and not has_expired_revoked:
         return
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -273,6 +280,9 @@ def cleanup_expired_sessions() -> None:
                 synchronize_session=False
             )
             row.resumable = False
+        db.query(RevokedCredentialDigest).filter(
+            RevokedCredentialDigest.revoked_at < cutoff
+        ).delete(synchronize_session=False)
 
 
 def public_base_url() -> str:

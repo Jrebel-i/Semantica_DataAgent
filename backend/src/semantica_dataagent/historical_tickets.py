@@ -27,8 +27,8 @@ from .auth import current_requester as rest_requester
 from .db import (
     Clarification,
     CorrectionProposal,
-    Token,
     Turn,
+    User,
     sessions,
 )
 from .mcp_context import bind_mcp_context
@@ -876,7 +876,7 @@ def _git_author_for_requester(requester: Requester) -> str:
     from . import corrections
 
     with sessions()() as db:
-        tok = db.get(Token, requester.id)
+        tok = db.get(User, requester.id)
         name = tok.name if tok is not None else requester.id
     return corrections._validate_git_author(name)
 

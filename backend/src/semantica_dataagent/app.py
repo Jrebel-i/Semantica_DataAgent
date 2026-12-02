@@ -21,7 +21,7 @@ from mcp.server.fastmcp import FastMCP
 from neo4j import AsyncGraphDatabase
 from pydantic import BaseModel, Field
 from pymilvus import MilvusClient
-from sqlalchemy import text, update
+from sqlalchemy import update
 
 from . import auto_build, knowledge, project_context, rerank_config
 from .api_time import UtcDatetime
@@ -29,6 +29,7 @@ from .attachments import MAX_REQUEST_BYTES
 from .auth import (
     Requester,
     admin,
+    admin_requester,
     authenticate_mcp,
     bearer,
     current_requester,
@@ -43,6 +44,7 @@ from .db import (
     ProjectMember,
     Setting,
     Token,
+    User,
     digest,
     generation_pointer,
     sessions,
@@ -50,7 +52,6 @@ from .db import (
 from .embedding_client import validate_settings
 from .project_api import (
     admin_project_scope,
-    ensure_default_project_member,
     project_scope,
     resolve_project_scope,
 )
@@ -287,7 +288,7 @@ class TokenIssued(TokenInfo):
     token: str
 
 
-def token_view(db, row: Token) -> TokenInfo:
+def token_view(db, row: Token | User) -> TokenInfo:
     projects = [
         TokenProjectView(project_id=member.project_id, role=member.role)
         for member in db.query(ProjectMember)
@@ -295,13 +296,14 @@ def token_view(db, row: Token) -> TokenInfo:
         .order_by(ProjectMember.project_id)
         .all()
     ]
+    revoked = row.status != "active" if isinstance(row, User) else row.revoked
     return TokenInfo(
         id=row.id,
         name=row.name,
         role=row.role,
         created_at=row.created_at,
         last_used_at=row.last_used_at,
-        revoked=row.revoked,
+        revoked=revoked,
         projects=projects,
     )
 
@@ -339,37 +341,39 @@ def revoke_eval_token(body: EvalTokenRevoke, _: Annotated[str, Depends(admin)]):
 
 
 @app.post("/api/v1/tokens", response_model=TokenIssued, status_code=201)
-def create_token(body: TokenCreate, _: Annotated[str, Depends(admin)]):
-    plaintext = secrets.token_urlsafe(32)
-    with sessions().begin() as db:
-        row = Token(digest=digest(plaintext), name=body.name, role=body.role)
-        db.add(row)
-        db.flush()
-        if body.role == "user":
-            if body.projects is None:
-                ensure_default_project_member(db, row)
-            else:
-                requested: set[str] = set()
-                for item in body.projects:
-                    if item.project_id in requested:
-                        raise HTTPException(
-                            status_code=422,
-                            detail="Duplicate project in token membership",
-                        )
-                    requested.add(item.project_id)
-                    if db.get(Project, item.project_id) is None:
-                        raise HTTPException(
-                            status_code=422,
-                            detail=f"Project not found: {item.project_id}",
-                        )
-                    db.add(
-                        ProjectMember(
-                            project_id=item.project_id,
-                            token_id=row.id,
-                            role=item.role,
-                        )
-                    )
-        return TokenIssued(**token_view(db, row).model_dump(), token=plaintext)
+def create_token(
+    body: TokenCreate,
+    actor: Annotated[Requester, Depends(admin_requester)],
+):
+    from .user_api import AdminUserProjectInput, create_user_tx
+
+    projects = (
+        [
+            AdminUserProjectInput(project_id=item.project_id, role=item.role)
+            for item in body.projects
+        ]
+        if body.projects is not None
+        else None
+    )
+    issued = create_user_tx(
+        name=body.name,
+        role=body.role,
+        projects=projects,
+        actor=actor,
+    )
+    return TokenIssued(
+        id=issued.id,
+        name=issued.name,
+        role=issued.role,
+        created_at=issued.created_at,
+        last_used_at=issued.last_used_at,
+        revoked=issued.status != "active",
+        projects=[
+            TokenProjectView(project_id=item.project_id, role=item.role)
+            for item in issued.projects
+        ],
+        token=issued.token,
+    )
 
 
 @app.get("/api/v1/tokens", response_model=list[TokenInfo])
@@ -377,27 +381,23 @@ def list_tokens(_: Annotated[str, Depends(admin)]):
     with sessions()() as db:
         return [
             token_view(db, row)
-            for row in db.query(Token).order_by(Token.created_at, Token.id).all()
+            for row in db.query(User).order_by(User.created_at, User.id).all()
         ]
 
 
 @app.delete("/api/v1/tokens/{token_id}", status_code=204)
-def revoke_token(token_id: str, _: Annotated[str, Depends(admin)]):
-    with sessions()() as db:
-        db.execute(text("BEGIN IMMEDIATE"))
-        row = db.query(Token).filter_by(id=token_id).first()
-        if row is None:
-            raise HTTPException(status_code=404, detail="Token not found")
-        if (
-            not row.revoked
-            and row.role == "admin"
-            and db.query(Token).filter_by(role="admin", revoked=False).count() <= 1
-        ):
-            raise HTTPException(
-                status_code=409, detail="Cannot revoke the last active admin token"
-            )
-        row.revoked = True
-        db.commit()
+def revoke_token(
+    token_id: str,
+    actor: Annotated[Requester, Depends(admin_requester)],
+):
+    from .user_api import disable_user_tx
+
+    disable_user_tx(
+        user_id=token_id,
+        actor=actor,
+        not_found_detail="Token not found",
+        last_admin_detail="Cannot revoke the last active admin token",
+    )
 
 
 @app.get("/api/v1/me")
@@ -899,7 +899,12 @@ def start_build(
 ):
     build_type = body.build_type if body else "full"
     with sessions()() as db:
-        token_name = db.get(Token, digest(credentials.credentials)).name
+        token_name = (
+            db.query(User)
+            .filter(User.credential_digest == digest(credentials.credentials))
+            .one()
+            .name
+        )
     build_id = project_context.enqueue_build(
         build_type, token_name, project_id=scope.project_id, notify=False
     )
@@ -1035,6 +1040,9 @@ from .rerank_api import router as rerank_router
 app.include_router(discovery_router)
 app.include_router(pull_instances_router)
 app.include_router(rerank_router)
+from .user_api import router as user_router
+
+app.include_router(user_router)
 
 
 def _mcp_project_id() -> str:
@@ -1770,7 +1778,11 @@ def upload_sources(
             ):
                 raise HTTPException(409, "该工单与评测题集重合，禁止写入历史工单库")
     with sessions()() as db:
-        user = db.get(Token, digest(credentials.credentials))
+        user = (
+            db.query(User)
+            .filter(User.credential_digest == digest(credentials.credentials))
+            .one()
+        )
         author = user.name
     with source_repository(scope.project_id) as root:
         commit = source.upload(

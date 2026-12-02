@@ -17,7 +17,7 @@ from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
 
-from .db import Token, digest, sessions
+from .db import Token, User, digest, sessions
 
 
 class MigrationError(RuntimeError):
@@ -121,10 +121,33 @@ def initialize() -> str:
     config = _migration_config()
     command.upgrade(config, "head")
     with sessions().begin() as db:
-        if db.query(Token).first():
+        if db.query(User).first() or db.query(Token).first():
             raise RuntimeError("Database already has a token")
         token = secrets.token_urlsafe(32)
-        db.add(Token(digest=digest(token), name="initial admin", role="admin"))
+        now = datetime.now(UTC)
+        user = User(
+            credential_digest=digest(token),
+            name="initial admin",
+            role="admin",
+            status="active",
+            credential_version=1,
+            issued_at=now,
+            last_used_at=None,
+            created_at=now,
+        )
+        db.add(user)
+        db.flush()
+        db.add(
+            Token(
+                id=user.id,
+                digest=user.credential_digest,
+                name=user.name,
+                role=user.role,
+                created_at=now,
+                last_used_at=None,
+                revoked=False,
+            )
+        )
     return token
 
 

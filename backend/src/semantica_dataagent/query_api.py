@@ -33,8 +33,9 @@ from .db import (
     PersonalDtbToken,
     QueryAudit,
     QueryExecution,
-    Token,
+    RevokedCredentialDigest,
     Turn,
+    User,
     digest,
     sessions,
 )
@@ -921,25 +922,36 @@ def audit_revoked_token_attempt(
     """
     if credentials is None or credentials.scheme.lower() != "bearer":
         return
+    token_digest = digest(credentials.credentials)
     with sessions().begin() as db:
-        token = db.get(Token, digest(credentials.credentials))
-        if token is not None:
-            if not token.revoked:
+        credential_version: int | None = None
+        user = db.query(User).filter(User.credential_digest == token_digest).first()
+        if user is not None:
+            if user.status == "active":
                 return
-            owner_id = token.id
+            owner_id = user.id
+            credential_version = user.credential_version
         else:
-            scoped = db.get(AgentCredential, digest(credentials.credentials))
-            if scoped is None:
-                return
-            owner = db.query(Token).filter_by(id=scoped.owner_id).first()
-            if owner is None or not owner.revoked:
-                return
-            owner_id = owner.id
-        detail = {"entry": kind}
+            revoked = db.get(RevokedCredentialDigest, token_digest)
+            if revoked is not None:
+                owner_id = revoked.user_id
+                credential_version = revoked.credential_version
+            else:
+                scoped = db.get(AgentCredential, token_digest)
+                if scoped is None:
+                    return
+                owner = db.get(User, scoped.owner_id)
+                if owner is None:
+                    return
+                owner_id = owner.id
+                credential_version = scoped.credential_version
+        detail: dict[str, object] = {"entry": kind}
         if query_id is not None:
             detail["query_id"] = query_id
         if stage is not None:
             detail["stage"] = stage
+        if credential_version is not None:
+            detail["credential_version"] = credential_version
         db.add(
             QueryAudit(
                 id=uuid.uuid4().hex,
@@ -953,12 +965,22 @@ def audit_revoked_token_attempt(
         )
 
 
-def _audit_mcp_rejection(db, owner_id: str, status_code: int, stage: str) -> None:
+def _audit_mcp_rejection(
+    db,
+    owner_id: str,
+    status_code: int,
+    stage: str,
+    *,
+    credential_version: int | None = None,
+) -> None:
+    detail: dict[str, object] = {"entry": "mcp", "stage": stage}
+    if credential_version is not None:
+        detail["credential_version"] = credential_version
     db.add(
         QueryAudit(
             id=uuid.uuid4().hex,
             owner_id=owner_id,
-            sql=json.dumps({"entry": "mcp", "stage": stage}, ensure_ascii=False),
+            sql=json.dumps(detail, ensure_ascii=False),
             kind="mcp",
             status=f"rejected_{status_code}",
             row_count=None,
@@ -977,37 +999,63 @@ def audit_mcp_authentication_rejection(
     """Audit an MCP rejection that happens before tool dispatch.
 
     The identity always comes from the credential record, never from request
-    headers or the body.  A 401 needs a real revoked token (or the revoked
-    owner of a real agent credential); a 409 needs an agent credential whose
-    stored conversation and turn match the request and whose stored project is
-    frozen.  Unknown credentials and forged header values write no audit.  No
-    query id can be proven at this stage, so none is stored.
+    headers or the body.  A 401 needs a disabled user's token, a replaced login
+    digest in ``revoked_credential_digests``, or a real agent credential whose
+    owner is disabled or rotated credentials; a 409 needs an agent credential
+    whose stored conversation and turn match the request and whose stored
+    project is frozen.  Unknown credentials and forged header values write no
+    audit.  No query id can be proven at this stage, so none is stored.
     """
     if status_code not in (401, 409):
         return
     if credentials is None or credentials.scheme.lower() != "bearer":
         return
+    token_digest = digest(credentials.credentials)
     with sessions().begin() as db:
-        token = db.get(Token, digest(credentials.credentials))
-        if token is not None:
-            if status_code != 401 or not token.revoked:
+        credential_version: int | None = None
+        user = db.query(User).filter(User.credential_digest == token_digest).first()
+        if user is not None:
+            if status_code != 401 or user.status == "active":
                 return
-            owner_id = token.id
+            owner_id = user.id
         else:
-            scoped = db.get(AgentCredential, digest(credentials.credentials))
-            if scoped is None:
-                return
-            if status_code == 409 and (
-                scoped.conversation_id != conversation_id
-                or str(scoped.turn_id) != turn_id
-                or not project_is_frozen(scoped.project_id)
-            ):
-                return
-            owner = db.query(Token).filter_by(id=scoped.owner_id).first()
-            if owner is None or (status_code == 401 and not owner.revoked):
-                return
-            owner_id = owner.id
-        _audit_mcp_rejection(db, owner_id, status_code, "authentication")
+            revoked = db.get(RevokedCredentialDigest, token_digest)
+            if revoked is not None:
+                if status_code != 401:
+                    return
+                owner_id = revoked.user_id
+                credential_version = revoked.credential_version
+            else:
+                scoped = db.get(AgentCredential, token_digest)
+                if scoped is None:
+                    return
+                if status_code == 409 and (
+                    scoped.conversation_id != conversation_id
+                    or str(scoped.turn_id) != turn_id
+                    or not project_is_frozen(scoped.project_id)
+                ):
+                    return
+                owner = db.get(User, scoped.owner_id)
+                if owner is None:
+                    return
+                if status_code == 401 and (
+                    owner.status == "active"
+                    and owner.credential_version == scoped.credential_version
+                ):
+                    return
+                owner_id = owner.id
+                if (
+                    status_code == 401
+                    and owner.credential_version != scoped.credential_version
+                ):
+                    credential_version = scoped.credential_version
+        _audit_mcp_rejection(
+            db,
+            owner_id,
+            status_code,
+            "authentication",
+            credential_version=credential_version,
+        )
 
 
 def audit_mcp_project_rejection(owner_id: str, status_code: int) -> None:
@@ -1015,7 +1063,7 @@ def audit_mcp_project_rejection(owner_id: str, status_code: int) -> None:
     if status_code not in (404, 409):
         return
     with sessions().begin() as db:
-        if db.query(Token).filter_by(id=owner_id).first() is None:
+        if db.get(User, owner_id) is None:
             return
         _audit_mcp_rejection(db, owner_id, status_code, "project_resolution")
 

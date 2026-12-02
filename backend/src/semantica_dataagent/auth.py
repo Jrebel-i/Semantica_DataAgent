@@ -5,8 +5,9 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import update
 
-from .db import AgentCredential, Conversation, Token, Turn, digest, sessions
+from .db import AgentCredential, Conversation, Token, Turn, User, digest, sessions
 from .project_context import ARCHIVED_DETAIL, project_is_frozen
 
 bearer = HTTPBearer(auto_error=False)
@@ -29,20 +30,22 @@ def _authenticated(
             detail="Invalid token",
             headers={"WWW-Authenticate": "Bearer"},
         )
+    token_digest = digest(credentials.credentials)
     with sessions().begin() as db:
-        token = db.get(Token, digest(credentials.credentials))
-        if token is None or token.revoked:
+        user = db.query(User).filter(User.credential_digest == token_digest).first()
+        if user is None or user.status != "active":
             raise HTTPException(
                 status_code=401,
                 detail="Invalid token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
         now = datetime.now(UTC).replace(tzinfo=None)
-        if token.last_used_at is None or token.last_used_at < now - timedelta(
-            minutes=1
-        ):
-            token.last_used_at = now
-        return Requester(id=token.id, role=token.role, token=credentials.credentials)
+        if user.last_used_at is None or user.last_used_at < now - timedelta(minutes=1):
+            user.last_used_at = now
+            db.execute(
+                update(Token).where(Token.id == user.id).values(last_used_at=now)
+            )
+        return Requester(id=user.id, role=user.role, token=credentials.credentials)
 
 
 def issue_agent_credential(
@@ -55,6 +58,9 @@ def issue_agent_credential(
         raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
     token = secrets.token_urlsafe(32)
     with sessions().begin() as db:
+        owner = db.get(User, owner_id)
+        if owner is None or owner.status != "active":
+            raise HTTPException(status_code=401, detail="Invalid token")
         conversation = db.get(Conversation, conversation_id)
         turn = db.get(Turn, turn_id)
         if (
@@ -73,6 +79,7 @@ def issue_agent_credential(
                 conversation_id=conversation_id,
                 turn_id=turn_id,
                 project_id=project_id,
+                credential_version=owner.credential_version,
             )
         )
     return token
@@ -94,7 +101,7 @@ def authenticate_mcp(credentials, conversation_id, turn_id) -> Requester:
         ):
             raise HTTPException(401, "Invalid token")
         turn = db.get(Turn, scoped.turn_id)
-        owner = db.query(Token).filter_by(id=scoped.owner_id, revoked=False).first()
+        owner = db.get(User, scoped.owner_id)
         if project_is_frozen(scoped.project_id):
             raise HTTPException(status_code=409, detail=ARCHIVED_DETAIL)
         if (
@@ -102,6 +109,8 @@ def authenticate_mcp(credentials, conversation_id, turn_id) -> Requester:
             or turn.status != "running"
             or turn.conversation_id != conversation_id
             or owner is None
+            or owner.status != "active"
+            or owner.credential_version != scoped.credential_version
         ):
             raise HTTPException(401, "Invalid token")
         return Requester(
@@ -128,3 +137,11 @@ def admin(role: Annotated[str, Depends(current_user)]) -> str:
     if role != "admin":
         raise HTTPException(status_code=403, detail="Admin required")
     return role
+
+
+def admin_requester(
+    requester: Annotated[Requester, Depends(current_requester)],
+) -> Requester:
+    if requester.role != "admin":
+        raise HTTPException(status_code=403, detail="Admin required")
+    return requester
