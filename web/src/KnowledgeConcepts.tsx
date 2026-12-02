@@ -199,6 +199,7 @@ export function KnowledgeConceptDetail({
   project,
   tables,
   onSelectTable,
+  onOpenDocument,
   messages: t,
 }: {
   conceptRef: string;
@@ -206,6 +207,7 @@ export function KnowledgeConceptDetail({
   project: string;
   tables: TableSummary[];
   onSelectTable: (table: TableSummary, field?: string) => void;
+  onOpenDocument: (ref: string) => void;
   messages: Messages;
 }) {
   const [detail, setDetail] = useState<ConceptDetail | null | undefined>();
@@ -238,6 +240,7 @@ export function KnowledgeConceptDetail({
     return <div className="empty-state">{t.conceptDetailUnavailable}</div>;
 
   const synonyms = detail.synonyms ?? [];
+  const documents = detail.documents ?? [];
 
   return (
     <article className="knowledge-concept">
@@ -347,6 +350,25 @@ export function KnowledgeConceptDetail({
           </ul>
         )}
       </section>
+      {documents.length > 0 && (
+        <section className="detail-section">
+          <h2 className="detail-section-title">{t.conceptRelatedDocuments}</h2>
+          <ul className="concept-items">
+            {documents.map((document) => (
+              <li key={document.ref}>
+                <button
+                  className="concept-mapping-link"
+                  type="button"
+                  title={document.ref}
+                  onClick={() => onOpenDocument(document.ref)}
+                >
+                  {document.name}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </article>
   );
 }

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { Messages } from "../i18n";
 import { mergeCitations } from "./citations";
-import type { Citation, CitationGroup } from "./types";
+import type { Citation, CitationLabel } from "./types";
 
 export function CitationList({
   citations,
@@ -16,14 +16,13 @@ export function CitationList({
   const groups = mergeCitations(citations);
   if (groups.length === 0) return null;
   const visible = expanded ? groups : groups.slice(0, 6);
-  const countOf = (citation: CitationGroup) =>
-    citation.label.kind === "table"
-      ? messages.dataTables
-      : citation.label.kind === "document"
-        ? messages.knowledgeDocuments
-        : citation.label.kind === "lineage"
-          ? messages.contextLineage
-          : messages.citations;
+  const kindLabels: Record<CitationLabel["kind"], string> = {
+    table: messages.dataTables,
+    document: messages.knowledgeDocuments,
+    lineage: messages.contextLineage,
+    concept: messages.knowledgeBusinessTerms,
+    other: messages.citations,
+  };
   return (
     <section aria-label={messages.citations}>
       <div className="citation-list">
@@ -36,7 +35,9 @@ export function CitationList({
             title={citation.label.title}
             onClick={() => onOpen(citation.openRef)}
           >
-            <span className="citation-kind">{countOf(citation)}</span>
+            <span className="citation-kind">
+              {kindLabels[citation.label.kind]}
+            </span>
             {citation.label.category && (
               <span className="citation-category">
                 {citation.label.category}

@@ -1373,6 +1373,13 @@
             ],
             "title": "Description"
           },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/ConceptDocument"
+            },
+            "title": "Documents",
+            "type": "array"
+          },
           "maps_to": {
             "items": {
               "$ref": "#/components/schemas/ConceptMapping"
@@ -1424,9 +1431,28 @@
           "name",
           "source",
           "maps_to",
-          "metrics"
+          "metrics",
+          "documents"
         ],
         "title": "ConceptDetail",
+        "type": "object"
+      },
+      "ConceptDocument": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "name"
+        ],
+        "title": "ConceptDocument",
         "type": "object"
       },
       "ConceptList": {

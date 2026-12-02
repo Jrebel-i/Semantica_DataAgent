@@ -15,6 +15,7 @@ import {
 } from "./chat/citations";
 import type {
   AvailableSkill,
+  ConceptQuestionDraft,
   ConversationDetail,
   LiveTurn,
   Project,
@@ -70,6 +71,8 @@ export function ChatPage({
   sessionTarget,
   newTarget,
   initialConversationId = "",
+  pendingConceptQuestion,
+  onConsumeConceptQuestion,
   onNavigateChat,
   onNavigateKnowledge,
   onNavigatePersonalSettings,
@@ -83,6 +86,8 @@ export function ChatPage({
   sessionTarget?: HTMLElement | null;
   newTarget?: HTMLElement | null;
   initialConversationId?: string;
+  pendingConceptQuestion?: ConceptQuestionDraft | null;
+  onConsumeConceptQuestion?: () => void;
   onNavigateChat?: (conversationId?: string, replace?: boolean) => void;
   onNavigateKnowledge?: () => void;
   onNavigatePersonalSettings?: () => void;
@@ -413,6 +418,8 @@ export function ChatPage({
     setQuestion,
     ask,
     chooseClarification,
+    conceptSelection,
+    setConceptQuestion,
     canAsk,
     executePlan,
     abortAsk,
@@ -498,6 +505,7 @@ export function ChatPage({
   }
 
   async function openConversation(id: string, fromDeepLink = false) {
+    setConceptQuestion(null);
     if (!fromDeepLink) {
       deepLinkTarget.current = id;
       deepLinkLoaded.current = id;
@@ -659,7 +667,8 @@ export function ChatPage({
     void openConversation(initialConversationId, true);
   }, [initialConversationId, token, currentConversationId]);
 
-  function newConversation() {
+  function newConversation(nextProject?: string) {
+    setConceptQuestion(null);
     abortAsk();
     conversationAbort.current?.abort();
     conversationAbort.current = null;
@@ -680,7 +689,9 @@ export function ChatPage({
     setShareConversationId("");
     clearAttachments();
     setSelectedSkill(null);
-    if (projectArchived) {
+    if (nextProject) {
+      selectProject(nextProject);
+    } else if (projectArchived) {
       const fallback =
         projects.find(
           (project) => project.id === "default" && project.status === "active",
@@ -691,6 +702,14 @@ export function ChatPage({
       }
     }
   }
+
+  useEffect(() => {
+    if (!active || !pendingConceptQuestion) return;
+    newConversation(pendingConceptQuestion.project);
+    setQuestion(pendingConceptQuestion.question);
+    setConceptQuestion(pendingConceptQuestion);
+    onConsumeConceptQuestion?.();
+  }, [active, pendingConceptQuestion]);
 
   const conversationSelectionChanged = Boolean(
     currentConversationId &&
@@ -1024,6 +1043,7 @@ export function ChatPage({
               sending={sending}
               messages={t}
               question={question}
+              conceptSelection={conceptSelection?.option.label}
               setQuestion={setQuestion}
               onAsk={ask}
               currentConversation={currentConversation}

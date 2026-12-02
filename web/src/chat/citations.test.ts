@@ -186,3 +186,22 @@ test("转义点位于不同身份字段时引用不会合并", () => {
   ]);
   expect(groups).toHaveLength(2);
 });
+
+test("业务术语引用显示 slug 并保留完整 ref", () => {
+  expect(citationLabel("concept:sales__carrier")).toEqual({
+    kind: "concept",
+    label: "sales__carrier",
+    title: "concept:sales__carrier",
+  });
+});
+
+test("回收答案末尾的概念与字段依据", () => {
+  expect(
+    stripCitationRefs(
+      "查询完成。\n\n引用：concept:sales__carrier field:retail.dw.orders.carrier",
+    ),
+  ).toEqual({
+    text: "查询完成。",
+    refs: ["concept:sales__carrier", "field:retail.dw.orders.carrier"],
+  });
+});

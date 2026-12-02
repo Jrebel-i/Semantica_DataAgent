@@ -1573,6 +1573,30 @@ async function switchKnowledgeProject(name: string) {
   fireEvent.click(await screen.findByTitle(name));
 }
 
+test("概念相关文档按当前项目和文档 ref 打开阅读", async () => {
+  localStorage.setItem(PROJECT_STORAGE_KEY, "retail");
+  const docRef = "document:metrics/sales.md";
+  installFetch([], [], undefined, [project("retail", "Retail")], (url) =>
+    url.pathname.endsWith("/concepts")
+      ? Response.json({ total: 1, items: [retailOrders] })
+      : Response.json({
+          ...retailDetail,
+          documents: [{ ref: docRef, name: "销售口径" }],
+        }),
+  );
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  await expandKnowledgeGroup("业务术语 (1)");
+  fireEvent.click(await screen.findByRole("button", { name: /零售订单/ }));
+  const detail = within(screen.getByRole("main"));
+  expect(await detail.findByRole("heading", { name: "相关文档" })).toBeTruthy();
+  fireEvent.click(detail.getByRole("button", { name: "销售口径" }));
+  expect(await detail.findByText("订单定义")).toBeTruthy();
+  expect(vi.mocked(fetch)).toHaveBeenCalledWith(
+    "/api/v1/document?doc_id=document%3Ametrics%2Fsales.md&project=retail",
+    expect.any(Object),
+  );
+});
+
 test("业务术语展示只读详情，按 ref 跳转到表与字段，未匹配映射保留文本", async () => {
   const orders = {
     ...table("dw", "orders"),

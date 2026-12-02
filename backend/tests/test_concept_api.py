@@ -79,6 +79,12 @@ DETAIL = {
 }
 
 
+DOCUMENTS = [
+    {"ref": "document:metrics/active-orders.md", "name": "active-orders.md"},
+    {"ref": "document:trade/orders.md", "name": "orders.md"},
+]
+
+
 @pytest.fixture
 def api(client, monkeypatch):  # noqa: F811 - imported pytest fixture
     from semantica_dataagent import knowledge, project_context
@@ -137,6 +143,7 @@ def api(client, monkeypatch):  # noqa: F811 - imported pytest fixture
                             "edge": {},
                         },
                     ][::-1],
+                    "documents": DOCUMENTS[::-1],
                     "metrics": [
                         DETAIL["metrics"][0],
                         {
@@ -213,7 +220,7 @@ def test_concept_detail(api, ref):
     http, headers = api
     response = http.get(f"{CONCEPTS}/{ref}", headers=headers)
     assert response.status_code == 200, response.text
-    assert response.json() == DETAIL
+    assert response.json() == {**DETAIL, "documents": DOCUMENTS}
 
 
 def test_missing_concept(api):
@@ -308,7 +315,9 @@ def test_concepts_preserve_canonical_source(api, monkeypatch, stored_source):
 
     def execute(_store, _query, params):
         if "ref" in params:
-            return [{"concept": concept, "mappings": [], "metrics": []}]
+            return [
+                {"concept": concept, "mappings": [], "metrics": [], "documents": []}
+            ]
         return [summary] if "limit" in params else [{"total": 1}]
 
     monkeypatch.setattr(knowledge, "execute", execute)
@@ -322,6 +331,7 @@ def test_concepts_preserve_canonical_source(api, monkeypatch, stored_source):
         "synonyms": [],
         "maps_to": [],
         "metrics": [],
+        "documents": [],
     }
 
 
@@ -338,6 +348,7 @@ def test_concept_detail_uses_ref_for_unnamed_metric(api, monkeypatch):
                 "concept": {"ref": ORDERS, "name": "Orders"},
                 "mappings": [],
                 "metrics": [metric, DETAIL["metrics"][0]],
+                "documents": [],
             }
         ],
     )

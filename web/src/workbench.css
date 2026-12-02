@@ -3083,6 +3083,14 @@ button.clarification-option-toggle:hover {
   margin: 0;
   padding: 0;
 }
+.search-concept-matches {
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+.search-concept-matches h4 {
+  margin: 0 0 6px;
+  font-size: 13px;
+}
 .search-ambiguity {
   margin-top: 6px;
   padding: 7px 9px;

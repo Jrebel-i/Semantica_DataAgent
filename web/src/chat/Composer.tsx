@@ -36,6 +36,7 @@ export function Composer({
   messages,
   sending = false,
   question,
+  conceptSelection,
   setQuestion,
   onAsk,
   currentConversation,
@@ -89,6 +90,7 @@ export function Composer({
   messages: Messages;
   sending?: boolean;
   question: string;
+  conceptSelection?: string;
   setQuestion: (value: string) => void;
   onAsk: (event: FormEvent) => void;
   currentConversation?: Conversation;
@@ -427,6 +429,11 @@ export function Composer({
               {t.skillsRunnerUnsupportedNotice.replace("{agent}", agentId)}
             </span>
           </div>
+        )}
+        {conceptSelection && (
+          <p className="muted">
+            {t.conceptMatchSelected} · {conceptSelection}
+          </p>
         )}
         {attachments.length > 0 && (
           <div className="composer-attachments" aria-label={t.attachments}>

@@ -40,6 +40,7 @@ import {
   storedProject,
 } from "./ProjectSelector";
 import type { components } from "./api";
+import type { ConceptQuestionDraft } from "./chat/types";
 import {
   CommentOutlined,
   DatabaseOutlined,
@@ -202,6 +203,8 @@ export function App() {
   const [personalOpen, setPersonalOpen] = useState(false);
   const [path, setPath] = useState(window.location.pathname);
   const shareId = shareIdFromPath(path);
+  const [pendingConceptQuestion, setPendingConceptQuestion] =
+    useState<ConceptQuestionDraft | null>(null);
   const [globalProject, setGlobalProject] = useState(storedProject);
   const [correctionProposalId, setCorrectionProposalId] = useState<
     string | null
@@ -754,7 +757,14 @@ export function App() {
         onChanged={setDtbConfigured}
       />
     ) : path === "/search" ? (
-      <SearchPage token={token} messages={t} />
+      <SearchPage
+        token={token}
+        messages={t}
+        onAskConcept={(draft) => {
+          setPendingConceptQuestion(draft);
+          navigateChat();
+        }}
+      />
     ) : path === "/mcp-access" ? (
       <McpAccessPage token={token} messages={t} />
     ) : path === "/knowledge" ? (
@@ -1142,6 +1152,10 @@ export function App() {
                     newTarget={newTarget}
                     initialConversationId={conversationId}
                     onNavigateChat={navigateChat}
+                    pendingConceptQuestion={pendingConceptQuestion}
+                    onConsumeConceptQuestion={() =>
+                      setPendingConceptQuestion(null)
+                    }
                     onNavigateKnowledge={() => navigate("/knowledge")}
                     onNavigatePersonalSettings={() =>
                       navigate("/personal-settings")

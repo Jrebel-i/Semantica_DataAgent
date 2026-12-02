@@ -2334,6 +2334,8 @@ export interface components {
         ConceptDetail: {
             /** Description */
             description?: string | null;
+            /** Documents */
+            documents: components["schemas"]["ConceptDocument"][];
             /** Maps To */
             maps_to: components["schemas"]["ConceptMapping"][];
             /** Metrics */
@@ -2346,6 +2348,13 @@ export interface components {
             source: ("overrides" | "ossie" | "discovery") | null;
             /** Synonyms */
             synonyms?: string[];
+        };
+        /** ConceptDocument */
+        ConceptDocument: {
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
         };
         /** ConceptList */
         ConceptList: {

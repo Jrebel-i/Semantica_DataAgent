@@ -926,6 +926,7 @@ export function KnowledgePage({
               onSelectTable={(table, field) =>
                 setSelected({ ...table, catalog: table.catalog ?? "" }, field)
               }
+              onOpenDocument={(ref) => void openDocument(ref)}
               messages={messages}
             />
           ) : selected ? (

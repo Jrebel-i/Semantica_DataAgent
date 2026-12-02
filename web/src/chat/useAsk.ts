@@ -6,6 +6,7 @@ import { citationsOf, sqlBlocks } from "./citations";
 import type {
   AvailableSkill,
   ClarificationChoice,
+  ConceptQuestionDraft,
   Conversation,
   EffortLevel,
   LiveAttachment,
@@ -21,6 +22,37 @@ import {
 } from "./attachments";
 import { readSse } from "./sse";
 import { applyToolEnd, applyToolStart, clarificationsOf } from "./turnEvents";
+
+function clarificationPrompt(choices: ClarificationChoice[]): string {
+  const valid = choices
+    .map(({ question: item, option }) => ({
+      question: item.question ?? "",
+      id: option.id?.trim() ?? "",
+      label: option.label?.trim() ?? "",
+      ref: option.ref?.trim() ?? "",
+    }))
+    .filter((item) => Boolean(item.label && item.ref));
+  if (valid.length === 0) return "";
+  return valid.length === 1
+    ? [
+        "澄清选择：请只针对当前问题按所选口径继续回答，不要把它作为全局规则。",
+        `问题：${valid[0].question}`,
+        ...(valid[0].id && valid[0].id !== "…"
+          ? [`选项 id：${valid[0].id}`]
+          : []),
+        `选项：${valid[0].label}`,
+        `证据：${valid[0].ref}`,
+      ].join("\n")
+    : [
+        "澄清选择：请只针对当前问题按以下所选口径继续回答，不要把它们作为全局规则。",
+        ...valid.flatMap((item, index) => [
+          `问题 ${index + 1}：${item.question}`,
+          ...(item.id && item.id !== "…" ? [`选项 id：${item.id}`] : []),
+          `选项：${item.label}`,
+          `证据：${item.ref}`,
+        ]),
+      ].join("\n");
+}
 
 function parseTurnAttachment(raw: unknown): TurnAttachment | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -151,6 +183,15 @@ export function useAsk({
   onConversationCreated?: (id: string) => void;
 }) {
   const [question, setQuestion] = useState("");
+  const [conceptQuestion, setConceptQuestion] =
+    useState<ConceptQuestionDraft | null>(null);
+  const conceptSelection =
+    conceptQuestion?.project === projectId ? conceptQuestion : null;
+  useEffect(() => {
+    setConceptQuestion((draft) =>
+      draft?.project === projectId ? draft : null,
+    );
+  }, [projectId]);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState("");
   const askAbort = useRef<AbortController | null>(null);
@@ -529,11 +570,21 @@ export function useAsk({
   function ask(event: FormEvent) {
     event.preventDefault();
     const rawQuestion = question;
-    const prompt = question.trim();
+    const trimmedQuestion = question.trim();
+    if (!trimmedQuestion) return;
+    const choice = conceptSelection;
+    const prompt = choice
+      ? clarificationPrompt([
+          { question: { question: trimmedQuestion }, option: choice.option },
+        ])
+      : trimmedQuestion;
     const files = attachments;
     setQuestion("");
     setAttachmentError("");
     void submitPrompt(prompt, files).then((accepted) => {
+      if (accepted && choice) {
+        setConceptQuestion((current) => (current === choice ? null : current));
+      }
       if (!accepted) {
         setQuestion((current) => (current ? current : rawQuestion));
       }
@@ -541,35 +592,8 @@ export function useAsk({
   }
 
   function chooseClarification(choices: ClarificationChoice[]) {
-    const valid = choices
-      .map(({ question: item, option }) => ({
-        question: item.question ?? "",
-        id: option.id?.trim() ?? "",
-        label: option.label?.trim() ?? "",
-        ref: option.ref?.trim() ?? "",
-      }))
-      .filter((item) => Boolean(item.label && item.ref));
-    if (valid.length === 0) return;
-    const prompt =
-      valid.length === 1
-        ? [
-            "澄清选择：请只针对当前问题按所选口径继续回答，不要把它作为全局规则。",
-            `问题：${valid[0].question}`,
-            ...(valid[0].id && valid[0].id !== "…"
-              ? [`选项 id：${valid[0].id}`]
-              : []),
-            `选项：${valid[0].label}`,
-            `证据：${valid[0].ref}`,
-          ].join("\n")
-        : [
-            "澄清选择：请只针对当前问题按以下所选口径继续回答，不要把它们作为全局规则。",
-            ...valid.flatMap((item, index) => [
-              `问题 ${index + 1}：${item.question}`,
-              ...(item.id && item.id !== "…" ? [`选项 id：${item.id}`] : []),
-              `选项：${item.label}`,
-              `证据：${item.ref}`,
-            ]),
-          ].join("\n");
+    const prompt = clarificationPrompt(choices);
+    if (!prompt) return;
     void submitPrompt(prompt);
   }
 
@@ -592,6 +616,8 @@ export function useAsk({
     submitPrompt,
     ask,
     chooseClarification,
+    conceptSelection,
+    setConceptQuestion,
     canAsk,
     executePlan,
     abortAsk,

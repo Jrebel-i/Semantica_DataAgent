@@ -1465,3 +1465,306 @@ test("已登录访问 /share/<token> 显示返回工作台按钮，点击后回�
   expect(await screen.findByRole("button", { name: "新对话" })).toBeTruthy();
   history.replaceState(null, "", "/");
 });
+
+async function openSelectedCarrierMapping(completeConversation = false) {
+  history.replaceState(null, "", "/chat/conv-old");
+  localStorage.setItem("token", "user-token");
+  const oldConversation = conversationFixture(
+    "conv-old",
+    "旧会话",
+    "旧项目问题",
+  );
+  const completed = conversationFixture(
+    "conv-carrier",
+    "承运人会话",
+    "各承运人发运量是多少？",
+  );
+  completed.row.project_id = "retail";
+  completed.row.project_name = "零售数据";
+  completed.detail.project_id = "retail";
+  completed.detail.project_name = "零售数据";
+  let created = false;
+  const refs = [
+    "field:retail.dw.orders.carrier_id",
+    "field:retail.dw.shipments.carrier_id",
+  ];
+  const conceptRefs = ["concept:sales-carrier", "concept:ops-carrier"];
+  const fetcher = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/me") return Response.json({ role: "user" });
+      if (url === "/api/v1/projects")
+        return Response.json([
+          {
+            id: "default",
+            name: "业务数据",
+            type: "warehouse",
+            status: "active",
+            my_role: "member",
+          },
+          {
+            id: "retail",
+            name: "零售数据",
+            type: "warehouse",
+            status: "active",
+            my_role: "member",
+          },
+        ]);
+      if (url === "/api/v1/conversations")
+        return Response.json(
+          created
+            ? [completed.row, oldConversation.row]
+            : [oldConversation.row],
+        );
+      if (url === "/api/v1/conversations/conv-old")
+        return Response.json(oldConversation.detail);
+      if (url === "/api/v1/conversations/conv-carrier")
+        return Response.json(completed.detail);
+      if (url === "/api/v1/agents")
+        return Response.json([{ id: "pi", name: "pi", available: true }]);
+      if (url === "/api/v1/providers")
+        return Response.json([
+          {
+            id: "provider-1",
+            name: "Local gateway",
+            type: "anthropic-messages",
+            base_url: "http://127.0.0.1:3425",
+            models: ["model-1"],
+            has_api_key: false,
+          },
+        ]);
+      if (url.startsWith("/api/v1/search?"))
+        return Response.json(
+          refs.map((ref, index) => ({
+            ref,
+            type: "field",
+            name: "carrier_id",
+            score: 0.03 - 0.01 * index,
+            sources: ["graph"],
+            confidence: "low",
+            ambiguous: false,
+            ambiguity_refs: [],
+            concept_matches: [
+              {
+                name: "承运人",
+                concept_ref: conceptRefs[index],
+                description: index === 0 ? "销售订单承运商" : "运营发运承运商",
+                condition:
+                  index === 0
+                    ? "order_id IS NOT NULL"
+                    : "shipment_id IS NOT NULL",
+                is_primary: index === 0,
+              },
+              ...(index === 1
+                ? [
+                    {
+                      name: "承运人",
+                      concept_ref: "concept:dispatch-carrier",
+                      description: "调度承运商",
+                      condition: null,
+                      is_primary: true,
+                    },
+                  ]
+                : []),
+            ],
+          })),
+        );
+      if (
+        url.startsWith("/api/v1/categories?") ||
+        url.startsWith("/api/v1/tables?") ||
+        url.startsWith("/api/v1/conversations?")
+      )
+        return Response.json([]);
+      if (url === "/api/v1/conversations/ask" && init?.method === "POST") {
+        const conversationEvent =
+          completeConversation && !created
+            ? 'event: conversation\ndata: {"conversation_id":"conv-carrier","turn_id":1}\n\n'
+            : "";
+        created ||= completeConversation;
+        return new Response(
+          conversationEvent +
+            'event: done\ndata: {"text":"查询完成","sql":[],"citations":[]}\n\n',
+          {
+            headers: { "Content-Type": "text/event-stream" },
+          },
+        );
+      }
+      return Response.json({});
+    },
+  );
+  vi.stubGlobal("fetch", fetcher);
+  render(<App />);
+  expect(await screen.findByText("旧项目问题")).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "知识库" }));
+  fireEvent.click(await screen.findByRole("link", { name: "检索调试" }));
+  fireEvent.mouseDown(screen.getByRole("combobox", { name: "项目" }));
+  fireEvent.click(await screen.findByTitle("零售数据"));
+  fireEvent.change(await screen.findByLabelText("查询内容"), {
+    target: { value: "承运人" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: /检\s*索/ }));
+  expect(
+    await screen.findAllByRole("heading", { name: "业务术语命中" }),
+  ).toHaveLength(2);
+  for (const text of [
+    "运营发运承运商",
+    "shipment_id IS NOT NULL",
+    refs[1],
+    "主映射",
+    "非主映射",
+  ]) {
+    expect(screen.getAllByText(text, { exact: true }).length).toBeGreaterThan(
+      0,
+    );
+  }
+  const first = screen.getByRole<HTMLInputElement>("radio", {
+    name: /concept:sales-carrier/,
+  });
+  const second = screen.getByRole<HTMLInputElement>("radio", {
+    name: /concept:ops-carrier/,
+  });
+  const sameField = screen.getByRole<HTMLInputElement>("radio", {
+    name: /concept:dispatch-carrier/,
+  });
+  fireEvent.click(first);
+  fireEvent.click(sameField);
+  expect(sameField.checked).toBe(true);
+  fireEvent.click(second);
+  expect(first.checked).toBe(false);
+  expect(sameField.checked).toBe(false);
+  expect(second.checked).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "按所选口径提问" }));
+  expect(location.pathname).toBe("/chat");
+  const composer = await screen.findByLabelText<HTMLTextAreaElement>("问题");
+  expect(composer.value).toBe("承运人");
+  return { composer, fetcher };
+}
+
+test.each(["保留", "切换", "切换后返回"])(
+  "排名第二的同名概念按 ref 带入问数，项目操作=%s",
+  async (projectAction) => {
+    const { composer, fetcher } = await openSelectedCarrierMapping();
+    if (projectAction !== "保留") {
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent("dataagent:project-change", { detail: "default" }),
+        );
+      });
+    }
+    if (projectAction === "切换后返回") {
+      await act(async () => {
+        window.dispatchEvent(
+          new CustomEvent("dataagent:project-change", { detail: "retail" }),
+        );
+      });
+    }
+    fireEvent.change(composer, { target: { value: "各承运人发运量是多少？" } });
+    const ask = screen.getByRole<HTMLButtonElement>("button", {
+      name: /提\s*问/,
+    });
+    await waitFor(() => expect(ask.disabled).toBe(false));
+    fireEvent.click(ask);
+    await waitFor(() =>
+      expect(fetcher).toHaveBeenCalledWith(
+        "/api/v1/conversations/ask",
+        expect.any(Object),
+      ),
+    );
+    const request = fetcher.mock.calls.find(
+      ([url]) => url === "/api/v1/conversations/ask",
+    );
+    const payload = JSON.parse(String(request?.[1]?.body));
+    expect(payload.project).toBe(
+      projectAction === "切换" ? "default" : "retail",
+    );
+    expect(payload.conversation_id).toBeUndefined();
+    expect(payload.question).toBe(
+      projectAction !== "保留"
+        ? "各承运人发运量是多少？"
+        : [
+            "澄清选择：请只针对当前问题按所选口径继续回答，不要把它作为全局规则。",
+            "问题：各承运人发运量是多少？",
+            "选项 id：concept:ops-carrier",
+            "选项：承运人 · field:retail.dw.shipments.carrier_id · shipment_id IS NOT NULL",
+            "证据：field:retail.dw.shipments.carrier_id",
+          ].join("\n"),
+    );
+  },
+);
+
+async function submitQuestion(question: string) {
+  fireEvent.change(screen.getByLabelText("问题"), {
+    target: { value: question },
+  });
+  const ask = screen.getByRole<HTMLButtonElement>("button", {
+    name: /提\s*问/,
+  });
+  await waitFor(() => expect(ask.disabled).toBe(false));
+  fireEvent.click(ask);
+}
+
+type AskPayload = {
+  question: string;
+  conversation_id?: string;
+};
+
+function conceptAskRequests(
+  fetcher: Awaited<ReturnType<typeof openSelectedCarrierMapping>>["fetcher"],
+): AskPayload[] {
+  return fetcher.mock.calls
+    .filter(
+      ([url, init]) =>
+        url === "/api/v1/conversations/ask" && init?.method === "POST",
+    )
+    .map(([, init]) => JSON.parse(String(init?.body)) as AskPayload);
+}
+
+test("C2 离开对话再返回时保留会话和新草稿，已消费的搜索口径不会再次带入", async () => {
+  const { fetcher } = await openSelectedCarrierMapping(true);
+  await submitQuestion("各承运人发运量是多少？");
+  expect(await screen.findByText("承运人会话回答")).toBeTruthy();
+  expect(location.pathname).toBe("/chat/conv-carrier");
+
+  const draft = "把发运量按月汇总";
+  fireEvent.change(screen.getByLabelText("问题"), { target: { value: draft } });
+  fireEvent.click(screen.getByRole("link", { name: "知识库" }));
+  expect(await screen.findByRole("link", { name: "知识浏览" })).toBeTruthy();
+  expect(location.pathname).not.toMatch(/^\/chat/);
+  act(() => window.history.back());
+
+  await waitFor(() => expect(location.pathname).toBe("/chat/conv-carrier"));
+  expect(
+    (await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "问题" }))
+      .value,
+  ).toBe(draft);
+  expect(screen.getByText("承运人会话回答")).toBeTruthy();
+  expect(screen.queryByText(/已选口径/)).toBeNull();
+  await submitQuestion(draft);
+  await waitFor(() =>
+    expect(conceptAskRequests(fetcher)[1]).toMatchObject({
+      question: draft,
+      conversation_id: "conv-carrier",
+    }),
+  );
+});
+
+test("C4 按口径首问成功后，同一会话的第二问只提交普通问题", async () => {
+  const { fetcher } = await openSelectedCarrierMapping(true);
+  expect(screen.getByText(/已选口径/)).toBeTruthy();
+  await submitQuestion("各承运人发运量是多少？");
+  expect(await screen.findByText("承运人会话回答")).toBeTruthy();
+  expect(conceptAskRequests(fetcher)[0].question).toContain(
+    "证据：field:retail.dw.shipments.carrier_id",
+  );
+
+  const question = "哪些月份的发运量最高？";
+  await submitQuestion(question);
+
+  await waitFor(() =>
+    expect(conceptAskRequests(fetcher)[1]).toMatchObject({
+      question,
+      conversation_id: "conv-carrier",
+    }),
+  );
+  expect(screen.queryByText(/已选口径/)).toBeNull();
+});
