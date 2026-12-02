@@ -168,6 +168,12 @@ def _submit_draft(
                     "references": [evidence["document_ref"]],
                 }
         normalized = normalize_structured_patch(patch)
+        if (
+            kind == "concept"
+            and slug not in concepts
+            and not normalized["concepts"][slug].get("name")
+        ):
+            raise ValueError("新概念必须提供 name")
         if kind == "metric":
             error = _metric_error(slug, normalized["metrics"][slug], concepts)
             if error:
@@ -405,7 +411,9 @@ def run_document_source(
     )
     sent_chars = attempted = completed = 0
     concepts = {item["ref"].removeprefix("concept:") for item in known_concepts}
-    concepts.update(existing["concepts"])
+    concepts.update(
+        slug for slug, entry in existing["concepts"].items() if entry.get("name")
+    )
     concept_context = [
         {
             "slug": scrub_untrusted_text(item["ref"].removeprefix("concept:"))[:128],

@@ -5723,3 +5723,63 @@ def test_document_discovery_respects_terminal_history_errors(
     assert detail["error"] == detail["summary"] == history_error.detail
     assert detail["proposals_created"] == 0
     assert detail["stage_counts"] == {}
+
+
+def test_document_discovery_config_api_uses_latest_switch(
+    document_discovery, monkeypatch
+):
+    from semantica_dataagent import discovery_runner, project_context
+    from semantica_dataagent.db import sessions
+
+    env, _ = document_discovery
+    client, token, owner_id, _, _ = env
+    headers = _headers(token)
+    config_url = "/api/v1/projects/default/discovery-config"
+    assert (
+        client.put(
+            config_url, headers=headers, json={"doc_source_enabled": True}
+        ).status_code
+        == 200
+    )
+    create = discovery_runner.create_discovery_run
+
+    def disable_before_snapshot(*args, **kwargs):
+        with sessions().begin() as db:
+            project_context.write_discovery_setting(
+                db, "default", project_context.DISCOVERY_DOC_SOURCE_ENABLED_KEY, "false"
+            )
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(
+        discovery_runner, "create_discovery_run", disable_before_snapshot
+    )
+    monkeypatch.setattr(
+        discovery_runner.discovery_dispatcher, "dispatch_run", lambda *args: None
+    )
+    started = client.post(
+        "/api/v1/projects/default/discovery/runs",
+        headers=headers,
+        json={"mine_query_history": False},
+    )
+    assert started.status_code == 202, started.text
+    run = started.json()
+    assert run["config_snapshot"]["doc_source_enabled"] is False
+
+    def llm(_):
+        pytest.fail("disabled switch must not call the model")
+
+    discovery_runner.execute_discovery_run(run["id"], owner_id=owner_id, llm_fn=llm)
+    assert _wait_run_terminal(client, token, run["id"])["proposals_created"] == 0
+
+
+def test_document_discovery_rejects_a_new_concept_without_name(document_discovery):
+    env, _ = document_discovery
+    drafts = _document_drafts(_DOC_METRIC | {"concept_ref": "created-orders"})
+    del drafts["proposals"][0]["structured_patch"]["concepts"]["created-orders"]["name"]
+    run = _run_document_discovery(env, lambda _: drafts)
+    assert run["proposals_created"] == 0
+    assert run["l1_rejected"] == 2
+    assert {item["target"]: item["reason"] for item in run["candidates"]} == {
+        "concept:created-orders": "新概念必须提供 name",
+        "metric:order_count": "指标 concept_ref 必须引用本代已有概念或本次已入队的概念",
+    }

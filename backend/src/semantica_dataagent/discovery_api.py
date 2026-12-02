@@ -742,7 +742,6 @@ def _trigger_discovery_run_for_scope(
             _validate_provider_model(db, eff_prov, req.model)
 
     overrides = {
-        "doc_source_enabled": True if document_only else None,
         "lookback_days": req.lookback_days,
         "max_queries": req.max_queries,
         "min_frequency": req.min_frequency,
