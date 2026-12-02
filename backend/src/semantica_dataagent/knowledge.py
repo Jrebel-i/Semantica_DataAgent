@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
+from typing import Literal, get_args
 from urllib.parse import quote, unquote, urlsplit
 
 import grpc
@@ -2277,9 +2278,16 @@ def dimension_values(database, table, field, project_id=None, catalog=None):
 
 
 # Ranking constants are versioned so clients can interpret scores consistently.
-RANKING_VERSION = "4"
+RANKING_VERSION = "5"
 RRF_K = 60
-SOURCE_WEIGHTS = {"exact": 2.0, "fulltext": 1.0, "vector": 1.0, "graph": 0.5}
+SOURCE_WEIGHTS = {
+    "exact": 2.0,
+    "alias": 1.25,
+    "fulltext": 1.0,
+    "vector": 1.0,
+    "graph": 0.5,
+}
+SearchScope = Literal["tables", "fields", "docs", "tasks", "concepts", "all"]
 
 
 def fuse(sources, limit, weights=None):
@@ -2296,11 +2304,15 @@ def fuse(sources, limit, weights=None):
         if entry["ref"].startswith("task:") and not entry.get("has_output", False):
             entry["score"] *= 0.5
         entry["type"] = entry["ref"].split(":", 1)[0]
+        channels = {
+            "lexical" if source in ("alias", "fulltext") else source
+            for source in entry["sources"]
+        }
         entry["confidence"] = (
             "high"
-            if "exact" in entry["sources"] or len(entry["sources"]) >= 2
+            if "exact" in channels or len(channels) >= 2
             else "medium"
-            if "fulltext" in entry["sources"]
+            if "lexical" in channels
             else "low"
         )
     return sorted(merged.values(), key=lambda x: (-x["score"], x["ref"]))[:limit]
@@ -2330,7 +2342,9 @@ def escape_lucene(text: str) -> str:
     return re.sub(r'[+\-&|!(){}\[\]^"~*?:\\/]|\b(?:AND|OR|NOT)\b', r"\\\g<0>", text)
 
 
-def search(query, scope, top_k, category=None, project_id=None):
+def search(query, scope: SearchScope, top_k, category=None, project_id=None):
+    if scope not in get_args(SearchScope):
+        raise ValueError("Invalid search scope")
     values = _project_settings(project_id)
     project = project_context.from_values(values)
     if (
@@ -2344,12 +2358,17 @@ def search(query, scope, top_k, category=None, project_id=None):
     generation = project.generation
     candidate_limit = top_k * 3
     graph_limit = max(50, top_k)
-    scopes = ["tables", "fields", "tasks", "docs"] if scope == "all" else [scope]
+    scopes = {
+        "all": ["tables", "fields", "tasks", "docs", "concepts"],
+        "fields": ["fields", "concepts"],
+    }.get(scope, [scope])
     search_scopes = ["tables", "docs"] if scope == "tables" else scopes
+    alias_term = query.strip().lower()
     params = {
         "generation": generation,
         "query": query,
         "term": escape_lucene(query),
+        "alias_term": alias_term,
         "limit": candidate_limit,
         "scopes": search_scopes,
         "category": category,
@@ -2366,9 +2385,20 @@ def search(query, scope, top_k, category=None, project_id=None):
             AND $category IS NULL
           RETURN 'exact' AS source, properties(n) AS item LIMIT $limit
           UNION ALL
+          MATCH (n:SDAConcept {{generation:$generation}})
+          WHERE 'concepts' IN $scopes AND $category IS NULL AND $alias_term <> ''
+            AND (toLower(trim(n.name)) = $alias_term
+              OR any(s IN coalesce(n.synonyms, []) WHERE toLower(trim(s)) = $alias_term))
+          WITH n ORDER BY n.ref
+          WITH collect(n) AS matches
+          RETURN 'alias' AS source, {{
+            hits: [n IN matches[..$limit] | properties(n)],
+            refs: [n IN matches | n.ref]
+          }} AS item
+          UNION ALL
           {read_index}
           CALL db.index.fulltext.queryNodes(knowledgeIndex, $term) YIELD node, score
-          WHERE node.generation = $generation AND ((node:SDATable AND 'tables' IN $scopes) OR (node:SDAField AND 'fields' IN $scopes) OR (node:SDATask AND 'tasks' IN $scopes) OR (node:SDAChunk AND 'docs' IN $scopes))
+          WHERE node.generation = $generation AND ((node:SDATable AND 'tables' IN $scopes) OR (node:SDAField AND 'fields' IN $scopes) OR (node:SDATask AND 'tasks' IN $scopes) OR (node:SDAChunk AND 'docs' IN $scopes) OR (node:SDAConcept AND 'concepts' IN $scopes))
             AND ($category IS NULL OR node.category = $category)
           RETURN 'fulltext' AS source, properties(node) AS item ORDER BY score DESC LIMIT $limit
         }} RETURN source, item"""
@@ -2417,9 +2447,15 @@ def search(query, scope, top_k, category=None, project_id=None):
     with ThreadPoolExecutor(max_workers=2) as pool:
         a, b = pool.submit(lexical), pool.submit(semantic)
         rows, vectors = a.result(), b.result()
-    sources = {"exact": [], "fulltext": [], "vector": vectors, "graph": []}
+    sources = {"exact": [], "alias": [], "fulltext": [], "vector": vectors, "graph": []}
+    alias_refs = set()
     for row in rows:
-        sources[row["source"]].append(row["item"])
+        source, item = row["source"], row["item"]
+        if source == "alias":
+            sources["alias"] = item["hits"]
+            alias_refs.update(item["refs"])
+        else:
+            sources[source].append(item)
     seeds = [x["ref"] for x in fuse(sources, max(10, top_k))]
     if seeds:
         rows = execute(
@@ -2472,6 +2508,24 @@ def search(query, scope, top_k, category=None, project_id=None):
         else graph_limit * 4
     )
     results = fuse(sources, fusion_limit, weights)
+    # A shared alias can be absent from a candidate's sources after the
+    # lexical limit, even when other channels still return that candidate.
+    # The cap only lowers high confidence; it must not raise a low one.
+    # Exact matches are authoritative and must not be demoted.
+    if len(alias_refs) > 1:
+        for item in results:
+            if (
+                item["confidence"] == "high"
+                and "exact" not in item["sources"]
+                and (
+                    item["ref"] in alias_refs
+                    or (
+                        item["type"] == "table"
+                        and {"fulltext", "vector"}.issubset(item["sources"])
+                    )
+                )
+            ):
+                item["confidence"] = "medium"
     if scope == "tables":
         results.sort(
             key=lambda item: (

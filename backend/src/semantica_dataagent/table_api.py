@@ -186,7 +186,7 @@ def describe_tables(names: list[str], project_id: str | None = None) -> list[dic
 
 def search_knowledge(
     query: str,
-    scope: Literal["tables", "fields", "docs", "tasks", "all"],
+    scope: knowledge.SearchScope,
     top_k: int = 5,
     category: str | None = None,
     project_id: str | None = None,
@@ -206,7 +206,7 @@ class SearchHit(BaseModel):
     ref: str
     type: str
     score: float
-    sources: list[Literal["exact", "fulltext", "vector", "graph"]]
+    sources: list[Literal["exact", "fulltext", "vector", "graph", "alias"]]
     confidence: Literal["high", "medium", "low"]
     ambiguous: bool
     ambiguity_refs: list[str]
