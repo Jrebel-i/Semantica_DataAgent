@@ -5,7 +5,6 @@ import logging
 import math
 import os
 import re
-import secrets
 import time
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
@@ -315,25 +314,54 @@ class EvalTokenCreate(BaseModel):
     project_id: str = Field(min_length=1, max_length=200)
     ttl_seconds: int = Field(default=86400, ge=1, le=86400)
     generation: str | None = Field(default=None, min_length=1, max_length=64)
+    allowed_tools: list[str] | None = None
+
+
+class EvalTokenIssued(BaseModel):
+    id: str
+    token: str
+    project_id: str
+    generation: str | None = None
+    allowed_tools: list[str]
+    expires_at: UtcDatetime
 
 
 class EvalTokenRevoke(BaseModel):
     token: str = Field(min_length=1, max_length=256)
 
 
-@app.post("/api/v1/eval-tokens", status_code=201)
-def issue_eval_token(body: EvalTokenCreate, _: Annotated[str, Depends(admin)]):
-    from .mcp_context import register_eval_token
+@app.post("/api/v1/eval-tokens", response_model=EvalTokenIssued, status_code=201)
+def issue_eval_token(
+    body: EvalTokenCreate,
+    actor: Annotated[Requester, Depends(admin_requester)],
+):
+    from .mcp_context import issue_eval_credential, validate_eval_allowed_tools
 
+    try:
+        validate_eval_allowed_tools(body.allowed_tools)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
     if body.generation and not project_context.generation_is_built(
         body.project_id, body.generation
     ):
         raise HTTPException(404, "Generation not found")
-    token = secrets.token_urlsafe(32)
-    register_eval_token(
-        token, body.project_id, body.generation, ttl_seconds=body.ttl_seconds
+    token, binding = issue_eval_credential(
+        body.project_id,
+        generation=body.generation,
+        allowed_tools=body.allowed_tools,
+        ttl_seconds=body.ttl_seconds,
+        created_by=actor.id,
+        require_project_exists=False,
     )
-    return {"token": token}
+    assert binding.expires_at is not None
+    return EvalTokenIssued(
+        id=binding.id,
+        token=token,
+        project_id=binding.project_id,
+        generation=binding.generation,
+        allowed_tools=sorted(binding.allowed_tools),
+        expires_at=binding.expires_at,
+    )
 
 
 @app.post("/api/v1/eval-tokens/revoke", status_code=204)
@@ -1305,17 +1333,24 @@ def create_mcp():
                     name, project_type = row.name, row.type
         except Exception:  # noqa: BLE001, S110 - metadata is advisory
             pass
+        requester = current_requester()
         try:
-            projects = accessible_projects(current_requester())
+            if requester.credential_type == "eval":
+                with sessions()() as db:
+                    bound = db.get(Project, project_id)
+                projects = [bound] if bound is not None else []
+            else:
+                projects = accessible_projects(requester)
         except Exception:  # noqa: BLE001 - metadata must not break capabilities
             projects = []
-        from .mcp_context import current_project_type
+        from .mcp_context import current_allowed_tools, current_project_type
         from .project_types import supports_tool
 
         try:
             project_type = current_project_type()
         except Exception:  # noqa: BLE001 - the capability guard fails closed
             project_type = None
+        allowed_tools = current_allowed_tools()
         return {
             "application_version": version("semantica-dataagent"),
             "schema_version": "v1",
@@ -1323,7 +1358,9 @@ def create_mcp():
             "tools": sorted(
                 tool.name
                 for tool in server._tool_manager.list_tools()
-                if project_type is not None and supports_tool(project_type, tool.name)
+                if project_type is not None
+                and supports_tool(project_type, tool.name)
+                and (allowed_tools is None or tool.name in allowed_tools)
             ),
             "prompts": sorted(
                 prompt.name for prompt in server._prompt_manager.list_prompts()
@@ -1369,13 +1406,21 @@ def _audit_mcp_auth_rejection(
 
 
 def _mcp_redirect_user(
+    request: Request,
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> str:
+    conversation_id = request.headers.get("x-dataagent-conversation-id")
+    turn_id = request.headers.get("x-dataagent-turn-id")
     try:
-        return current_requester(credentials).role
+        return authenticate_mcp(credentials, conversation_id, turn_id).role
     except HTTPException as exc:
-        if exc.status_code == 401:
-            _audit_mcp_auth_rejection(credentials, exc.status_code)
+        if exc.status_code in (401, 409):
+            _audit_mcp_auth_rejection(
+                credentials,
+                exc.status_code,
+                conversation_id=conversation_id,
+                turn_id=turn_id,
+            )
         raise
 
 
@@ -1423,9 +1468,98 @@ class MCPAuthentication:
                 TURN_HEADER,
                 bind_mcp_context,
                 resolve_eval_binding,
+                resolve_eval_credential,
             )
             from .mcp_contract import ToolInvalidInput
             from .mcp_project import resolve_mcp_project
+
+            if requester.credential_type == "eval":
+                query_project = request.query_params.get(PROJECT_QUERY)
+                header_project = request.headers.get(PROJECT_HEADER)
+                if (
+                    query_project is not None
+                    and header_project is not None
+                    and query_project != header_project
+                ):
+                    project_id, project_error, project_error_status = (
+                        None,
+                        "请只提供一种项目选择",
+                        None,
+                    )
+                else:
+                    requested = (
+                        query_project if query_project is not None else header_project
+                    )
+                    if requested is not None and requested != requester.project_id:
+                        project_id, project_error, project_error_status = (
+                            None,
+                            "项目不存在",
+                            404,
+                        )
+                    else:
+                        project_id, project_error, project_error_status = (
+                            requester.project_id,
+                            None,
+                            None,
+                        )
+                bound_generation = requester.generation
+                effective_tools = requester.allowed_tools
+                marker = request.headers.get(EVAL_HEADER)
+                if marker is not None:
+                    marker_cred = resolve_eval_credential(marker)
+                    if marker_cred is None or marker_cred.generation is None:
+                        await JSONResponse(
+                            {"detail": "Invalid evaluation token"}, status_code=401
+                        )(scope, receive, send)
+                        return
+                    if (
+                        project_error
+                        or marker_cred.project_id != requester.project_id
+                        or (
+                            bound_generation is not None
+                            and bound_generation != marker_cred.generation
+                        )
+                    ):
+                        await JSONResponse(
+                            {"detail": "Generation not found"}, status_code=404
+                        )(scope, receive, send)
+                        return
+                    bound_generation = marker_cred.generation
+                    effective_tools = (
+                        effective_tools & marker_cred.allowed_tools
+                        if effective_tools is not None
+                        else marker_cred.allowed_tools
+                    )
+                if (
+                    bound_generation
+                    and project_error is None
+                    and not await asyncio.to_thread(
+                        project_context.generation_is_built,
+                        requester.project_id,
+                        bound_generation,
+                    )
+                ):
+                    await JSONResponse(
+                        {"detail": "Generation not found"}, status_code=404
+                    )(scope, receive, send)
+                    return
+                with bind_mcp_context(
+                    requester,
+                    project_id=project_id,
+                    project_error=project_error,
+                    project_error_status=project_error_status,
+                    suppress_trajectory=True,
+                    evaluation_read_only=True,
+                    allowed_tools=effective_tools,
+                ):
+                    if bound_generation and project_error is None:
+                        with project_context.bind_generation(
+                            requester.project_id, bound_generation
+                        ):
+                            await self.inner.state.mcp_app(scope, receive, send)
+                    else:
+                        await self.inner.state.mcp_app(scope, receive, send)
+                return
 
             eval_binding = resolve_eval_binding(
                 credentials.credentials if credentials else None
@@ -1478,13 +1612,16 @@ class MCPAuthentication:
 
             marker = request.headers.get(EVAL_HEADER)
             if marker is not None:
-                binding = resolve_eval_binding(marker)
-                if binding is None or binding[1] is None:
+                marker_cred = resolve_eval_credential(marker)
+                if marker_cred is None or marker_cred.generation is None:
                     await JSONResponse(
                         {"detail": "Invalid evaluation token"}, status_code=401
                     )(scope, receive, send)
                     return
-                bound_project, generation = binding
+                bound_project, generation = (
+                    marker_cred.project_id,
+                    marker_cred.generation,
+                )
                 if (
                     project_error
                     or project_id != bound_project
@@ -1502,6 +1639,7 @@ class MCPAuthentication:
                         project_id=bound_project,
                         suppress_trajectory=True,
                         evaluation_read_only=True,
+                        allowed_tools=marker_cred.allowed_tools,
                     ),
                     project_context.bind_generation(bound_project, generation),
                 ):

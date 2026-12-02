@@ -368,8 +368,8 @@ def test_migration_0056_seeds_and_backfills_bindings(tmp_path: Path, monkeypatch
         conn.execute("INSERT INTO project_members VALUES ('default', 'm', 'member')")
         conn.execute("INSERT INTO project_members VALUES ('default', 'pm', 'admin')")
         conn.commit()
-    command.upgrade(cfg, "head")
-    command.upgrade(cfg, "head")  # idempotent
+    command.upgrade(cfg, "0056")
+    command.upgrade(cfg, "0056")  # idempotent
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM roles WHERE preset=1").fetchone() == (
             4,
@@ -392,4 +392,4 @@ def test_migration_0056_seeds_and_backfills_bindings(tmp_path: Path, monkeypatch
         assert stored[preset.id] == sorted(preset.permissions)
     from alembic.script import ScriptDirectory
 
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0056"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["0057"]

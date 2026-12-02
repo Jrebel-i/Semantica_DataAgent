@@ -250,6 +250,27 @@ class AgentCredential(Base):
     )
 
 
+class EvalCredential(Base):
+    """Scoped, TTL-limited, project- and tool-bound evaluation credential.
+
+    Stored separately from ``users`` and ``tokens`` so evaluation runs never
+    create human accounts and cannot authenticate on workbench/REST logins.
+    """
+
+    __tablename__ = "eval_credentials"
+    digest: Mapped[str] = mapped_column(primary_key=True)
+    id: Mapped[str] = mapped_column(unique=True, nullable=False)
+    project_id: Mapped[str] = mapped_column(index=True, nullable=False)
+    generation: Mapped[str | None] = mapped_column(nullable=True)
+    allowed_tools: Mapped[str] = mapped_column(nullable=False)
+    created_by: Mapped[str | None] = mapped_column(nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(index=True, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+
 class Setting(Base):
     __tablename__ = "settings"
     key: Mapped[str] = mapped_column(primary_key=True)

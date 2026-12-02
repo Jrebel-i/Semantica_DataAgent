@@ -4394,6 +4394,20 @@
       },
       "EvalTokenCreate": {
         "properties": {
+          "allowed_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Allowed Tools"
+          },
           "generation": {
             "anyOf": [
               {
@@ -4425,6 +4439,54 @@
           "project_id"
         ],
         "title": "EvalTokenCreate",
+        "type": "object"
+      },
+      "EvalTokenIssued": {
+        "properties": {
+          "allowed_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Allowed Tools",
+            "type": "array"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "token",
+          "project_id",
+          "allowed_tools",
+          "expires_at"
+        ],
+        "title": "EvalTokenIssued",
         "type": "object"
       },
       "EvalTokenRevoke": {
@@ -13120,7 +13182,9 @@
           "201": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/EvalTokenIssued"
+                }
               }
             },
             "description": "Successful Response"

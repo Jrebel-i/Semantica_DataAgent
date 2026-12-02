@@ -3611,6 +3611,8 @@ export interface components {
         };
         /** EvalTokenCreate */
         EvalTokenCreate: {
+            /** Allowed Tools */
+            allowed_tools?: string[] | null;
             /** Generation */
             generation?: string | null;
             /** Project Id */
@@ -3620,6 +3622,24 @@ export interface components {
              * @default 86400
              */
             ttl_seconds: number;
+        };
+        /** EvalTokenIssued */
+        EvalTokenIssued: {
+            /** Allowed Tools */
+            allowed_tools: string[];
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Generation */
+            generation?: string | null;
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Token */
+            token: string;
         };
         /** EvalTokenRevoke */
         EvalTokenRevoke: {
@@ -7354,7 +7374,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["EvalTokenIssued"];
                 };
             };
             /** @description Validation Error */

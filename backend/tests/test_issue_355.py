@@ -1,4 +1,4 @@
-"""Regression tests for the evaluation command project parameter (#355)."""
+"""Regression tests for the evaluation command project parameter (#355, updated for #513)."""
 
 from __future__ import annotations
 
@@ -13,14 +13,13 @@ from test_conversation_project import client as client  # noqa: PLC0414
 
 from semantica_dataagent import cli, sql_validation, table_api
 from semantica_dataagent import eval as eval_module
-from semantica_dataagent.auth import Requester
-from semantica_dataagent.db import ProjectMember, sessions
+from semantica_dataagent.db import EvalCredential, ProjectMember, Token, User, sessions
 from semantica_dataagent.eval import (
     _mcp_url_with_project,
-    remove_token,
-    temporary_token,
+    issue_eval_credential,
+    revoke_eval_credential,
 )
-from semantica_dataagent.mcp_project import MCPProjectRejection, resolve_mcp_project
+from semantica_dataagent.mcp_context import resolve_eval_credential
 
 
 def _eval_args(tmp_path: Path, **overrides):
@@ -45,13 +44,17 @@ def _eval_args(tmp_path: Path, **overrides):
 @pytest.fixture
 def run_eval(monkeypatch, tmp_path):
     """Run ``_run_eval`` with recording retrieval/validation fakes."""
+    import semantica_dataagent.eval_freeze  # noqa: F401 - bind real load_questions before monkeypatching
+
     retrieved: list[tuple] = []
     validated: list[tuple] = []
 
     monkeypatch.setattr(
         eval_module,
         "load_questions",
-        lambda path: [SimpleNamespace(id="q1", question="订单", dialect="hive")],
+        lambda path, *, text=None: [
+            SimpleNamespace(id="q1", question="订单", dialect="hive")
+        ],
     )
 
     def fake_run_evaluation(questions, *, retrieve, validate, top_k, mode, **kwargs):
@@ -117,7 +120,8 @@ def test_agent_mode_grants_project_and_passes_it_to_mcp(
 ):
     monkeypatch.delenv("DATAAGENT_EVAL_MCP_TOKEN", raising=False)
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
-    temp_calls: list[str | None] = []
+    issued_calls: list[tuple[str | None, str | None]] = []
+    revoked_ids: list[str] = []
     collected: dict = {}
 
     monkeypatch.setattr(
@@ -126,15 +130,23 @@ def test_agent_mode_grants_project_and_passes_it_to_mcp(
         lambda args, model: (object(), "http://mcp.local/mcp/?mode=stream"),
     )
 
-    def fake_temporary_token(project_id=None):
-        temp_calls.append(project_id)
-        return "eval-token", None
+    def fake_issue_eval_credential(project_id=None, *, generation=None, **_kwargs):
+        issued_calls.append((project_id, generation))
+        return "eval-cred-token", "eval-cred-id"
+
+    def fake_revoke_eval_credential(cred_id):
+        revoked_ids.append(cred_id)
 
     async def fake_collect(questions, **kwargs):
         collected.update(kwargs)
         return {}, {}, {}, {}
 
-    monkeypatch.setattr(eval_module, "temporary_token", fake_temporary_token)
+    monkeypatch.setattr(
+        eval_module, "issue_eval_credential", fake_issue_eval_credential
+    )
+    monkeypatch.setattr(
+        eval_module, "revoke_eval_credential", fake_revoke_eval_credential
+    )
     monkeypatch.setattr(eval_module, "collect_agent_answers", fake_collect)
 
     args = _eval_args(
@@ -145,8 +157,9 @@ def test_agent_mode_grants_project_and_passes_it_to_mcp(
     )
     retrieved, validated = run_eval(args)
 
-    assert temp_calls == ["warehouse-b"]
-    assert collected["mcp_token"] == "eval-token"
+    assert issued_calls == [("warehouse-b", None)]
+    assert revoked_ids == ["eval-cred-id"]
+    assert collected["mcp_token"] == "eval-cred-token"
     query = parse_qs(urlsplit(collected["mcp_url"]).query)
     assert query == {"mode": ["stream"], "project": ["warehouse-b"]}
     assert retrieved == [("订单", "tables", 5, None, "warehouse-b")]
@@ -162,7 +175,9 @@ def test_agent_mode_without_project_keeps_mcp_url(run_eval, monkeypatch, tmp_pat
         cli, "_provider", lambda args, model: (object(), "http://mcp.local/mcp/")
     )
     monkeypatch.setattr(
-        eval_module, "temporary_token", lambda project_id=None: ("eval-token", None)
+        eval_module,
+        "issue_eval_credential",
+        lambda project_id=None, *, generation=None, **_kw: ("eval-token", None),
     )
 
     async def fake_collect(questions, **kwargs):
@@ -190,7 +205,7 @@ def test_mcp_url_with_project_replaces_existing_project_and_keeps_fragment():
     )
 
 
-def test_temporary_token_grants_only_the_target_project(client):
+def test_eval_credential_scopes_only_the_target_project_without_creating_user(client):
     c, admin = client
     project = _project(c, admin, f"i355 {uuid4().hex[:8]}", "warehouse")["id"]
     disabled = c.put(
@@ -200,42 +215,43 @@ def test_temporary_token_grants_only_the_target_project(client):
     )
     assert disabled.status_code == 200, disabled.text
 
-    token, token_id = temporary_token(project)
-    try:
-        with sessions()() as db:
-            member = db.get(ProjectMember, (project, token_id))
-            assert member is not None and member.role == "member"
-            assert db.get(ProjectMember, ("default", token_id)) is None
-
-        requester = Requester(id=token_id, role="user", token=token)
-        assert resolve_mcp_project(requester, None, project) == project
-        assert resolve_mcp_project(requester, None, None) == project
-        with pytest.raises(MCPProjectRejection):
-            resolve_mcp_project(requester, None, "default")
-    finally:
-        remove_token(token_id)
-
     with sessions()() as db:
-        assert db.get(ProjectMember, (project, token_id)) is None
-        assert db.get(ProjectMember, ("default", token_id)) is None
+        users_before = db.query(User).count()
+        tokens_before = db.query(Token).count()
 
-
-def test_temporary_token_without_project_keeps_default_membership(client):
-    token, token_id = temporary_token()
+    token, cred_id = issue_eval_credential(project)
     try:
         with sessions()() as db:
-            member = db.get(ProjectMember, ("default", token_id))
-            assert member is not None and member.role == "member"
-        assert (
-            resolve_mcp_project(
-                Requester(id=token_id, role="user", token=token), None, None
-            )
-            == "default"
-        )
+            assert db.query(User).count() == users_before
+            assert db.query(Token).count() == tokens_before
+            assert db.get(ProjectMember, (project, cred_id)) is None
+            assert db.get(ProjectMember, ("default", cred_id)) is None
+            row = db.query(EvalCredential).filter_by(id=cred_id).one_or_none()
+            assert row is not None and row.project_id == project
+
+        binding = resolve_eval_credential(token)
+        assert binding is not None and binding.project_id == project
+        assert c.get("/api/v1/me", headers=_headers(token)).status_code == 401
+        assert c.get("/api/v1/projects", headers=_headers(token)).status_code == 401
     finally:
-        remove_token(token_id)
+        revoke_eval_credential(cred_id)
+
+    assert resolve_eval_credential(token) is None
+    with sessions()() as db:
+        row = db.query(EvalCredential).filter_by(id=cred_id).one_or_none()
+        assert row is not None and row.revoked_at is not None
 
 
-def test_unknown_project_is_rejected_before_creating_a_token(client):
+def test_eval_credential_without_project_binds_default(client):
+    token, cred_id = issue_eval_credential()
+    try:
+        binding = resolve_eval_credential(token)
+        assert binding is not None and binding.project_id == "default"
+    finally:
+        revoke_eval_credential(cred_id)
+    assert resolve_eval_credential(token) is None
+
+
+def test_unknown_project_is_rejected_before_creating_an_eval_credential(client):
     with pytest.raises(ValueError, match="project not found"):
-        temporary_token(f"missing-{uuid4().hex}")
+        issue_eval_credential(f"missing-{uuid4().hex}")

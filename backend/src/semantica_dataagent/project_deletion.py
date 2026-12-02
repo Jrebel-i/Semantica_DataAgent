@@ -280,8 +280,11 @@ def _delete_database(project_id: str, settings: dict) -> None:
         db.query(PullRecord).filter(PullRecord.project_id == project_id).delete(
             synchronize_session=False
         )
-        from .db import ProjectRoleBinding
+        from .db import EvalCredential, ProjectRoleBinding
 
+        db.query(EvalCredential).filter(EvalCredential.project_id == project_id).delete(
+            synchronize_session=False
+        )
         db.query(ProjectRoleBinding).filter(
             ProjectRoleBinding.project_id == project_id
         ).delete(synchronize_session=False)
