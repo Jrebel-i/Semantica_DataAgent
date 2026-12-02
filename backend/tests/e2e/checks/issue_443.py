@@ -105,3 +105,49 @@ def check_table_and_field_corrections_round_trip(ctx):
         build_id = _wait_for_correction_build(ctx, build_id)
 
     return {"last_build_id": build_id}
+
+
+def check_metric_and_relationship_corrections_round_trip(ctx):
+    build_id = _latest_build(ctx)["id"]
+    for kind, section, key, entry in (
+        (
+            "metric",
+            "metrics",
+            "order-count",
+            {
+                "name": "订单数",
+                "expression": "COUNT(*)",
+                "dialect": "doris",
+                "tables": ["shop.orders"],
+            },
+        ),
+        (
+            "relationship",
+            "relationships",
+            "order_items_to_orders",
+            {
+                "name": "order_items_to_orders",
+                "from_database": "shop",
+                "from_table": "order_items",
+                "from_columns": ["id"],
+                "to_database": "shop",
+                "to_table": "orders",
+                "to_columns": ["id"],
+            },
+        ),
+    ):
+        ref = f"{kind}:{key}"
+        _approve_override(
+            ctx,
+            {
+                "target": ref,
+                "target_kind": "override",
+                "reason": "补充订单语义定义",
+                "structured_patch": {"version": 1, section: {key: entry}},
+            },
+        )
+        doc, _ = load_overrides_file(ctx.source_dir)
+        ctx.require(doc[section].get(key) == entry, f"Missing YAML entry for {ref}")
+        build_id = _wait_for_correction_build(ctx, build_id)
+
+    return {"last_build_id": build_id}
