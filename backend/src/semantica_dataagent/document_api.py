@@ -7,7 +7,7 @@ from pydantic import BaseModel
 
 from . import knowledge, project_context
 from .auth import current_user
-from .project_api import project_scope
+from .project_api import project_permission_scope
 from .project_context import ProjectContext
 
 router = APIRouter()
@@ -117,7 +117,9 @@ def read_category_index(category: str, project_id=None) -> dict:
 @router.get("/api/v1/categories", response_model=list[CategoryView])
 def categories_route(
     _: Annotated[str, Depends(current_user)],
-    scope: Annotated[ProjectContext, Depends(project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.read"))
+    ],
 ):
     return list_categories(scope.project_id)
 
@@ -125,7 +127,9 @@ def categories_route(
 @router.get("/api/v1/category-index", response_model=DocumentView)
 def index_route(
     _: Annotated[str, Depends(current_user)],
-    scope: Annotated[ProjectContext, Depends(project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.read"))
+    ],
     category: str,
 ):
     try:
@@ -137,7 +141,9 @@ def index_route(
 @router.get("/api/v1/document", response_model=DocumentView)
 def document_route(
     _: Annotated[str, Depends(current_user)],
-    scope: Annotated[ProjectContext, Depends(project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.read"))
+    ],
     doc_id: str,
     section: str | None = None,
 ):

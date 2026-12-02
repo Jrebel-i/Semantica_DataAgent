@@ -60,6 +60,24 @@ def test_membership_rows_drive_read_and_manage_access(client):
     project = create_project(c, admin, "Access Docs")
     project_id = project["id"]
     pa = create_token(c, admin, "pa", [{"project_id": project_id, "role": "admin"}])
+    from semantica_dataagent.db import ProjectRoleBinding, sessions
+
+    editor_role = c.post(
+        "/api/v1/admin/roles",
+        headers=headers(admin),
+        json={
+            "name": f"editor-{project_id}",
+            "scope": "project",
+            "delegatable": False,
+            "permissions": ["project.read", "knowledge.edit", "build.run"],
+        },
+    ).json()
+    with sessions().begin() as db:
+        db.add(
+            ProjectRoleBinding(
+                project_id=project_id, user_id=pa["id"], role_id=editor_role["id"]
+            )
+        )
     ua = create_token(c, admin, "ua", [{"project_id": project_id, "role": "member"}])
     outsider = create_token(c, admin, "outsider", [])
 

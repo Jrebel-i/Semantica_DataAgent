@@ -13,9 +13,10 @@ from .auth import Requester
 from .auth import current_requester as rest_requester
 from .db import KnowledgeGap, sessions
 from .mcp_context import current_requester
-from .project_api import admin_project_scope, is_project_admin, project_scope
+from .permissions import evaluate
+from .project_api import project_permission_scope, project_scope
 from .project_audit import actor_name
-from .project_context import ProjectContext
+from .project_context import FROZEN_STATUSES, ProjectContext
 
 router = APIRouter()
 Text = Annotated[str, Field(min_length=1, max_length=20000, pattern=r"\S")]
@@ -62,8 +63,15 @@ def list_gaps(
     scope: Annotated[ProjectContext, Depends(project_scope)],
     requester: Annotated[Requester, Depends(rest_requester)],
 ):
-    can_review = is_project_admin(scope, requester)
     with sessions()() as db:
+        can_review = evaluate(
+            db,
+            requester.id,
+            "correction.review",
+            scope.project_id,
+            project_type=scope.project_type,
+            project_frozen=scope.status in FROZEN_STATUSES,
+        ).allowed
         return [
             GapView.model_validate(row).model_copy(update={"can_review": can_review})
             for row in db.query(KnowledgeGap)
@@ -81,7 +89,9 @@ class GapReview(BaseModel):
 def review_gap(
     gap_id: str,
     body: GapReview,
-    scope: Annotated[ProjectContext, Depends(admin_project_scope)],
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("correction.review"))
+    ],
     requester: Annotated[Requester, Depends(rest_requester)],
 ):
     with sessions().begin() as db:

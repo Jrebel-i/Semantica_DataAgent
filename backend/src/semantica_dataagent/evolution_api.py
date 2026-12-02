@@ -22,7 +22,7 @@ from .db import (
     sessions,
 )
 from .evolution_scheduler import evolution_scheduler, next_run_at_for_config
-from .project_api import admin_project_path_scope
+from .project_api import project_path_permission_scope
 from .project_audit import actor_name, record_project_audit
 from .project_context import (
     ARCHIVED_DETAIL,
@@ -323,13 +323,21 @@ def list_trace_source_plugins(_: Annotated[str, Depends(current_user)]):
     ]
 
 
+_evolution_read_scope = project_path_permission_scope(
+    "evolution.manage", allow_frozen=True
+)
+_evolution_write_scope = project_path_permission_scope(
+    "evolution.manage", allow_frozen=False
+)
+
+
 @router.get(
     "/api/v1/projects/{project_id}/evolution/config",
     response_model=EvolutionConfigView,
 )
 def get_project_evolution_config(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_evolution_read_scope)],
 ):
     return _build_config_view(scope.project_id)
 
@@ -341,7 +349,7 @@ def get_project_evolution_config(
 def put_project_evolution_config(
     project_id: str,
     body: EvolutionConfigUpdate,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_evolution_write_scope)],
     requester: Annotated[Requester, Depends(current_requester)],
 ):
     if scope.status in FROZEN_STATUSES:
@@ -556,7 +564,7 @@ def put_project_evolution_config(
 )
 def trigger_evolution_run(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_evolution_write_scope)],
     requester: Annotated[Requester, Depends(current_requester)],
     body: EvolutionRunTrigger | None = None,
 ):
@@ -598,7 +606,7 @@ def trigger_evolution_run(
 )
 def list_evolution_runs(
     project_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_evolution_read_scope)],
 ):
     with sessions()() as db:
         runs = (
@@ -620,7 +628,7 @@ def list_evolution_runs(
 def get_evolution_run(
     project_id: str,
     run_id: str,
-    scope: Annotated[ProjectContext, Depends(admin_project_path_scope)],
+    scope: Annotated[ProjectContext, Depends(_evolution_read_scope)],
 ):
     with sessions()() as db:
         run = db.get(EvolutionRun, run_id)

@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from . import knowledge
 from .auth import Requester, current_requester, current_user
-from .project_api import project_scope
+from .project_api import project_scope, require_project_permission
 from .project_context import ProjectContext
 
 router = APIRouter()
@@ -68,6 +68,7 @@ def _warehouse_scope(
     if project is not None and project_id is not None and project != project_id:
         raise HTTPException(status_code=422, detail="请只提供一种项目选择")
     scope = project_scope(requester, project if project is not None else project_id)
+    require_project_permission(scope, requester, "knowledge.read")
     if scope.project_type == "document":
         raise HTTPException(status_code=400, detail="文档型项目不支持概念浏览")
     return scope

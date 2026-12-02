@@ -804,11 +804,37 @@ def auth(token):
     return {"Authorization": f"Bearer {token}"}
 
 
+def _grant_project_permissions(
+    client, admin, user_id: str, project_id: str, permissions: list[str]
+):
+    from semantica_dataagent.db import ProjectRoleBinding, sessions
+
+    role = client.post(
+        "/api/v1/admin/roles",
+        headers=admin,
+        json={
+            "name": f"source-editor-{project_id}-{user_id}",
+            "scope": "project",
+            "delegatable": False,
+            "permissions": permissions,
+        },
+    ).json()
+    with sessions().begin() as db:
+        db.add(
+            ProjectRoleBinding(
+                project_id=project_id, user_id=user_id, role_id=role["id"]
+            )
+        )
+
+
 def test_project_admin_can_preview_and_upload_members_cannot(tmp_path, monkeypatch):
     for c, admin, _ in project_client(tmp_path, monkeypatch):
         project = create_project(c, admin, "Upload Docs")
         project_id = project["id"]
         pa = create_token(c, admin, "pa", [{"project_id": project_id, "role": "admin"}])
+        _grant_project_permissions(
+            c, admin, pa["id"], project_id, ["project.read", "knowledge.edit"]
+        )
         member = create_token(
             c, admin, "member", [{"project_id": project_id, "role": "member"}]
         )
@@ -863,6 +889,12 @@ def test_upload_to_project_a_does_not_touch_project_b(tmp_path, monkeypatch):
         )
         pb = create_token(
             c, admin, "pb", [{"project_id": project_b["id"], "role": "admin"}]
+        )
+        _grant_project_permissions(
+            c, admin, pa["id"], project_a["id"], ["project.read", "knowledge.edit"]
+        )
+        _grant_project_permissions(
+            c, admin, pb["id"], project_b["id"], ["project.read", "knowledge.edit"]
         )
         assert (
             c.post(

@@ -14,7 +14,7 @@ from pydantic import (
 
 from . import knowledge
 from .auth import current_user
-from .project_api import project_scope
+from .project_api import project_permission_scope
 from .project_context import DEFAULT_PROJECT_ID, ProjectContext
 
 router = APIRouter()
@@ -111,7 +111,9 @@ class TableView(_OmitOptionalResponseFields):
 @router.get("/api/v1/tables", response_model=list[TableView | TableSummary])
 def tables(
     _: Annotated[str, Depends(current_user)],
-    context: Annotated[ProjectContext, Depends(project_scope)],
+    context: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.read"))
+    ],
     database: str | None = None,
     search: str | None = None,
     view: Literal["summary", "full"] = "full",
@@ -129,7 +131,9 @@ def tables(
 @router.get("/api/v1/tables/{database}/{table}", response_model=TableView)
 def table_detail(
     _: Annotated[str, Depends(current_user)],
-    context: Annotated[ProjectContext, Depends(project_scope)],
+    context: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.read"))
+    ],
     database: str,
     table: str,
     catalog: str | None = None,
@@ -267,7 +271,9 @@ class SearchHit(BaseModel):
 )
 def search_route(
     _: Annotated[str, Depends(current_user)],
-    context: Annotated[ProjectContext, Depends(project_scope)],
+    context: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.query"))
+    ],
     query: Annotated[str, Query(min_length=1)],
     scope: knowledge.SearchScope = "all",
     top_k: Annotated[int, Query(ge=1, le=100)] = 5,

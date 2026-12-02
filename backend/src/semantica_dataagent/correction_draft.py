@@ -18,7 +18,7 @@ from .knowledge_synthesizer import (
 from .knowledge_synthesizer import (
     fetch_node as _fetch_node,
 )
-from .project_api import resolve_project_scope
+from .project_api import require_project_permission, resolve_project_scope
 
 TargetKind = Literal["document", "override", "ossie"]
 
@@ -84,7 +84,10 @@ def draft_correction_in_project(
 ) -> DraftCorrectionResponse:
     """Build a natural-language assisted correction preview via the unified LLM synthesizer."""
     scope = resolve_project_scope(
-        body.project or query_project, requester, allow_frozen=False
+        body.project or query_project, requester, allow_frozen=True
+    )
+    require_project_permission(
+        scope, requester, "correction.submit", allow_frozen=False
     )
 
     question = ""

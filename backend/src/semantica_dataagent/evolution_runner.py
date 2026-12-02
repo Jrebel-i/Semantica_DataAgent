@@ -34,11 +34,20 @@ from .db import (
     sessions,
 )
 from .mcp_context import bind_mcp_context
+from .permissions import (
+    SCHEDULED_EVOLUTION_PRINCIPAL_ID,
+    BackgroundAuthorizationError,
+    SystemPrincipal,
+    authorize_background_initiator,
+    authorize_scheduled_principal,
+)
 from .plugins import TraceBatch, TraceConversation, TraceMessage, TraceQuery
 from .semantic_overrides import GateValidationError
 
 logger = logging.getLogger(__name__)
 
+EVOLUTION_SCHEDULER_ID = SCHEDULED_EVOLUTION_PRINCIPAL_ID
+_SCHEDULED_TRIGGERS = frozenset({"scheduler", "scheduled"})
 DEFAULT_BATCH_SIZE = 10
 _TRACE_OVERLAP = timedelta(minutes=1)
 _MAX_MESSAGE_CHARS = 1500
@@ -615,13 +624,18 @@ def create_evolution_run(
                 )
             evo_cfg.last_triggered_at = claim_utc
             evo_cfg.updated_at = now
+        effective_created_by = (
+            EVOLUTION_SCHEDULER_ID
+            if trigger_type in _SCHEDULED_TRIGGERS
+            else created_by
+        )
         run = EvolutionRun(
             id=uuid.uuid4().hex,
             project_id=project_id,
             trigger_type=trigger_type,
             status="running",
             signal_summary=json.dumps(init_summary, ensure_ascii=False),
-            created_by=created_by,
+            created_by=effective_created_by,
             started_at=now,
             created_at=now,
         )
@@ -649,6 +663,7 @@ def execute_evolution_run(
         if run_row.status != "running":
             return serialize_run(run_row)
         project_id = run_row.project_id
+        trigger_type = run_row.trigger_type
         created_by = run_row.created_by
         init_summary = _loads_json(run_row.signal_summary, {})
         if not isinstance(init_summary, dict):
@@ -694,7 +709,34 @@ def execute_evolution_run(
             progress["processed_trace_ids"] = processed_ids
         return progress
 
+    system_principal = (
+        SystemPrincipal(
+            id=EVOLUTION_SCHEDULER_ID,
+            task="scheduled_evolution",
+            project_id=project_id,
+        )
+        if trigger_type in _SCHEDULED_TRIGGERS
+        else None
+    )
+
+    def _authorize_stage() -> Requester:
+        with sessions()() as db:
+            if system_principal is not None:
+                return authorize_scheduled_principal(
+                    db,
+                    system_principal,
+                    project_id=project_id,
+                    task="scheduled_evolution",
+                )
+            return authorize_background_initiator(
+                db,
+                user_id=created_by,
+                permission="evolution.manage",
+                project_id=project_id,
+            )
+
     try:
+        actor = _authorize_stage()
         if trace_source is not None:
             plugin = trace_source
             plugin_id = str(getattr(trace_source, "id", "custom"))
@@ -761,15 +803,10 @@ def execute_evolution_run(
             "window_until": _iso_utc(window_until),
         }
 
-        actor = Requester(
-            id=created_by or "evolution-scheduler",
-            role="admin",
-            token="",
-            project_id=project_id,
-        )
         chunk_size = max(1, int(batch_size))
 
         for start in range(0, traces_fetched, chunk_size):
+            actor = _authorize_stage()
             batch = conversations[start : start + chunk_size]
             description, raw_evidence, sql_blocks, trace_ids, message_summary = (
                 _build_batch_inputs(
@@ -819,6 +856,7 @@ def execute_evolution_run(
                     l1_rejected += 1
                     continue
                 try:
+                    actor = _authorize_stage()
                     created = _persist_evolution_proposal(
                         project_id=project_id,
                         run_id=run_id,
@@ -870,6 +908,20 @@ def execute_evolution_run(
         finished = datetime.now(UTC)
         summary_payload.update(proposal_progress(known=True), summary=summary_msg)
         with sessions().begin() as db:
+            if system_principal is not None:
+                authorize_scheduled_principal(
+                    db,
+                    system_principal,
+                    project_id=project_id,
+                    task="scheduled_evolution",
+                )
+            else:
+                authorize_background_initiator(
+                    db,
+                    user_id=created_by,
+                    permission="evolution.manage",
+                    project_id=project_id,
+                )
             run = db.get(EvolutionRun, run_id)
             if run is None:
                 raise LookupError(f"Evolution run {run_id} not found")
@@ -899,6 +951,22 @@ def execute_evolution_run(
             db.flush()
             return serialize_run(run)
 
+    except BackgroundAuthorizationError as exc:
+        err_text = _scrub_error(exc.reason, secrets)
+        return _mark_run_failed(
+            run_id,
+            stop_reason=exc.code,
+            error=err_text,
+            extra_summary={
+                **summary_payload,
+                **proposal_progress(known=model_returned),
+                "trace_source_plugin": plugin_id,
+                "window_since": _iso_utc(window_since),
+                "window_until": _iso_utc(window_until),
+                "blocked_reason": exc.code,
+                "summary": err_text,
+            },
+        )
     except EvolutionConfigError as exc:
         return _mark_run_failed(
             run_id,
