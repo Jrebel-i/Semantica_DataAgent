@@ -442,7 +442,7 @@ def test_offline_migration_isolated_drill_live_auth_legacy_permissions_and_attri
     )
     assert _schema_version(source_db) == "0054"
     assert _schema_version(isolated_backup) == "0054"
-    assert _schema_version(isolated_db) == "0057"
+    assert _schema_version(isolated_db) == "0058"
 
     # Read-only CLI verify passes on isolated copy
     assert (
@@ -484,7 +484,7 @@ def test_offline_migration_isolated_drill_live_auth_legacy_permissions_and_attri
         source_dirs=[source_repo],
     )
     assert result.before_revision == "0054"
-    assert result.after_revision == "0057"
+    assert result.after_revision == "0058"
     assert result.verification.ok
     assert result.triage_applied["eval"] == ["tok-eval-orphan-confirmed"]
     assert result.triage_applied["unconfirmed"] == ["tok-eval-orphan-unconfirmed"]
@@ -745,7 +745,7 @@ def test_offline_migration_rollback_drill_and_last_admin_protection(
         source_dirs=[source_repo],
     )
     assert ok_result.verification.ok
-    assert _schema_version(db_path) == "0057"
+    assert _schema_version(db_path) == "0058"
 
     assert (
         cli.main(["migrate-rollback", "--backup", str(backup_ok), "--db", str(db_path)])

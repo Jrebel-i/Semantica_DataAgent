@@ -82,6 +82,30 @@ def _backup_database(path: Path) -> Path:
     return destination
 
 
+def _check_offline_legacy_migration_gate(path: Path) -> None:
+    from .legacy_migration import database_requires_offline_legacy_migration
+
+    if database_requires_offline_legacy_migration(path):
+        raise MigrationError(
+            f"database {path} contains legacy pre-0055 tokens and cannot be "
+            "auto-upgraded directly; run `semantica-dataagent migrate-triage` "
+            "followed by `semantica-dataagent migrate-offline` during a "
+            "write-drained maintenance window"
+        )
+
+
+def _check_legacy_migration_verified_for_serve(path: Path) -> None:
+    from .legacy_migration import database_missing_offline_verification
+
+    if database_missing_offline_verification(path):
+        raise MigrationError(
+            f"database {path} was upgraded from legacy pre-0055 tokens without "
+            "completing verified offline triage; run "
+            "`semantica-dataagent migrate-triage` and "
+            "`semantica-dataagent migrate-offline` before starting the server"
+        )
+
+
 def migrate_database() -> MigrationResult:
     path = Path(os.environ["DATAAGENT_DB_PATH"])
     config = _migration_config()
@@ -96,6 +120,8 @@ def migrate_database() -> MigrationResult:
     if before == target:
         print(f"version after: {target}", flush=True)
         return MigrationResult(path, before, target, None)
+
+    _check_offline_legacy_migration_gate(path)
 
     try:
         backup = _backup_database(path)
@@ -118,6 +144,8 @@ def migrate_database() -> MigrationResult:
 
 def initialize() -> str:
     Fernet(os.environ["DATAAGENT_ENCRYPTION_KEY"].encode())
+    path = Path(os.environ["DATAAGENT_DB_PATH"])
+    _check_offline_legacy_migration_gate(path)
     config = _migration_config()
     command.upgrade(config, "head")
     with sessions().begin() as db:
@@ -804,6 +832,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "serve":
         try:
             migrate_database()
+            _check_legacy_migration_verified_for_serve(
+                Path(os.environ["DATAAGENT_DB_PATH"])
+            )
         except MigrationError as exc:
             print(f"serve aborted: {exc}", file=sys.stderr)
             return 1

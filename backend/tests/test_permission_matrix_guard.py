@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -99,6 +100,10 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/projects/{project_id}/restore"): "platform:project.lifecycle",
     ("POST", "/api/v1/projects/{project_id}/delete"): "platform:project.lifecycle",
     ("GET", "/api/v1/projects/{project_id}/members"): "project:member.manage",
+    (
+        "GET",
+        "/api/v1/projects/{project_id}/delegatable-roles",
+    ): "project:member.manage",
     (
         "PUT",
         "/api/v1/projects/{project_id}/members/{token_id}",
@@ -304,6 +309,25 @@ def test_every_rest_route_is_declared_in_permission_manifest():
             assert perm in ALL_PERMISSIONS, (
                 f"Unknown permission {perm!r} on {method} {path}"
             )
+
+
+def test_protected_rest_manifest_rejects_anonymous_requests(tmp_path, monkeypatch):
+    from semantica_dataagent.app import app
+    from semantica_dataagent.cli import initialize
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "anonymous-matrix.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    initialize()
+    failures = []
+    with TestClient(app, raise_server_exceptions=False) as client:
+        for (method, path), policy in REST_PERMISSION_MANIFEST.items():
+            if policy in {"public", "anonymous_share", "signed_download"}:
+                continue
+            url = re.sub(r"\{[^}]+\}", "1", path)
+            response = client.request(method, url, json={})
+            if response.status_code != 401:
+                failures.append((method, path, response.status_code))
+    assert not failures
 
 
 def test_every_mcp_tool_is_declared_in_mcp_tool_permissions():

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -22,10 +23,15 @@ from .db import (
     Role,
     Token,
     User,
+    UserAudit,
     digest,
     sessions,
 )
-from .permissions import ensure_explicit_project_managers_remain
+from .permissions import (
+    ensure_explicit_project_managers_remain,
+    is_active_platform_admin,
+    role_permissions,
+)
 from .project_api import ensure_default_project_member
 
 router = APIRouter()
@@ -41,6 +47,12 @@ class AdminUserProjectInput(BaseModel):
 class AdminUserProjectView(BaseModel):
     project_id: str
     role: Literal["admin", "member"]
+
+
+class AdminUserProjectBindingView(BaseModel):
+    project_id: str
+    role_ids: list[str]
+    compat_role: Literal["admin", "member"]
 
 
 class AdminUserCreate(BaseModel):
@@ -61,6 +73,8 @@ class AdminUserView(BaseModel):
     last_used_at: UtcDatetime | None
     created_at: UtcDatetime
     projects: list[AdminUserProjectView]
+    platform_role_ids: list[str]
+    project_bindings: list[AdminUserProjectBindingView]
 
 
 class AdminUserIssued(AdminUserView):
@@ -95,6 +109,50 @@ def _sync_compat_token(db, user: User) -> None:
     )
 
 
+def _actor_id(actor: Requester | str) -> str:
+    return actor.id if isinstance(actor, Requester) else str(actor)
+
+
+def _record_user_audit_in_tx(
+    db,
+    *,
+    actor: Requester | str,
+    target_user_id: str,
+    action: str,
+    detail: dict,
+    created_at: datetime | None = None,
+) -> dict:
+    """Persist a user audit event in the active write transaction and return its committed payload."""
+    ts = created_at or datetime.now(UTC)
+    payload = dict(detail)
+    row = UserAudit(
+        actor_id=_actor_id(actor),
+        target_user_id=target_user_id,
+        action=action,
+        detail=json.dumps(payload, ensure_ascii=False, sort_keys=True),
+        created_at=ts,
+    )
+    db.add(row)
+    db.flush()
+    return {
+        "audit_id": row.id,
+        "action": action,
+        "target_user_id": target_user_id,
+        "detail": payload,
+    }
+
+
+def _reverify_platform_admin_actor(db, actor: Requester | str) -> None:
+    """Re-verify live platform admin authorization inside a ``BEGIN IMMEDIATE`` transaction."""
+    if not isinstance(actor, Requester):
+        return
+    caller = db.get(User, actor.id)
+    if caller is None or caller.status != "active":
+        raise HTTPException(status_code=401, detail="Invalid token")
+    if not is_active_platform_admin(db, caller.id):
+        raise HTTPException(status_code=403, detail="Admin required")
+
+
 def ensure_active_admin_remains(
     db,
     *,
@@ -107,9 +165,10 @@ def ensure_active_admin_remains(
     this helper so concurrent disable/revoke/role-change transactions serialize.
     """
     remaining = (
-        db.query(User)
+        db.query(User.id)
+        .join(PlatformRoleBinding, PlatformRoleBinding.user_id == User.id)
         .filter(
-            User.role == "admin",
+            PlatformRoleBinding.role_id == "platform_admin",
             User.status == "active",
             User.id != excluding_user_id,
         )
@@ -127,6 +186,45 @@ def user_view(db, row: User) -> AdminUserView:
         .order_by(ProjectMember.project_id)
         .all()
     ]
+    platform_role_ids = sorted(
+        item[0]
+        for item in db.query(PlatformRoleBinding.role_id)
+        .filter(PlatformRoleBinding.user_id == row.id)
+        .all()
+    )
+    by_project: dict[str, list[str]] = {}
+    for project_id, role_id in (
+        db.query(ProjectRoleBinding.project_id, ProjectRoleBinding.role_id)
+        .filter(ProjectRoleBinding.user_id == row.id)
+        .order_by(ProjectRoleBinding.project_id, ProjectRoleBinding.role_id)
+        .all()
+    ):
+        by_project.setdefault(project_id, []).append(role_id)
+    role_ids_needed = {rid for rids in by_project.values() for rid in rids}
+    roles_by_id = (
+        {r.id: r for r in db.query(Role).filter(Role.id.in_(role_ids_needed)).all()}
+        if role_ids_needed
+        else {}
+    )
+    project_bindings = []
+    for project_id in sorted(by_project):
+        rids = sorted(set(by_project[project_id]))
+        compat: Literal["admin", "member"] = (
+            "admin"
+            if any(
+                rid in roles_by_id
+                and "member.manage" in role_permissions(roles_by_id[rid])
+                for rid in rids
+            )
+            else "member"
+        )
+        project_bindings.append(
+            AdminUserProjectBindingView(
+                project_id=project_id,
+                role_ids=rids,
+                compat_role=compat,
+            )
+        )
     return AdminUserView(
         id=row.id,
         name=row.name,
@@ -137,6 +235,8 @@ def user_view(db, row: User) -> AdminUserView:
         last_used_at=row.last_used_at,
         created_at=row.created_at,
         projects=projects,
+        platform_role_ids=platform_role_ids,
+        project_bindings=project_bindings,
     )
 
 
@@ -152,6 +252,7 @@ def create_user_tx(
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         try:
+            _reverify_platform_admin_actor(db, actor)
             row = User(
                 credential_digest=digest(plaintext),
                 name=name,
@@ -190,20 +291,28 @@ def create_user_tx(
                         )
             _sync_compat_token(db, row)
             view = user_view(db, row)
+            audit_event = _record_user_audit_in_tx(
+                db,
+                actor=actor,
+                target_user_id=view.id,
+                action="user.create",
+                detail={
+                    "role": view.role,
+                    "status": view.status,
+                    "credential_version": view.credential_version,
+                },
+                created_at=now,
+            )
             db.commit()
         except Exception:
             db.rollback()
             raise
     record_audit_event(
         actor=actor,
-        action="user.create",
+        action=audit_event["action"],
         target_type="user",
-        target_id=view.id,
-        details={
-            "role": view.role,
-            "status": view.status,
-            "credential_version": view.credential_version,
-        },
+        target_id=audit_event["target_user_id"],
+        details={**audit_event["detail"], "audit_id": audit_event["audit_id"]},
     )
     return AdminUserIssued(**view.model_dump(), token=plaintext)
 
@@ -219,6 +328,7 @@ def reset_user_token_tx(
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         try:
+            _reverify_platform_admin_actor(db, actor)
             row = db.get(User, user_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="User not found")
@@ -248,16 +358,24 @@ def reset_user_token_tx(
             db.flush()
             _sync_compat_token(db, row)
             view = user_view(db, row)
+            audit_event = _record_user_audit_in_tx(
+                db,
+                actor=actor,
+                target_user_id=view.id,
+                action="user.reset_token",
+                detail={"credential_version": view.credential_version},
+                created_at=now,
+            )
             db.commit()
         except Exception:
             db.rollback()
             raise
     record_audit_event(
         actor=actor,
-        action="user.reset_token",
+        action=audit_event["action"],
         target_type="user",
-        target_id=view.id,
-        details={"credential_version": view.credential_version},
+        target_id=audit_event["target_user_id"],
+        details={**audit_event["detail"], "audit_id": audit_event["audit_id"]},
     )
     return AdminUserIssued(**view.model_dump(), token=plaintext)
 
@@ -272,10 +390,11 @@ def disable_user_tx(
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         try:
+            _reverify_platform_admin_actor(db, actor)
             row = db.get(User, user_id)
             if row is None:
                 raise HTTPException(status_code=404, detail=not_found_detail)
-            if row.status == "active" and row.role == "admin":
+            if is_active_platform_admin(db, row.id):
                 ensure_active_admin_remains(
                     db,
                     excluding_user_id=row.id,
@@ -299,19 +418,26 @@ def disable_user_tx(
             db.flush()
             _sync_compat_token(db, row)
             view = user_view(db, row)
+            audit_event = _record_user_audit_in_tx(
+                db,
+                actor=actor,
+                target_user_id=view.id,
+                action="user.disable",
+                detail={
+                    "status": view.status,
+                    "credential_version": view.credential_version,
+                },
+            )
             db.commit()
         except Exception:
             db.rollback()
             raise
     record_audit_event(
         actor=actor,
-        action="user.disable",
+        action=audit_event["action"],
         target_type="user",
-        target_id=view.id,
-        details={
-            "status": view.status,
-            "credential_version": view.credential_version,
-        },
+        target_id=audit_event["target_user_id"],
+        details={**audit_event["detail"], "audit_id": audit_event["audit_id"]},
     )
     return view
 
@@ -327,6 +453,7 @@ def restore_user_tx(
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         try:
+            _reverify_platform_admin_actor(db, actor)
             row = db.get(User, user_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="User not found")
@@ -354,19 +481,27 @@ def restore_user_tx(
             db.flush()
             _sync_compat_token(db, row)
             view = user_view(db, row)
+            audit_event = _record_user_audit_in_tx(
+                db,
+                actor=actor,
+                target_user_id=view.id,
+                action="user.restore",
+                detail={
+                    "status": view.status,
+                    "credential_version": view.credential_version,
+                },
+                created_at=now,
+            )
             db.commit()
         except Exception:
             db.rollback()
             raise
     record_audit_event(
         actor=actor,
-        action="user.restore",
+        action=audit_event["action"],
         target_type="user",
-        target_id=view.id,
-        details={
-            "status": view.status,
-            "credential_version": view.credential_version,
-        },
+        target_id=audit_event["target_user_id"],
+        details={**audit_event["detail"], "audit_id": audit_event["audit_id"]},
     )
     return AdminUserIssued(**view.model_dump(), token=plaintext)
 
@@ -461,6 +596,7 @@ def set_admin_user_platform_roles(
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         try:
+            _reverify_platform_admin_actor(db, actor)
             row = db.get(User, user_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="User not found")
@@ -476,12 +612,26 @@ def set_admin_user_platform_roles(
                         detail="Only platform-scoped roles can be bound at platform level",
                     )
             has_admin_now = "platform_admin" in target_role_ids
-            if row.status == "active" and row.role == "admin" and not has_admin_now:
+            if is_active_platform_admin(db, row.id) and not has_admin_now:
                 ensure_active_admin_remains(
                     db,
                     excluding_user_id=row.id,
                     detail="Cannot remove the last active platform admin role",
                 )
+            if row.status == "active":
+                bound_projects = [
+                    item[0]
+                    for item in db.query(ProjectRoleBinding.project_id)
+                    .filter(ProjectRoleBinding.user_id == row.id)
+                    .distinct()
+                    .all()
+                ]
+                if bound_projects:
+                    ensure_explicit_project_managers_remain(
+                        db,
+                        bound_projects,
+                        platform_role_ids_override={row.id: frozenset(target_role_ids)},
+                    )
             row.role = "admin" if has_admin_now else "user"
             db.flush()
             db.query(PlatformRoleBinding).filter(
@@ -497,15 +647,22 @@ def set_admin_user_platform_roles(
                 )
             _sync_compat_token(db, row)
             view = user_view(db, row)
+            audit_event = _record_user_audit_in_tx(
+                db,
+                actor=actor,
+                target_user_id=view.id,
+                action="user.roles_update",
+                detail={"role_ids": target_role_ids},
+            )
             db.commit()
         except Exception:
             db.rollback()
             raise
     record_audit_event(
         actor=actor,
-        action="user.platform_roles",
+        action=audit_event["action"],
         target_type="user",
-        target_id=view.id,
-        details={"role_ids": target_role_ids},
+        target_id=audit_event["target_user_id"],
+        details={**audit_event["detail"], "audit_id": audit_event["audit_id"]},
     )
     return view

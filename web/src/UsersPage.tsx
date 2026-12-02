@@ -56,6 +56,10 @@ export function UsersPage({
   const [rows, setRows] = useState<UserRow[]>([]);
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [platformRoles, setPlatformRoles] = useState<RoleRow[]>([]);
+  const [projectRoles, setProjectRoles] = useState<RoleRow[]>([]);
+  const [bindingProjectId, setBindingProjectId] = useState<string>();
+  const [bindingRoleIds, setBindingRoleIds] = useState<string[]>([]);
+  const [bindingBusy, setBindingBusy] = useState(false);
   const [error, setError] = useState("");
 
   // Create user modal
@@ -113,6 +117,9 @@ export function UsersPage({
       }
       if (roleRes.ok) {
         const catalog = (await roleRes.json()) as { roles?: RoleRow[] };
+        setProjectRoles(
+          (catalog.roles ?? []).filter((item) => item.scope === "project"),
+        );
         setPlatformRoles(
           (catalog.roles ?? []).filter((item) => item.scope === "platform"),
         );
@@ -285,6 +292,33 @@ export function UsersPage({
     }
   }
 
+  async function saveProjectBinding() {
+    if (!rolesTarget || !bindingProjectId || bindingBusy) return;
+    const target = rolesTarget;
+    const url = `/api/v1/projects/${encodeURIComponent(bindingProjectId)}/members/${encodeURIComponent(target.id)}`;
+    setBindingBusy(true);
+    setRolesError("");
+    try {
+      const response = await fetch(url, {
+        method: bindingRoleIds.length ? "PUT" : "DELETE",
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: bindingRoleIds.length
+          ? JSON.stringify({ role_ids: bindingRoleIds })
+          : undefined,
+      });
+      if (!response.ok) {
+        setRolesError(await readErrorDetail(response, t.userError));
+        return;
+      }
+      setRolesTarget(null);
+      void refresh();
+    } catch {
+      setRolesError(t.userError);
+    } finally {
+      setBindingBusy(false);
+    }
+  }
+
   async function handleSavePlatformRoles() {
     if (!rolesTarget) return;
     try {
@@ -425,8 +459,11 @@ export function UsersPage({
                       autoInsertSpace={false}
                       onClick={() => {
                         setRolesTarget(row);
+                        setBindingProjectId(undefined);
+                        setBindingRoleIds([]);
                         setSelectedRoleIds(
-                          row.role === "admin" ? ["platform_admin"] : [],
+                          row.platform_role_ids ??
+                            (row.role === "admin" ? ["platform_admin"] : []),
                         );
                         setRolesError("");
                       }}
@@ -671,6 +708,7 @@ export function UsersPage({
             <Button
               autoInsertSpace={false}
               key="save"
+              disabled={bindingBusy}
               type="primary"
               onClick={() => void handleSavePlatformRoles()}
             >
@@ -691,6 +729,61 @@ export function UsersPage({
                 label: `${item.name} (${item.id})`,
               }))}
             />
+            {rolesTarget.role !== "admin" &&
+              Array.isArray(rolesTarget.project_bindings) && (
+                <>
+                  <Typography.Text>{t.tokenProjects}</Typography.Text>
+                  <Select
+                    aria-label={t.selectProjects}
+                    placeholder={t.selectProjects}
+                    style={{ width: "100%" }}
+                    value={bindingProjectId}
+                    disabled={bindingBusy}
+                    options={projects
+                      .filter((project) => project.status === "active")
+                      .map((project) => ({
+                        value: project.id,
+                        label: project.name,
+                      }))}
+                    onChange={(id) => {
+                      setBindingProjectId(id);
+                      setBindingRoleIds(
+                        rolesTarget.project_bindings.find(
+                          (item) => item.project_id === id,
+                        )?.role_ids ?? [],
+                      );
+                    }}
+                  />
+                  {bindingProjectId && (
+                    <>
+                      <Select
+                        mode="multiple"
+                        aria-label={t.selectProjectRole}
+                        value={bindingRoleIds}
+                        disabled={bindingBusy}
+                        style={{ width: "100%" }}
+                        options={projectRoles.map((item) => ({
+                          value: item.id,
+                          label: item.name,
+                        }))}
+                        onChange={setBindingRoleIds}
+                      />
+                      <Button
+                        loading={bindingBusy}
+                        disabled={
+                          !bindingRoleIds.length &&
+                          !rolesTarget.project_bindings.some(
+                            (item) => item.project_id === bindingProjectId,
+                          )
+                        }
+                        onClick={() => void saveProjectBinding()}
+                      >
+                        {bindingRoleIds.length ? t.save : t.removeMember}
+                      </Button>
+                    </>
+                  )}
+                </>
+              )}
           </Space>
         </Modal>
       )}

@@ -1430,3 +1430,38 @@ test("admin can view and toggle correction review policy switch without obsolete
   expect(await screen.findByText("项目已归档")).toBeTruthy();
   expect(corrSwitch.getAttribute("aria-checked")).toBe("false");
 });
+
+test("loads delegatable roles and gates each project setting on its own permission", async () => {
+  const t = getMessages("zh");
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === "/api/v1/projects") {
+      return Response.json([
+        projectRow({
+          my_role: "member",
+          permissions: ["project.read", "member.manage", "executor.manage"],
+        }),
+      ]);
+    }
+    if (url.endsWith("/delegatable-roles")) {
+      return Response.json([{ id: "custom_reader", name: "自定义只读" }]);
+    }
+    return Response.json([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<ProjectsPage token="test" messages={t} includeMemberProjects />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: t.projectMembers }),
+  );
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/v1/projects/default/delegatable-roles",
+      expect.anything(),
+    ),
+  );
+  expect(screen.queryByRole("button", { name: t.adapterSave })).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: t.addPullerInstance }),
+  ).toBeNull();
+  expect(screen.getByRole("button", { name: t.executorSave })).toBeTruthy();
+  await chooseOption(t.selectProjectRole, "自定义只读");
+});

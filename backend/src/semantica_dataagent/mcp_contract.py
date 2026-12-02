@@ -291,6 +291,57 @@ def install_contract(server):
         with sessions()() as db:
             return effective_permissions(db, user_id, project_id)
 
+    def _verify_live_agent_credential(caller, project_id: str) -> None:
+        from .db import AgentCredential, Project, Turn, User, digest
+        from .project_context import ARCHIVED_DETAIL, FROZEN_STATUSES
+
+        with sessions()() as db:
+            scoped = db.get(AgentCredential, digest(caller.token))
+            if (
+                scoped is None
+                or scoped.owner_id != caller.id
+                or scoped.project_id != project_id
+            ):
+                from .query_api import _audit_mcp_rejection
+
+                with sessions().begin() as audit_db:
+                    _audit_mcp_rejection(
+                        audit_db, caller.id, 401, "agent_credential_invalid"
+                    )
+                raise ToolInvalidInput("Invalid token")
+            project = db.get(Project, scoped.project_id)
+            if project is None:
+                raise ToolInvalidInput("Project not found")
+            if project.status in FROZEN_STATUSES:
+                raise ToolInvalidInput(ARCHIVED_DETAIL)
+            turn = db.get(Turn, scoped.turn_id)
+            owner = db.get(User, scoped.owner_id)
+            if (
+                turn is None
+                or turn.status != "running"
+                or turn.conversation_id != scoped.conversation_id
+                or owner is None
+                or owner.status != "active"
+                or owner.credential_version != scoped.credential_version
+            ):
+                from .query_api import _audit_mcp_rejection
+
+                with sessions().begin() as audit_db:
+                    _audit_mcp_rejection(
+                        audit_db, caller.id, 401, "agent_credential_revoked"
+                    )
+                raise ToolInvalidInput("Invalid token")
+            if "project.read" not in effective_permissions(
+                db, owner.id, scoped.project_id
+            ):
+                from .query_api import _audit_mcp_rejection
+
+                with sessions().begin() as audit_db:
+                    _audit_mcp_rejection(
+                        audit_db, caller.id, 403, "agent_project_access"
+                    )
+                raise ToolInvalidInput("Project not found")
+
     def _check_tool_permission(
         tool_name: str, user_id: str, project_id: str, project_type: str
     ) -> None:
@@ -340,36 +391,42 @@ def install_contract(server):
             project_id = None
         allowed_tools = current_allowed_tools()
         caller = _requester.get()
+        is_eval_cred = caller is not None and caller.credential_type == "eval"
         caller_perms: frozenset[str] | None = None
+        agent_invalid = False
         if (
-            allowed_tools is None
+            not is_eval_cred
             and caller is not None
             and project_type is not None
             and project_id is not None
         ):
-            try:
-                caller_perms = await asyncio.to_thread(
-                    _caller_permissions, caller.id, project_id
-                )
-            except Exception:  # noqa: BLE001 - fail closed when permissions cannot be checked
-                caller_perms = frozenset()
+            if caller.credential_type == "agent":
+                try:
+                    await asyncio.to_thread(
+                        _verify_live_agent_credential, caller, project_id
+                    )
+                except Exception:  # noqa: BLE001 - fail closed when agent credential is invalid
+                    agent_invalid = True
+            if not agent_invalid:
+                try:
+                    caller_perms = await asyncio.to_thread(
+                        _caller_permissions, caller.id, project_id
+                    )
+                except Exception:  # noqa: BLE001 - fail closed when permissions cannot be checked
+                    caller_perms = frozenset()
         result.root.tools = (
             []
-            if project_type is None
+            if project_type is None or agent_invalid
             else [
                 tool
                 for tool in result.root.tools
                 if supports_tool(project_type, tool.name)
+                and (allowed_tools is None or tool.name in allowed_tools)
                 and (
-                    (allowed_tools is not None and tool.name in allowed_tools)
-                    or (
-                        allowed_tools is None
-                        and (
-                            caller_perms is None
-                            or MCP_TOOL_PERMISSIONS.get(tool.name) is None
-                            or MCP_TOOL_PERMISSIONS[tool.name] in caller_perms
-                        )
-                    )
+                    is_eval_cred
+                    or caller_perms is None
+                    or MCP_TOOL_PERMISSIONS.get(tool.name) is None
+                    or MCP_TOOL_PERMISSIONS[tool.name] in caller_perms
                 )
             ]
         )
@@ -398,13 +455,17 @@ def install_contract(server):
                 and arguments.get("scope") == "docs"
             )
             caller = _requester.get()
+            is_eval_cred = caller is not None and caller.credential_type == "eval"
             project_id = (
                 await asyncio.to_thread(current_project_id)
-                if is_warehouse_docs_search
-                or (caller is not None and name in MCP_TOOL_PERMISSIONS)
+                if is_warehouse_docs_search or (caller is not None and not is_eval_cred)
                 else None
             )
-            if allowed_tools is None and caller is not None and project_id is not None:
+            if caller is not None and not is_eval_cred and project_id is not None:
+                if caller.credential_type == "agent":
+                    await asyncio.to_thread(
+                        _verify_live_agent_credential, caller, project_id
+                    )
                 await asyncio.to_thread(
                     _check_tool_permission, name, caller.id, project_id, project_type
                 )

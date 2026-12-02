@@ -77,6 +77,20 @@
             "title": "Name",
             "type": "string"
           },
+          "platform_role_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Platform Role Ids",
+            "type": "array"
+          },
+          "project_bindings": {
+            "items": {
+              "$ref": "#/components/schemas/AdminUserProjectBindingView"
+            },
+            "title": "Project Bindings",
+            "type": "array"
+          },
           "projects": {
             "items": {
               "$ref": "#/components/schemas/AdminUserProjectView"
@@ -115,9 +129,41 @@
           "last_used_at",
           "created_at",
           "projects",
+          "platform_role_ids",
+          "project_bindings",
           "token"
         ],
         "title": "AdminUserIssued",
+        "type": "object"
+      },
+      "AdminUserProjectBindingView": {
+        "properties": {
+          "compat_role": {
+            "enum": [
+              "admin",
+              "member"
+            ],
+            "title": "Compat Role",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "role_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Role Ids",
+            "type": "array"
+          }
+        },
+        "required": [
+          "project_id",
+          "role_ids",
+          "compat_role"
+        ],
+        "title": "AdminUserProjectBindingView",
         "type": "object"
       },
       "AdminUserProjectInput": {
@@ -201,6 +247,20 @@
             "title": "Name",
             "type": "string"
           },
+          "platform_role_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Platform Role Ids",
+            "type": "array"
+          },
+          "project_bindings": {
+            "items": {
+              "$ref": "#/components/schemas/AdminUserProjectBindingView"
+            },
+            "title": "Project Bindings",
+            "type": "array"
+          },
           "projects": {
             "items": {
               "$ref": "#/components/schemas/AdminUserProjectView"
@@ -234,7 +294,9 @@
           "issued_at",
           "last_used_at",
           "created_at",
-          "projects"
+          "projects",
+          "platform_role_ids",
+          "project_bindings"
         ],
         "title": "AdminUserView",
         "type": "object"
@@ -14534,6 +14596,54 @@
           }
         ],
         "summary": "Set Project Auto Build"
+      }
+    },
+    "/api/v1/projects/{project_id}/delegatable-roles": {
+      "get": {
+        "operationId": "list_project_delegatable_roles_api_v1_projects__project_id__delegatable_roles_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RoleView"
+                  },
+                  "title": "Response List Project Delegatable Roles Api V1 Projects  Project Id  Delegatable Roles Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Project Delegatable Roles"
       }
     },
     "/api/v1/projects/{project_id}/delete": {

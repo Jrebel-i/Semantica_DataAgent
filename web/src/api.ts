@@ -1067,6 +1067,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/delegatable-roles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Project Delegatable Roles */
+        get: operations["list_project_delegatable_roles_api_v1_projects__project_id__delegatable_roles_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/delete": {
         parameters: {
             query?: never;
@@ -2124,6 +2141,10 @@ export interface components {
             last_used_at: string | null;
             /** Name */
             name: string;
+            /** Platform Role Ids */
+            platform_role_ids: string[];
+            /** Project Bindings */
+            project_bindings: components["schemas"]["AdminUserProjectBindingView"][];
             /** Projects */
             projects: components["schemas"]["AdminUserProjectView"][];
             /**
@@ -2138,6 +2159,18 @@ export interface components {
             status: "active" | "disabled";
             /** Token */
             token: string;
+        };
+        /** AdminUserProjectBindingView */
+        AdminUserProjectBindingView: {
+            /**
+             * Compat Role
+             * @enum {string}
+             */
+            compat_role: "admin" | "member";
+            /** Project Id */
+            project_id: string;
+            /** Role Ids */
+            role_ids: string[];
         };
         /** AdminUserProjectInput */
         AdminUserProjectInput: {
@@ -2179,6 +2212,10 @@ export interface components {
             last_used_at: string | null;
             /** Name */
             name: string;
+            /** Platform Role Ids */
+            platform_role_ids: string[];
+            /** Project Bindings */
+            project_bindings: components["schemas"]["AdminUserProjectBindingView"][];
             /** Projects */
             projects: components["schemas"]["AdminUserProjectView"][];
             /**
@@ -8235,6 +8272,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AutoBuildView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_project_delegatable_roles_api_v1_projects__project_id__delegatable_roles_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RoleView"][];
                 };
             };
             /** @description Validation Error */

@@ -14,11 +14,12 @@ from sqlalchemy import text
 from .api_time import UtcDatetime
 from .audit_log import record_audit_event
 from .auth import Requester, admin_requester
-from .db import ProjectRoleBinding, Role, User, sessions
+from .db import PlatformRoleBinding, ProjectRoleBinding, Role, User, sessions
 from .permissions import (
     PERMISSION_POINTS,
     delegatable_permissions,
     ensure_explicit_project_managers_remain,
+    is_active_platform_admin,
     role_permissions,
     validate_role_permissions,
 )
@@ -102,8 +103,7 @@ def delegation_conflicts(db, role: Role, new_permissions: set[str]) -> list[dict
         .all()
     )
     for binding in bindings:
-        granter = db.get(User, binding.granted_by)
-        if granter is not None and granter.role == "admin":
+        if is_active_platform_admin(db, binding.granted_by):
             continue
         allowed = delegatable_permissions(db, binding.granted_by, binding.project_id)
         excess = sorted(expanded - allowed)
@@ -149,6 +149,14 @@ def get_role(role_id: str, _: Annotated[Requester, Depends(admin_requester)]):
         return role_view(row)
 
 
+def _reverify_platform_admin_actor(db, actor: Requester) -> None:
+    caller = db.get(User, actor.id)
+    if caller is None or caller.status != "active":
+        raise HTTPException(status_code=401, detail="Invalid token")
+    if not is_active_platform_admin(db, caller.id):
+        raise HTTPException(status_code=403, detail="Admin required")
+
+
 @router.post("/api/v1/admin/roles", response_model=RoleView, status_code=201)
 def create_role(
     body: RoleCreate, actor: Annotated[Requester, Depends(admin_requester)]
@@ -158,6 +166,7 @@ def create_role(
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         try:
+            _reverify_platform_admin_actor(db, actor)
             if db.query(Role).filter(Role.name == body.name).first() is not None:
                 raise HTTPException(status_code=409, detail="Role name already exists")
             row = Role(
@@ -192,6 +201,7 @@ def update_role(
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         try:
+            _reverify_platform_admin_actor(db, actor)
             row = db.get(Role, role_id)
             if row is None:
                 raise HTTPException(status_code=404, detail="Role not found")
@@ -210,10 +220,16 @@ def update_role(
             if body.permissions is not None:
                 permissions = validate_role_permissions(row.scope, body.permissions)
                 new_perm_set = frozenset(permissions)
-                if (
-                    row.scope == "project"
-                    and "member.manage" in role_permissions(row)
-                    and "member.manage" not in new_perm_set
+                old_perm_set = role_permissions(row)
+                if row.scope == "project" and (
+                    (
+                        "member.manage" in old_perm_set
+                        and "member.manage" not in new_perm_set
+                    )
+                    or (
+                        "project.read" in old_perm_set
+                        and "project.read" not in new_perm_set
+                    )
                 ):
                     bound_projects = [
                         item[0]
@@ -228,6 +244,32 @@ def update_role(
                             bound_projects,
                             role_permissions_override={row.id: new_perm_set},
                         )
+                elif (
+                    row.scope == "platform"
+                    and "project.read" in old_perm_set
+                    and "project.read" not in new_perm_set
+                ):
+                    bound_users = [
+                        item[0]
+                        for item in db.query(PlatformRoleBinding.user_id)
+                        .filter(PlatformRoleBinding.role_id == row.id)
+                        .distinct()
+                        .all()
+                    ]
+                    if bound_users:
+                        bound_projects = [
+                            item[0]
+                            for item in db.query(ProjectRoleBinding.project_id)
+                            .filter(ProjectRoleBinding.user_id.in_(bound_users))
+                            .distinct()
+                            .all()
+                        ]
+                        if bound_projects:
+                            ensure_explicit_project_managers_remain(
+                                db,
+                                bound_projects,
+                                role_permissions_override={row.id: new_perm_set},
+                            )
                 conflicts = delegation_conflicts(db, row, set(permissions))
                 if conflicts:
                     raise HTTPException(

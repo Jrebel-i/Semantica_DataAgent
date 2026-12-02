@@ -79,10 +79,30 @@ def upgrade():
         )
         """
     )
+    op.execute(
+        """
+        INSERT INTO settings (key, value)
+        SELECT 'legacy_migration.requires_offline_verification', '1'
+        WHERE EXISTS (SELECT 1 FROM tokens)
+          AND NOT EXISTS (
+              SELECT 1 FROM settings
+              WHERE key = 'legacy_migration.requires_offline_verification'
+          )
+        """
+    )
 
 
 def downgrade():
     op.execute("BEGIN IMMEDIATE")
+    op.execute(
+        """
+        DELETE FROM settings
+        WHERE key IN (
+            'legacy_migration.requires_offline_verification',
+            'legacy_migration.offline_verified_at'
+        )
+        """
+    )
     with op.batch_alter_table("agent_credentials") as batch:
         batch.drop_column("credential_version")
     op.drop_index(

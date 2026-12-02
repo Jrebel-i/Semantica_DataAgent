@@ -498,7 +498,7 @@ def _scoped_cooldown_values(db, project_id: str) -> dict[str, str]:
 def get_settings(
     request: Request, requester: Annotated[Requester, Depends(current_requester)]
 ) -> dict[str, str | None]:
-    admin(requester.role)
+    admin(requester)
     project = request.query_params.get("project")
     if project is not None:
         scope = resolve_project_scope(project, requester, allow_frozen=True)
@@ -524,7 +524,7 @@ def put_settings(
     request: Request,
     requester: Annotated[Requester, Depends(current_requester)],
 ) -> dict[str, str | None]:
-    admin(requester.role)
+    admin(requester)
     project = request.query_params.get("project")
     cooldown_key = project_context.PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY
     allowed_keys = KEYS if project is None else {cooldown_key}
@@ -1356,8 +1356,9 @@ def create_mcp():
             project_type = None
         allowed_tools = current_allowed_tools()
         caller = _mcp_requester_var.get()
+        is_eval_cred = caller is not None and caller.credential_type == "eval"
         caller_perms: frozenset[str] | None = None
-        if allowed_tools is None and caller is not None and project_type is not None:
+        if not is_eval_cred and caller is not None and project_type is not None:
             with sessions()() as db:
                 caller_perms = effective_permissions(db, caller.id, project_id)
         return {
@@ -1369,16 +1370,12 @@ def create_mcp():
                 for tool in server._tool_manager.list_tools()
                 if project_type is not None
                 and supports_tool(project_type, tool.name)
+                and (allowed_tools is None or tool.name in allowed_tools)
                 and (
-                    (allowed_tools is not None and tool.name in allowed_tools)
-                    or (
-                        allowed_tools is None
-                        and (
-                            caller_perms is None
-                            or MCP_TOOL_PERMISSIONS.get(tool.name) is None
-                            or MCP_TOOL_PERMISSIONS[tool.name] in caller_perms
-                        )
-                    )
+                    is_eval_cred
+                    or caller_perms is None
+                    or MCP_TOOL_PERMISSIONS.get(tool.name) is None
+                    or MCP_TOOL_PERMISSIONS[tool.name] in caller_perms
                 )
             ),
             "prompts": sorted(
@@ -1655,6 +1652,8 @@ class MCPAuthentication:
                 with (
                     bind_mcp_context(
                         requester,
+                        request.headers.get(CONVERSATION_HEADER),
+                        request.headers.get(TURN_HEADER),
                         project_id=bound_project,
                         suppress_trajectory=True,
                         evaluation_read_only=True,

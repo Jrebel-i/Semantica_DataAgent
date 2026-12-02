@@ -392,4 +392,4 @@ def test_migration_0056_seeds_and_backfills_bindings(tmp_path: Path, monkeypatch
         assert stored[preset.id] == sorted(preset.permissions)
     from alembic.script import ScriptDirectory
 
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0057"]
+    assert ScriptDirectory.from_config(cfg).get_heads() == ["0058"]

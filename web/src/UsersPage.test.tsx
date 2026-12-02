@@ -207,3 +207,37 @@ test("disables user with 409 guard and restores disabled user with rotated token
   );
   expect(await screen.findByText("restored-fresh-token")).toBeTruthy();
 });
+
+test("saving platform roles preserves an existing knowledge maintainer binding", async () => {
+  const save = vi.fn();
+  const t = getMessages("zh");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, options?: RequestInit) => {
+      const row = userRow({ platform_role_ids: ["knowledge_maintainer"] });
+      if (url === "/api/v1/admin/users/u-1/roles") {
+        save(JSON.parse(String(options?.body)));
+        return Response.json(row);
+      }
+      if (url === "/api/v1/admin/users") return Response.json([row]);
+      if (url === "/api/v1/admin/roles") {
+        return Response.json({
+          roles: [
+            {
+              id: "knowledge_maintainer",
+              name: "知识库维护者",
+              scope: "platform",
+            },
+          ],
+        });
+      }
+      return Response.json([]);
+    }),
+  );
+  render(<UsersPage token="admin" messages={t} />);
+  fireEvent.click(await screen.findByRole("button", { name: t.platformRoles }));
+  fireEvent.click(screen.getByRole("button", { name: t.save }));
+  await waitFor(() =>
+    expect(save).toHaveBeenCalledWith({ role_ids: ["knowledge_maintainer"] }),
+  );
+});

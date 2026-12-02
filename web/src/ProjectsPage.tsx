@@ -19,6 +19,7 @@ import { TableScroll } from "./TableScroll";
 type ProjectRow = components["schemas"]["ProjectView"];
 type EvolutionPolicy = components["schemas"]["EvolutionPolicyView"];
 type PullInstance = components["schemas"]["PullInstanceView"];
+type RoleOption = components["schemas"]["RoleView"];
 type ProjectRole = "admin" | "member";
 
 type MemberRow = {
@@ -290,6 +291,10 @@ export function ProjectsPage({
   const [users, setUsers] = useState<UserRow[]>([]);
   const [addUserId, setAddUserId] = useState<string>();
   const [addRole, setAddRole] = useState<ProjectRole>("member");
+  const [delegatableRoles, setDelegatableRoles] = useState<RoleOption[]>([]);
+  const [addRoleIds, setAddRoleIds] = useState<string[]>([]);
+  const [memberSaving, setMemberSaving] = useState(false);
+  const memberSaveInFlight = useRef(false);
   const [memberError, setMemberError] = useState("");
   const [confirmMember, setConfirmMember] = useState<MemberRow | null>(null);
   const [archiveTarget, setArchiveTarget] = useState<ProjectRow | null>(null);
@@ -369,9 +374,10 @@ export function ProjectsPage({
       projectId: string,
       signal?: AbortSignal,
       expectedGen = projectLoadGen.current,
+      loadRoleCatalog = false,
     ) => {
       try {
-        const [memberResponse, userResponse] = await Promise.all([
+        const [memberResponse, userResponse, roleResponse] = await Promise.all([
           fetch(`/api/v1/projects/${projectId}/members`, {
             headers: authHeaders,
             signal,
@@ -380,15 +386,28 @@ export function ProjectsPage({
             headers: authHeaders,
             signal,
           }),
+          loadRoleCatalog
+            ? fetch(`/api/v1/projects/${projectId}/delegatable-roles`, {
+                headers: authHeaders,
+                signal,
+              })
+            : undefined,
         ]);
-        if (!memberResponse.ok || !userResponse.ok) throw new Error();
-        const [nextMembers, nextUsers] = (await Promise.all([
+        if (
+          !memberResponse.ok ||
+          !userResponse.ok ||
+          (roleResponse && !roleResponse.ok)
+        )
+          throw new Error();
+        const [nextMembers, nextUsers, roles] = (await Promise.all([
           memberResponse.json(),
           userResponse.json(),
-        ])) as [MemberRow[], UserRow[]];
+          roleResponse?.json(),
+        ])) as [MemberRow[], UserRow[], RoleOption[] | undefined];
         if (signal?.aborted || projectLoadGen.current !== expectedGen) return;
         setMembers(nextMembers);
         setUsers(nextUsers);
+        if (roles) setDelegatableRoles(roles);
         setMemberError("");
       } catch {
         if (!signal?.aborted && projectLoadGen.current === expectedGen) {
@@ -527,6 +546,8 @@ export function ProjectsPage({
     setExecutorNotice("");
     setAdapters([]);
     setMembers([]);
+    setDelegatableRoles([]);
+    setAddRoleIds([]);
     setUsers([]);
     setPullerPlugins([]);
     setPullInstances([]);
@@ -542,7 +563,12 @@ export function ProjectsPage({
     const canEvo = hasProjectPermission(project, "evolution.manage");
     await Promise.all([
       canMembers
-        ? loadMembers(project.id, controller.signal, expectedGen)
+        ? loadMembers(
+            project.id,
+            controller.signal,
+            expectedGen,
+            Array.isArray(project.permissions),
+          )
         : undefined,
       canEvo
         ? loadPolicy(project.id, controller.signal, expectedGen)
@@ -877,25 +903,37 @@ export function ProjectsPage({
     }
   }
 
-  async function putRole(member: MemberRow, role: ProjectRole) {
-    if (!selected) return;
+  async function putRole(member: MemberRow, role: ProjectRole | string[]) {
+    if (!selected || memberSaveInFlight.current) return false;
+    const projectId = selected.id;
+    const generation = projectLoadGen.current;
+    memberSaveInFlight.current = true;
+    setMemberSaving(true);
     try {
       const response = await fetch(
-        `/api/v1/projects/${selected.id}/members/${memberUserId(member)}`,
+        `/api/v1/projects/${projectId}/members/${memberUserId(member)}`,
         {
           method: "PUT",
           headers: { ...authHeaders, "Content-Type": "application/json" },
-          body: JSON.stringify({ role }),
+          body: JSON.stringify(
+            Array.isArray(role) ? { role_ids: role } : { role },
+          ),
         },
       );
+      if (generation !== projectLoadGen.current) return false;
       if (response.status === 409) {
         setMemberError(t.lastProjectAdmin);
-        return;
+        return false;
       }
       if (!response.ok) throw new Error();
-      await loadMembers(selected.id);
+      await loadMembers(projectId, undefined, generation);
+      return generation === projectLoadGen.current;
     } catch {
-      setMemberError(t.memberError);
+      if (generation === projectLoadGen.current) setMemberError(t.memberError);
+      return false;
+    } finally {
+      memberSaveInFlight.current = false;
+      setMemberSaving(false);
     }
   }
 
@@ -903,7 +941,12 @@ export function ProjectsPage({
     if (!selected || !addUserId) return;
     const user = users.find((item) => item.id === addUserId);
     if (!user) return;
-    await putRole({ id: user.id, name: user.name, role: addRole }, addRole);
+    const saved = await putRole(
+      { id: user.id, name: user.name, role: addRole },
+      Array.isArray(selected.permissions) ? addRoleIds : addRole,
+    );
+    if (!saved) return;
+    setAddRoleIds([]);
     setAddUserId(undefined);
     setAddRole("member");
   }
@@ -1004,10 +1047,27 @@ export function ProjectsPage({
   }
 
   if (selected) {
-    const isAdmin = selected.my_role === "admin";
     const isActive = selected.status === "active";
-    const canEditProject = isAdmin && isActive;
-    const canEditAdapters = canEditProject;
+    const canConfigureAdapters = hasProjectPermission(
+      selected,
+      "project.settings",
+    );
+    const canConfigureSources = hasProjectPermission(
+      selected,
+      "datasource.manage",
+    );
+    const canConfigureExecutors = hasProjectPermission(
+      selected,
+      "executor.manage",
+    );
+    const canEditAdapters = canConfigureAdapters && isActive;
+    const canEditSources = canConfigureSources && isActive;
+    const canEditExecutors = canConfigureExecutors && isActive;
+    const scopedRoles = Array.isArray(selected.permissions);
+    const roleOptions = delegatableRoles.map((role) => ({
+      value: role.id,
+      label: role.name,
+    }));
     const adminCount = members.filter((item) => item.role === "admin").length;
     const lastAdmin = (member: MemberRow) =>
       member.role === "admin" && adminCount <= 1;
@@ -1114,7 +1174,7 @@ export function ProjectsPage({
               </div>
             ))}
           </div>
-          {isAdmin && (
+          {canConfigureAdapters && (
             <Button
               autoInsertSpace={false}
               type="primary"
@@ -1135,11 +1195,11 @@ export function ProjectsPage({
                 <h2 className="card-title">{t.pullerInstances}</h2>
                 <p className="page-subtitle">{t.pullerInstancesHint}</p>
               </div>
-              {isAdmin && (
+              {canConfigureSources && (
                 <Button
                   autoInsertSpace={false}
                   type="primary"
-                  disabled={!canEditProject}
+                  disabled={!canEditSources}
                   onClick={openCreateInstance}
                 >
                   {t.addPullerInstance}
@@ -1196,7 +1256,7 @@ export function ProjectsPage({
                       </Tag>
                     ),
                   },
-                  ...(isAdmin
+                  ...(canConfigureSources
                     ? [
                         {
                           title: t.actions,
@@ -1204,7 +1264,7 @@ export function ProjectsPage({
                             <Space wrap>
                               <Button
                                 autoInsertSpace={false}
-                                disabled={!canEditProject}
+                                disabled={!canEditSources}
                                 onClick={() => openEditInstance(row)}
                               >
                                 {t.providerEdit}
@@ -1212,7 +1272,7 @@ export function ProjectsPage({
                               <Button
                                 autoInsertSpace={false}
                                 danger
-                                disabled={!canEditProject}
+                                disabled={!canEditSources}
                                 onClick={() => setDeleteInstanceTarget(row)}
                               >
                                 {t.deleteAction}
@@ -1246,7 +1306,7 @@ export function ProjectsPage({
                   <Space wrap>
                     <Checkbox
                       checked={executor.enabled}
-                      disabled={!canEditProject || !executor.compatible}
+                      disabled={!canEditExecutors || !executor.compatible}
                       onChange={(event) =>
                         toggleExecutorEnabled(executor.id, event.target.checked)
                       }
@@ -1263,7 +1323,7 @@ export function ProjectsPage({
                       <ParameterFields
                         schema={executor.parameters_schema}
                         values={executor.parameters}
-                        disabled={!canEditProject}
+                        disabled={!canEditExecutors}
                         onChange={(name, value) =>
                           updateExecutorParameter(executor.id, name, value)
                         }
@@ -1273,11 +1333,11 @@ export function ProjectsPage({
                 </div>
               ))}
             </div>
-            {isAdmin && (
+            {canConfigureExecutors && (
               <Button
                 autoInsertSpace={false}
                 type="primary"
-                disabled={!canEditProject || executorBusy}
+                disabled={!canEditExecutors || executorBusy}
                 loading={executorBusy}
                 onClick={() => void saveExecutors()}
               >
@@ -1327,25 +1387,43 @@ export function ProjectsPage({
                 placeholder={t.selectUser}
                 value={addUserId}
                 onChange={setAddUserId}
+                disabled={!isActive || memberSaving}
                 style={{ minWidth: 220 }}
                 options={availableUsers.map((user) => ({
                   value: user.id,
                   label: `${user.name} (${user.role === "admin" ? t.roleAdmin : t.roleUser})`,
                 }))}
               />
-              <Select
-                aria-label={t.selectProjectRole}
-                value={addRole}
-                onChange={setAddRole}
-                options={[
-                  { value: "member", label: t.projectMemberRole },
-                  { value: "admin", label: t.projectAdminRole },
-                ]}
-              />
+              {scopedRoles ? (
+                <Select
+                  aria-label={t.selectProjectRole}
+                  mode="multiple"
+                  value={addRoleIds}
+                  onChange={setAddRoleIds}
+                  options={roleOptions}
+                  disabled={!isActive || memberSaving}
+                  style={{ minWidth: 220 }}
+                />
+              ) : (
+                <Select
+                  aria-label={t.selectProjectRole}
+                  value={addRole}
+                  onChange={setAddRole}
+                  options={[
+                    { value: "member", label: t.projectMemberRole },
+                    { value: "admin", label: t.projectAdminRole },
+                  ]}
+                />
+              )}
               <Button
                 autoInsertSpace={false}
                 type="primary"
-                disabled={!addUserId}
+                disabled={
+                  !isActive ||
+                  memberSaving ||
+                  !addUserId ||
+                  (scopedRoles && addRoleIds.length === 0)
+                }
                 onClick={() => void addMember()}
               >
                 {t.addMember}
@@ -1361,21 +1439,45 @@ export function ProjectsPage({
                   { title: t.name, dataIndex: "name" },
                   {
                     title: t.role,
-                    render: (_, member) => (
-                      <Select
-                        aria-label={`${t.selectProjectRole}: ${member.name}`}
-                        value={member.role}
-                        disabled={lastAdmin(member)}
-                        title={
-                          lastAdmin(member) ? t.lastProjectAdmin : undefined
-                        }
-                        onChange={(role) => void putRole(member, role)}
-                        options={[
-                          { value: "member", label: t.projectMemberRole },
-                          { value: "admin", label: t.projectAdminRole },
-                        ]}
-                      />
-                    ),
+                    render: (_, member) =>
+                      scopedRoles ? (
+                        <Select
+                          aria-label={`${t.selectProjectRole}: ${member.name}`}
+                          mode="multiple"
+                          value={member.role_ids ?? []}
+                          options={roleOptions}
+                          style={{ minWidth: 200 }}
+                          disabled={
+                            !isActive ||
+                            memberSaving ||
+                            (member.role_ids ?? []).some(
+                              (id) =>
+                                !roleOptions.some(
+                                  (option) => option.value === id,
+                                ),
+                            )
+                          }
+                          onChange={(ids: string[]) => {
+                            if (ids.length) void putRole(member, ids);
+                          }}
+                        />
+                      ) : (
+                        <Select
+                          aria-label={`${t.selectProjectRole}: ${member.name}`}
+                          value={member.role}
+                          disabled={
+                            !isActive || memberSaving || lastAdmin(member)
+                          }
+                          title={
+                            lastAdmin(member) ? t.lastProjectAdmin : undefined
+                          }
+                          onChange={(role) => void putRole(member, role)}
+                          options={[
+                            { value: "member", label: t.projectMemberRole },
+                            { value: "admin", label: t.projectAdminRole },
+                          ]}
+                        />
+                      ),
                   },
                   {
                     title: t.actions,
@@ -1383,7 +1485,9 @@ export function ProjectsPage({
                       <Button
                         autoInsertSpace={false}
                         danger
-                        disabled={lastAdmin(member)}
+                        disabled={
+                          !isActive || memberSaving || lastAdmin(member)
+                        }
                         title={
                           lastAdmin(member) ? t.lastProjectAdmin : undefined
                         }
@@ -1429,7 +1533,7 @@ export function ProjectsPage({
                 <span className="field-label">{t.pullerPlugin}</span>
                 <Select
                   aria-label={t.pullerPlugin}
-                  disabled={editingInstance !== null || !canEditProject}
+                  disabled={editingInstance !== null || !canEditSources}
                   value={instPluginId}
                   onChange={(value) => {
                     setInstPluginId(value);
@@ -1445,7 +1549,7 @@ export function ProjectsPage({
                 <span className="field-label">{t.pullInstanceId}</span>
                 <Input
                   aria-label={t.pullInstanceId}
-                  disabled={editingInstance !== null || !canEditProject}
+                  disabled={editingInstance !== null || !canEditSources}
                   value={instId}
                   onChange={(event) => setInstId(event.target.value)}
                 />
@@ -1455,14 +1559,14 @@ export function ProjectsPage({
                 <span className="field-label">{t.pullInstanceDisplayName}</span>
                 <Input
                   aria-label={t.pullInstanceDisplayName}
-                  disabled={!canEditProject}
+                  disabled={!canEditSources}
                   value={instDisplayName}
                   onChange={(event) => setInstDisplayName(event.target.value)}
                 />
               </label>
               <Checkbox
                 checked={instEnabled}
-                disabled={!canEditProject}
+                disabled={!canEditSources}
                 onChange={(event) => setInstEnabled(event.target.checked)}
               >
                 {t.enabled}
@@ -1471,7 +1575,7 @@ export function ProjectsPage({
                 <span className="field-label">{t.pullScheduleCron}</span>
                 <Input
                   aria-label={t.pullScheduleCron}
-                  disabled={!canEditProject}
+                  disabled={!canEditSources}
                   value={instScheduleCron}
                   placeholder="02:30"
                   onChange={(event) => setInstScheduleCron(event.target.value)}
@@ -1482,7 +1586,7 @@ export function ProjectsPage({
                 <span className="field-label">{t.pullTimezone}</span>
                 <Input
                   aria-label={t.pullTimezone}
-                  disabled={!canEditProject}
+                  disabled={!canEditSources}
                   value={instTimezone}
                   onChange={(event) => setInstTimezone(event.target.value)}
                 />
@@ -1491,7 +1595,7 @@ export function ProjectsPage({
                 <span className="field-label">{t.pullCatalogPrefix}</span>
                 <Input
                   aria-label={t.pullCatalogPrefix}
-                  disabled={!canEditProject}
+                  disabled={!canEditSources}
                   value={instCatalogPrefix}
                   onChange={(event) => setInstCatalogPrefix(event.target.value)}
                 />
@@ -1500,7 +1604,7 @@ export function ProjectsPage({
                 <span className="field-label">{t.pullTaskNamespace}</span>
                 <Input
                   aria-label={t.pullTaskNamespace}
-                  disabled={!canEditProject}
+                  disabled={!canEditSources}
                   value={instTaskNamespace}
                   onChange={(event) => setInstTaskNamespace(event.target.value)}
                 />
@@ -1509,7 +1613,7 @@ export function ProjectsPage({
                 <span className="field-label">{t.pullDropThreshold}</span>
                 <Input
                   aria-label={t.pullDropThreshold}
-                  disabled={!canEditProject}
+                  disabled={!canEditSources}
                   type="number"
                   step="0.05"
                   min="0.01"
@@ -1523,7 +1627,7 @@ export function ProjectsPage({
                 <ParameterFields
                   schema={activePullerPlugin.parameters_schema}
                   values={instParams}
-                  disabled={!canEditProject}
+                  disabled={!canEditSources}
                   secretKeys={activeSecretKeys}
                   onChange={(name, value) =>
                     setInstParams((old) => ({ ...old, [name]: value }))

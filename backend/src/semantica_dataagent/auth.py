@@ -164,15 +164,21 @@ def current_requester(
     return _authenticated(credentials)
 
 
-def admin(role: Annotated[str, Depends(current_user)]) -> str:
-    if role != "admin":
-        raise HTTPException(status_code=403, detail="Admin required")
-    return role
+def admin(requester: Annotated[Requester, Depends(current_requester)]) -> str:
+    from .permissions import is_active_platform_admin
+
+    with sessions()() as db:
+        if not is_active_platform_admin(db, requester.id):
+            raise HTTPException(status_code=403, detail="Admin required")
+    return requester.role
 
 
 def admin_requester(
     requester: Annotated[Requester, Depends(current_requester)],
 ) -> Requester:
-    if requester.role != "admin":
-        raise HTTPException(status_code=403, detail="Admin required")
+    from .permissions import is_active_platform_admin
+
+    with sessions()() as db:
+        if not is_active_platform_admin(db, requester.id):
+            raise HTTPException(status_code=403, detail="Admin required")
     return requester

@@ -189,6 +189,18 @@ class ProjectAudit(Base):
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
 
+class UserAudit(Base):
+    __tablename__ = "user_audit"
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    actor_id: Mapped[str]
+    target_user_id: Mapped[str] = mapped_column(index=True)
+    action: Mapped[str]
+    detail: Mapped[str] = mapped_column(default="{}")
+    created_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), index=True
+    )
+
+
 class CatalogSkill(Base):
     __tablename__ = "catalog_skills"
     name: Mapped[str] = mapped_column(primary_key=True)

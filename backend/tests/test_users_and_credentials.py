@@ -456,10 +456,11 @@ def test_disable_restore_and_concurrent_last_admin_protection(client):
         r2 = pool.submit(_revoke_admin2)
         res1, res2 = r1.result(), r2.result()
 
-    # One must succeed (200 or 204), the other must fail with 409
+    # One must succeed (200 or 204), the other must fail with 409 (last admin)
+    # or 401 (caller was disabled by the winning transaction before acquiring the lock).
     success_count = sum(1 for r in (res1, res2) if r.status_code in (200, 204))
-    conflict_count = sum(1 for r in (res1, res2) if r.status_code == 409)
-    assert success_count == 1 and conflict_count == 1, (
+    rejected_count = sum(1 for r in (res1, res2) if r.status_code in (401, 409))
+    assert success_count == 1 and rejected_count == 1, (
         res1.status_code,
         res2.status_code,
     )

@@ -23,8 +23,10 @@ import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 from collections import defaultdict
 from collections.abc import Sequence
+from contextlib import closing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -38,6 +40,9 @@ from .db import _factories, _factory_lock
 from .permissions import PRESET_ROLES, PROJECT_PERMISSIONS
 
 TRIAGE_DECISIONS = frozenset({"eval", "human", "unconfirmed"})
+
+LEGACY_MIGRATION_REQUIRED_KEY = "legacy_migration.requires_offline_verification"
+LEGACY_MIGRATION_VERIFIED_KEY = "legacy_migration.offline_verified_at"
 
 LEGACY_MEMBER_ROLE_ID = "legacy_member_capabilities"
 LEGACY_ADMIN_ROLE_ID = "legacy_project_admin_capabilities"
@@ -98,6 +103,85 @@ class OfflineMigrationError(RuntimeError):
         self.backup = backup
         self.verification = verification
         self.rolled_back = rolled_back
+
+
+class MigrationSafetyError(OfflineMigrationError, ValueError):
+    """Raised when migration file paths alias each other or violate safety checks."""
+
+
+def _ensure_distinct_paths(
+    path_a: Path, path_b: Path, label_a: str, label_b: str
+) -> None:
+    resolved_a = path_a.resolve()
+    resolved_b = path_b.resolve()
+    if resolved_a == resolved_b:
+        raise MigrationSafetyError(
+            f"{label_a} and {label_b} must not refer to the same file: "
+            f"{path_a} vs {path_b}"
+        )
+    if path_a.exists() and path_b.exists():
+        try:
+            if os.path.samefile(path_a, path_b):
+                raise MigrationSafetyError(
+                    f"{label_a} and {label_b} must not alias the same inode: "
+                    f"{path_a} vs {path_b}"
+                )
+        except OSError:
+            pass
+
+
+def database_requires_offline_legacy_migration(db_path: Path) -> bool:
+    """Return True when ``db_path`` is a pre-0055 database containing legacy ``tokens`` rows."""
+    if not db_path.is_file():
+        return False
+    with _connect_readonly(db_path) as conn:
+        if _table_exists(conn, "users"):
+            return False
+        if not _table_exists(conn, "tokens"):
+            return False
+        count = conn.execute("SELECT COUNT(*) FROM tokens").fetchone()[0]
+        return int(count) > 0
+
+
+def database_missing_offline_verification(db_path: Path) -> bool:
+    """Return True when a DB migrated from legacy ``tokens`` lacks offline verification."""
+    if not db_path.is_file():
+        return False
+    with _connect_readonly(db_path) as conn:
+        if not _table_exists(conn, "settings"):
+            return False
+        rows = dict(
+            conn.execute(
+                "SELECT key, value FROM settings WHERE key IN (?, ?)",
+                (LEGACY_MIGRATION_REQUIRED_KEY, LEGACY_MIGRATION_VERIFIED_KEY),
+            ).fetchall()
+        )
+        if rows.get(LEGACY_MIGRATION_REQUIRED_KEY) != "1":
+            return False
+        return not str(rows.get(LEGACY_MIGRATION_VERIFIED_KEY) or "").strip()
+
+
+def mark_offline_migration_verified(db_path: Path) -> str:
+    """Record the verified offline migration completion marker in ``settings``."""
+    _dispose_cached_engine(db_path)
+    verified_at = datetime.now(UTC).isoformat()
+    conn = sqlite3.connect(str(db_path), timeout=30, isolation_level=None)
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",
+            (LEGACY_MIGRATION_VERIFIED_KEY, verified_at),
+        )
+        conn.execute("COMMIT")
+    except Exception:
+        try:
+            conn.execute("ROLLBACK")
+        except sqlite3.Error:
+            pass
+        raise
+    finally:
+        conn.close()
+    return verified_at
 
 
 @dataclass(frozen=True)
@@ -162,7 +246,7 @@ def _expected_heads(db_path: Path) -> list[str]:
 
 def _connect_readonly(db_path: Path) -> sqlite3.Connection:
     resolved = db_path.resolve()
-    return sqlite3.connect(f"file:{resolved}?mode=ro", uri=True)
+    return sqlite3.connect(f"{resolved.as_uri()}?mode=ro", uri=True)
 
 
 def _table_exists(conn: sqlite3.Connection, table: str) -> bool:
@@ -572,58 +656,52 @@ def ensure_write_drained(db_path: Path, *, timeout_seconds: float = 1.0) -> None
         conn.close()
 
 
-def create_consistent_backup(source: Path, destination: Path) -> Path:
-    """Create an atomic, consistent SQLite backup using the SQLite backup API."""
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f".{destination.name}.tmp")
-    try:
+def _replace_with_database_copy(source: Path, destination: Path) -> None:
+    with tempfile.TemporaryDirectory(dir=destination.parent) as directory:
+        temporary = Path(directory) / "database.sqlite"
         with (
-            sqlite3.connect(str(source)) as src_conn,
-            sqlite3.connect(str(temporary)) as dst_conn,
+            closing(_connect_readonly(source)) as src_conn,
+            closing(sqlite3.connect(temporary)) as dst_conn,
         ):
             src_conn.backup(dst_conn)
             dst_conn.commit()
         os.replace(temporary, destination)
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
+
+
+def create_consistent_backup(source: Path, destination: Path) -> Path:
+    """Create an atomic, consistent SQLite backup using the SQLite backup API."""
+    _ensure_distinct_paths(source, destination, "source database", "backup destination")
+    for suffix in ("-wal", "-shm"):
+        _ensure_distinct_paths(
+            Path(f"{source}{suffix}"),
+            destination,
+            "source sidecar",
+            "backup destination",
+        )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    _replace_with_database_copy(source, destination)
     return destination
 
 
 def restore_database_backup(backup: Path, target: Path) -> None:
     """Atomically restore ``target`` from a consistent SQLite backup and drop WAL sidecars."""
+    _ensure_distinct_paths(backup, target, "backup", "target database")
+    sidecars = [Path(f"{target}{suffix}") for suffix in ("-wal", "-shm")]
+    for sidecar in sidecars:
+        _ensure_distinct_paths(backup, sidecar, "backup", "target database sidecar")
     if not backup.is_file():
         raise OfflineMigrationError(f"Backup file does not exist: {backup}")
-    with _connect_readonly(backup) as conn:
+    with closing(_connect_readonly(backup)) as conn:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()
         if not integrity or integrity[0] != "ok":
             raise OfflineMigrationError(
                 f"Backup failed SQLite integrity_check: {integrity}"
             )
     _dispose_cached_engine(target)
-    temporary = target.with_name(f".{target.name}.restore.tmp")
-    try:
-        with (
-            sqlite3.connect(str(backup)) as src_conn,
-            sqlite3.connect(str(temporary)) as dst_conn,
-        ):
-            src_conn.backup(dst_conn)
-            dst_conn.commit()
-        os.replace(temporary, target)
-        for suffix in ("-wal", "-shm"):
-            sidecar = Path(f"{target}{suffix}")
-            try:
-                sidecar.unlink()
-            except FileNotFoundError:
-                pass
-    finally:
-        try:
-            temporary.unlink()
-        except FileNotFoundError:
-            pass
-    with _connect_readonly(target) as conn:
+    _replace_with_database_copy(backup, target)
+    for sidecar in sidecars:
+        sidecar.unlink(missing_ok=True)
+    with closing(_connect_readonly(target)) as conn:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()
         if not integrity or integrity[0] != "ok":
             raise OfflineMigrationError(
@@ -715,6 +793,62 @@ def capture_pre_migration_snapshot(db_path: Path) -> dict[str, Any]:
         }
 
 
+def _active_explicit_project_managers_sql(
+    conn: sqlite3.Connection,
+) -> dict[str, set[str]]:
+    """Compute active explicit project managers per project_id using live SQLite tables."""
+    roles_perms: dict[str, set[str]] = {}
+    for role_id, perms_raw in conn.execute(
+        "SELECT id, permissions FROM roles"
+    ).fetchall():
+        try:
+            parsed = json.loads(perms_raw or "[]")
+        except (TypeError, ValueError):
+            parsed = []
+        roles_perms[str(role_id)] = {str(p) for p in parsed}
+
+    proj_bindings: dict[str, dict[str, set[str]]] = defaultdict(
+        lambda: defaultdict(set)
+    )
+    for project_id, user_id, role_id in conn.execute(
+        "SELECT prb.project_id, prb.user_id, prb.role_id "
+        "FROM project_role_bindings prb "
+        "JOIN users u ON u.id = prb.user_id "
+        "WHERE u.status = 'active'"
+    ).fetchall():
+        proj_bindings[str(project_id)][str(user_id)].add(str(role_id))
+
+    plat_bindings: dict[str, set[str]] = defaultdict(set)
+    for user_id, role_id in conn.execute(
+        "SELECT prb.user_id, prb.role_id "
+        "FROM platform_role_bindings prb "
+        "JOIN users u ON u.id = prb.user_id "
+        "WHERE u.status = 'active'"
+    ).fetchall():
+        plat_bindings[str(user_id)].add(str(role_id))
+
+    managers_by_project: dict[str, set[str]] = {}
+    for project_id, by_user in proj_bindings.items():
+        managers: set[str] = set()
+        for user_id, rids in by_user.items():
+            has_manage = any(
+                "member.manage" in roles_perms.get(rid, set()) for rid in rids
+            )
+            if not has_manage:
+                continue
+            has_read = any(
+                "project.read" in roles_perms.get(rid, set()) for rid in rids
+            ) or any(
+                "project.read" in roles_perms.get(rid, set())
+                for rid in plat_bindings.get(user_id, set())
+            )
+            if has_read:
+                managers.add(user_id)
+        if managers:
+            managers_by_project[project_id] = managers
+    return managers_by_project
+
+
 def apply_eval_triage(
     db_path: Path,
     decisions: dict[str, str],
@@ -739,10 +873,13 @@ def apply_eval_triage(
         conn.execute("BEGIN IMMEDIATE")
         had_active_admin = (
             conn.execute(
-                "SELECT COUNT(*) FROM users WHERE role = 'admin' AND status = 'active'"
+                "SELECT COUNT(*) FROM users u "
+                "JOIN platform_role_bindings prb ON prb.user_id = u.id "
+                "WHERE u.status = 'active' AND prb.role_id = 'platform_admin'"
             ).fetchone()[0]
             > 0
         )
+        protected_projects = set(_active_explicit_project_managers_sql(conn).keys())
 
         for token_id in sorted(decisions):
             decision = decisions[token_id]
@@ -802,6 +939,15 @@ def apply_eval_triage(
                 raise OfflineMigrationError(
                     "Triage aborted: at least one active platform admin must remain"
                 )
+        if protected_projects:
+            after_managers = _active_explicit_project_managers_sql(conn)
+            for project_id in sorted(protected_projects):
+                if not after_managers.get(project_id):
+                    conn.execute("ROLLBACK")
+                    raise OfflineMigrationError(
+                        f"Triage aborted: project {project_id!r} would lose its last "
+                        "explicit active project manager"
+                    )
         conn.execute("COMMIT")
     except Exception:
         try:
@@ -1242,10 +1388,21 @@ def run_offline_migration(
     target database is atomically restored from the pre-migration backup.
     """
     if isolated_copy is not None:
-        create_consistent_backup(db_path, isolated_copy)
+        _ensure_distinct_paths(
+            db_path, isolated_copy, "source database", "isolated copy"
+        )
         target_db = isolated_copy
     else:
         target_db = db_path
+
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
+    resolved_backup = backup_path or target_db.with_name(
+        f"{target_db.name}.offline-bak-{timestamp}"
+    )
+    _ensure_distinct_paths(target_db, resolved_backup, "target database", "backup")
+    if isolated_copy is not None:
+        _ensure_distinct_paths(db_path, resolved_backup, "source database", "backup")
+        create_consistent_backup(db_path, isolated_copy)
 
     ensure_write_drained(target_db)
     inspection = inspect_eval_token_candidates(target_db)
@@ -1255,16 +1412,26 @@ def run_offline_migration(
     baseline = capture_pre_migration_snapshot(target_db)
     before_revision = baseline["revision"]
 
-    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%fZ")
-    resolved_backup = backup_path or target_db.with_name(
-        f"{target_db.name}.offline-bak-{timestamp}"
-    )
     create_consistent_backup(target_db, resolved_backup)
 
     _dispose_cached_engine(target_db)
     try:
         command.upgrade(_alembic_config(target_db), "head")
         triage_applied = apply_eval_triage(target_db, decisions)
+        verification = verify_migrated_database(
+            target_db,
+            baseline=baseline,
+            decisions=decisions,
+            source_dirs=source_dirs,
+        )
+        if not verification.ok:
+            raise OfflineMigrationError(
+                "Post-migration read-only verification failed: "
+                + "; ".join(verification.errors),
+                backup=resolved_backup,
+                verification=verification,
+            )
+        mark_offline_migration_verified(target_db)
     except Exception as exc:
         rolled_back = False
         if rollback_on_failure:
@@ -1282,25 +1449,6 @@ def run_offline_migration(
             backup=resolved_backup,
             rolled_back=rolled_back,
         ) from exc
-
-    verification = verify_migrated_database(
-        target_db,
-        baseline=baseline,
-        decisions=decisions,
-        source_dirs=source_dirs,
-    )
-    if not verification.ok:
-        rolled_back = False
-        if rollback_on_failure:
-            restore_database_backup(resolved_backup, target_db)
-            rolled_back = True
-        raise OfflineMigrationError(
-            "Post-migration read-only verification failed: "
-            + "; ".join(verification.errors),
-            backup=resolved_backup,
-            verification=verification,
-            rolled_back=rolled_back,
-        )
 
     return OfflineMigrationResult(
         target_db=target_db,

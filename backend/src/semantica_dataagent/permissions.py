@@ -238,16 +238,12 @@ def platform_permissions(db, user_id: str) -> frozenset[str]:
     return frozenset(granted)
 
 
-def effective_permissions(
-    db, user_id: str, project_id: str | None = None
-) -> frozenset[str]:
-    """Union of platform bindings and the target project's bindings."""
-    granted = set(platform_permissions(db, user_id))
-    if project_id is None:
-        return frozenset(granted)
+def project_permissions(db, user_id: str, project_id: str) -> frozenset[str]:
+    """Union of permissions granted by explicit project-scoped bindings in ``project_id``."""
     user = db.get(User, user_id)
     if user is None or user.status != "active":
         return frozenset()
+    granted: set[str] = set()
     rows = (
         db.query(Role)
         .join(ProjectRoleBinding, ProjectRoleBinding.role_id == Role.id)
@@ -262,12 +258,53 @@ def effective_permissions(
     return frozenset(granted)
 
 
+def effective_permissions(
+    db, user_id: str, project_id: str | None = None
+) -> frozenset[str]:
+    """Union of platform bindings and the target project's bindings."""
+    granted = set(platform_permissions(db, user_id))
+    if project_id is None:
+        return frozenset(granted)
+    return frozenset(granted | set(project_permissions(db, user_id, project_id)))
+
+
+def is_active_platform_admin(db, user_id: str) -> bool:
+    """Return True iff ``user_id`` is an active user holding ``platform_admin``."""
+    user = db.get(User, user_id)
+    if user is None or user.status != "active":
+        return False
+    return db.get(PlatformRoleBinding, (user_id, "platform_admin")) is not None
+
+
 def delegatable_permissions(db, user_id: str, project_id: str) -> frozenset[str]:
     """Permissions the user may hand to others in the target project only."""
     perms = effective_permissions(db, user_id, project_id)
-    if "member.manage" not in perms:
+    if "member.manage" not in perms or "project.read" not in perms:
         return frozenset()
     return perms & PROJECT_PERMISSIONS
+
+
+def delegatable_project_roles(db, user_id: str, project_id: str) -> list[Role]:
+    """Return project-scoped roles ``user_id`` is authorized to assign in ``project_id``."""
+    roles = (
+        db.query(Role)
+        .filter(Role.scope == "project")
+        .order_by(Role.preset.desc(), Role.name, Role.id)
+        .all()
+    )
+    if is_active_platform_admin(db, user_id):
+        return roles
+    allowed = delegatable_permissions(db, user_id, project_id)
+    if not allowed:
+        return []
+    result: list[Role] = []
+    for role in roles:
+        if not role.delegatable:
+            continue
+        perms = role_permissions(role)
+        if perms and perms <= allowed:
+            result.append(role)
+    return result
 
 
 @dataclass(frozen=True)
@@ -318,11 +355,21 @@ def active_explicit_project_managers(
     *,
     excluding_user_id: str | None = None,
     role_permissions_override: dict[str, frozenset[str]] | None = None,
+    project_role_ids_override: dict[str, frozenset[str]] | None = None,
+    platform_role_ids_override: dict[str, frozenset[str]] | None = None,
 ) -> set[str]:
-    """Return active users holding an explicit project-scoped ``member.manage`` grant."""
+    """Return active users holding explicit project-scoped ``member.manage`` AND effective ``project.read``."""
+    roles_by_id: dict[str, frozenset[str]] = {
+        role.id: (
+            role_permissions_override[role.id]
+            if role_permissions_override is not None
+            and role.id in role_permissions_override
+            else role_permissions(role)
+        )
+        for role in db.query(Role).all()
+    }
     rows = (
-        db.query(ProjectRoleBinding.user_id, Role)
-        .join(Role, Role.id == ProjectRoleBinding.role_id)
+        db.query(ProjectRoleBinding.user_id, ProjectRoleBinding.role_id)
         .join(User, User.id == ProjectRoleBinding.user_id)
         .filter(
             ProjectRoleBinding.project_id == project_id,
@@ -330,18 +377,51 @@ def active_explicit_project_managers(
         )
         .all()
     )
+    user_project_roles: dict[str, set[str]] = {}
+    for user_id, role_id in rows:
+        user_project_roles.setdefault(user_id, set()).add(role_id)
+    if project_role_ids_override is not None:
+        for uid, override_rids in project_role_ids_override.items():
+            user = db.get(User, uid)
+            if user is not None and user.status == "active":
+                user_project_roles[uid] = set(override_rids)
+            else:
+                user_project_roles.pop(uid, None)
+    if excluding_user_id is not None:
+        user_project_roles.pop(excluding_user_id, None)
+
+    candidates = [
+        uid
+        for uid, rids in user_project_roles.items()
+        if any("member.manage" in roles_by_id.get(rid, frozenset()) for rid in rids)
+    ]
+    if not candidates:
+        return set()
+
+    platform_roles_by_user: dict[str, set[str]] = {}
+    for uid, rid in (
+        db.query(PlatformRoleBinding.user_id, PlatformRoleBinding.role_id)
+        .filter(PlatformRoleBinding.user_id.in_(candidates))
+        .all()
+    ):
+        platform_roles_by_user.setdefault(uid, set()).add(rid)
+    if platform_role_ids_override is not None:
+        for uid, override_rids in platform_role_ids_override.items():
+            platform_roles_by_user[uid] = set(override_rids)
+
     managers: set[str] = set()
-    for user_id, role in rows:
-        if excluding_user_id is not None and user_id == excluding_user_id:
+    for uid in candidates:
+        proj_rids = user_project_roles[uid]
+        if any(
+            "project.read" in roles_by_id.get(rid, frozenset()) for rid in proj_rids
+        ):
+            managers.add(uid)
             continue
-        perms = (
-            role_permissions_override[role.id]
-            if role_permissions_override is not None
-            and role.id in role_permissions_override
-            else role_permissions(role)
-        )
-        if "member.manage" in perms:
-            managers.add(user_id)
+        plat_rids = platform_roles_by_user.get(uid, set())
+        if any(
+            "project.read" in roles_by_id.get(rid, frozenset()) for rid in plat_rids
+        ):
+            managers.add(uid)
     return managers
 
 
@@ -351,6 +431,8 @@ def ensure_explicit_project_managers_remain(
     *,
     excluding_user_id: str | None = None,
     role_permissions_override: dict[str, frozenset[str]] | None = None,
+    project_role_ids_override: dict[str, frozenset[str]] | None = None,
+    platform_role_ids_override: dict[str, frozenset[str]] | None = None,
     detail: str = "Cannot remove or demote the last project administrator",
 ) -> None:
     """Reject mutations that drop any protected project from >=1 explicit manager to 0.
@@ -367,6 +449,8 @@ def ensure_explicit_project_managers_remain(
             project_id,
             excluding_user_id=excluding_user_id,
             role_permissions_override=role_permissions_override,
+            project_role_ids_override=project_role_ids_override,
+            platform_role_ids_override=platform_role_ids_override,
         )
         if not after:
             raise HTTPException(status_code=409, detail=detail)
