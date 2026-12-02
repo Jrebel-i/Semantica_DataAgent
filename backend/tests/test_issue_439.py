@@ -535,6 +535,34 @@ def test_table_seed_field_mapping_respects_generation(stores):
     ]
 
 
+def test_concept_seed_maps_directly_to_table(stores):
+    stores.add_node("concept:carrier_table", name="承运人表", synonyms=["航司表"])
+    table = stores.add_node("table:flt.flight", name="flight")
+    stores.maps = [
+        {
+            "concept_ref": "concept:carrier_table",
+            "target_ref": table["ref"],
+            "description": "承运人所在航班表",
+            "condition": "flight_no IS NOT NULL",
+            "is_primary": False,
+            "generation": "g",
+        }
+    ]
+
+    hits = _by_ref(knowledge.search("航司表", "all", 10))
+
+    assert hits[table["ref"]]["type"] == "table"
+    assert hits[table["ref"]]["concept_matches"] == [
+        {
+            "name": "承运人表",
+            "concept_ref": "concept:carrier_table",
+            "description": "承运人所在航班表",
+            "condition": "flight_no IS NOT NULL",
+            "is_primary": False,
+        }
+    ]
+
+
 def test_multiple_concepts_mapping_same_field_merge_deterministically(stores):
     stores.add_node("concept:carrier_b", name="承运人乙", synonyms=["承运人"])
     stores.add_node("concept:carrier_a", name="承运人甲", synonyms=["承运人"])
