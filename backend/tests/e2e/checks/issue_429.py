@@ -144,7 +144,11 @@ def _search(ctx):
     hits = {}
     for query in QUERIES:
         rows = _get(ctx, "/api/v1/search", query=query, scope="all", top_k=100)
-        hits[query] = {(row["ref"], row["type"]) for row in rows}
+        # Phase two adds Concept hits to "all". Compare the legacy entities
+        # whose retrieval should survive the metric overlay.
+        hits[query] = {
+            (row["ref"], row["type"]) for row in rows if row["type"] != "concept"
+        }
         ctx.require(
             hits[query]
             and all(
