@@ -2428,6 +2428,7 @@ class SearchResult:
     rerank_candidate_count: int
     rerank_elapsed_ms: float
     policy_fingerprint: str
+    pre_rerank_candidates: tuple[dict, ...] = ()
 
 
 def _off_rerank_reason(
@@ -2514,7 +2515,14 @@ _DEFAULT_SEARCH = search
 
 
 def _search_with_meta(
-    query, scope: SearchScope, top_k, category=None, project_id=None
+    query,
+    scope: SearchScope,
+    top_k,
+    category=None,
+    project_id=None,
+    *,
+    skip_rerank: bool = False,
+    capture_pre_rerank_limit: int | None = None,
 ) -> SearchResult:
     if scope not in get_args(SearchScope):
         raise ValueError("Invalid search scope")
@@ -2849,7 +2857,28 @@ def _search_with_meta(
         item["concept_matches"] = _merge_concept_matches(
             graph_matches.get(item["ref"], [])
         )
-    results, outcome = _maybe_rerank_docs(query, scope, project, values, results)
+    pre_rerank_candidates: tuple[dict, ...] = ()
+    if capture_pre_rerank_limit is not None:
+        captured = mark_ambiguity([dict(item) for item in results], query)[
+            :capture_pre_rerank_limit
+        ]
+        pre_rerank_candidates = tuple(captured)
+    if skip_rerank:
+        fingerprint = rerank_client.compute_policy_fingerprint(
+            ranking_version=RANKING_VERSION,
+            rerank_enabled=project.rerank_enabled,
+            config=None,
+        )
+        outcome = rerank_client.RerankOutcome(
+            status="off",
+            reason="eval_baseline_capture",
+            model=None,
+            candidate_count=0,
+            elapsed_ms=0.0,
+            policy_fingerprint=fingerprint,
+        )
+    else:
+        results, outcome = _maybe_rerank_docs(query, scope, project, values, results)
     rerank_client.log_rerank_outcome(
         outcome, project_id=project.project_id, scope=scope
     )
@@ -2867,6 +2896,7 @@ def _search_with_meta(
         rerank_candidate_count=outcome.candidate_count,
         rerank_elapsed_ms=outcome.elapsed_ms,
         policy_fingerprint=outcome.policy_fingerprint,
+        pre_rerank_candidates=pre_rerank_candidates,
     )
 
 

@@ -176,6 +176,7 @@ function candidateKindLabel(
   if (kind === "filter_rule") return t.discoveryKindFilterRule;
   if (kind === "table") return t.discoveryKindTable;
   if (kind === "field") return t.discoveryKindField;
+  if (kind === "concept") return t.discoveryKindConcept;
   if (kind === "override") return t.discoveryKindOverride;
   if (kind === "document") return t.discoveryKindDocument;
   if (kind === "synthesized") return t.discoveryKindSynthesized;

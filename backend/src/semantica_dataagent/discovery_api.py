@@ -524,6 +524,7 @@ DiscoveryCandidateKind = Literal[
     "filter_rule",
     "table",
     "field",
+    "concept",
     "override",
     "document",
     "synthesized",

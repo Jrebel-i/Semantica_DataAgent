@@ -22,7 +22,7 @@ from .rerank_config import RerankConfig
 LOGGER = logging.getLogger(__name__)
 
 TOKENIZER_VERSION = "regex-cjk-v1"
-INPUT_POLICY_VERSION = "v1"
+INPUT_POLICY_VERSION = "v3"
 MAX_PREFIX_CANDIDATES = 30
 
 # Deterministic pure-Python tokenization: each CJK ideograph, each ASCII
@@ -91,10 +91,6 @@ def _reset_state_after_fork() -> None:
 os.register_at_fork(after_in_child=_reset_state_after_fork)
 
 
-def _reject_non_finite(token: str) -> object:
-    raise ValueError(f"Non-finite JSON constant: {token}")
-
-
 def count_tokens(text: str) -> int:
     """Count deterministic tokens using TOKENIZER_VERSION."""
     if not text:
@@ -124,6 +120,46 @@ def format_passage(item: Mapping[str, Any]) -> str:
     if section:
         return f"{section}\n{content}"
     return content
+
+
+def format_and_truncate_passage(
+    item: Mapping[str, Any], max_tokens: int
+) -> tuple[str, int]:
+    """Truncate a passage while guaranteeing budget for ``content`` ahead of ``section``."""
+    if max_tokens <= 0:
+        return "", 0
+    content = str(item.get("content") or "").strip()
+    if not content:
+        return "", 0
+    section = str(item.get("section") or "").strip()
+    if not section:
+        return truncate_text(content, max_tokens)
+
+    content_tokens = count_tokens(content)
+    if content_tokens <= 0:
+        return "", 0
+    section_tokens = count_tokens(section)
+    if section_tokens + content_tokens <= max_tokens:
+        return f"{section}\n{content}", section_tokens + content_tokens
+
+    min_content_budget = max(1, max_tokens // 2)
+    content_budget = min(
+        content_tokens, max(min_content_budget, max_tokens - section_tokens)
+    )
+    section_budget = max_tokens - content_budget
+    truncated_content, actual_content_tokens = truncate_text(content, content_budget)
+    if not truncated_content or actual_content_tokens <= 0:
+        return "", 0
+    if section_budget > 0:
+        truncated_section, actual_section_tokens = truncate_text(
+            section, section_budget
+        )
+        if truncated_section and actual_section_tokens > 0:
+            return (
+                f"{truncated_section}\n{truncated_content}",
+                actual_section_tokens + actual_content_tokens,
+            )
+    return truncated_content, actual_content_tokens
 
 
 def compute_policy_fingerprint(
@@ -167,11 +203,8 @@ def build_rerank_inputs(
 
     if total_tokens <= config.batch_max_tokens:
         for idx, item in enumerate(candidates[:prefix_limit]):
-            formatted = format_passage(item)
-            if not formatted:
-                continue
-            truncated_doc, doc_tokens = truncate_text(
-                formatted, config.passage_max_tokens
+            truncated_doc, doc_tokens = format_and_truncate_passage(
+                item, config.passage_max_tokens
             )
             if not truncated_doc or doc_tokens <= 0:
                 continue
@@ -219,7 +252,7 @@ def rerank_docs_candidates(
     ranking_version: str,
     rerank_enabled: bool = True,
     api_key: str | None = None,
-    transport: httpx.BaseTransport | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
 ) -> tuple[list[dict[str, Any]], RerankOutcome]:
     """Rerank eligible docs candidates in a single HTTP call with whole-batch fallback."""
     baseline = [dict(item) for item in candidates]
@@ -252,6 +285,23 @@ def rerank_docs_candidates(
             policy_fingerprint=fingerprint,
         )
 
+    secret = (
+        api_key
+        if api_key is not None
+        else (rerank_config.resolve_rerank_api_key() or "")
+    )
+    try:
+        rerank_config.validate_rerank_transport_security(validated_url, secret=secret)
+    except ValueError:
+        return baseline, RerankOutcome(
+            status="fallback",
+            reason="insecure_url",
+            model=validated_model,
+            candidate_count=0,
+            elapsed_ms=0.0,
+            policy_fingerprint=fingerprint,
+        )
+
     batch = build_rerank_inputs(query, baseline, config)
     if batch.skip_reason is not None:
         return baseline, RerankOutcome(
@@ -275,11 +325,6 @@ def rerank_docs_candidates(
             )
 
         target_url = rerank_config.rerank_endpoint_url(validated_url)
-        secret = (
-            api_key
-            if api_key is not None
-            else (rerank_config.resolve_rerank_api_key() or "")
-        )
         headers = {
             "accept": "application/json",
             "content-type": "application/json",
@@ -293,24 +338,31 @@ def rerank_docs_candidates(
             "query": batch.query,
             "documents": list(batch.documents),
         }
-        active_transport = (
-            transport if transport is not None else rerank_config._rerank_transport
-        )
 
         started = time.monotonic()
         try:
-            with httpx.Client(
-                timeout=config.timeout_seconds,
-                trust_env=False,
-                follow_redirects=False,
-                transport=active_transport,
-            ) as client:
-                response = client.post(target_url, headers=headers, json=body)
+            status, raw_bytes = rerank_config.post_rerank_json(
+                url=target_url,
+                headers=headers,
+                body=body,
+                timeout_seconds=config.timeout_seconds,
+                transport=transport,
+            )
         except httpx.TimeoutException:
             elapsed_ms = (time.monotonic() - started) * 1000
             return baseline, RerankOutcome(
                 status="fallback",
                 reason="timeout",
+                model=validated_model,
+                candidate_count=len(batch.documents),
+                elapsed_ms=elapsed_ms,
+                policy_fingerprint=fingerprint,
+            )
+        except rerank_config.RerankResponseTooLargeError:
+            elapsed_ms = (time.monotonic() - started) * 1000
+            return baseline, RerankOutcome(
+                status="fallback",
+                reason="invalid_response",
                 model=validated_model,
                 candidate_count=len(batch.documents),
                 elapsed_ms=elapsed_ms,
@@ -327,9 +379,8 @@ def rerank_docs_candidates(
                 policy_fingerprint=fingerprint,
             )
 
-        elapsed_ms = (time.monotonic() - started) * 1000
-        status = response.status_code
         if status == 429:
+            elapsed_ms = (time.monotonic() - started) * 1000
             return baseline, RerankOutcome(
                 status="fallback",
                 reason="rate_limited",
@@ -339,6 +390,7 @@ def rerank_docs_candidates(
                 policy_fingerprint=fingerprint,
             )
         if not 200 <= status < 300:
+            elapsed_ms = (time.monotonic() - started) * 1000
             return baseline, RerankOutcome(
                 status="fallback",
                 reason="http_error",
@@ -349,11 +401,18 @@ def rerank_docs_candidates(
             )
 
         try:
-            payload = json.loads(response.content, parse_constant=_reject_non_finite)
+            payload = rerank_config.parse_rerank_json_payload(raw_bytes)
             parsed = rerank_config.validate_rerank_response_payload(
                 payload, len(batch.documents)
             )
-        except (ValueError, TypeError, UnicodeDecodeError):
+        except (
+            ValueError,
+            TypeError,
+            UnicodeDecodeError,
+            OverflowError,
+            RecursionError,
+        ):
+            elapsed_ms = (time.monotonic() - started) * 1000
             return baseline, RerankOutcome(
                 status="fallback",
                 reason="invalid_response",
@@ -362,6 +421,7 @@ def rerank_docs_candidates(
                 elapsed_ms=elapsed_ms,
                 policy_fingerprint=fingerprint,
             )
+        elapsed_ms = (time.monotonic() - started) * 1000
 
     sent_items = [baseline[idx] for idx in batch.original_indices]
     ranked_pairs = sorted(parsed, key=lambda pair: (-pair[1], pair[0]))

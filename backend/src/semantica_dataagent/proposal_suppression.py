@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -110,7 +111,87 @@ def _candidate_tables(patch: Mapping[str, Any]) -> set[str]:
                 refs.update(_strings(entry.get("tables")))
                 if entry.get("table"):
                     refs.add(str(entry["table"]))
+    concepts = patch.get("concepts")
+    if isinstance(concepts, Mapping):
+        for entry in concepts.values():
+            if not isinstance(entry, Mapping):
+                continue
+            for mapping in entry.get("maps_to") or ():
+                if not isinstance(mapping, Mapping):
+                    continue
+                table = concept_mapping_table(mapping.get("ref"))
+                if table:
+                    refs.add(table)
     return {name.lower() for name in refs}
+
+
+def concept_mapping_target(
+    ref: Any,
+) -> tuple[str, str | None, str, str, str | None] | None:
+    """Parse a concept ``maps_to`` ref, including optional catalog qualification."""
+    value = str(ref or "").strip()
+    prefix, separator, target = value.partition(":")
+    if not separator:
+        return None
+    kind = prefix.strip().lower()
+    parts = [part.strip().casefold() for part in target.split(".")]
+    if not all(parts):
+        return None
+    if kind == "table" and len(parts) == 2:
+        return kind, None, parts[0], parts[1], None
+    if kind == "table" and len(parts) == 3:
+        return kind, parts[0], parts[1], parts[2], None
+    if kind == "field" and len(parts) == 3:
+        return kind, None, parts[0], parts[1], parts[2]
+    if kind == "field" and len(parts) == 4:
+        return kind, parts[0], parts[1], parts[2], parts[3]
+    return None
+
+
+def concept_mapping_table(ref: Any) -> str | None:
+    """Return the target table ref for a concept ``maps_to`` ref."""
+    mapping = concept_mapping_target(ref)
+    if mapping is None:
+        return None
+    _, catalog, database, table, _ = mapping
+    return ".".join(part for part in (catalog, database, table) if part)
+
+
+def concept_evidence_terms(concepts: Mapping[str, Any]) -> set[str]:
+    """Collect stable terms that can tie a concept-only patch to a SQL cluster."""
+    terms: set[str] = set()
+    for slug, entry in concepts.items():
+        values = [str(slug)]
+        if isinstance(entry, Mapping):
+            values.append(str(entry.get("name") or ""))
+            values.extend(str(item) for item in (entry.get("synonyms") or ()))
+        for value in values:
+            normalized = value.strip().casefold()
+            if len(normalized) >= 2:
+                terms.add(normalized)
+            terms.update(
+                token
+                for token in re.findall(r"[a-z0-9]+", normalized)
+                if len(token) >= 3
+            )
+    return terms
+
+
+def concept_terms_match(text: str, terms: set[str]) -> bool:
+    """Match concept terms on token boundaries so slugs do not hit substrings."""
+    return any(
+        re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text)
+        for term in terms
+    )
+
+
+def concept_cluster_text(cluster: Mapping[str, Any]) -> str:
+    return " ".join(
+        [
+            str(cluster.get("template_sql") or ""),
+            *[str(table) for table in (cluster.get("tables") or ())],
+        ]
+    ).casefold()
 
 
 def _matches_candidate_table(table: str, refs: set[str]) -> bool:
@@ -197,15 +278,29 @@ def _has_new_evidence(
     )
     if raw_cluster_batch and current_clusters and structured_patch:
         refs = _candidate_tables(structured_patch)
-        relevant = [
-            cluster
-            for cluster in current_clusters
-            if any(
-                _matches_candidate_table(table, refs) for table in _tables([cluster])
-            )
-        ]
-        if relevant:
-            current_clusters = relevant
+        concepts = structured_patch.get("concepts")
+        if refs:
+            relevant = [
+                cluster
+                for cluster in current_clusters
+                if any(
+                    _matches_candidate_table(table, refs)
+                    for table in _tables([cluster])
+                )
+            ]
+            if relevant:
+                current_clusters = relevant
+        elif (
+            isinstance(concepts, Mapping)
+            and concepts
+            and current.get("concept_batch_fallback") is not True
+        ):
+            terms = concept_evidence_terms(concepts)
+            current_clusters = [
+                cluster
+                for cluster in current_clusters
+                if concept_terms_match(concept_cluster_text(cluster), terms)
+            ]
 
     frequency_clusters = current_clusters
     if raw_cluster_batch and len(previous_clusters) == _PERSISTED_CLUSTER_LIMIT:
@@ -218,18 +313,29 @@ def _has_new_evidence(
         if _strings(current.get(key)) - _strings(previous.get(key)):
             return True
 
-    old_fingerprints = {
-        cluster.get("fingerprint")
+    previous_by_fingerprint = {
+        cluster["fingerprint"]: cluster
         for cluster in previous_clusters
         if isinstance(cluster.get("fingerprint"), str)
     }
-    if old_fingerprints and any(
+    if previous_by_fingerprint and any(
         isinstance(cluster.get("fingerprint"), str)
         and cluster["fingerprint"]
-        and cluster["fingerprint"] not in old_fingerprints
+        and cluster["fingerprint"] not in previous_by_fingerprint
         for cluster in current_clusters
     ):
         return True
+
+    if current.get("concept_batch_fallback") is True:
+        # A busier template in the same batch can mask growth of this template.
+        for cluster in frequency_clusters:
+            fingerprint = cluster.get("fingerprint")
+            if isinstance(fingerprint, str) and fingerprint in previous_by_fingerprint:
+                old_callers = _count(
+                    previous_by_fingerprint[fingerprint].get("distinct_callers")
+                )
+                if 0 < old_callers < _count(cluster.get("distinct_callers")):
+                    return True
 
     previous_callers = _count(previous.get("distinct_callers"))
     current_callers = _count(current.get("distinct_callers"))
@@ -247,6 +353,61 @@ def _has_new_evidence(
     )
 
 
+def _scope_concept_retry_evidence(
+    previous: Mapping[str, Any],
+    current: Mapping[str, Any],
+    structured_patch: Mapping[str, Any] | None,
+) -> Mapping[str, Any]:
+    if (
+        previous.get("concept_batch_fallback") is not True
+        or not current.get("discovery_run_id")
+        or not structured_patch
+        or _candidate_tables(structured_patch)
+    ):
+        return current
+    concepts = structured_patch.get("concepts")
+    if not isinstance(concepts, Mapping) or not concepts:
+        return current
+
+    previous_clusters = _clusters(previous)
+    old_tables = _tables(previous_clusters)
+    old_fingerprints = {
+        cluster["fingerprint"]
+        for cluster in previous_clusters
+        if isinstance(cluster.get("fingerprint"), str) and cluster["fingerprint"]
+    }
+    terms = concept_evidence_terms(concepts)
+    # A shared table can connect a new template or join to the stored batch.
+    # Keep this scope when saving a retry so unrelated tables do not join it.
+    return {
+        **current,
+        "concept_batch_fallback": True,
+        "sql_clusters": [
+            cluster
+            for cluster in _clusters(current)
+            if _tables([cluster]) & old_tables
+            or str(cluster.get("fingerprint") or "") in old_fingerprints
+            or concept_terms_match(concept_cluster_text(cluster), terms)
+        ],
+    }
+
+
+def retry_evidence(
+    proposal: CorrectionProposal,
+    current: Mapping[str, Any],
+    *,
+    structured_patch: Mapping[str, Any] | None = None,
+) -> Mapping[str, Any] | None:
+    """Return the evidence that allows retrying a matching proposal, if any."""
+    if proposal.status not in {"rejected", "reverted"}:
+        return None
+    previous = trigger_evidence(proposal.gate_report)
+    if not previous:
+        return None
+    current = _scope_concept_retry_evidence(previous, current, structured_patch)
+    return current if _has_new_evidence(previous, current, structured_patch) else None
+
+
 def blocks_retry(
     proposal: CorrectionProposal,
     current: Mapping[str, Any],
@@ -254,7 +415,4 @@ def blocks_retry(
     structured_patch: Mapping[str, Any] | None = None,
 ) -> bool:
     """Decide whether a matching row from duplicate_pool still blocks a candidate."""
-    if proposal.status not in {"rejected", "reverted"}:
-        return True
-    previous = trigger_evidence(proposal.gate_report)
-    return not previous or not _has_new_evidence(previous, current, structured_patch)
+    return retry_evidence(proposal, current, structured_patch=structured_patch) is None

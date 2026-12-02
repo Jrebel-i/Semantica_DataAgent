@@ -23,6 +23,8 @@ MIN_TOP_K = 1
 MAX_TOP_K = 100
 DEFAULT_TOP_K = 5
 HIT_AT_K = 5
+CANDIDATE_STAGE_PRE_RERANK = "post_fusion_pre_rerank"
+DEFAULT_CANDIDATE_PREFIX_LIMIT = 30
 
 _SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 _DATASET_KEYS = frozenset({"project", "generation", "questions", "notes"})
@@ -45,6 +47,9 @@ _CANDIDATE_FILE_KEYS = frozenset(
         "generation",
         "default_top_k",
         "dataset_sha256",
+        "candidate_stage",
+        "rerank_applied",
+        "candidate_prefix_limit",
         "questions",
     }
 )
@@ -54,6 +59,7 @@ _CANDIDATE_QUESTION_KEYS = frozenset(
         "question",
         "category",
         "top_k",
+        "candidate_count",
         "candidates",
         "retrieval_error",
         "duration_ms",
@@ -124,7 +130,7 @@ class FrozenQuestionCandidates:
     top_k: int | None
     candidates: tuple[dict[str, Any], ...]
     retrieval_error: str | None = None
-    duration_ms: int = 0
+    duration_ms: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -136,6 +142,9 @@ class FrozenDocsCandidates:
     default_top_k: int
     questions: tuple[FrozenQuestionCandidates, ...]
     dataset_sha256: str | None = None
+    candidate_stage: str | None = None
+    rerank_applied: bool | None = None
+    candidate_prefix_limit: int | None = None
     source: str | None = None
     sha256: str | None = None
 
@@ -276,6 +285,16 @@ def validate_docs_eval_payload(
         question_text = _require_question_text(row.get("question"), where)
         category = _validate_optional_category(row, where)
         top_k = _validate_optional_top_k(row, where)
+
+        candidate_count = row.get("candidate_count")
+        if candidate_count is not None and (
+            isinstance(candidate_count, bool)
+            or not isinstance(candidate_count, int)
+            or candidate_count < 0
+        ):
+            raise DocsEvalValidationError(
+                f"{where}.candidate_count must be a non-negative integer"
+            )
         q_notes = _validate_optional_notes(row, where)
         key_question = _validate_optional_bool(row, "key_question", where)
 
@@ -367,6 +386,28 @@ def validate_frozen_candidates_payload(
     if dataset_sha256 is not None:
         dataset_sha256 = _validate_content_hash(dataset_sha256, "candidates")
 
+    candidate_stage = payload.get("candidate_stage")
+    if candidate_stage is not None:
+        if not isinstance(candidate_stage, str) or not candidate_stage.strip():
+            raise DocsEvalValidationError(
+                "candidates.candidate_stage must be a non-empty string"
+            )
+        candidate_stage = candidate_stage.strip()
+
+    rerank_applied = payload.get("rerank_applied")
+    if rerank_applied is not None and not isinstance(rerank_applied, bool):
+        raise DocsEvalValidationError("candidates.rerank_applied must be a boolean")
+
+    candidate_prefix_limit = payload.get("candidate_prefix_limit")
+    if candidate_prefix_limit is not None and (
+        isinstance(candidate_prefix_limit, bool)
+        or not isinstance(candidate_prefix_limit, int)
+        or candidate_prefix_limit < 1
+    ):
+        raise DocsEvalValidationError(
+            "candidates.candidate_prefix_limit must be a positive integer"
+        )
+
     raw_questions = payload.get("questions")
     if not isinstance(raw_questions, list) or not raw_questions:
         raise DocsEvalValidationError("candidates.questions must be a non-empty list")
@@ -389,6 +430,16 @@ def validate_frozen_candidates_payload(
         category = _validate_optional_category(row, where)
         top_k = _validate_optional_top_k(row, where)
 
+        candidate_count = row.get("candidate_count")
+        if candidate_count is not None and (
+            isinstance(candidate_count, bool)
+            or not isinstance(candidate_count, int)
+            or candidate_count < 0
+        ):
+            raise DocsEvalValidationError(
+                f"{where}.candidate_count must be a non-negative integer"
+            )
+
         raw_candidates = row.get("candidates")
         if not isinstance(raw_candidates, list):
             raise DocsEvalValidationError(f"{where}.candidates must be a list")
@@ -405,8 +456,8 @@ def validate_frozen_candidates_payload(
             raise DocsEvalValidationError(
                 f"{where}.retrieval_error must be a string or null"
             )
-        duration_ms = row.get("duration_ms", 0)
-        if (
+        duration_ms = row.get("duration_ms")
+        if "duration_ms" in row and (
             isinstance(duration_ms, bool)
             or not isinstance(duration_ms, int)
             or duration_ms < 0
@@ -433,6 +484,9 @@ def validate_frozen_candidates_payload(
         default_top_k=default_top_k,
         questions=tuple(entries),
         dataset_sha256=dataset_sha256,
+        candidate_stage=candidate_stage,
+        rerank_applied=rerank_applied,
+        candidate_prefix_limit=candidate_prefix_limit,
         source=source,
         sha256=sha256,
     )
@@ -482,6 +536,52 @@ def _prepare_frozen_candidate(hit: Mapping[str, Any]) -> dict[str, Any]:
     return record
 
 
+def evaluate_candidate_match(
+    hit: Mapping[str, Any],
+    acceptable_by_ref: Mapping[str, AcceptablePassage],
+    *,
+    strict_content_hash: bool,
+) -> dict[str, Any]:
+    raw_ref = hit.get("ref")
+    ref = raw_ref if isinstance(raw_ref, str) else str(raw_ref or "")
+    raw_doc_id = hit.get("doc_id")
+    doc_id = str(raw_doc_id) if raw_doc_id is not None else None
+    actual_hash, content_present = _extract_content_hash(hit)
+    anchor = acceptable_by_ref.get(ref)
+
+    matched = False
+    content_hash_matched: bool | None = None
+    content_hash_drift = False
+    doc_id_mismatch = False
+    expected_hash: str | None = None
+
+    if anchor is not None:
+        expected_hash = anchor.content_hash
+        doc_id_mismatch = doc_id is not None and doc_id != anchor.doc_id
+        if actual_hash is not None:
+            content_hash_matched = actual_hash == expected_hash
+            content_hash_drift = not content_hash_matched
+        if doc_id_mismatch:
+            matched = False
+        elif strict_content_hash:
+            matched = content_hash_matched is True
+        else:
+            matched = True
+
+    return {
+        "ref": ref,
+        "doc_id": doc_id,
+        "actual_hash": actual_hash,
+        "content_present": content_present,
+        "anchor": anchor,
+        "expected_hash": expected_hash,
+        "matched": matched,
+        "content_hash_matched": content_hash_matched,
+        "content_hash_drift": content_hash_drift,
+        "doc_id_mismatch": doc_id_mismatch,
+    }
+
+
 def score_docs_question(
     question: DocsEvalQuestion,
     hits: Sequence[Mapping[str, Any]] | None,
@@ -507,7 +607,7 @@ def score_docs_question(
         )
 
     raw_hits = list(hits or [])
-    considered = raw_hits[:effective_top_k]
+    prefix_slice = raw_hits[: max(DEFAULT_CANDIDATE_PREFIX_LIMIT, effective_top_k)]
     acceptable_by_ref = {item.ref: item for item in question.acceptable_passages}
 
     retrieved_passages: list[dict[str, Any]] = []
@@ -517,33 +617,32 @@ def score_docs_question(
     seen_matched_refs: set[str] = set()
     matched_ranks: list[int] = []
 
-    for rank, hit in enumerate(considered, 1):
+    prefix_first_hit_rank: int | None = None
+    for rank, hit in enumerate(prefix_slice, 1):
         if not isinstance(hit, Mapping):
             raise DocsEvalValidationError(
                 f"retrieved candidate at rank {rank} for {question.id} must be a mapping"
             )
-        raw_ref = hit.get("ref")
-        ref = raw_ref if isinstance(raw_ref, str) else str(raw_ref or "")
-        raw_doc_id = hit.get("doc_id")
-        doc_id = str(raw_doc_id) if raw_doc_id is not None else None
-        actual_hash, content_present = _extract_content_hash(hit)
+        checked = evaluate_candidate_match(
+            hit, acceptable_by_ref, strict_content_hash=strict_content_hash
+        )
+        if checked["matched"] and prefix_first_hit_rank is None:
+            prefix_first_hit_rank = rank
 
-        anchor = acceptable_by_ref.get(ref)
-        matched = False
-        content_hash_matched: bool | None = None
-        content_hash_drift = False
-        doc_id_mismatch = False
-        expected_hash: str | None = None
+        if rank > effective_top_k:
+            continue
+
+        anchor = checked["anchor"]
+        ref = checked["ref"]
+        doc_id = checked["doc_id"]
+        actual_hash = checked["actual_hash"]
+        expected_hash = checked["expected_hash"]
+        content_hash_drift = checked["content_hash_drift"]
+        doc_id_mismatch = checked["doc_id_mismatch"]
 
         if anchor is not None:
-            expected_hash = anchor.content_hash
-            doc_id_mismatch = doc_id is not None and doc_id != anchor.doc_id
-            if actual_hash is not None:
-                content_hash_matched = actual_hash == expected_hash
-                content_hash_drift = not content_hash_matched
-            elif ref not in unverified_content_refs:
+            if actual_hash is None and ref not in unverified_content_refs:
                 unverified_content_refs.append(ref)
-
             if doc_id_mismatch or content_hash_drift:
                 drifted_passages.append(
                     {
@@ -559,14 +658,7 @@ def score_docs_question(
                     }
                 )
 
-            if doc_id_mismatch:
-                matched = False
-            elif strict_content_hash:
-                matched = content_hash_matched is True
-            else:
-                matched = True
-
-        if matched:
+        if checked["matched"]:
             matched_ranks.append(rank)
             if ref not in seen_matched_refs:
                 seen_matched_refs.add(ref)
@@ -577,9 +669,9 @@ def score_docs_question(
             "doc_id": doc_id,
             "ref": ref,
             "content_hash": actual_hash,
-            "content_present": content_present,
-            "matched_acceptable": matched,
-            "content_hash_matched": content_hash_matched,
+            "content_present": checked["content_present"],
+            "matched_acceptable": checked["matched"],
+            "content_hash_matched": checked["content_hash_matched"],
             "content_hash_drift": content_hash_drift,
             "doc_id_mismatch": doc_id_mismatch,
             "expected_content_hash": expected_hash,
@@ -603,6 +695,9 @@ def score_docs_question(
 
     if question.answerable:
         covered: bool | None = first_hit_rank is not None
+        window_covered: bool | None = covered
+        prefix_covered: bool | None = prefix_first_hit_rank is not None
+        recalled_outside_window = bool(prefix_covered and not covered)
         reciprocal_rank: float | None = (
             1.0 / first_hit_rank if first_hit_rank is not None else 0.0
         )
@@ -620,12 +715,15 @@ def score_docs_question(
             status = "hit_within_top_k" if covered else "missed"
         elif hit_at_5:
             status = "hit_top5"
-        elif covered:
+        elif covered or prefix_covered:
             status = "recalled_below_5"
         else:
             status = "missed"
     else:
         covered = None
+        window_covered = None
+        prefix_covered = None
+        recalled_outside_window = False
         reciprocal_rank = None
         acceptable_passage_recall = None
         hit_at_5 = None
@@ -645,11 +743,16 @@ def score_docs_question(
             item.to_dict() for item in question.acceptable_passages
         ],
         "retrieved_count": len(retrieved_passages),
+        "available_candidate_count": len(raw_hits),
         "retrieved_refs": retrieved_refs,
         "retrieved_passages": retrieved_passages,
         "matched_acceptable_refs": matched_acceptable_refs,
         "missing_acceptable_refs": missing_acceptable_refs,
         "covered": covered,
+        "window_covered": window_covered,
+        "prefix_covered": prefix_covered,
+        "prefix_first_hit_rank": prefix_first_hit_rank,
+        "recalled_outside_window": recalled_outside_window,
         "hit_at_5": hit_at_5,
         "first_hit_rank": first_hit_rank,
         "matched_ranks": matched_ranks,
@@ -691,11 +794,32 @@ def aggregate_docs_results(results: Sequence[Mapping[str, Any]]) -> dict[str, An
 
     ge5_count = len(answerable_ge5)
     ge5_covered = sum(1 for row in answerable_ge5 if row["covered"])
+    ge5_prefix_covered = sum(
+        1
+        for row in answerable_ge5
+        if (
+            row.get("prefix_covered")
+            if row.get("prefix_covered") is not None
+            else row["covered"]
+        )
+    )
+    ge5_outside_window = sum(
+        1 for row in answerable_ge5 if row.get("recalled_outside_window")
+    )
     ge5_hit5 = sum(1 for row in answerable_ge5 if row["hit_at_5"])
     ge5_mrr_sum = sum(float(row["reciprocal_rank"] or 0.0) for row in answerable_ge5)
 
     lt5_answerable_count = len(top_k_lt_5_answerable)
     lt5_covered = sum(1 for row in top_k_lt_5_answerable if row["covered"])
+    lt5_prefix_covered = sum(
+        1
+        for row in top_k_lt_5_answerable
+        if (
+            row.get("prefix_covered")
+            if row.get("prefix_covered") is not None
+            else row["covered"]
+        )
+    )
     lt5_mrr_sum = sum(
         float(row["reciprocal_rank"] or 0.0) for row in top_k_lt_5_answerable
     )
@@ -729,11 +853,14 @@ def aggregate_docs_results(results: Sequence[Mapping[str, Any]]) -> dict[str, An
         "cohort": "answerable_top_k_ge_5",
         "questions": ge5_count,
         "candidate_coverage": _ratio(ge5_covered, ge5_count),
+        "window_coverage": _ratio(ge5_covered, ge5_count),
+        "fusion_prefix_coverage": _ratio(ge5_prefix_covered, ge5_count),
         "hit_at_5": _ratio(ge5_hit5, ge5_count),
         "mrr": _ratio(ge5_mrr_sum, ge5_count),
         "recalled_below_5": sum(
             1 for row in answerable_ge5 if row["status"] == "recalled_below_5"
         ),
+        "recalled_outside_window": ge5_outside_window,
         "missed": sum(1 for row in answerable_ge5 if row["status"] == "missed"),
     }
 
@@ -743,6 +870,8 @@ def aggregate_docs_results(results: Sequence[Mapping[str, Any]]) -> dict[str, An
         "answerable_questions": lt5_answerable_count,
         "unanswerable_questions": len(top_k_lt_5_all) - lt5_answerable_count,
         "candidate_coverage": _ratio(lt5_covered, lt5_answerable_count),
+        "window_coverage": _ratio(lt5_covered, lt5_answerable_count),
+        "fusion_prefix_coverage": _ratio(lt5_prefix_covered, lt5_answerable_count),
         "hit_at_5": {
             "applicable": False,
             "reason": "top_k < 5",
@@ -887,23 +1016,34 @@ def build_frozen_candidates_snapshot(
     default_top_k: int = DEFAULT_TOP_K,
     retrieval_errors: Mapping[str, str | None] | None = None,
     durations_ms: Mapping[str, int] | None = None,
+    candidate_stage: str | None = None,
+    rerank_applied: bool | None = None,
+    candidate_prefix_limit: int | None = None,
 ) -> dict[str, Any]:
     """Build a serializable frozen candidate snapshot compatible with #485."""
     effective_project = project or dataset.project
     effective_generation = generation or dataset.generation
+    effective_prefix_limit = candidate_prefix_limit or DEFAULT_CANDIDATE_PREFIX_LIMIT
     entries = []
     for q in dataset.questions:
         actual_top_k = q.top_k if q.top_k is not None else default_top_k
-        raw_hits = list(hits_by_question.get(q.id, ()))[:actual_top_k]
+        prefix_slice = list(hits_by_question.get(q.id, ()))[
+            : max(effective_prefix_limit, actual_top_k)
+        ]
         entries.append(
             {
                 "id": q.id,
                 "question": q.question,
                 "category": q.category,
                 "top_k": actual_top_k,
+                "candidate_count": len(prefix_slice),
                 "retrieval_error": (retrieval_errors or {}).get(q.id),
-                "duration_ms": int((durations_ms or {}).get(q.id, 0)),
-                "candidates": [_prepare_frozen_candidate(hit) for hit in raw_hits],
+                **(
+                    {"duration_ms": durations_ms[q.id]}
+                    if durations_ms and q.id in durations_ms
+                    else {}
+                ),
+                "candidates": [_prepare_frozen_candidate(hit) for hit in prefix_slice],
             }
         )
     snapshot: dict[str, Any] = {
@@ -913,6 +1053,12 @@ def build_frozen_candidates_snapshot(
         "default_top_k": default_top_k,
         "questions": entries,
     }
+    if candidate_stage is not None:
+        snapshot["candidate_stage"] = candidate_stage
+    if rerank_applied is not None:
+        snapshot["rerank_applied"] = rerank_applied
+    if candidate_prefix_limit is not None:
+        snapshot["candidate_prefix_limit"] = candidate_prefix_limit
     if dataset.sha256 is not None:
         snapshot["dataset_sha256"] = dataset.sha256
     return snapshot
@@ -964,17 +1110,29 @@ def evaluate_docs_passages(
     else:
         replay_source = "live"
 
+    from . import table_api
+
+    using_fusion_capture = (
+        table_api.search_knowledge is table_api._DEFAULT_SEARCH_KNOWLEDGE
+    )
+
     def _default_retrieve(
         question: DocsEvalQuestion, top_k: int
     ) -> list[dict[str, Any]]:
-        from .table_api import search_knowledge
-
-        return search_knowledge(
+        if not using_fusion_capture:
+            return table_api.search_knowledge(
+                question.question,
+                "docs",
+                top_k,
+                question.category,
+                project_id=effective_project,
+            )
+        return table_api.capture_docs_fusion_candidates(
             question.question,
-            "docs",
             top_k,
             question.category,
             project_id=effective_project,
+            prefix_limit=DEFAULT_CANDIDATE_PREFIX_LIMIT,
         )
 
     active_retrieve = retrieve or _default_retrieve
@@ -1004,9 +1162,10 @@ def evaluate_docs_passages(
                 retrieval_error = f"{type(exc).__name__}: {exc}"
             duration_ms = max(0, round((timer() - started) * 1000))
 
-        hits_by_question[question.id] = raw_hits[:actual_top_k]
+        hits_by_question[question.id] = list(raw_hits)
         retrieval_errors[question.id] = retrieval_error
-        durations_ms[question.id] = duration_ms
+        if duration_ms is not None:
+            durations_ms[question.id] = duration_ms
         results.append(
             score_docs_question(
                 question,
@@ -1015,7 +1174,7 @@ def evaluate_docs_passages(
                 generation=effective_generation,
                 top_k=actual_top_k,
                 retrieval_error=retrieval_error,
-                duration_ms=duration_ms,
+                duration_ms=duration_ms or 0,
                 strict_content_hash=strict_content_hash,
             )
         )
@@ -1027,6 +1186,17 @@ def evaluate_docs_passages(
     else:
         current_time = current_time.astimezone(UTC)
     timestamp = current_time.isoformat()
+    snapshot_stage = None
+    snapshot_rerank_applied = None
+    snapshot_prefix_limit = None
+    if isinstance(candidates, FrozenDocsCandidates):
+        snapshot_stage = candidates.candidate_stage
+        snapshot_rerank_applied = candidates.rerank_applied
+        snapshot_prefix_limit = candidates.candidate_prefix_limit
+    elif replay_source == "live" and using_fusion_capture:
+        snapshot_stage = CANDIDATE_STAGE_PRE_RERANK
+        snapshot_rerank_applied = False
+        snapshot_prefix_limit = DEFAULT_CANDIDATE_PREFIX_LIMIT
     snapshot = build_frozen_candidates_snapshot(
         dataset,
         hits_by_question,
@@ -1035,6 +1205,9 @@ def evaluate_docs_passages(
         default_top_k=default_top_k,
         retrieval_errors=retrieval_errors,
         durations_ms=durations_ms,
+        candidate_stage=snapshot_stage,
+        rerank_applied=snapshot_rerank_applied,
+        candidate_prefix_limit=snapshot_prefix_limit,
     )
 
     report: dict[str, Any] = {
@@ -1149,6 +1322,7 @@ def render_docs_markdown(report: Mapping[str, Any]) -> str:
     if report.get("candidates_source"):
         lines.append(f"- 候选快照：{report['candidates_source']}")
 
+    prefix_cov = metrics.get("fusion_prefix_coverage")
     lines.extend(
         [
             "",
@@ -1157,7 +1331,10 @@ def render_docs_markdown(report: Mapping[str, Any]) -> str:
             "| 指标 | 值 |",
             "| --- | --- |",
             f"| 可回答题数（top_k >= 5 分母） | {metrics['questions']} |",
-            f"| 候选覆盖率（candidate_coverage） | {_fmt_ratio_rate(metrics['candidate_coverage'])} |",
+            f"| 融合前缀覆盖率（fusion_prefix_coverage） | {_fmt_ratio_rate(prefix_cov)} |"
+            if prefix_cov is not None
+            else f"| 融合前缀覆盖率（fusion_prefix_coverage） | {_fmt_ratio_rate(metrics['candidate_coverage'])} |",
+            f"| 候选覆盖率（candidate_coverage / [:top_k]） | {_fmt_ratio_rate(metrics['candidate_coverage'])} |",
             f"| 前 5 命中率（Hit@5） | {_fmt_ratio_rate(metrics['hit_at_5'])} |",
             f"| 平均倒数排名（MRR） | {_fmt_ratio_score(metrics['mrr'])} |",
             f"| 已召回但靠后（>5） | {metrics['recalled_below_5']} |",

@@ -226,6 +226,39 @@ def search_knowledge_with_meta(
     )
 
 
+def capture_docs_fusion_candidates(
+    query: str,
+    top_k: int = 5,
+    category: str | None = None,
+    project_id: str | None = None,
+    prefix_limit: int = 30,
+) -> list[dict]:
+    """Capture post-fusion, pre-rerank docs candidates under real top_k recall budgets."""
+    if not query or not 1 <= top_k <= 100:
+        raise ValueError("Invalid query or top_k")
+    capture_limit = max(int(prefix_limit), top_k)
+    if project_id in (None, DEFAULT_PROJECT_ID):
+        result = knowledge._search_with_meta(
+            query,
+            "docs",
+            top_k,
+            category,
+            skip_rerank=True,
+            capture_pre_rerank_limit=capture_limit,
+        )
+    else:
+        result = knowledge._search_with_meta(
+            query,
+            "docs",
+            top_k,
+            category,
+            project_id=project_id,
+            skip_rerank=True,
+            capture_pre_rerank_limit=capture_limit,
+        )
+    return [dict(item) for item in result.pre_rerank_candidates]
+
+
 def search_knowledge(
     query: str,
     scope: knowledge.SearchScope,
@@ -236,6 +269,9 @@ def search_knowledge(
     return search_knowledge_with_meta(
         query, scope, top_k, category, project_id=project_id
     ).hits
+
+
+_DEFAULT_SEARCH_KNOWLEDGE = search_knowledge
 
 
 class ConceptMatch(BaseModel):

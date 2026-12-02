@@ -268,6 +268,7 @@ def test_rollout_gate_decisions(scenario: str, expected_decision: str):
         non_target_candidates=nt_frozen,
         exact_table_regression=exact_table,
         max_p95_ms=max_p95_ms,
+        max_fallback_rate=0.05,
         transport=_promote_target_transport(
             promote_map=promote_map, demote_map=demote_map
         ),
@@ -468,3 +469,202 @@ def test_cli_eval_docs_compare_rejects_invalid_rerank_config(
     assert exit_code == 1
     assert not (tmp_path / "bad_cfg.json").exists()
     assert not (tmp_path / "bad_cfg.md").exists()
+
+
+def test_rejects_truncated_or_already_reranked_frozen_snapshots(tmp_path: Path):
+    dataset = load_docs_eval_dataset(DEMO_QUESTIONS)
+    base_payload = json.loads(DEMO_CANDIDATES.read_text(encoding="utf-8"))
+
+    # 1. Missing candidate_stage -> rejected
+    no_stage = dict(base_payload)
+    no_stage.pop("candidate_stage", None)
+    no_stage_path = tmp_path / "no_stage.json"
+    no_stage_path.write_text(json.dumps(no_stage), encoding="utf-8")
+    with pytest.raises(DocsEvalValidationError, match="candidate_stage"):
+        evaluate_docs_compare(
+            dataset,
+            load_frozen_candidates(no_stage_path),
+            rerank_config_obj=_rerank_cfg(),
+            transport=_promote_target_transport(),
+        )
+
+    # 2. Wrong candidate_stage -> rejected
+    bad_stage = {**base_payload, "candidate_stage": "final_truncated_hits"}
+    bad_stage_path = tmp_path / "bad_stage.json"
+    bad_stage_path.write_text(json.dumps(bad_stage), encoding="utf-8")
+    with pytest.raises(DocsEvalValidationError, match="candidate_stage"):
+        evaluate_docs_compare(
+            dataset,
+            load_frozen_candidates(bad_stage_path),
+            rerank_config_obj=_rerank_cfg(),
+            transport=_promote_target_transport(),
+        )
+
+    # 3. rerank_applied=True -> rejected (cannot compare baseline against already-reranked baseline)
+    already_reranked = {**base_payload, "rerank_applied": True}
+    already_path = tmp_path / "already_reranked.json"
+    already_path.write_text(json.dumps(already_reranked), encoding="utf-8")
+    with pytest.raises(DocsEvalValidationError, match="rerank_applied=false"):
+        evaluate_docs_compare(
+            dataset,
+            load_frozen_candidates(already_path),
+            rerank_config_obj=_rerank_cfg(),
+            transport=_promote_target_transport(),
+        )
+
+
+@pytest.mark.parametrize(
+    "missing_case",
+    [
+        "missing_non_target",
+        "non_target_all_fallback",
+        "exact_table_not_run",
+        "exact_table_pass_missing_note",
+        "missing_max_p95_ms",
+        "missing_max_fallback_rate",
+        "zero_key_questions",
+        "key_question_both_missed",
+    ],
+)
+def test_rollout_gate_fail_closed_returns_hold_when_required_evidence_missing(
+    missing_case: str,
+):
+    dataset = load_docs_eval_dataset(DEMO_QUESTIONS)
+    frozen = load_frozen_candidates(DEMO_CANDIDATES)
+    nt_dataset = load_docs_eval_dataset(DEMO_NON_TARGET_Q)
+    nt_frozen = load_frozen_candidates(DEMO_NON_TARGET_C)
+
+    key_questions: list[str] | None = ["doc01", "doc02"]
+    use_nt_ds: object = nt_dataset
+    use_nt_fc: object = nt_frozen
+    exact_table = {"status": "pass", "note": "6 passed"}
+    max_p95_ms: float | None = 5000.0
+    max_fallback_rate: float | None = 0.05
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        if missing_case == "non_target_all_fallback" and any(
+            q.question == body["query"] for q in nt_dataset.questions
+        ):
+            return httpx.Response(500, json={"error": "upstream down"})
+        return _promote_target_transport().handle_request(request)
+
+    if missing_case == "missing_non_target":
+        use_nt_ds = None
+        use_nt_fc = None
+    elif missing_case == "exact_table_not_run":
+        exact_table = {"status": "not_run", "note": ""}
+    elif missing_case == "exact_table_pass_missing_note":
+        exact_table = {"status": "pass", "note": "   "}
+    elif missing_case == "missing_max_p95_ms":
+        max_p95_ms = None
+    elif missing_case == "missing_max_fallback_rate":
+        max_fallback_rate = None
+    elif missing_case == "zero_key_questions":
+        key_questions = []
+    elif missing_case == "key_question_both_missed":
+        # doc04 has no hit in either baseline or rerank (both None -> unchanged, not missed-safe!)
+        key_questions = ["doc01", "doc04"]
+
+    report = evaluate_docs_compare(
+        dataset,
+        frozen,
+        rerank_config_obj=_rerank_cfg(),
+        key_questions=key_questions,
+        non_target_dataset=use_nt_ds,  # type: ignore[arg-type]
+        non_target_candidates=use_nt_fc,  # type: ignore[arg-type]
+        exact_table_regression=exact_table,
+        max_p95_ms=max_p95_ms,
+        max_fallback_rate=max_fallback_rate,
+        transport=httpx.MockTransport(handler),
+    )
+    assert report["rollout_gate"]["decision"] == "hold"
+    assert report["rollout_gate"]["hold_reasons"]
+
+
+def test_coverage_and_p95_split_and_end_to_end_gate():
+    dataset = load_docs_eval_dataset(DEMO_QUESTIONS)
+    raw_frozen = load_frozen_candidates(DEMO_CANDIDATES)
+    nt_dataset = load_docs_eval_dataset(DEMO_NON_TARGET_Q)
+    nt_frozen = load_frozen_candidates(DEMO_NON_TARGET_C)
+
+    # Inject realistic baseline retrieval durations (900ms) while rerank HTTP takes <50ms.
+    payload = json.loads(DEMO_CANDIDATES.read_text(encoding="utf-8"))
+    for entry in payload["questions"]:
+        entry["duration_ms"] = 900
+    from semantica_dataagent.eval_docs import validate_frozen_candidates_payload
+
+    timed_frozen = validate_frozen_candidates_payload(payload, source="timed.json")
+    assert raw_frozen.project == timed_frozen.project
+
+    common_kwargs = {
+        "rerank_config_obj": _rerank_cfg(),
+        "key_questions": ["doc01", "doc02"],
+        "non_target_dataset": nt_dataset,
+        "non_target_candidates": nt_frozen,
+        "exact_table_regression": {"status": "pass", "note": "6 passed"},
+        "max_p95_ms": 800.0,
+        "max_fallback_rate": 0.05,
+        "transport": _promote_target_transport(),
+    }
+
+    report_http = evaluate_docs_compare(
+        dataset, timed_frozen, p95_metric="model_http", **common_kwargs
+    )
+    metrics = report_http["metrics"]
+    assert metrics["fusion_prefix_coverage"]["numerator"] == 4
+    assert metrics["sent_batch_coverage"]["numerator"] == 4
+    assert metrics["window_coverage"]["rerank"]["numerator"] == 4
+    rel_http = report_http["reliability"]
+    assert rel_http["gate_p95_metric"] == "model_http"
+    assert rel_http["baseline_retrieval_timing_available"] is True
+    assert rel_http["model_http_p95_ms"] < 800.0
+    assert rel_http["end_to_end_p95_ms"] >= 900.0
+    assert report_http["rollout_gate"]["decision"] == "pass"
+
+    report_e2e = evaluate_docs_compare(
+        dataset, timed_frozen, p95_metric="end_to_end", **common_kwargs
+    )
+    assert report_e2e["reliability"]["gate_p95_metric"] == "end_to_end"
+    assert (
+        report_e2e["reliability"]["p95_ms"]
+        == report_e2e["reliability"]["end_to_end_p95_ms"]
+    )
+    assert report_e2e["rollout_gate"]["decision"] == "rollback"
+    md = render_docs_compare_markdown(report_e2e)
+    assert "融合前缀覆盖率" in md
+    assert "送排批次覆盖率" in md
+    assert "端到端估算" in md
+
+    payload["questions"][0].pop("duration_ms")
+    partially_timed = validate_frozen_candidates_payload(payload, source="partial.json")
+    report_partial = evaluate_docs_compare(
+        dataset,
+        partially_timed,
+        p95_metric="end_to_end",
+        **{**common_kwargs, "max_p95_ms": 5000.0},
+    )
+    assert report_partial["rollout_gate"]["decision"] == "hold"
+    assert (
+        "baseline retrieval timing missing for end-to-end P95"
+        in report_partial["rollout_gate"]["hold_reasons"]
+    )
+
+
+def test_legacy_replay_preserves_missing_candidate_provenance():
+    from semantica_dataagent.eval_docs import (
+        evaluate_docs_passages,
+        validate_frozen_candidates_payload,
+    )
+
+    dataset = load_docs_eval_dataset(DEMO_QUESTIONS)
+    payload = json.loads(DEMO_CANDIDATES.read_text(encoding="utf-8"))
+    for key in ("candidate_stage", "rerank_applied", "candidate_prefix_limit"):
+        payload.pop(key)
+    payload["questions"][0].pop("duration_ms", None)
+    legacy = validate_frozen_candidates_payload(payload, source="legacy.json")
+    _, resaved = evaluate_docs_passages(dataset, candidates=legacy)
+    assert "candidate_stage" not in resaved
+    assert "rerank_applied" not in resaved
+    assert "candidate_prefix_limit" not in resaved
+    assert "duration_ms" not in resaved["questions"][0]

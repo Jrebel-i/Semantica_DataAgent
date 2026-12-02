@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import signal
+import socket
 import threading
 import time
 from pathlib import Path
@@ -675,3 +677,185 @@ def test_forked_child_resets_rerank_slot_gate():
         thread.join(5)
 
     assert os.waitstatus_to_exitcode(status) == 0
+
+
+def test_total_deadline_cancels_slow_trickle_stream_and_releases_slot():
+    released_chunks = []
+
+    class _SlowTrickleStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for idx in range(5):
+                await asyncio.sleep(0.06)
+                released_chunks.append(idx)
+                yield b'{"results":' if idx == 0 else b"[]"
+
+    calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return httpx.Response(200, stream=_SlowTrickleStream())
+        body = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json={
+                "results": [
+                    {"index": i, "relevance_score": float(i)}
+                    for i in range(len(body["documents"]))
+                ]
+            },
+        )
+
+    cfg = rerank_config.RerankConfig(
+        url="https://rerank.example.test",
+        model="m1",
+        timeout_seconds=0.14,
+        concurrency=1,
+        max_candidates=30,
+        query_max_tokens=32,
+        passage_max_tokens=64,
+        batch_max_tokens=1024,
+    )
+    transport = httpx.MockTransport(handler)
+    items = [
+        {"ref": "chunk:a#0", "section": "S0", "content": "正文 0"},
+        {"ref": "chunk:b#1", "section": "S1", "content": "正文 1"},
+    ]
+
+    started = time.monotonic()
+    out1, outcome1 = rerank_client.rerank_docs_candidates(
+        "测试口径", items, config=cfg, ranking_version="6", transport=transport
+    )
+    elapsed = time.monotonic() - started
+    assert outcome1.status == "fallback"
+    assert outcome1.reason == "timeout"
+    assert [item["ref"] for item in out1] == ["chunk:a#0", "chunk:b#1"]
+    assert elapsed < 0.8
+    assert 0 < len(released_chunks) < 5
+
+    # Slot concurrency=1 must have been cleanly released for the next request.
+    out2, outcome2 = rerank_client.rerank_docs_candidates(
+        "测试口径", items, config=cfg, ranking_version="6", transport=transport
+    )
+    assert outcome2.status == "applied"
+    assert [item["ref"] for item in out2] == ["chunk:b#1", "chunk:a#0"]
+
+
+def test_total_deadline_does_not_wait_for_dns_worker(monkeypatch):
+    dns_started = threading.Event()
+    release_dns = threading.Event()
+
+    def blocked_dns(*_args, **_kwargs):
+        dns_started.set()
+        release_dns.wait(timeout=2)
+        raise socket.gaierror
+
+    monkeypatch.setattr(socket, "getaddrinfo", blocked_dns)
+    started = time.monotonic()
+    try:
+        with pytest.raises(httpx.TimeoutException):
+            rerank_config.post_rerank_json(
+                url="https://rerank.example.test/v1/rerank",
+                headers={},
+                body={},
+                timeout_seconds=0.2,
+            )
+        assert dns_started.is_set()
+        assert time.monotonic() - started < 1.5
+    finally:
+        release_dns.set()
+
+
+def test_overflow_oversized_and_deep_responses_fallback_whole_batch(
+    rerank_env, monkeypatch
+):
+    client, admin_token, _ = rerank_env
+    _configure_platform(client, admin_token)
+    _install_reverse_ok_transport(monkeypatch)
+    wh_id = _create_project(client, admin_token, "wh-bad-json", "warehouse")
+    chunks = _make_chunks(4)
+    _bind_fake_stores(monkeypatch, _FakeDocStores(chunks=chunks))
+    baseline = knowledge.search("支付销售额", "docs", 5, project_id=wh_id)
+    _enable_project_rerank(client, admin_token, wh_id, True)
+
+    huge_int = "1" + ("0" * 400)
+    overflow_body = (
+        '{"results":[{"index":0,"relevance_score":'
+        + huge_int
+        + '},{"index":1,"relevance_score":0.5},{"index":2,"relevance_score":0.4},{"index":3,"relevance_score":0.3}]}'
+    ).encode("utf-8")
+    deep_body = (b"[" * 1500) + b"0" + (b"]" * 1500)
+    oversized_body = b'{"results": [], "pad": "' + (b"x" * (1_048_600)) + b'"}'
+
+    for raw_body in (overflow_body, deep_body, oversized_body):
+        _install_transport(
+            monkeypatch, lambda _req, b=raw_body: httpx.Response(200, content=b)
+        )
+        res = knowledge._search_with_meta("支付销售额", "docs", 5, project_id=wh_id)
+        assert res.rerank_status == "fallback"
+        assert res.rerank_reason == "invalid_response"
+        assert res.hits == baseline
+
+        rest = client.get(
+            "/api/v1/search",
+            headers=_headers(admin_token),
+            params={
+                "query": "支付销售额",
+                "scope": "docs",
+                "top_k": 5,
+                "project": wh_id,
+            },
+        )
+        assert rest.status_code == 200
+        assert [item["ref"] for item in rest.json()] == [
+            item["ref"] for item in baseline
+        ]
+
+
+def test_scheme_a_runtime_guard_and_long_section_preserves_content():
+    cfg_insecure = rerank_config.RerankConfig(
+        url="http://internal.rerank.local/v1/rerank",
+        model="m1",
+        timeout_seconds=5.0,
+        concurrency=2,
+        max_candidates=30,
+        query_max_tokens=32,
+        passage_max_tokens=8,
+        batch_max_tokens=1024,
+    )
+    calls = 0
+
+    def fail_transport(_req):
+        nonlocal calls
+        calls += 1
+        raise AssertionError("must not issue HTTP request for insecure_url")
+
+    items = [
+        {
+            "ref": "chunk:long-sec#0",
+            "section": "一 二 三 四 五 六 七 八 九 十 十一 十二",
+            "content": "核心口径正文必须保留",
+        },
+        {
+            "ref": "chunk:long-sec#1",
+            "section": "章节二",
+            "content": "第二段正文保留",
+        },
+    ]
+    batch = rerank_client.build_rerank_inputs("口径", items, cfg_insecure)
+    assert len(batch.documents) == 2
+    assert "核" in batch.documents[0] and "心" in batch.documents[0]
+
+    out, outcome = rerank_client.rerank_docs_candidates(
+        "口径",
+        items,
+        config=cfg_insecure,
+        ranking_version="6",
+        api_key="sk-secret",
+        transport=httpx.MockTransport(fail_transport),
+    )
+    assert outcome.status == "fallback"
+    assert outcome.reason == "insecure_url"
+    assert calls == 0
+    assert [x["ref"] for x in out] == ["chunk:long-sec#0", "chunk:long-sec#1"]

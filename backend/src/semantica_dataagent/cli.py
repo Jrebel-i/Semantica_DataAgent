@@ -418,6 +418,12 @@ def _parser() -> argparse.ArgumentParser:
     )
     eval_docs_cmp.add_argument("--min-hit5-delta", type=float, default=0.0)
     eval_docs_cmp.add_argument("--max-p95-ms", type=float)
+    eval_docs_cmp.add_argument(
+        "--p95-metric",
+        choices=("model_http", "end_to_end"),
+        default="model_http",
+        help="latency metric enforced by --max-p95-ms (default: model_http)",
+    )
     eval_docs_cmp.add_argument("--max-fallback-rate", type=float)
     eval_docs_cmp.add_argument(
         "--require-key-questions-pass",

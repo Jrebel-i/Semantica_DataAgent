@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import json
 import logging
 import math
@@ -59,6 +61,7 @@ INT_SETTING_SPECS: dict[str, tuple[str, int, int]] = {
 
 MAX_TIMEOUT_SECONDS = 3600.0
 MAX_MODEL_LENGTH = 500
+MAX_RERANK_RESPONSE_BYTES = 1_048_576
 PROBE_QUERY = "支付销售额是否扣除当日退款"
 PROBE_DOCUMENTS = (
     "支付销售额口径：扣除当日已成功退款订单金额。",
@@ -66,10 +69,12 @@ PROBE_DOCUMENTS = (
 )
 
 _ASCII_DIGITS_RE = re.compile(r"^[0-9]+$")
-_BEARER_TOKEN_RE = re.compile(r"(?i)\bBearer\s+\S+")
-_SK_TOKEN_RE = re.compile(r"\bsk-[A-Za-z0-9._-]{4,}")
 
-_rerank_transport: httpx.BaseTransport | None = None
+_rerank_transport: httpx.AsyncBaseTransport | None = None
+
+
+class RerankResponseTooLargeError(ValueError):
+    """Raised when an upstream rerank HTTP response exceeds the byte limit."""
 
 
 class RerankProbeError(RuntimeError):
@@ -104,16 +109,6 @@ def resolve_rerank_api_key() -> str | None:
     return cleaned or None
 
 
-def sanitize_error(message: str, secret: str = "") -> str:
-    """Remove credentials and bearer-like tokens before exposing or logging errors."""
-    cleaned = " ".join(str(message).split())
-    if secret:
-        cleaned = cleaned.replace(secret, "***")
-    cleaned = _BEARER_TOKEN_RE.sub("Bearer ***", cleaned)
-    cleaned = _SK_TOKEN_RE.sub("***", cleaned)
-    return cleaned[:200]
-
-
 def validate_rerank_url(raw: object) -> str:
     """Validate an allowed HTTP(S) rerank endpoint URL without echoing secrets."""
     if not isinstance(raw, str) or not raw:
@@ -137,6 +132,29 @@ def validate_rerank_url(raw: object) -> str:
     ):
         raise ValueError("Invalid connection address")
     return raw
+
+
+def _is_loopback_host(hostname: str) -> bool:
+    host = hostname.strip().rstrip(".").lower()
+    if not host:
+        return False
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_rerank_transport_security(url: str, *, secret: str = "") -> None:
+    """Require HTTPS for non-loopback endpoints whenever a Bearer credential is present."""
+    address = urlsplit(url)
+    if (
+        address.scheme == "http"
+        and bool(secret.strip())
+        and not _is_loopback_host(address.hostname or "")
+    ):
+        raise ValueError("启用重排密钥时非本机端点必须使用 HTTPS")
 
 
 def validate_rerank_model(raw: object) -> str:
@@ -235,7 +253,11 @@ def rerank_config_from_values(
 
 def validate_settings(values: Mapping[str, object]) -> None:
     """Raise ValueError when any rerank platform setting in ``values`` is invalid."""
-    rerank_config_from_values(values, require_configured=False)
+    cfg = rerank_config_from_values(values, require_configured=False)
+    if cfg.url is not None:
+        validate_rerank_transport_security(
+            cfg.url, secret=resolve_rerank_api_key() or ""
+        )
 
 
 def rerank_endpoint_url(url: str) -> str:
@@ -248,6 +270,80 @@ def rerank_endpoint_url(url: str) -> str:
 
 def _reject_non_finite(token: str) -> object:
     raise ValueError(f"Non-finite JSON constant: {token}")
+
+
+def post_rerank_json(
+    *,
+    url: str,
+    headers: Mapping[str, str],
+    body: Mapping[str, object],
+    timeout_seconds: float,
+    max_response_bytes: int = MAX_RERANK_RESPONSE_BYTES,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> tuple[int, bytes]:
+    """Execute one POST JSON request bounded by a single total wall-clock deadline."""
+    active_transport = transport if transport is not None else _rerank_transport
+
+    async def request() -> tuple[int, bytes]:
+        async with asyncio.timeout(timeout_seconds):
+            async with (
+                httpx.AsyncClient(
+                    timeout=timeout_seconds,
+                    trust_env=False,
+                    follow_redirects=False,
+                    transport=active_transport,
+                ) as client,
+                client.stream(
+                    "POST",
+                    url,
+                    headers={**headers, "Accept-Encoding": "identity"},
+                    json=body,
+                ) as response,
+            ):
+                if not 200 <= response.status_code < 300:
+                    return response.status_code, b""
+                if response.is_stream_consumed:
+                    if len(response.content) > max_response_bytes:
+                        raise RerankResponseTooLargeError(
+                            "Rerank response exceeded byte limit"
+                        )
+                    return response.status_code, response.content
+                payload = bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(payload) + len(chunk) > max_response_bytes:
+                        raise RerankResponseTooLargeError(
+                            "Rerank response exceeded byte limit"
+                        )
+                    payload.extend(chunk)
+                return response.status_code, bytes(payload)
+
+    # The resolver can still be blocked in getaddrinfo after request cancellation.
+    # Closing the loop does not wait for that resolver thread to exit.
+    loop = asyncio.new_event_loop()
+    try:
+        return loop.run_until_complete(request())
+    except TimeoutError:
+        raise httpx.ReadTimeout("Rerank total deadline exceeded") from None
+    finally:
+        loop.close()
+
+
+def parse_rerank_json_payload(
+    raw_bytes: bytes, *, max_bytes: int = MAX_RERANK_RESPONSE_BYTES
+) -> object:
+    """Decode bounded UTF-8 JSON bytes while rejecting non-finite or overflow values."""
+    if len(raw_bytes) > max_bytes:
+        raise RerankResponseTooLargeError("Rerank response exceeded byte limit")
+    try:
+        return json.loads(raw_bytes, parse_constant=_reject_non_finite)
+    except (
+        ValueError,
+        TypeError,
+        UnicodeDecodeError,
+        OverflowError,
+        RecursionError,
+    ) as exc:
+        raise ValueError("Invalid rerank JSON payload") from exc
 
 
 def validate_rerank_response_payload(
@@ -274,39 +370,26 @@ def validate_rerank_response_payload(
         if index in seen_indices:
             raise ValueError("Rerank result contains duplicate index")
         score = item.get("relevance_score")
-        if (
-            isinstance(score, bool)
-            or not isinstance(score, (int, float))
-            or not math.isfinite(float(score))
-        ):
+        if isinstance(score, bool) or not isinstance(score, (int, float)):
+            raise TypeError("Rerank result relevance_score must be numeric")
+        try:
+            score_val = float(score)
+        except OverflowError:
+            raise ValueError("Rerank result relevance_score out of range") from None
+        if not math.isfinite(score_val):
             raise ValueError("Rerank result relevance_score must be finite")
         seen_indices.add(index)
-        parsed.append((index, float(score)))
+        parsed.append((index, score_val))
     if len(seen_indices) != expected_count:
         raise ValueError("Rerank response missing expected indices")
     return parsed
-
-
-def _extract_error_reason(payload: object, secret: str) -> str:
-    reason = ""
-    if isinstance(payload, dict):
-        error = payload.get("error")
-        if isinstance(error, dict) and isinstance(error.get("message"), str):
-            reason = error["message"]
-        elif isinstance(error, str):
-            reason = error
-        elif isinstance(payload.get("detail"), str):
-            reason = payload["detail"]
-        elif isinstance(payload.get("message"), str):
-            reason = payload["message"]
-    return sanitize_error(reason, secret)
 
 
 def probe_rerank_endpoint(
     config: RerankConfig,
     *,
     api_key: str | None = None,
-    transport: httpx.BaseTransport | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
     project_id: str | None = None,
 ) -> None:
     """Verify the configured rerank endpoint responds with the expected JSON protocol."""
@@ -317,6 +400,7 @@ def probe_rerank_endpoint(
     validated_model = validate_rerank_model(config.model)
     target_url = rerank_endpoint_url(validated_url)
     secret = api_key if api_key is not None else (resolve_rerank_api_key() or "")
+    validate_rerank_transport_security(validated_url, secret=secret)
     headers = {
         "accept": "application/json",
         "content-type": "application/json",
@@ -332,42 +416,46 @@ def probe_rerank_endpoint(
     }
 
     started = time.monotonic()
-    active_transport = transport if transport is not None else _rerank_transport
     try:
-        with httpx.Client(
-            timeout=config.timeout_seconds,
-            trust_env=False,
-            follow_redirects=False,
-            transport=active_transport,
-        ) as client:
-            response = client.post(target_url, headers=headers, json=body)
+        status, raw_bytes = post_rerank_json(
+            url=target_url,
+            headers=headers,
+            body=body,
+            timeout_seconds=config.timeout_seconds,
+            transport=transport,
+        )
     except httpx.TimeoutException:
         elapsed_ms = (time.monotonic() - started) * 1000
         LOGGER.warning(
-            "Rerank probe timed out project=%s model=%s elapsed_ms=%.1f",
+            "Rerank probe failed project=%s model=%s reason=timeout elapsed_ms=%.1f",
             project_id or "-",
             config.model,
             elapsed_ms,
         )
         raise RerankProbeError("重排服务探测超时", status_code=503) from None
-    except httpx.HTTPError as exc:
+    except RerankResponseTooLargeError:
         elapsed_ms = (time.monotonic() - started) * 1000
-        detail = sanitize_error(str(exc) or type(exc).__name__, secret)
         LOGGER.warning(
-            "Rerank probe transport failed project=%s model=%s elapsed_ms=%.1f error=%s",
+            "Rerank probe failed project=%s model=%s reason=response_too_large elapsed_ms=%.1f",
             project_id or "-",
             config.model,
             elapsed_ms,
-            detail,
         )
-        message = f"重排服务连接失败: {detail}" if detail else "重排服务连接失败"
-        raise RerankProbeError(message, status_code=503) from None
+        raise RerankProbeError("重排服务响应过大", status_code=502) from None
+    except httpx.HTTPError:
+        elapsed_ms = (time.monotonic() - started) * 1000
+        LOGGER.warning(
+            "Rerank probe failed project=%s model=%s reason=transport_error elapsed_ms=%.1f",
+            project_id or "-",
+            config.model,
+            elapsed_ms,
+        )
+        raise RerankProbeError("重排服务连接失败", status_code=503) from None
 
     elapsed_ms = (time.monotonic() - started) * 1000
-    status = response.status_code
     if 300 <= status < 400:
         LOGGER.warning(
-            "Rerank probe rejected redirect project=%s model=%s status=%d elapsed_ms=%.1f",
+            "Rerank probe failed project=%s model=%s reason=redirect status=%d elapsed_ms=%.1f",
             project_id or "-",
             config.model,
             status,
@@ -375,45 +463,35 @@ def probe_rerank_endpoint(
         )
         raise RerankProbeError("重排服务探测拒绝重定向响应", status_code=502)
 
-    payload: object
-    try:
-        payload = json.loads(response.content, parse_constant=_reject_non_finite)
-    except (ValueError, UnicodeDecodeError, TypeError):
-        payload = None
-
     if not 200 <= status < 300:
-        reason = _extract_error_reason(payload, secret)
-        detail = (
-            f"重排服务返回 HTTP {status}: {reason}"
-            if reason
-            else f"重排服务返回 HTTP {status}"
-        )
-        detail = sanitize_error(detail, secret)
         LOGGER.warning(
-            "Rerank probe failed project=%s model=%s status=%d elapsed_ms=%.1f reason=%s",
+            "Rerank probe failed project=%s model=%s reason=http_error status=%d elapsed_ms=%.1f",
             project_id or "-",
             config.model,
             status,
             elapsed_ms,
-            reason or "-",
         )
-        raise RerankProbeError(detail, status_code=502)
+        raise RerankProbeError(f"重排服务返回 HTTP {status}", status_code=502)
 
-    if payload is None:
+    try:
+        payload = parse_rerank_json_payload(raw_bytes)
+    except ValueError:
+        elapsed_ms = (time.monotonic() - started) * 1000
         LOGGER.warning(
-            "Rerank probe returned non-JSON body project=%s model=%s status=%d elapsed_ms=%.1f",
+            "Rerank probe failed project=%s model=%s reason=non_json status=%d elapsed_ms=%.1f",
             project_id or "-",
             config.model,
             status,
             elapsed_ms,
         )
-        raise RerankProbeError("重排服务返回非 JSON 响应", status_code=502)
+        raise RerankProbeError("重排服务返回非 JSON 响应", status_code=502) from None
 
     try:
         validate_rerank_response_payload(payload, len(PROBE_DOCUMENTS))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        elapsed_ms = (time.monotonic() - started) * 1000
         LOGGER.warning(
-            "Rerank probe invalid protocol shape project=%s model=%s status=%d elapsed_ms=%.1f",
+            "Rerank probe failed project=%s model=%s reason=invalid_protocol status=%d elapsed_ms=%.1f",
             project_id or "-",
             config.model,
             status,
@@ -421,6 +499,7 @@ def probe_rerank_endpoint(
         )
         raise RerankProbeError("重排服务返回协议格式无效", status_code=502) from None
 
+    elapsed_ms = (time.monotonic() - started) * 1000
     LOGGER.info(
         "Rerank probe succeeded project=%s model=%s status=%d elapsed_ms=%.1f",
         project_id or "-",

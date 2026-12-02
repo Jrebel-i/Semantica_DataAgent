@@ -499,13 +499,24 @@ def install_contract(server):
                     offset = cursor_data["offset"]
             elif cursor:
                 data = json.loads(base64.urlsafe_b64decode(cursor.encode()).decode())
+                if not isinstance(data, dict):
+                    raise TypeError("Invalid cursor")
+                if "v" in data or "project_id" in data:
+                    return error(
+                        "invalid_input",
+                        _CURSOR_PRECHECK_ERROR_MESSAGE,
+                        False,
+                        _CURSOR_NEXT_ACTION,
+                    )
+                offset_value = data["offset"]
                 if (
                     data["fingerprint"] != fingerprint
-                    or not isinstance(data["offset"], int)
-                    or data["offset"] < 0
+                    or isinstance(offset_value, bool)
+                    or not isinstance(offset_value, int)
+                    or offset_value < 0
                 ):
                     raise ValueError("Invalid cursor")
-                offset = data["offset"]
+                offset = offset_value
         except (
             jsonschema.ValidationError,
             ValueError,
