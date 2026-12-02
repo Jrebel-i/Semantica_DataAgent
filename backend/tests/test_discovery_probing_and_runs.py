@@ -4355,6 +4355,24 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
         assert "shop.dim_user" in new_proposals[0]["tables"]
 
 
+def test_concept_prompt_documents_format_and_replacement_contract():
+    from semantica_dataagent.knowledge_synthesizer import (
+        _build_system_prompt,
+        describe_discovery_evidence,
+    )
+
+    system = _build_system_prompt(True)
+    assert "table:<database>.<table>" in system
+    assert "field:<database>.<table>.<column>" in system
+    assert "references 只能是 document:<path>" in system
+    assert "必须给出完整列表" in system
+    discovery = describe_discovery_evidence(
+        {"sql_clusters": [], "fk_probe_evidence": [], "templates_clustered": 0}
+    )
+    assert "maps_to" in discovery
+    assert "document:<path>" in discovery
+
+
 def _concept_patch(
     slug: str,
     *,
@@ -4416,6 +4434,7 @@ def _run_concept_discovery(
 def test_discovery_concept_kind_and_referenced_tables_units():
     from semantica_dataagent.discovery_runner import (
         _candidate_kind_for_proposal,
+        _concept_related_clusters,
         _proposal_duplicates_existing_relationship,
         _proposal_referenced_tables,
         _table_matches,
@@ -4502,6 +4521,23 @@ def test_discovery_concept_kind_and_referenced_tables_units():
         },
     )
     assert not _proposal_duplicates_existing_relationship(mixed, {frozenset()})
+
+    no_terms = proposal(
+        "concept:order_metric", {"concepts": {"order_metric": {"name": "订单指标"}}}
+    )
+    preorder_cluster = {
+        "template_sql": "SELECT COUNT(*) FROM shop.preorder",
+        "tables": ["shop.preorder"],
+    }
+    assert _concept_related_clusters(no_terms, [preorder_cluster]) == []
+    gmv_cluster = {
+        "template_sql": "SELECT COUNT(*) FROM shop.dwd_orders WHERE gmv > 0",
+        "tables": ["shop.dwd_orders"],
+    }
+    gmv_concept = proposal(
+        "concept:gmv_metric", {"concepts": {"gmv_metric": {"name": "成交额"}}}
+    )
+    assert _concept_related_clusters(gmv_concept, [gmv_cluster]) == [gmv_cluster]
 
 
 @pytest.mark.parametrize("existing_concept", [False, True], ids=["new", "update"])
@@ -4695,6 +4731,7 @@ def test_discovery_rejected_concept_retries_only_on_real_new_evidence(env, monke
 
 def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
     from semantica_dataagent import knowledge
+    from semantica_dataagent.db import CorrectionProposal, sessions
 
     client, admin_token, owner_id, _, _ = env
     monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "50")
@@ -4736,6 +4773,68 @@ def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
         for table in cluster["tables"]
     } == {"shop.dwd_orders"}
 
+    with sessions().begin() as db:
+        row = db.get(CorrectionProposal, detail["proposal_ids"][0])
+        row.status = "rejected"
+        row.reviewed_at = datetime.now(UTC).replace(tzinfo=None)
+
+    unrelated_new_rows = [
+        *rows,
+        *[["SELECT COUNT(*) FROM shop.dim_region", "EOF", f"w{i}"] for i in range(3)],
+    ]
+    _stub_discovery_history(
+        env,
+        monkeypatch,
+        unrelated_new_rows,
+        columns=("sql_text", "exec_status", "caller"),
+    )
+    unrelated = _run_concept_discovery(
+        client,
+        admin_token,
+        owner_id,
+        slug=slug,
+        patch={
+            "version": 1,
+            "concepts": {
+                slug: {
+                    "name": "订单成交金额",
+                    "synonyms": ["GMV"],
+                }
+            },
+        },
+    )
+    assert unrelated["proposals_created"] == 0
+    assert unrelated["candidates"][0]["decision"] == "deduplicated"
+
+    relevant_new_sql = "SELECT SUM(amount) FROM shop.dwd_orders WHERE gmv > 10"
+    relevant_new_rows = [
+        *rows,
+        *[[relevant_new_sql, "EOF", f"g{i}"] for i in range(3)],
+    ]
+    _stub_discovery_history(
+        env,
+        monkeypatch,
+        relevant_new_rows,
+        columns=("sql_text", "exec_status", "caller"),
+    )
+    grown = _run_concept_discovery(
+        client,
+        admin_token,
+        owner_id,
+        slug=slug,
+        patch={
+            "version": 1,
+            "concepts": {
+                slug: {
+                    "name": "订单成交金额",
+                    "synonyms": ["GMV"],
+                }
+            },
+        },
+    )
+    assert grown["proposals_created"] == 1
+    assert grown["candidates"][0]["decision"] == "proposed"
+
 
 def test_discovery_deduplicates_identical_concepts_within_a_batch(env, monkeypatch):
     from semantica_dataagent import knowledge
@@ -4764,7 +4863,7 @@ def test_discovery_deduplicates_identical_concepts_within_a_batch(env, monkeypat
         assert db.query(CorrectionProposal).count() == 1
 
 
-def test_discovery_rejects_invalid_concept_mapping_fields(env, monkeypatch):
+def test_discovery_rejects_invalid_concept_mapping_extra_fields(env, monkeypatch):
     from semantica_dataagent import knowledge
     from semantica_dataagent.db import CorrectionProposal, sessions
 

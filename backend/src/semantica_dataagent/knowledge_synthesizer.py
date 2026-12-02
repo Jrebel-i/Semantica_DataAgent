@@ -313,6 +313,8 @@ def _build_system_prompt(allow_multi: bool) -> str:
         '   - 若变更新增业务概念，或补充已有概念的定义、同义词、映射或引用，设置 route="override"，'
         'target 为 concept:<slug>，输出 structured_patch={"version": 1, "concepts": {"<slug>": {...}}}。'
         "新增概念提供 name，更新概念沿用原 slug 并填写变更字段。"
+        "更新概念时，maps_to 与 references 是整体替换；若要修改任一列表，必须给出完整列表，"
+        "省略该字段表示保留原值。"
         "已有概念清单见 existing_overrides.concepts，必须复用已有 slug，避免同义重复造概念。"
         "concepts[*].maps_to[*].ref 只能是 table:<database>.<table> 或 field:<database>.<table>.<column>；"
         "concepts[*].references 只能是 document:<path>。该格式约束对 discovery、feedback、evolution 均适用。\n"

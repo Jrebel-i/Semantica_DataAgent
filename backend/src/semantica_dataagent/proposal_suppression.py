@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -118,13 +119,13 @@ def _candidate_tables(patch: Mapping[str, Any]) -> set[str]:
             for mapping in entry.get("maps_to") or ():
                 if not isinstance(mapping, Mapping):
                     continue
-                table = _concept_mapping_table(mapping.get("ref"))
+                table = concept_mapping_table(mapping.get("ref"))
                 if table:
                     refs.add(table)
     return {name.lower() for name in refs}
 
 
-def _concept_mapping_table(ref: Any) -> str | None:
+def concept_mapping_table(ref: Any) -> str | None:
     """Return ``database.table`` for a concept ``maps_to`` ref."""
     value = str(ref or "").strip()
     prefix, separator, target = value.partition(":")
@@ -136,6 +137,43 @@ def _concept_mapping_table(ref: Any) -> str | None:
     if prefix.lower() == "field" and len(parts) >= 3:
         return ".".join(parts[:-1]).lower()
     return None
+
+
+def concept_evidence_terms(concepts: Mapping[str, Any]) -> set[str]:
+    """Collect stable terms that can tie a concept-only patch to a SQL cluster."""
+    terms: set[str] = set()
+    for slug, entry in concepts.items():
+        values = [str(slug)]
+        if isinstance(entry, Mapping):
+            values.append(str(entry.get("name") or ""))
+            values.extend(str(item) for item in (entry.get("synonyms") or ()))
+        for value in values:
+            normalized = value.strip().casefold()
+            if len(normalized) >= 2:
+                terms.add(normalized)
+            terms.update(
+                token
+                for token in re.findall(r"[a-z0-9]+", normalized)
+                if len(token) >= 3
+            )
+    return terms
+
+
+def concept_terms_match(text: str, terms: set[str]) -> bool:
+    """Match concept terms on token boundaries so slugs do not hit substrings."""
+    return any(
+        re.search(rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])", text)
+        for term in terms
+    )
+
+
+def _cluster_text(cluster: Mapping[str, Any]) -> str:
+    return " ".join(
+        [
+            str(cluster.get("template_sql") or ""),
+            *[str(table) for table in (cluster.get("tables") or ())],
+        ]
+    ).casefold()
 
 
 def _matches_candidate_table(table: str, refs: set[str]) -> bool:
@@ -221,16 +259,37 @@ def _has_new_evidence(
         and "query_history_frequency" not in current
     )
     if raw_cluster_batch and current_clusters and structured_patch:
-        refs = _candidate_tables(structured_patch)
-        relevant = [
-            cluster
-            for cluster in current_clusters
-            if any(
-                _matches_candidate_table(table, refs) for table in _tables([cluster])
-            )
-        ]
-        if relevant:
-            current_clusters = relevant
+        concepts = structured_patch.get("concepts")
+        if isinstance(concepts, Mapping) and concepts:
+            refs = _candidate_tables(structured_patch)
+            if refs:
+                current_clusters = [
+                    cluster
+                    for cluster in current_clusters
+                    if any(
+                        _matches_candidate_table(table, refs)
+                        for table in _tables([cluster])
+                    )
+                ]
+            else:
+                terms = concept_evidence_terms(concepts)
+                current_clusters = [
+                    cluster
+                    for cluster in current_clusters
+                    if concept_terms_match(_cluster_text(cluster), terms)
+                ]
+        else:
+            refs = _candidate_tables(structured_patch)
+            relevant = [
+                cluster
+                for cluster in current_clusters
+                if any(
+                    _matches_candidate_table(table, refs)
+                    for table in _tables([cluster])
+                )
+            ]
+            if relevant:
+                current_clusters = relevant
 
     frequency_clusters = current_clusters
     if raw_cluster_batch and len(previous_clusters) == _PERSISTED_CLUSTER_LIMIT:

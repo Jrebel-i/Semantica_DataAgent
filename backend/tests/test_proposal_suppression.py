@@ -693,7 +693,12 @@ def test_raw_sample_clusters_compare_only_candidate_tables(matches, blocked):
     )
 
 
-def test_concept_mappings_scope_retry_evidence_to_mapped_tables():
+@pytest.mark.parametrize(
+    "ref",
+    ["field:shop.refunds.amount", "table:shop.refunds"],
+    ids=["field", "table"],
+)
+def test_concept_mappings_scope_retry_evidence_to_mapped_tables(ref):
     previous = {
         "sql_clusters": [
             {
@@ -724,13 +729,75 @@ def test_concept_mappings_scope_retry_evidence_to_mapped_tables():
         "concepts": {
             "refund_amount": {
                 "name": "退款金额",
-                "maps_to": [{"ref": "field:shop.refunds.amount"}],
+                "maps_to": [{"ref": ref}],
             }
         }
     }
     assert (
         proposal_suppression.blocks_retry(proposal, current, structured_patch=patch)
         is True
+    )
+
+
+def _tableless_concept_evidence():
+    return {
+        "sql_clusters": [
+            {
+                "fingerprint": "gmv",
+                "template_sql": "SELECT COUNT(*) FROM shop.dwd_orders WHERE gmv > 0",
+                "tables": ["shop.dwd_orders"],
+                "query_history_sample": {"matches": 3, "size": 100},
+                "distinct_callers": 3,
+            }
+        ]
+    }
+
+
+def test_tableless_concept_ignores_unrelated_new_tables():
+    previous = _tableless_concept_evidence()
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    current = {
+        "sql_clusters": [
+            *previous["sql_clusters"],
+            {
+                "fingerprint": "city",
+                "template_sql": "SELECT COUNT(*) FROM shop.dim_city",
+                "tables": ["shop.dim_city"],
+                "query_history_sample": {"matches": 40, "size": 100},
+                "distinct_callers": 6,
+            },
+        ]
+    }
+    patch = {"concepts": {"gmv_metric": {"name": "成交额"}}}
+    assert (
+        proposal_suppression.blocks_retry(proposal, current, structured_patch=patch)
+        is True
+    )
+
+
+def test_tableless_concept_retries_on_new_relevant_cluster():
+    previous = _tableless_concept_evidence()
+    proposal = CorrectionProposal(
+        status="rejected", gate_report=json.dumps({"discovery_evidence": previous})
+    )
+    current = {
+        "sql_clusters": [
+            *previous["sql_clusters"],
+            {
+                "fingerprint": "gmv_filtered",
+                "template_sql": "SELECT COUNT(*) FROM shop.dwd_orders WHERE gmv > 10",
+                "tables": ["shop.dwd_orders"],
+                "query_history_sample": {"matches": 4, "size": 100},
+                "distinct_callers": 4,
+            },
+        ]
+    }
+    patch = {"concepts": {"gmv_metric": {"name": "成交额"}}}
+    assert (
+        proposal_suppression.blocks_retry(proposal, current, structured_patch=patch)
+        is False
     )
 
 

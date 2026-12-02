@@ -27,6 +27,7 @@ from . import (
     knowledge,
     knowledge_synthesizer,
     project_context,
+    proposal_suppression,
     query_history_miner,
     scheduler,
     semantic_overrides,
@@ -751,20 +752,6 @@ def _candidate_kind_for_proposal(
     return "override"
 
 
-def _concept_mapping_table(ref: Any) -> str | None:
-    """Return ``database.table`` for a concept ``maps_to`` ref."""
-    value = str(ref or "").strip()
-    prefix, separator, target = value.partition(":")
-    if not separator:
-        return None
-    parts = [part for part in target.strip().split(".") if part]
-    if prefix.lower() == "table" and len(parts) >= 2:
-        return ".".join(parts).lower()
-    if prefix.lower() == "field" and len(parts) >= 3:
-        return ".".join(parts[:-1]).lower()
-    return None
-
-
 def _proposal_concepts(
     cand: knowledge_synthesizer.SynthesizedProposal,
 ) -> Mapping[str, Any]:
@@ -775,32 +762,12 @@ def _proposal_concepts(
     return concepts if isinstance(concepts, Mapping) else {}
 
 
-def _concept_evidence_terms(concepts: Mapping[str, Any]) -> set[str]:
-    """Collect stable terms that can tie a concept-only patch to a SQL cluster."""
-    terms: set[str] = set()
-    for slug, entry in concepts.items():
-        values = [str(slug)]
-        if isinstance(entry, Mapping):
-            values.append(str(entry.get("name") or ""))
-            values.extend(str(item) for item in (entry.get("synonyms") or ()))
-        for value in values:
-            normalized = value.strip().casefold()
-            if len(normalized) >= 2:
-                terms.add(normalized)
-            terms.update(
-                token
-                for token in re.findall(r"[a-z0-9]+", normalized)
-                if len(token) >= 2
-            )
-    return terms
-
-
 def _concept_related_clusters(
     cand: knowledge_synthesizer.SynthesizedProposal,
     cluster_summaries: Sequence[Mapping[str, Any]],
 ) -> list[Mapping[str, Any]]:
     """Narrow a table-less concept patch to clusters whose SQL mentions its terms."""
-    terms = _concept_evidence_terms(_proposal_concepts(cand))
+    terms = proposal_suppression.concept_evidence_terms(_proposal_concepts(cand))
     if not terms:
         return []
     related: list[Mapping[str, Any]] = []
@@ -811,7 +778,7 @@ def _concept_related_clusters(
                 *[str(table) for table in (cluster.get("tables") or ())],
             ]
         ).casefold()
-        if any(term in haystack for term in terms):
+        if proposal_suppression.concept_terms_match(haystack, terms):
             related.append(cluster)
     return related
 
@@ -854,7 +821,9 @@ def _proposal_referenced_tables(
                 continue
             for mapping in entry.get("maps_to") or ():
                 if isinstance(mapping, Mapping):
-                    table = _concept_mapping_table(mapping.get("ref"))
+                    table = proposal_suppression.concept_mapping_table(
+                        mapping.get("ref")
+                    )
                     if table:
                         refs.add(table)
     return refs
