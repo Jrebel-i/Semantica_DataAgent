@@ -4434,7 +4434,6 @@ def _run_concept_discovery(
 def test_discovery_concept_kind_and_referenced_tables_units():
     from semantica_dataagent.discovery_runner import (
         _candidate_kind_for_proposal,
-        _concept_related_clusters,
         _proposal_duplicates_existing_relationship,
         _proposal_referenced_tables,
         _table_matches,
@@ -4521,23 +4520,6 @@ def test_discovery_concept_kind_and_referenced_tables_units():
         },
     )
     assert not _proposal_duplicates_existing_relationship(mixed, {frozenset()})
-
-    no_terms = proposal(
-        "concept:order_metric", {"concepts": {"order_metric": {"name": "订单指标"}}}
-    )
-    preorder_cluster = {
-        "template_sql": "SELECT COUNT(*) FROM shop.preorder",
-        "tables": ["shop.preorder"],
-    }
-    assert _concept_related_clusters(no_terms, [preorder_cluster]) == []
-    gmv_cluster = {
-        "template_sql": "SELECT COUNT(*) FROM shop.dwd_orders WHERE gmv > 0",
-        "tables": ["shop.dwd_orders"],
-    }
-    gmv_concept = proposal(
-        "concept:gmv_metric", {"concepts": {"gmv_metric": {"name": "成交额"}}}
-    )
-    assert _concept_related_clusters(gmv_concept, [gmv_cluster]) == [gmv_cluster]
 
 
 @pytest.mark.parametrize("existing_concept", [False, True], ids=["new", "update"])
@@ -4736,16 +4718,18 @@ def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
     client, admin_token, owner_id, _, _ = env
     monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "50")
     monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
-    related_sql = "SELECT COUNT(*) FROM shop.dwd_orders WHERE gmv > 0"
+    related_sql = "SELECT COUNT(*) FROM shop.dwd_orders WHERE order_id > 0"
+    collision_sql = "SELECT COUNT(*) FROM shop.dwd_orders"
     unrelated_sql = "SELECT COUNT(*) FROM shop.dim_city"
     rows = [
         *[[related_sql, "EOF", f"u{i}"] for i in range(3)],
+        *[[collision_sql, "EOF", f"c{i}"] for i in range(6)],
         *[[unrelated_sql, "EOF", f"v{i}"] for i in range(6)],
     ]
     _stub_discovery_history(
         env, monkeypatch, rows, columns=("sql_text", "exec_status", "caller")
     )
-    slug = "gmv_metric"
+    slug = "order_metric"
     detail = _run_concept_discovery(
         client,
         admin_token,
@@ -4755,8 +4739,7 @@ def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
             "version": 1,
             "concepts": {
                 slug: {
-                    "name": "订单成交金额",
-                    "synonyms": ["GMV"],
+                    "name": "订单指标",
                 }
             },
         },
@@ -4767,11 +4750,9 @@ def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
         c for c in detail["candidates"] if c["target"] == f"concept:{slug}"
     )
     assert candidate["evidence"]["distinct_callers"] == 3
-    assert {
-        table
-        for cluster in candidate["evidence"]["sql_clusters"]
-        for table in cluster["tables"]
-    } == {"shop.dwd_orders"}
+    clusters = candidate["evidence"]["sql_clusters"]
+    assert len(clusters) == 1
+    assert "order_id" in clusters[0]["template_sql"]
 
     with sessions().begin() as db:
         row = db.get(CorrectionProposal, detail["proposal_ids"][0])
@@ -4797,8 +4778,7 @@ def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
             "version": 1,
             "concepts": {
                 slug: {
-                    "name": "订单成交金额",
-                    "synonyms": ["GMV"],
+                    "name": "订单指标",
                 }
             },
         },
@@ -4806,7 +4786,7 @@ def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
     assert unrelated["proposals_created"] == 0
     assert unrelated["candidates"][0]["decision"] == "deduplicated"
 
-    relevant_new_sql = "SELECT SUM(amount) FROM shop.dwd_orders WHERE gmv > 10"
+    relevant_new_sql = "SELECT SUM(amount) FROM shop.dwd_orders WHERE order_id > 10"
     relevant_new_rows = [
         *rows,
         *[[relevant_new_sql, "EOF", f"g{i}"] for i in range(3)],
@@ -4826,8 +4806,7 @@ def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
             "version": 1,
             "concepts": {
                 slug: {
-                    "name": "订单成交金额",
-                    "synonyms": ["GMV"],
+                    "name": "订单指标",
                 }
             },
         },
@@ -4863,7 +4842,19 @@ def test_discovery_deduplicates_identical_concepts_within_a_batch(env, monkeypat
         assert db.query(CorrectionProposal).count() == 1
 
 
-def test_discovery_rejects_invalid_concept_mapping_extra_fields(env, monkeypatch):
+@pytest.mark.parametrize(
+    ("table", "field", "extra", "expected_reason"),
+    [
+        ("shop.dwd_orders", "amount", {"unexpected": True}, "unexpected"),
+        ("shop.missing", "amount", None, "不存在的表"),
+        ("shop.dwd_orders", "missing", None, "不存在的字段"),
+        ("shop.dwd_orders", "amount.extra", None, "格式无效"),
+    ],
+    ids=["extra-key", "missing-table", "missing-field", "extra-segment"],
+)
+def test_discovery_rejects_invalid_concept_mapping(
+    env, monkeypatch, table, field, extra, expected_reason
+):
     from semantica_dataagent import knowledge
     from semantica_dataagent.db import CorrectionProposal, sessions
 
@@ -4877,7 +4868,7 @@ def test_discovery_rejects_invalid_concept_mapping_extra_fields(env, monkeypatch
         admin_token,
         owner_id,
         slug=slug,
-        patch=_concept_patch(slug, extra={"unexpected": True}),
+        patch=_concept_patch(slug, table=table, field=field, extra=extra),
     )
 
     assert detail["proposals_created"] == 0
@@ -4886,5 +4877,6 @@ def test_discovery_rejects_invalid_concept_mapping_extra_fields(env, monkeypatch
         c for c in detail["candidates"] if c["target"] == f"concept:{slug}"
     )
     assert candidate["decision"] == "rejected"
+    assert expected_reason in candidate["reason"]
     with sessions()() as db:
         assert db.query(CorrectionProposal).count() == 0

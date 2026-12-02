@@ -829,6 +829,59 @@ def _proposal_referenced_tables(
     return refs
 
 
+def _concept_mapping_gate_errors(
+    cand: knowledge_synthesizer.SynthesizedProposal,
+    tables: Sequence[Mapping[str, Any]],
+) -> list[str]:
+    concepts = _proposal_concepts(cand)
+    if not concepts:
+        return []
+    available: dict[str, set[str]] = {}
+    for table in tables:
+        if not isinstance(table, Mapping):
+            continue
+        database = str(table.get("database") or "").strip().casefold()
+        name = str(table.get("name") or "").strip().casefold()
+        if not database or not name:
+            continue
+        available[f"{database}.{name}"] = {
+            str(field.get("name") or "").strip().casefold()
+            for field in (table.get("fields") or ())
+            if isinstance(field, Mapping) and field.get("name")
+        }
+
+    errors: list[str] = []
+    for slug, entry in concepts.items():
+        if not isinstance(entry, Mapping):
+            continue
+        mappings = entry.get("maps_to")
+        if mappings is None:
+            continue
+        if not isinstance(mappings, Sequence) or isinstance(mappings, (str, bytes)):
+            errors.append(f"concept '{slug}' maps_to 必须是数组")
+            continue
+        for mapping in mappings:
+            if not isinstance(mapping, Mapping):
+                continue
+            ref = str(mapping.get("ref") or "").strip()
+            target = proposal_suppression.concept_mapping_target(ref)
+            if target is None:
+                errors.append(
+                    f"concept '{slug}' maps_to ref 格式无效: {ref or '<empty>'}"
+                )
+                continue
+            kind, database, table, column = target
+            table_key = f"{database}.{table}"
+            if table_key not in available:
+                errors.append(f"concept '{slug}' maps_to 指向不存在的表 {table_key}")
+                continue
+            if kind == "field" and column not in available[table_key]:
+                errors.append(
+                    f"concept '{slug}' maps_to 指向不存在的字段 {table_key}.{column}"
+                )
+    return errors
+
+
 def _table_matches(ref_set: set[str], table_name: str) -> bool:
     tlow = table_name.lower()
     if tlow in ref_set:
@@ -1543,12 +1596,14 @@ async def _execute_discovery_run_async(
                     )
                     continue
 
-                if not cand.gate_report.get("passed", False):
+                mapping_errors = _concept_mapping_gate_errors(cand, tables)
+                if mapping_errors or not cand.gate_report.get("passed", False):
                     l1_rejected += 1
+                    gate_errors = [
+                        str(e) for e in (cand.gate_report.get("errors") or ())
+                    ]
                     err_text = (
-                        "; ".join(
-                            str(e) for e in (cand.gate_report.get("errors") or ())
-                        )
+                        "; ".join([*gate_errors, *mapping_errors])
                         or "l1_validation_failed"
                     )
                     _record_candidate(

@@ -125,18 +125,30 @@ def _candidate_tables(patch: Mapping[str, Any]) -> set[str]:
     return {name.lower() for name in refs}
 
 
-def concept_mapping_table(ref: Any) -> str | None:
-    """Return ``database.table`` for a concept ``maps_to`` ref."""
+def concept_mapping_target(ref: Any) -> tuple[str, str, str, str | None] | None:
+    """Parse a concept ``maps_to`` ref into kind, database, table, and column."""
     value = str(ref or "").strip()
     prefix, separator, target = value.partition(":")
     if not separator:
         return None
-    parts = [part for part in target.strip().split(".") if part]
-    if prefix.lower() == "table" and len(parts) >= 2:
-        return ".".join(parts).lower()
-    if prefix.lower() == "field" and len(parts) >= 3:
-        return ".".join(parts[:-1]).lower()
+    kind = prefix.strip().lower()
+    parts = [part.strip().casefold() for part in target.split(".")]
+    if not all(parts):
+        return None
+    if kind == "table" and len(parts) == 2:
+        return kind, parts[0], parts[1], None
+    if kind == "field" and len(parts) == 3:
+        return kind, parts[0], parts[1], parts[2]
     return None
+
+
+def concept_mapping_table(ref: Any) -> str | None:
+    """Return ``database.table`` for a concept ``maps_to`` ref."""
+    mapping = concept_mapping_target(ref)
+    if mapping is None:
+        return None
+    _, database, table, _ = mapping
+    return f"{database}.{table}"
 
 
 def concept_evidence_terms(concepts: Mapping[str, Any]) -> set[str]:
