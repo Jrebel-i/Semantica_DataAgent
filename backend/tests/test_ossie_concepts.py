@@ -295,6 +295,7 @@ def test_datasets_emit_concepts_linked_to_canonical_fields(tmp_path):
         "name": "orders",
         "source": "ossie",
         "maps_to": [],
+        "references": ["document:ossie/ops.md"],
     }
     orders = concepts[1]
     assert orders.source_file == "ossie/sales.yaml"
@@ -314,6 +315,7 @@ def test_datasets_emit_concepts_linked_to_canonical_fields(tmp_path):
         "name": "orders",
         "description": "订单；汇总；按日",
         "synonyms": ["订单量", "交易"],
+        "references": ["document:ossie/sales.md"],
         "source": "ossie",
         "maps_to": [
             {"ref": physical["amount"]},
@@ -573,3 +575,19 @@ def test_tpcds_legacy_records_and_hashes_match_archived_baseline(tmp_path):
         digest(result.hashes)
         == "471e27ce163068276df95830d44e129cbdc4b7fa14682c18202a5bcd09e5c754"
     )
+
+
+def test_concepts_reference_the_actual_document_when_model_stems_collide(tmp_path):
+    _model(tmp_path, "a.yaml", "A/B", [_dataset("orders", "db.orders")])
+    _model(tmp_path, "b.yaml", "A_B", [_dataset("refunds", "db.refunds")])
+    result = ossie_source.OssieAdapter().read(tmp_path, {"category": "业务 资料"})
+
+    assert {
+        record.data["name"]: record.data.get("references")
+        for record in _records(result, "concept")
+    } == {
+        "orders": ["document:%E4%B8%9A%E5%8A%A1%20%E8%B5%84%E6%96%99/A_B.md"],
+        "refunds": [
+            "document:%E4%B8%9A%E5%8A%A1%20%E8%B5%84%E6%96%99/A_B_6c1908f9.md",
+        ],
+    }
