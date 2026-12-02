@@ -150,6 +150,26 @@ class Stores:
             maps = [row for row in maps if row.get("generation", "g") == generation]
         has_maps_to = bool(maps)
 
+        def mapping_row(seed, item, concept, row, target_ref, table_ref):
+            return {
+                "seed_ref": seed,
+                "item": item,
+                "concept_ref": concept["ref"] if returns_description else None,
+                "concept_name": concept["name"] if returns_description else None,
+                "mapping_description": row.get("description")
+                if returns_description
+                else None,
+                "mapping_condition": row.get("condition")
+                if returns_condition
+                else None,
+                "mapping_is_primary": row.get("is_primary")
+                if returns_primary
+                else None,
+                "target_ref": target_ref,
+                "table_ref": table_ref,
+                "row_kind": "mapping",
+            }
+
         structural = []
         mapped = []
         for seed in seeds:
@@ -173,138 +193,92 @@ class Stores:
                     continue
                 structural.append({"seed_ref": seed, "item": item})
 
+            # The Cypher UNION branches are independent: a row can be returned
+            # by more than one branch, so each guard must not skip the others.
             for row in self.maps:
                 safe = row.get("generation", "g") == generation
-                if seed in self.concepts:
-                    if (
-                        "MATCH (seed:SDAConcept" not in query
-                        or "[m:MAPS_TO]->(n:SDAEntity" not in query
-                        or (forward_generation and not safe)
-                        or row["concept_ref"] != seed
-                    ):
-                        continue
+                if seed in self.concepts and not (
+                    "MATCH (seed:SDAConcept" not in query
+                    or "[m:MAPS_TO]->(n:SDAEntity" not in query
+                    or (forward_generation and not safe)
+                    or row["concept_ref"] != seed
+                ):
                     target = self.node(row["target_ref"])
-                    if target is None:
-                        continue
-                    table_ref = row["target_ref"]
-                    if target["ref"].startswith("field:"):
-                        table_ref = next(
-                            (
-                                left
-                                for relation, left, right in self.structural
-                                if relation == "HAS_FIELD" and right == target["ref"]
-                            ),
-                            target["ref"],
+                    if target is not None:
+                        table_ref = row["target_ref"]
+                        if target["ref"].startswith("field:"):
+                            table_ref = next(
+                                (
+                                    left
+                                    for relation, left, right in self.structural
+                                    if relation == "HAS_FIELD"
+                                    and right == target["ref"]
+                                ),
+                                target["ref"],
+                            )
+                        mapped.append(
+                            mapping_row(
+                                seed,
+                                target,
+                                self.concepts[seed],
+                                row,
+                                row["target_ref"],
+                                table_ref,
+                            )
                         )
-                    mapped.append(
-                        {
-                            "seed_ref": seed,
-                            "item": target,
-                            "concept_ref": seed if returns_description else None,
-                            "concept_name": self.concepts[seed]["name"]
-                            if returns_description
-                            else None,
-                            "mapping_description": row.get("description")
-                            if returns_description
-                            else None,
-                            "mapping_condition": row.get("condition")
-                            if returns_condition
-                            else None,
-                            "mapping_is_primary": row.get("is_primary")
-                            if returns_primary
-                            else None,
-                            "target_ref": row["target_ref"],
-                            "table_ref": table_ref,
-                            "row_kind": "mapping",
-                        }
-                    )
-                if seed in self.tables or seed in self.fields:
-                    if (
-                        "MATCH (concept:SDAConcept" not in query
-                        or "[m:MAPS_TO]->(seed:SDAEntity" not in query
-                        or (reverse_generation and not safe)
-                        or row["target_ref"] != seed
-                    ):
-                        continue
+                if (seed in self.tables or seed in self.fields) and not (
+                    "MATCH (concept:SDAConcept" not in query
+                    or "[m:MAPS_TO]->(seed:SDAEntity" not in query
+                    or (reverse_generation and not safe)
+                    or row["target_ref"] != seed
+                ):
                     concept = self.concepts.get(row["concept_ref"])
-                    if concept is None:
-                        continue
-                    table_ref = seed
-                    if seed.startswith("field:"):
-                        table_ref = next(
-                            (
-                                left
-                                for relation, left, right in self.structural
-                                if relation == "HAS_FIELD" and right == seed
-                            ),
-                            seed,
+                    if concept is not None:
+                        table_ref = seed
+                        if seed.startswith("field:"):
+                            table_ref = next(
+                                (
+                                    left
+                                    for relation, left, right in self.structural
+                                    if relation == "HAS_FIELD" and right == seed
+                                ),
+                                seed,
+                            )
+                        mapped.append(
+                            mapping_row(
+                                seed,
+                                concept,
+                                concept,
+                                row,
+                                seed,
+                                table_ref,
+                            )
                         )
-                    mapped.append(
-                        {
-                            "seed_ref": seed,
-                            "item": concept,
-                            "concept_ref": concept["ref"]
-                            if returns_description
-                            else None,
-                            "concept_name": concept["name"]
-                            if returns_description
-                            else None,
-                            "mapping_description": row.get("description")
-                            if returns_description
-                            else None,
-                            "mapping_condition": row.get("condition")
-                            if returns_condition
-                            else None,
-                            "mapping_is_primary": row.get("is_primary")
-                            if returns_primary
-                            else None,
-                            "target_ref": seed,
-                            "table_ref": table_ref,
-                            "row_kind": "mapping",
-                        }
-                    )
                 if seed in self.tables:
-                    if (
-                        "MATCH (seed:SDATable" not in query
-                        or "<-[m:MAPS_TO]-(concept:SDAConcept" not in query
-                        or "[m:MAPS_TO]-(concept:SDAConcept" not in query
-                        or (via_field_generation and not safe)
-                    ):
-                        continue
                     fields = [
                         right
                         for relation, left, right in self.structural
                         if relation == "HAS_FIELD" and left == seed
                     ]
-                    if row["target_ref"] not in fields:
-                        continue
-                    concept = self.concepts.get(row["concept_ref"])
-                    if concept is None:
-                        continue
-                    mapped.append(
-                        {
-                            "seed_ref": seed,
-                            "item": concept,
-                            "concept_ref": concept["ref"]
-                            if returns_description
-                            else None,
-                            "concept_name": concept["name"]
-                            if returns_description
-                            else None,
-                            "mapping_description": row.get("description")
-                            if returns_description
-                            else None,
-                            "mapping_condition": row.get("condition")
-                            if returns_condition
-                            else None,
-                            "mapping_is_primary": row.get("is_primary")
-                            if returns_primary
-                            else None,
-                            "target_ref": row["target_ref"],
-                            "table_ref": seed,
-                            "row_kind": "mapping",
-                        }
-                    )
+                    if (
+                        "MATCH (seed:SDATable" in query
+                        and "<-[m:MAPS_TO]-(concept:SDAConcept" in query
+                        and "[m:MAPS_TO]-(concept:SDAConcept" in query
+                        and not (via_field_generation and not safe)
+                        and row["target_ref"] in fields
+                    ):
+                        concept = self.concepts.get(row["concept_ref"])
+                        if concept is not None:
+                            mapped.append(
+                                mapping_row(
+                                    seed,
+                                    concept,
+                                    concept,
+                                    row,
+                                    row["target_ref"],
+                                    seed,
+                                )
+                            )
 
         structural.sort(key=lambda row: (row["seed_ref"], row["item"]["ref"]))
         mapped.sort(
@@ -510,6 +484,51 @@ def test_physical_field_seed_reverse_mapping_respects_generation(stores):
             "name": "承运人",
             "concept_ref": "concept:carrier",
             "description": "销售承运人",
+            "condition": "sales_flag = 1",
+            "is_primary": True,
+        }
+    ]
+
+
+def test_table_seed_field_mapping_respects_generation(stores):
+    stores.add_node("concept:carrier", name="承运人")
+    stores.add_node("concept:carrier_old", name="旧承运人")
+    table = stores.add_node("table:flt.flight", name="flight")
+    current = stores.add_node("field:flt.flight.sales", name="sales")
+    stale = stores.add_node("field:flt.flight.stale", name="stale")
+    stores.structural = [
+        ("HAS_FIELD", table["ref"], current["ref"]),
+        ("HAS_FIELD", table["ref"], stale["ref"]),
+    ]
+    stores.maps = [
+        {
+            "concept_ref": "concept:carrier",
+            "target_ref": current["ref"],
+            "description": "当前代字段",
+            "condition": "sales_flag = 1",
+            "is_primary": True,
+            "generation": "g",
+        },
+        {
+            "concept_ref": "concept:carrier_old",
+            "target_ref": stale["ref"],
+            "description": "旧代字段",
+            "condition": "old_sales_flag = 1",
+            "is_primary": False,
+            "generation": "old",
+        },
+    ]
+    stores.exact = [table]
+
+    hits = _by_ref(knowledge.search("flight", "all", 10))
+
+    assert "concept:carrier" in hits
+    assert "concept:carrier_old" not in hits
+    assert hits["concept:carrier"]["concept_matches"] == [
+        {
+            "name": "承运人",
+            "concept_ref": "concept:carrier",
+            "description": "当前代字段",
             "condition": "sales_flag = 1",
             "is_primary": True,
         }
