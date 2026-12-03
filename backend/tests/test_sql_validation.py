@@ -433,6 +433,9 @@ def test_load_snapshot_reads_relates_to_edges(monkeypatch):
     sql_validation._snapshot_cache = None
     monkeypatch.setenv("DATAAGENT_DB_PATH", "/tmp/nonexistent-ignored-by-mock.db")
     monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
+    monkeypatch.setattr(
         sql_validation, "_build_version", lambda pid: (1, (1, "succeeded"))
     )
     monkeypatch.setattr(

@@ -28,6 +28,9 @@ def prepare_search(monkeypatch, generation, uri):
         lambda: {"knowledge_generation": generation, "milvus_uri": uri},
     )
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "collection_name", lambda _values: COLLECTION)
 

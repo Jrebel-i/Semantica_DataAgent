@@ -242,6 +242,21 @@ def test_empty_graph(api, monkeypatch):
     assert response.json() == {"items": [], "total": 0}
 
 
+def test_unreadable_generation_returns_empty_concept_list(
+    client,  # noqa: F811 - imported pytest fixture
+):
+    from semantica_dataagent.db import GenerationPointer, KnowledgeGeneration, sessions
+
+    http, token = client
+    with sessions().begin() as db:
+        db.add(KnowledgeGeneration(name="deleting", deleting=True))
+        db.add(GenerationPointer(generation="deleting"))
+
+    response = http.get(CONCEPTS, headers={"Authorization": f"Bearer {token}"})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"items": [], "total": 0}
+
+
 @pytest.mark.parametrize("path", [CONCEPTS, f"{CONCEPTS}/{ORDERS}"])
 def test_concepts_require_project_access(api, path):
     http, headers = api

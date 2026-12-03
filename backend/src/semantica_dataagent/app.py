@@ -20,7 +20,7 @@ from mcp.server.fastmcp import FastMCP
 from neo4j import AsyncGraphDatabase
 from pydantic import BaseModel, Field
 from pymilvus import MilvusClient
-from sqlalchemy import text, update
+from sqlalchemy import and_, text, update
 
 from . import auto_build, knowledge, project_context, rerank_config
 from .api_time import UtcDatetime
@@ -730,7 +730,10 @@ def put_settings(
     expected_rerank_snapshot = _prepare_rerank_settings_update(body.values)
     cipher = Fernet(os.environ["DATAAGENT_ENCRYPTION_KEY"].encode())
     with sessions().begin() as db:
-        if expected_rerank_snapshot is not None:
+        if (
+            expected_rerank_snapshot is not None
+            or project_context.GENERATION_KEY in body.values
+        ):
             db.execute(text("BEGIN IMMEDIATE"))
         if project_context.GENERATION_KEY in body.values and generation_pointer(
             db, project_context.DEFAULT_PROJECT_ID
@@ -738,6 +741,14 @@ def put_settings(
             raise HTTPException(
                 status_code=409, detail="Use the generation switch endpoint"
             )
+        if generation:
+            existing = db.get(KnowledgeGeneration, generation)
+            if existing is not None:
+                access_error = project_context.generation_access_error(
+                    existing, project_context.DEFAULT_PROJECT_ID
+                )
+                if access_error is not None:
+                    raise HTTPException(status_code=409, detail=access_error)
         if expected_rerank_snapshot is not None:
             current_rerank_snapshot = {
                 key: (row.value if (row := db.get(Setting, key)) is not None else None)
@@ -955,16 +966,21 @@ def list_generations(
     with sessions()() as db:
         pointer = generation_pointer(db, project.project_id)
         rows = (
-            db.query(KnowledgeGeneration)
-            .filter(
-                KnowledgeGeneration.project_id == project.project_id,
+            db.query(KnowledgeGeneration, Build)
+            .outerjoin(
+                Build,
+                and_(
+                    Build.id == KnowledgeGeneration.build_id,
+                    Build.project_id == KnowledgeGeneration.project_id,
+                    Build.generation == KnowledgeGeneration.name,
+                ),
             )
+            .filter(KnowledgeGeneration.project_id == project.project_id)
             .order_by(KnowledgeGeneration.created_at.desc())
             .all()
         )
         result = []
-        for row in rows:
-            build = db.get(Build, row.build_id) if row.build_id else None
+        for row, build in rows:
             result.append(
                 GenerationView(
                     name=row.name,
@@ -995,23 +1011,31 @@ def switch_generation(
     ],
 ):
     with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(KnowledgeGeneration, name)
-        if row is None or row.project_id != scope.project_id:
+        if row is None:
             raise HTTPException(status_code=404, detail="Generation not found")
-        if row.deleting:
-            raise HTTPException(status_code=409, detail="Generation is being deleted")
+        access_error = project_context.generation_access_error(row, scope.project_id)
+        if access_error is not None:
+            if row.project_id != scope.project_id:
+                raise HTTPException(status_code=404, detail="Generation not found")
+            raise HTTPException(status_code=409, detail=access_error)
+        build = project_context.successful_generation_build(db, row)
+        if build is None:
+            raise HTTPException(
+                status_code=409, detail="Generation has no successful build"
+            )
         pointer = generation_pointer(db, scope.project_id)
         if pointer is None:
             db.add(GenerationPointer(project_id=scope.project_id, generation=name))
         else:
             pointer.generation = name
-        build = db.get(Build, row.build_id) if row.build_id else None
         return GenerationView(
             name=name,
             current=True,
             created_at=row.created_at,
-            source_commit=build.source_commit if build else None,
-            counts=json.loads(build.counts) if build else {},
+            source_commit=build.source_commit,
+            counts=json.loads(build.counts),
         )
 
 

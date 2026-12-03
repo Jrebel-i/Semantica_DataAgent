@@ -14,6 +14,7 @@ from collections import Counter
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
+from contextvars import copy_context
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -626,7 +627,23 @@ def _reader(cache, key, factory):
     return existing
 
 
+class _EmptyGraph:
+    """Graph reads for a project without a readable generation."""
+
+    def execute_query(self, _query, _parameters):
+        return {"success": True, "records": []}
+
+
 def read_graph(values):
+    project = project_context.from_values(values)
+    if not project_context.generation_is_readable(
+        project.project_id, project.generation
+    ):
+        return _EmptyGraph()
+    return _read_graph(values)
+
+
+def _read_graph(values):
     key = (values["neo4j_uri"], values["neo4j_user"], values["neo4j_password"])
     return _reader(_read_graphs, key, lambda: graph(values))
 
@@ -694,6 +711,8 @@ def _count_round_trip(kind):
 
 
 def execute(store, query, parameters):
+    if isinstance(store, _EmptyGraph):
+        return []
     _count_round_trip("neo4j")
     try:
         result = store.execute_query(query, parameters)
@@ -921,6 +940,10 @@ def build_storage(values, embedding_stats=None):
             release_milvus(vector_store)
     finally:
         graph_store.close()
+    if values.get("_build_id"):
+        # Verify the unpublished snapshot before updating the project pointer.
+        _read_graph(values)
+        read_vectors(values)
 
 
 @contextmanager
@@ -1227,19 +1250,14 @@ def run_build(build_id):
         values["_project_type"] = project_type
         project = project_context.from_values(values, project_id)
         generation = project.generation
-        with sessions().begin() as db:
-            if generation_pointer(db, project.project_id) is None:
-                if db.get(KnowledgeGeneration, generation) is None:
-                    db.add(
-                        KnowledgeGeneration(
-                            name=generation, project_id=project.project_id
-                        )
-                    )
-                db.add(
-                    GenerationPointer(
-                        project_id=project.project_id, generation=generation
-                    )
+        with sessions()() as db:
+            existing = db.get(KnowledgeGeneration, generation)
+            if existing is not None:
+                access_error = project_context.generation_access_error(
+                    existing, project.project_id
                 )
+                if access_error is not None:
+                    raise ValueError(access_error)
         if build_type == "full":
             generation = project.new_generation()
             values = project_context.with_generation(values, generation)
@@ -1270,7 +1288,9 @@ def run_build(build_id):
         ).hexdigest()
         with sessions().begin() as db:
             build = db.get(Build, build_id)
-            build.generation = generation
+            # An incremental build still has only an input generation here.
+            if build_type == "full":
+                build.generation = generation
             build.config_hash = config_hash
         records, hashes, commit, adapter_stats = read_sources(values, plugins)
         source_count = len(records)
@@ -1324,7 +1344,6 @@ def run_build(build_id):
         previous_entity_hashes: dict[str, str] | None = None
         with sessions().begin() as db:
             build = db.get(Build, build_id)
-            build.generation = generation
             build.source_commit = commit
             build.source_hashes = json.dumps(hashes, sort_keys=True)
             build.entity_hashes = json.dumps(current_entity_hashes, sort_keys=True)
@@ -1356,7 +1375,9 @@ def run_build(build_id):
                 .all()
             )
             if build_type == "incremental":
-                if previous is None:
+                if previous is None or not project_context.generation_is_readable(
+                    project.project_id, generation
+                ):
                     fallback_reason = "no_previous_full"
                 elif previous.config_hash != config_hash:
                     fallback_reason = "config_changed"
@@ -1689,8 +1710,6 @@ def run_build(build_id):
                     STAGES,
                     reconcile,
                 )
-            read_graph(values)
-            read_vectors(values)
 
         try:
             if build_type == "incremental":
@@ -2528,11 +2547,8 @@ def _search_with_meta(
         raise ValueError("Invalid search scope")
     values = _project_settings(project_id)
     project = project_context.from_values(values)
-    if (
-        project.project_id != project_context.DEFAULT_PROJECT_ID
-        and not project_context.generation_is_built(
-            project.project_id, project.generation
-        )
+    if not project_context.generation_is_readable(
+        project.project_id, project.generation
     ):
         _, outcome = _maybe_rerank_docs(query, scope, project, values, [])
         return SearchResult(
@@ -2642,7 +2658,8 @@ def _search_with_meta(
         return [hit["entity"]["metadata"] for hit in hits[0]]
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        a, b = pool.submit(lexical), pool.submit(semantic)
+        a = pool.submit(copy_context().run, lexical)
+        b = pool.submit(semantic)
         rows, vectors = a.result(), b.result()
     sources = {"exact": [], "alias": [], "fulltext": [], "vector": vectors, "graph": []}
     alias_refs = set()

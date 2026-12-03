@@ -88,6 +88,9 @@ def stores(monkeypatch):
         add_vectors=lambda *a, **kw: None, search=lambda **kw: [[]]
     )
     monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "g"})
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: graph)
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: vectors)
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])

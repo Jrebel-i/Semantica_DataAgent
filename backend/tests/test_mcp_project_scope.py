@@ -239,12 +239,25 @@ def test_tools_list_fails_closed_when_the_project_cannot_be_resolved(client):
 )
 def test_evaluation_marker_blocks_online_tools(client, monkeypatch, name, is_async):
     from semantica_dataagent import app as app_module
-    from semantica_dataagent.db import KnowledgeGeneration, sessions
+    from semantica_dataagent.db import Build, KnowledgeGeneration, sessions
     from semantica_dataagent.mcp_context import EVAL_HEADER
 
     c, admin = client
     with sessions().begin() as db:
-        db.add(KnowledgeGeneration(name="eval_fixture", project_id=DEFAULT, build_id=1))
+        build = Build(
+            project_id=DEFAULT,
+            generation="eval_fixture",
+            status="succeeded",
+            started_at="2026-12-01T00:00:00Z",
+            counts="{}",
+        )
+        db.add(build)
+        db.flush()
+        db.add(
+            KnowledgeGeneration(
+                name="eval_fixture", project_id=DEFAULT, build_id=build.id
+            )
+        )
     auth = {"Authorization": f"Bearer {admin}"}
     issued = c.post(
         "/api/v1/eval-tokens",

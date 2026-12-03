@@ -92,7 +92,9 @@ def rerank_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
     monkeypatch.setenv("DATAAGENT_RERANK_API_KEY", "sk-secret-rerank-token-999")
     monkeypatch.setattr(rerank_config, "_rerank_transport", None)
-    monkeypatch.setattr(project_context, "generation_is_built", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        project_context, "generation_is_readable", lambda *_a, **_kw: True
+    )
     admin_token = initialize()
     from semantica_dataagent.app import app
 
@@ -228,7 +230,9 @@ def test_rest_and_mcp_rerank_matrix_and_capabilities(rerank_env, monkeypatch):
     server = create_mcp()
     from semantica_dataagent.auth import Requester
 
-    requester = Requester(id="admin", role="admin", token=admin_token)
+    admin = client.get("/api/v1/me", headers=_headers(admin_token))
+    assert admin.status_code == 200, admin.text
+    requester = Requester(id=admin.json()["user_id"], role="admin", token=admin_token)
     for pid in (wh_enabled, doc_proj):
         with bind_mcp_context(requester, project_id=pid):
             caps = call_registered(server, "get_capabilities", {})
@@ -314,6 +318,7 @@ def test_rest_and_mcp_rerank_matrix_and_capabilities(rerank_env, monkeypatch):
 
 
 def test_untrusted_project_type_never_reranks(monkeypatch):
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
     stores = _FakeDocStores(chunks=_make_chunks(3))
     _bind_fake_stores(monkeypatch, stores)
     recorded = _install_reverse_ok_transport(monkeypatch)

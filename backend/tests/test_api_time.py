@@ -113,6 +113,7 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
     with sessions().begin() as db:
         owner = db.get(Token, digest(admin_token))
         build = Build(
+            generation="naive",
             status="succeeded",
             started_at="2026-01-01T00:00:00",
             finished_at="2026-01-01T00:01:00",
@@ -128,9 +129,10 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
                 ]
             ),
         )
+        db.add(build)
+        db.flush()
         db.add_all(
             [
-                build,
                 CorrectionProposal(
                     id="time-proposal",
                     owner_id=owner.id,
@@ -168,7 +170,9 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
                     skill_name="time-skill",
                     created_at=datetime(2026, 1, 1),
                 ),
-                KnowledgeGeneration(name="naive", created_at="2026-01-01T00:00:00"),
+                KnowledgeGeneration(
+                    name="naive", build_id=build.id, created_at="2026-01-01T00:00:00"
+                ),
                 GenerationPointer(id=1, generation="naive"),
                 Provider(
                     id="provider",

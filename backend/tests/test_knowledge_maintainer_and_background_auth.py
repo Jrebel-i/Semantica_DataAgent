@@ -330,7 +330,12 @@ def test_knowledge_maintainer_maintains_knowledge_builds_and_corrections_while_i
     client, monkeypatch
 ):
     from semantica_dataagent import knowledge
-    from semantica_dataagent.db import KnowledgeGap, KnowledgeGeneration, sessions
+    from semantica_dataagent.db import (
+        Build,
+        KnowledgeGap,
+        KnowledgeGeneration,
+        sessions,
+    )
 
     c, admin, _ = client
     wh = _create_project(c, admin, "Maint WH", "warehouse")
@@ -433,7 +438,18 @@ def test_knowledge_maintainer_maintains_knowledge_builds_and_corrections_while_i
 
     gen_name = f"{wh['id']}_v2"
     with sessions().begin() as db:
-        db.add(KnowledgeGeneration(name=gen_name, project_id=wh["id"]))
+        build = Build(
+            generation=gen_name,
+            project_id=wh["id"],
+            status="succeeded",
+            started_at="2026-12-01T00:00:00Z",
+            counts="{}",
+        )
+        db.add(build)
+        db.flush()
+        db.add(
+            KnowledgeGeneration(name=gen_name, project_id=wh["id"], build_id=build.id)
+        )
     sw = c.post(
         f"/api/v1/generations/{gen_name}/switch",
         params={"project": wh["id"]},
@@ -1492,8 +1508,11 @@ def test_legacy_token_table_decoupled_across_business_paths(client, monkeypatch)
 
     from semantica_dataagent import eval_questions, knowledge
     from semantica_dataagent.db import (
+        Build,
         CorrectionProposal,
         KnowledgeGap,
+        KnowledgeGeneration,
+        generation_pointer,
         sessions,
     )
 
@@ -1611,6 +1630,19 @@ def test_legacy_token_table_decoupled_across_business_paths(client, monkeypatch)
     )
 
     # 4. Historical ticket CRUD reads `users` by stable user_id.
+    with sessions().begin() as db:
+        project_id = wh["id"]
+        pointer = generation_pointer(db, project_id)
+        build = Build(
+            generation=pointer.generation,
+            project_id=project_id,
+            status="succeeded",
+            started_at=datetime.now(UTC).isoformat(),
+            counts="{}",
+        )
+        db.add(build)
+        db.flush()
+        db.get(KnowledgeGeneration, pointer.generation).build_id = build.id
     tkt = c.post(
         "/api/v1/historical-tickets",
         params={"project": wh["id"]},

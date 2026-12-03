@@ -112,6 +112,7 @@ def test_existing_refs_follow_the_switched_generation_not_the_setting(
 ):
     from semantica_dataagent import knowledge
     from semantica_dataagent.db import (
+        Build,
         GenerationPointer,
         KnowledgeGeneration,
         Setting,
@@ -120,7 +121,16 @@ def test_existing_refs_follow_the_switched_generation_not_the_setting(
 
     c, token = client
     with sessions().begin() as db:
-        db.add_all([KnowledgeGeneration(name="old"), KnowledgeGeneration(name="new")])
+        for name in ("old", "new"):
+            build = Build(
+                generation=name,
+                status="succeeded",
+                started_at="2026-12-01T00:00:00Z",
+                counts="{}",
+            )
+            db.add(build)
+            db.flush()
+            db.add(KnowledgeGeneration(name=name, build_id=build.id))
         db.add(Setting(key="knowledge_generation", value="old"))
         db.add(GenerationPointer(id=1, generation="old"))
     refs = {
