@@ -13,6 +13,7 @@ from itertools import chain
 from typing import Any
 
 from cryptography.fernet import InvalidToken
+from semantica.utils.exceptions import ProcessingError
 from sqlalchemy import select, text, update
 from sqlalchemy.exc import IntegrityError
 
@@ -133,6 +134,7 @@ def serialize_run(row: EvolutionRun) -> dict[str, Any]:
         "no_content_count": summary_data.get("no_content_count"),
         "conversations_after_filter": summary_data.get("conversations_after_filter"),
         "proposals_generated": summary_data.get("proposals_generated"),
+        "proposals_unprocessed": summary_data.get("proposals_unprocessed"),
         "duplicates_skipped": summary_data.get("duplicates_skipped"),
         "l1_rejected": summary_data.get("l1_rejected"),
         "catalog_deferred": summary_data.get("catalog_deferred"),
@@ -730,12 +732,22 @@ def execute_evolution_run(
     catalog_deferred = 0
     catalog_backlog: dict[str, Any] | None = None
     initial_backlog: dict[str, Any] = {}
-    model_returned = False
+    candidate_counts_known = False
 
     def proposal_progress(*, known: bool) -> dict[str, Any]:
         progress: dict[str, Any] = {
             "proposals_generated": proposals_generated if known else None,
             "proposals_created": len(proposal_ids),
+            "proposals_unprocessed": (
+                proposals_generated
+                + catalog_retried
+                - len(proposal_ids)
+                - duplicates_skipped
+                - l1_rejected
+                - catalog_deferred
+                if known
+                else None
+            ),
             "duplicates_skipped": duplicates_skipped if known else None,
             "l1_rejected": l1_rejected if known else None,
             "proposal_ids": proposal_ids,
@@ -923,13 +935,13 @@ def execute_evolution_run(
                             error=error,
                             extra_summary={
                                 **summary_payload,
-                                **proposal_progress(known=model_returned),
+                                **proposal_progress(known=candidate_counts_known),
                                 "summary": "模型不可用，演化未完成。",
                             },
                         )
 
                 proposals_generated += len(synthesized)
-            model_returned = True
+            candidate_counts_known = True
             deferred = []
             for cand in synthesized:
                 if cand.is_duplicate:
@@ -951,20 +963,25 @@ def execute_evolution_run(
                             tables = knowledge.describe(
                                 summary=False, project_id=project_id
                             )
-                        except (KeyError, OSError, RuntimeError, ValueError) as exc:
-                            # Synthesis can still create documents on these read failures.
+                            endpoint_refs = {
+                                endpoint["ref"]
+                                for table in tables
+                                for endpoint in (table, *(table.get("fields") or ()))
+                            }
+                        except (
+                            KeyError,
+                            OSError,
+                            ProcessingError,
+                            RuntimeError,
+                            ValueError,
+                        ) as exc:
+                            # Documents and unmapped concepts can continue without the catalog.
                             schema_error = exc
                             tables = []
-                        endpoint_refs = {
-                            endpoint["ref"]
-                            for table in tables
-                            for endpoint in (table, *(table.get("fields") or ()))
-                        }
                     if schema_error is not None:
                         deferred.append(
                             asdict(replace(cand, new_keys=None, evidence={}))
                         )
-                        catalog_deferred += 1
                         continue
                     # The graph attaches mappings using the stored ref verbatim.
                     if _concept_mapping_gate_errors(cand, tables) or not (
@@ -1004,6 +1021,8 @@ def execute_evolution_run(
                     "evidence": evidence,
                     "candidates": deferred,
                 }
+                # Count deferrals when the batch contributes to the saved backlog.
+                catalog_deferred += len(deferred)
             elif retry_key is not None:
                 del catalog_backlog[retry_key]
             if has_stats and retry_key is None:
@@ -1042,8 +1061,10 @@ def execute_evolution_run(
             summary_msg += "追踪扫描未完成，仅处理已覆盖的连续时间窗。"
 
         finished = datetime.now(UTC)
+        progress = proposal_progress(known=True)
+        assert progress["proposals_unprocessed"] == 0
         summary_payload.update(
-            proposal_progress(known=True),
+            progress,
             summary=summary_msg,
             watermark_after=_iso_utc(next_wm or prev_watermark),
         )
@@ -1101,7 +1122,7 @@ def execute_evolution_run(
             error=err_text,
             extra_summary={
                 **summary_payload,
-                **proposal_progress(known=model_returned),
+                **proposal_progress(known=candidate_counts_known),
                 "trace_source_plugin": plugin_id,
                 "window_since": _iso_utc(window_since),
                 "window_until": _iso_utc(window_until),
@@ -1116,7 +1137,7 @@ def execute_evolution_run(
             error=_scrub_error(exc, secrets),
             extra_summary={
                 **summary_payload,
-                **proposal_progress(known=model_returned),
+                **proposal_progress(known=candidate_counts_known),
                 "trace_source_plugin": plugin_id,
                 "window_since": _iso_utc(window_since),
                 "window_until": _iso_utc(window_until),
@@ -1134,7 +1155,7 @@ def execute_evolution_run(
             error=_scrub_error(exc, secrets),
             extra_summary={
                 **summary_payload,
-                **proposal_progress(known=model_returned),
+                **proposal_progress(known=candidate_counts_known),
                 "trace_source_plugin": plugin_id,
                 "window_since": _iso_utc(window_since),
                 "window_until": _iso_utc(window_until),

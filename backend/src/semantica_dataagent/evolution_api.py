@@ -139,6 +139,7 @@ class EvolutionRunView(BaseModel):
     no_content_count: int | None = None
     conversations_after_filter: int | None = None
     proposals_generated: int | None = None
+    proposals_unprocessed: int | None = None
     duplicates_skipped: int | None = None
     l1_rejected: int | None = None
     catalog_deferred: int | None = None

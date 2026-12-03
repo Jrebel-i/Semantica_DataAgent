@@ -3862,6 +3862,8 @@ export interface components {
             proposals_created: number;
             /** Proposals Generated */
             proposals_generated?: number | null;
+            /** Proposals Unprocessed */
+            proposals_unprocessed?: number | null;
             /**
              * Started At
              * Format: date-time

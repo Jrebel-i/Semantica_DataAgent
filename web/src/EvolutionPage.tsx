@@ -52,6 +52,9 @@ const runLabels = {
     noContentCount: "无内容 Trace",
     conversationsAfterFilter: "过滤后对话",
     proposalsGenerated: "模型提案",
+    catalogRetried: "目录重试候选",
+    catalogDeferred: "目录暂缓候选",
+    proposalsUnprocessed: "未处置候选",
     no_traces: "没有 Trace",
     no_content: "Trace 无可用内容",
     no_proposals: "没有可用提案",
@@ -61,6 +64,9 @@ const runLabels = {
     noContentCount: "Traces without content",
     conversationsAfterFilter: "Conversations after filtering",
     proposalsGenerated: "Model proposals",
+    catalogRetried: "Catalog retries",
+    catalogDeferred: "Deferred by catalog",
+    proposalsUnprocessed: "Unprocessed proposals",
     no_traces: "No traces",
     no_content: "No usable trace content",
     no_proposals: "No usable proposals",
@@ -1073,6 +1079,10 @@ export function EvolutionPage({
                     {selectedRun.proposals_generated ?? "—"}
                   </Tag>
                   <Tag>
+                    {labels.catalogRetried}:{" "}
+                    {selectedRun.catalog_retried ?? "—"}
+                  </Tag>
+                  <Tag>
                     {t.evolutionTracesFetched}:{" "}
                     {selectedRun.traces_fetched ?? 0}
                   </Tag>
@@ -1087,6 +1097,16 @@ export function EvolutionPage({
                   <Tag color="orange">
                     {t.evolutionL1Rejected}: {selectedRun.l1_rejected ?? "—"}
                   </Tag>
+                  <Tag color="orange">
+                    {labels.catalogDeferred}:{" "}
+                    {selectedRun.catalog_deferred ?? "—"}
+                  </Tag>
+                  {(selectedRun.proposals_unprocessed ?? 0) > 0 && (
+                    <Tag color="orange">
+                      {labels.proposalsUnprocessed}:{" "}
+                      {selectedRun.proposals_unprocessed}
+                    </Tag>
+                  )}
                 </div>
 
                 {(selectedRun.window_since || selectedRun.window_until) && (
