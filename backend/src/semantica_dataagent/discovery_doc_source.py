@@ -17,12 +17,14 @@ from .auth import Requester
 from .discovery_executor import DiscoveryStageCount
 from .mcp_context import bind_mcp_context
 from .semantic_overrides import (
+    DOCUMENT_PRIVATE_KEY_PATTERN,
     OVERRIDE_RELATIVE_PATH,
     GateValidationError,
     dump_overrides_yaml,
     load_overrides_file,
     normalize_structured_patch,
     run_l1_gate,
+    scrub_document_model_text,
     scrub_untrusted_text,
 )
 from .storage_errors import StorageUnavailable
@@ -348,12 +350,18 @@ def run_document_source(
                 graph,
                 _CHUNK_MATCH
                 + """
-            RETURN d.ref AS document_ref, c.ref AS chunk_ref,
-                   c.section AS section, c.content AS content
+            WITH d, c
             ORDER BY d.ref, c.start_line, c.ref
             LIMIT $limit
+            RETURN d.ref AS document_ref, c.ref AS chunk_ref,
+                   c.section AS section, c.content AS content,
+                   NOT (d.content =~ $private_key_document_pattern) AS document_safe
             """,
-                {**params, "limit": max_chunks},
+                {
+                    **params,
+                    "limit": max_chunks,
+                    "private_key_document_pattern": DOCUMENT_PRIVATE_KEY_PATTERN,
+                },
             )
             if total
             else []
@@ -361,6 +369,11 @@ def run_document_source(
         result.counts["doc_chunks_selected"] = {"count": len(chunks), "of": total}
         if not chunks:
             result.message = "文档来源未找到匹配类别的 Markdown 文档块"
+            return result
+        # A private key can span multiple chunks, including a continuation with no marker.
+        chunks = [chunk for chunk in chunks if chunk["document_safe"] is True]
+        if not chunks:
+            result.message = "文档来源已跳过（没有通过私钥检查的文档块）"
             return result
         known_concepts = knowledge.execute(
             graph,
@@ -396,8 +409,8 @@ def run_document_source(
 
     clean_chunks = []
     for chunk in chunks:
-        content = scrub_untrusted_text(chunk["content"])
-        section = scrub_untrusted_text(chunk["section"])
+        content = scrub_document_model_text(chunk["content"])
+        section = scrub_document_model_text(chunk["section"])
         clean_chunks.append(
             {
                 **chunk,
@@ -417,18 +430,20 @@ def run_document_source(
     )
     concept_context = [
         {
-            "slug": scrub_untrusted_text(item["ref"].removeprefix("concept:"))[:128],
-            "name": scrub_untrusted_text(item["name"])[:100],
+            "slug": scrub_document_model_text(item["ref"].removeprefix("concept:"))[
+                :128
+            ],
+            "name": scrub_document_model_text(item["name"])[:100],
         }
         for item in known_concepts[:_MAX_KNOWN_CONCEPTS]
     ]
     table_context = [
         {
-            "table": scrub_untrusted_text(str(table["ref"])).removeprefix("table:")[
-                :200
-            ],
+            "table": scrub_document_model_text(
+                str(table["ref"]).removeprefix("table:")
+            )[:200],
             "columns": [
-                scrub_untrusted_text(str(column["name"]))[:100]
+                scrub_document_model_text(str(column["name"]))[:100]
                 for column in (table.get("fields") or [])[:_MAX_FIELDS_PER_TABLE]
             ],
         }
