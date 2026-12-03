@@ -4,6 +4,7 @@ from statistics import median
 from time import perf_counter
 
 import pytest
+
 from semantica_dataagent.semantic_overrides import (
     _SECRET_PATTERNS,
     scan_secrets_and_injections,
@@ -137,6 +138,32 @@ def test_connection_string_scrubbing_linear_on_plain_text(
         if suffix != expected_suffix
         else []
     )
+    assert scan_secrets_and_injections(value) == expected_errors
+
+
+@pytest.mark.parametrize(
+    ("value", "expected", "expected_errors"),
+    [
+        pytest.param("a" * 100_000, "a" * 100_000, [], id="a"),
+        pytest.param("ab+" * 33_000, "ab+" * 33_000, [], id="ab"),
+        pytest.param(
+            "x://u:" + "p" * 100_000,
+            "x://u:" + "p" * 100_000,
+            [],
+            id="incomplete",
+        ),
+        pytest.param(
+            "a" * 100_000 + " db=postgresql://u:p@host/db",
+            "a" * 100_000 + " db=[REDACTED]host/db",
+            ["Detected potential secret/credential (connection_string) in <text>"],
+            id="mixed",
+        ),
+    ],
+)
+def test_connection_string_scrubbing_linear_on_long_runs(
+    value: str, expected: str, expected_errors: list[str]
+) -> None:
+    assert_scrubs_quickly(value, expected)
     assert scan_secrets_and_injections(value) == expected_errors
 
 
