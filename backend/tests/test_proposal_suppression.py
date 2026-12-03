@@ -937,6 +937,11 @@ def test_previous_cluster_total_above_sample_size_is_unknown(monkeypatch):
         ),
         ({"chunk_sha256": None}, {"chunk_sha256": "b" * 64}, True),
         ({"chunk_sha256": "a" * 64}, {"chunk_sha256": None}, True),
+        (
+            {"chunk_ref": None, "chunk_sha256": "a" * 64},
+            {"chunk_ref": None, "chunk_sha256": "b" * 64},
+            True,
+        ),
     ],
 )
 def test_document_retry_requires_a_changed_hash_for_the_same_chunk(
@@ -948,3 +953,42 @@ def test_document_retry_requires_a_changed_hash_for_the_same_chunk(
         gate_report=json.dumps({"evidence": {"trigger_evidence": identity | previous}}),
     )
     assert proposal_suppression.blocks_retry(proposal, identity | current) is blocked
+
+
+@pytest.mark.parametrize(
+    ("previous_section", "current_section", "changes", "blocked"),
+    [
+        pytest.param("订单数", "指标 / 订单数", {}, False, id="new-parent"),
+        pytest.param(
+            "指标 / 订单数", "指标 / 订单数", {"start_line": 20}, True, id="same-path"
+        ),
+        pytest.param(
+            "订单数", "退款数", {"chunk_ref": "another"}, True, id="different-chunk"
+        ),
+        pytest.param("", "订单数", {}, False, id="heading-added"),
+        pytest.param("订单数", "", {}, False, id="heading-removed"),
+        pytest.param(None, "订单数", {}, True, id="legacy-missing-section"),
+        pytest.param("订单数", None, {}, True, id="current-missing-section"),
+        pytest.param("订单数", ["订单数"], {}, True, id="malformed-section"),
+        pytest.param(
+            None, "订单数", {"chunk_sha256": "b" * 64}, False, id="legacy-body-changed"
+        ),
+    ],
+)
+def test_document_retry_compares_known_section_paths_for_the_same_chunk(
+    previous_section, current_section, changes, blocked
+):
+    evidence = {
+        "chunk_ref": "document:metrics/orders.md#chunk-2",
+        "chunk_sha256": "a" * 64,
+        "start_line": 10,
+    }
+    previous = evidence.copy()
+    if previous_section is not None:
+        previous["section"] = previous_section
+    proposal = CorrectionProposal(
+        status="rejected",
+        gate_report=json.dumps({"evidence": {"trigger_evidence": previous}}),
+    )
+    current = evidence | {"section": current_section} | changes
+    assert proposal_suppression.blocks_retry(proposal, current) is blocked
