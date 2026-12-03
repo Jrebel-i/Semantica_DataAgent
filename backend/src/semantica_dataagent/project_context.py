@@ -653,6 +653,12 @@ _bound_generations: ContextVar[dict[str, str] | None] = ContextVar(
 )
 
 
+def bound_generation(project_id: str) -> str | None:
+    """Return the generation pinned by the caller, when one is bound."""
+    overrides = _bound_generations.get()
+    return overrides.get(project_id) if overrides is not None else None
+
+
 @contextmanager
 def bind_generation(project_id: str, generation: str):
     """Temporarily aim all reads for ``project_id`` at an isolated generation."""
@@ -947,9 +953,9 @@ def current_project(
         if project is None:
             raise ProjectNotFound(resolved)
         values = _read_settings(db, resolved)
-    overrides = _bound_generations.get()
-    if overrides and resolved in overrides:
-        values[GENERATION_KEY] = overrides[resolved]
+    generation = bound_generation(resolved)
+    if generation is not None:
+        values[GENERATION_KEY] = generation
     values = normalize_values(values)
     values["_project_type"] = project.type
     return ProjectContext(
