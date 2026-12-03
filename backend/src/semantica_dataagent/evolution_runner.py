@@ -7,8 +7,9 @@ import logging
 import re
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from itertools import chain
 from typing import Any
 
 from cryptography.fernet import InvalidToken
@@ -103,8 +104,8 @@ def _parse_utc(raw: Any) -> datetime | None:
         return None
 
 
-def _scrub_error(exc: Exception | str, secrets: Mapping[str, str] = ()) -> str:
-    secret_vals = tuple(str(v) for v in secrets.values() if v)
+def _scrub_error(exc: Exception | str, secrets: Mapping[str, str] | None = None) -> str:
+    secret_vals = tuple(str(v) for v in (secrets or {}).values() if v)
     cleaned = trace_sources.scrub_trace_text(str(exc), secret_vals)
     return (cleaned or type(exc).__name__)[:500]
 
@@ -134,6 +135,10 @@ def serialize_run(row: EvolutionRun) -> dict[str, Any]:
         "proposals_generated": summary_data.get("proposals_generated"),
         "duplicates_skipped": summary_data.get("duplicates_skipped"),
         "l1_rejected": summary_data.get("l1_rejected"),
+        "catalog_deferred": summary_data.get("catalog_deferred"),
+        "catalog_retried": summary_data.get("catalog_retried"),
+        "catalog_pending_batches": summary_data.get("catalog_pending_batches"),
+        "watermark_after": _parse_utc(summary_data.get("watermark_after")),
         "proposal_ids": proposal_ids,
         "proposal_id": row.proposal_id,
         "window_since": _parse_utc(summary_data.get("window_since")),
@@ -274,7 +279,7 @@ def _filter_and_scrub_conversations(
     project_id: str,
     secrets: Mapping[str, str],
 ) -> list[TraceConversation]:
-    secret_tuple = tuple(str(v) for v in secrets.values() if v)
+    secret_tuple = tuple(str(v) for v in (secrets or {}).values() if v)
     clean: list[TraceConversation] = []
     seen_ids: set[str] = set()
     for conv in raw_items:
@@ -360,6 +365,28 @@ def _processed_trace_ids(
             if processed == candidate_ids:
                 break
     return processed
+
+
+def _load_catalog_backlog(project_id: str, plugin_id: str) -> dict[str, Any]:
+    """Read the latest durable retry snapshot for this project and trace source."""
+    with sessions()() as db:
+        summaries = db.scalars(
+            select(EvolutionRun.signal_summary)
+            .where(
+                EvolutionRun.project_id == project_id,
+                EvolutionRun.signal_summary.contains('"catalog_backlog"'),
+            )
+            .order_by(EvolutionRun.created_at.desc(), EvolutionRun.id.desc())
+            .execution_options(yield_per=100)
+        )
+        for raw in summaries:
+            summary = json.loads(raw)
+            if (
+                summary.get("trace_source_plugin") == plugin_id
+                and "catalog_backlog" in summary
+            ):
+                return dict(summary["catalog_backlog"])
+    return {}
 
 
 def _compute_next_watermark(
@@ -589,7 +616,7 @@ def create_evolution_run(
         if max_traces is not None
         else int(cfg["max_traces_per_run"])
     )
-    init_summary = {
+    init_summary: dict[str, Any] = {
         "explicit_since": _iso_utc(since),
         "explicit_until": _iso_utc(until),
         "max_traces": eff_max_traces,
@@ -669,7 +696,7 @@ def execute_evolution_run(
         project_id = run_row.project_id
         trigger_type = run_row.trigger_type
         created_by = run_row.created_by
-        init_summary = _loads_json(run_row.signal_summary, {})
+        init_summary: dict[str, Any] = _loads_json(run_row.signal_summary, {})
         if not isinstance(init_summary, dict):
             init_summary = {}
         evo_cfg = db.get(ProjectEvolutionConfig, project_id)
@@ -699,16 +726,28 @@ def execute_evolution_run(
     proposals_generated = 0
     duplicates_skipped = 0
     l1_rejected = 0
+    catalog_retried = 0
+    catalog_deferred = 0
+    catalog_backlog: dict[str, Any] | None = None
+    initial_backlog: dict[str, Any] = {}
     model_returned = False
 
     def proposal_progress(*, known: bool) -> dict[str, Any]:
-        progress = {
+        progress: dict[str, Any] = {
             "proposals_generated": proposals_generated if known else None,
             "proposals_created": len(proposal_ids),
             "duplicates_skipped": duplicates_skipped if known else None,
             "l1_rejected": l1_rejected if known else None,
             "proposal_ids": proposal_ids,
         }
+        if catalog_backlog is not None:
+            progress.update(
+                catalog_pending_batches=len(catalog_backlog),
+                catalog_deferred=catalog_deferred,
+                catalog_retried=catalog_retried,
+            )
+            if catalog_backlog != initial_backlog:
+                progress["catalog_backlog"] = catalog_backlog
         if processed_ids:
             progress["processed_trace_ids"] = processed_ids
         return progress
@@ -750,6 +789,8 @@ def execute_evolution_run(
             plugin, plugin_id, params, secrets = resolve_trace_source(project_id)
 
         fetch_with_stats = getattr(plugin, "fetch_traces_with_stats", None)
+        initial_backlog = _load_catalog_backlog(project_id, plugin_id)
+        catalog_backlog = initial_backlog.copy()
         has_stats = callable(fetch_with_stats)
         if has_stats and explicit_since is None and prev_watermark is not None:
             window_since = prev_watermark - min(
@@ -765,7 +806,7 @@ def execute_evolution_run(
         )
         scan = (
             fetch_with_stats(query)
-            if has_stats
+            if callable(fetch_with_stats)
             else TraceBatch(_fetch_conversations(plugin, query), complete=False)
         )
         conversations = _filter_and_scrub_conversations(
@@ -777,6 +818,18 @@ def execute_evolution_run(
             covered_until = min(window_until, _as_utc(covered_until))
             if window_since is not None and covered_until < window_since:
                 covered_until = None
+        # Pending candidates have their own durable evidence. Overlap scans can
+        # still return those traces, including through legacy trace sources.
+        deferred_ids = {
+            trace_id
+            for entry in catalog_backlog.values()
+            for trace_id in entry["evidence"]["batch_trace_ids"]
+        }
+        if explicit_since is None:
+            conversations = [
+                conv for conv in conversations if conv.trace_id not in deferred_ids
+            ]
+
         if has_stats:
             processed = _processed_trace_ids(
                 project_id, plugin_id, {conv.trace_id for conv in conversations}
@@ -809,52 +862,75 @@ def execute_evolution_run(
 
         chunk_size = max(1, int(batch_size))
 
-        for start in range(0, traces_fetched, chunk_size):
-            actor = _authorize_stage()
-            batch = conversations[start : start + chunk_size]
-            description, raw_evidence, sql_blocks, trace_ids, message_summary = (
-                _build_batch_inputs(
-                    batch,
-                    window_since=window_since,
-                    window_until=window_until,
-                )
-            )
-            try:
-                synthesized = knowledge_synthesizer.synthesize_proposals(
-                    project_id=project_id,
-                    source_type="evolution",
-                    description=description,
-                    raw_evidence=raw_evidence,
-                    sql_blocks=sql_blocks,
-                    provider_id=provider_override,
-                    model=model_override,
-                    allow_multi=True,
-                    skip_duplicates=False,
-                    llm_fn=llm_fn,
-                )
-            except knowledge_synthesizer.LLMUnavailableError as exc:
-                if exc.message == _EMPTY_PROPOSALS_MSG:
-                    synthesized = []
-                else:
-                    error = _scrub_error(exc.message, secrets)
-                    return _mark_run_failed(
-                        run_id,
-                        stop_reason="no_proposals"
-                        if not proposal_ids
-                        else "llm_unavailable",
-                        error=error,
-                        extra_summary={
-                            **summary_payload,
-                            **proposal_progress(known=model_returned),
-                            "summary": "模型不可用，演化未完成。",
-                        },
+        tables = None
+        endpoint_refs: set[str] = set()
+        schema_error: Exception | None = None
+        retries = [(key, None) for key in catalog_backlog]
+        new_batches = ((None, start) for start in range(0, traces_fetched, chunk_size))
+        for retry_key, start in chain(retries, new_batches):
+            _authorize_stage()
+            if retry_key is not None:
+                entry = catalog_backlog[retry_key]
+                batch_key = retry_key
+                evidence = entry["evidence"]
+                synthesized = [
+                    knowledge_synthesizer.SynthesizedProposal(**item)
+                    for item in entry["candidates"]
+                ]
+                catalog_retried += len(synthesized)
+            else:
+                assert start is not None
+                batch = conversations[start : start + chunk_size]
+                description, raw_evidence, sql_blocks, trace_ids, message_summary = (
+                    _build_batch_inputs(
+                        batch,
+                        window_since=window_since,
+                        window_until=window_until,
                     )
+                )
+                evidence = {
+                    "batch_trace_ids": trace_ids,
+                    "batch_session_ids": raw_evidence["session_ids"],
+                    "window_since": _iso_utc(window_since),
+                    "window_until": _iso_utc(window_until),
+                    "conversation_count": len(batch),
+                    "message_summary": message_summary,
+                }
+                batch_key = json.dumps(sorted(trace_ids))
+                try:
+                    synthesized = knowledge_synthesizer.synthesize_proposals(
+                        project_id=project_id,
+                        source_type="evolution",
+                        description=description,
+                        raw_evidence=raw_evidence,
+                        sql_blocks=sql_blocks,
+                        provider_id=provider_override,
+                        model=model_override,
+                        allow_multi=True,
+                        skip_duplicates=False,
+                        llm_fn=llm_fn,
+                    )
+                except knowledge_synthesizer.LLMUnavailableError as exc:
+                    if exc.message == _EMPTY_PROPOSALS_MSG:
+                        synthesized = []
+                    else:
+                        error = _scrub_error(exc.message, secrets)
+                        return _mark_run_failed(
+                            run_id,
+                            stop_reason="no_proposals"
+                            if not proposal_ids
+                            else "llm_unavailable",
+                            error=error,
+                            extra_summary={
+                                **summary_payload,
+                                **proposal_progress(known=model_returned),
+                                "summary": "模型不可用，演化未完成。",
+                            },
+                        )
 
+                proposals_generated += len(synthesized)
             model_returned = True
-            proposals_generated += len(synthesized)
-            tables = None
-            endpoint_refs: set[str] = set()
-            schema_error: Exception | None = None
+            deferred = []
             for cand in synthesized:
                 if cand.is_duplicate:
                     duplicates_skipped += 1
@@ -885,6 +961,10 @@ def execute_evolution_run(
                             for endpoint in (table, *(table.get("fields") or ()))
                         }
                     if schema_error is not None:
+                        deferred.append(
+                            asdict(replace(cand, new_keys=None, evidence={}))
+                        )
+                        catalog_deferred += 1
                         continue
                     # The graph attaches mappings using the stored ref verbatim.
                     if _concept_mapping_gate_errors(cand, tables) or not (
@@ -900,14 +980,17 @@ def execute_evolution_run(
                         plugin_id=plugin_id,
                         actor=actor,
                         candidate=cand,
-                        batch_trace_ids=trace_ids,
-                        batch_session_ids=raw_evidence["session_ids"],
-                        window_since=window_since,
-                        window_until=window_until,
-                        conversation_count=len(batch),
-                        message_summary=message_summary,
+                        batch_trace_ids=evidence["batch_trace_ids"],
+                        batch_session_ids=evidence["batch_session_ids"],
+                        window_since=_parse_utc(evidence["window_since"]),
+                        window_until=datetime.fromisoformat(evidence["window_until"]),
+                        conversation_count=evidence["conversation_count"],
+                        message_summary=evidence["message_summary"],
                     )
-                    proposal_ids.append(str(created["id"]))
+                    if created.get("already_enqueued"):
+                        duplicates_skipped += 1
+                    else:
+                        proposal_ids.append(str(created["id"]))
                 except GateValidationError:
                     l1_rejected += 1
                 except ValueError as exc:
@@ -916,25 +999,36 @@ def execute_evolution_run(
                     else:
                         raise
 
-            if schema_error is not None:
-                # Preserve independent proposals and leave this batch eligible for retry.
-                raise schema_error
-            if has_stats:
-                processed_ids.extend(trace_ids)
+            if deferred:
+                catalog_backlog[batch_key] = {
+                    "evidence": evidence,
+                    "candidates": deferred,
+                }
+            elif retry_key is not None:
+                del catalog_backlog[retry_key]
+            if has_stats and retry_key is None:
+                processed_ids.extend(evidence["batch_trace_ids"])
 
         next_wm = _compute_next_watermark(
             prev_watermark=prev_watermark,
             window_since=window_since,
             covered_until=covered_until,
         )
-        if not traces_fetched:
+        if catalog_backlog:
+            stop_reason = "catalog_retry_pending"
+            summary_msg = (
+                f"目录读取失败，{len(catalog_backlog)} 个批次保留待重试候选。"
+                f"本轮重试 {catalog_retried} 条，暂缓 {catalog_deferred} 条，"
+                f"新入队 {len(proposal_ids)} 条。下次运行重新校验目录。"
+            )
+        elif not traces_fetched and not catalog_retried:
             stop_reason, summary_msg = _empty_run_outcome(
                 scan, conversations_after_filter, has_stats=has_stats
             )
         elif not proposal_ids:
             stop_reason = "no_proposals"
             summary_msg = _no_proposals_summary(
-                proposals_generated, duplicates_skipped, l1_rejected
+                proposals_generated + catalog_retried, duplicates_skipped, l1_rejected
             )
         else:
             stop_reason = "completed"
@@ -942,11 +1036,17 @@ def execute_evolution_run(
                 f"已分析 {traces_fetched} 条对话追踪记录，"
                 f"生成 {len(proposal_ids)} 条待审批纠错提案。"
             )
+        if catalog_retried and not catalog_backlog:
+            summary_msg += f"已重新校验 {catalog_retried} 条暂缓候选。"
         if has_stats and not scan.complete and stop_reason != "scan_incomplete":
             summary_msg += "追踪扫描未完成，仅处理已覆盖的连续时间窗。"
 
         finished = datetime.now(UTC)
-        summary_payload.update(proposal_progress(known=True), summary=summary_msg)
+        summary_payload.update(
+            proposal_progress(known=True),
+            summary=summary_msg,
+            watermark_after=_iso_utc(next_wm or prev_watermark),
+        )
         with sessions().begin() as db:
             if system_principal is not None:
                 authorize_scheduled_principal(
@@ -966,10 +1066,12 @@ def execute_evolution_run(
             if run is None:
                 raise LookupError(f"Evolution run {run_id} not found")
             run.status = (
-                "incomplete" if has_stats and not scan.complete else "succeeded"
+                "incomplete"
+                if catalog_backlog or (has_stats and not scan.complete)
+                else "succeeded"
             )
             run.stop_reason = stop_reason
-            run.error = None
+            run.error = _scrub_error(schema_error, secrets) if schema_error else None
             run.proposal_id = proposal_ids[0] if proposal_ids else None
             run.signal_summary = json.dumps(summary_payload, ensure_ascii=False)
             run.finished_at = finished
