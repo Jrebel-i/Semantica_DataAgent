@@ -14,13 +14,13 @@
 | 无新增独立概念审批 API | 应用关闭 HTTP OpenAPI 路由，故 `check_no_separate_concept_approval_api` 用进程内路由表加现场写方法探测。检查通过 `app.openapi()["paths"]` 确认概念列表和详情的两个 GET 路由存在，且含 `concept` 的路径均无 POST、PUT、PATCH、DELETE。带 `project=default` 探测审批 POST、详情 PUT 和 DELETE，实测分别返回 404、405、405。 | PASS |
 | 补充端到端验收中，批准后发布的业务别名能查回 | `check_approved_alias_is_searchable` 在同一项目提交遗漏的业务别名，批准后等增量构建发布新知识代，核对概念详情的 `synonyms`、指向 `field:shop.orders.id` 的 MAPS_TO，以及 `scope=concepts` 的别名命中。 | REST／图 PASS |
 | 补充端到端验收中，构建失败时能发现失败且旧知识代继续对外服务 | `check_failed_correction_build_keeps_published_aliases` 用非法的 `fields.json` 触发源读取失败，核对批准已写入 YAML、后续增量构建失败、当前知识代及已发布同义词保持一致。 | REST／图 PASS |
-| 补充端到端验收中，从答案引用进入知识详情，并在审批页定位关联构建及状态，以同一项目和原问题复查引用 | #449 的引用深链见 [App.test.tsx](../web/src/App.test.tsx#L1867)。审批后构建追踪与原问题复查缺少提案关联构建、原问题及问答轮次的前端契约和界面。 | 未复验／依赖 #451（待建） |
+| 补充端到端验收中，从答案引用进入知识详情，并在审批页定位关联构建及状态，以同一项目和原问题复查引用 | #449 的引用深链见 [App.test.tsx](../web/src/App.test.tsx#L1867)。审批后构建追踪与原问题复查缺少提案关联构建、原问题及问答轮次的前端契约和界面。 | 未复验／依赖 #537 |
 
 ## 批准与构建
 
 `POST /api/v1/corrections/{id}/approve` 将结构化纠错写入源目录 Git 的 `semantic_overrides.yaml`。审批的 `_finalize` 在默认项目中自动排增量构建。检查在批准前读取最近构建 ID，按 #443 的方式轮询 `GET /api/v1/builds?limit=1`，核对更大的 ID、`build_type=incremental` 和终态。实测由审批自动触发构建，全程未发起手动构建重试。
 
-`BuildView` 缺 `correction_proposal_id`，构建列表也缺按提案过滤的参数。本票在隔离项目中串行审批，以批准前后的构建 ID 确认这次构建的结果。只读详情从 Neo4j 的当前知识代读回概念和映射端点。原问题复查需要 #451 提供提案关联信息及从审批回到原对话的入口。
+`BuildView` 缺 `correction_proposal_id`，构建列表也缺按提案过滤的参数。本票在隔离项目中串行审批，以批准前后的构建 ID 确认这次构建的结果。只读详情从 Neo4j 的当前知识代读回概念和映射端点。原问题复查需要 #537 提供提案关联信息及从审批回到原对话的入口。
 
 ## 复现
 
