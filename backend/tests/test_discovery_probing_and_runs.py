@@ -6234,3 +6234,46 @@ def test_document_discovery_schema_cache_isolates_project_generation_and_run(
     with semantic_overrides.reuse_l1_schema_for_run():
         validate(*contexts[0])
     assert reads[-2:] == [("default", "doc_next"), ("default", "doc_test")]
+
+
+def test_document_discovery_retries_schema_read_on_next_run(
+    document_discovery, monkeypatch
+):
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.storage_errors import StorageUnavailable
+
+    env, _ = document_discovery
+    describe = knowledge.describe
+    l1_reads = []
+
+    def interrupted_describe(**kwargs):
+        if kwargs.get("project_id") == "default":
+            l1_reads.append(kwargs)
+            if len(l1_reads) == 1:
+                raise StorageUnavailable("catalog temporarily unavailable")
+        return describe(**kwargs)
+
+    monkeypatch.setattr(knowledge, "describe", interrupted_describe)
+    output = _document_drafts()
+    patch = output["proposals"][0]["structured_patch"]
+    patch.pop("concepts")
+    patch["metrics"]["order_amount"] = _DOC_METRIC | {"expression": "SUM(amount)"}
+
+    interrupted = _run_document_discovery(env, lambda _: output)
+    recovered = _run_document_discovery(env, lambda _: output)
+
+    assert interrupted["status"] == "completed"
+    assert interrupted["l1_rejected"] == 2
+    assert interrupted["proposals_created"] == 0
+    assert [draft["decision"] for draft in interrupted["candidates"]] == [
+        "rejected",
+        "rejected",
+    ]
+    assert all(
+        "catalog temporarily unavailable" in draft["reason"]
+        for draft in interrupted["candidates"]
+    )
+    assert recovered["status"] == "completed"
+    assert recovered["proposals_created"] == 2
+    assert recovered["l1_rejected"] == 0
+    assert l1_reads == [{"project_id": "default", "summary": False}] * 2

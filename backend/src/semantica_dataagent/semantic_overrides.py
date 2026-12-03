@@ -1223,7 +1223,7 @@ _run_schema_reads: ContextVar[dict[tuple[str, str], _SchemaRead] | None] = Conte
 
 @contextmanager
 def reuse_l1_schema_for_run() -> Iterator[None]:
-    """Share physical schema reads between L1 gates within one discovery run."""
+    """Share L1 schema reads for bound generations within one discovery run."""
     reads: dict[tuple[str, str], _SchemaRead] = {}
     token = _run_schema_reads.set(reads)
     try:
@@ -1237,15 +1237,14 @@ def _l1_schema_index(project_id: str) -> _SchemaRead:
     from . import project_context
 
     reads = _run_schema_reads.get()
-    if reads is None:
+    generation = project_context.bound_generation(project_id)
+    if reads is None or generation is None:
         return _current_schema_index(project_id)
-    generation = project_context.current_project(project_id).generation
     key = (project_id, generation)
     if key not in reads:
-        # Keep describe on the generation used for the cache key if a build
-        # publishes before describe reads the project settings.
-        with project_context.bind_generation(project_id, generation):
-            reads[key] = _current_schema_index(project_id)
+        # An unavailable schema also fails closed for this run. The next run
+        # starts with a fresh cache and can retry the read.
+        reads[key] = _current_schema_index(project_id)
     return reads[key]
 
 
