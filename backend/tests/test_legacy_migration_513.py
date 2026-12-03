@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
@@ -52,6 +53,18 @@ def _schema_version(db_path: Path) -> str | None:
     with sqlite3.connect(db_path) as conn:
         row = conn.execute("SELECT version_num FROM alembic_version").fetchone()
     return str(row[0]) if row else None
+
+
+def _assert_single_alembic_head(cfg: Config) -> None:
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1, heads
+
+
+def _current_alembic_head(cfg: Config) -> str:
+    _assert_single_alembic_head(cfg)
+    current_head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert current_head is not None
+    return current_head
 
 
 def _build_realistic_0054_fixture(tmp_path: Path, fernet_key: str) -> dict:
@@ -401,6 +414,8 @@ def test_offline_migration_isolated_drill_live_auth_legacy_permissions_and_attri
     source_db = fixture["db_path"]
     source_repo = fixture["source_repo"]
     secrets_map = fixture["secrets"]
+    cfg = _alembic_config(source_db)
+    current_head = _current_alembic_head(cfg)
 
     # Step 1: Generate triage manifest via CLI and simulate admin confirmation
     manifest_path = tmp_path / "triage.json"
@@ -442,7 +457,7 @@ def test_offline_migration_isolated_drill_live_auth_legacy_permissions_and_attri
     )
     assert _schema_version(source_db) == "0054"
     assert _schema_version(isolated_backup) == "0054"
-    assert _schema_version(isolated_db) == "0058"
+    assert _schema_version(isolated_db) == current_head
 
     # Read-only CLI verify passes on isolated copy
     assert (
@@ -484,7 +499,7 @@ def test_offline_migration_isolated_drill_live_auth_legacy_permissions_and_attri
         source_dirs=[source_repo],
     )
     assert result.before_revision == "0054"
-    assert result.after_revision == "0058"
+    assert result.after_revision == current_head
     assert result.verification.ok
     assert result.triage_applied["eval"] == ["tok-eval-orphan-confirmed"]
     assert result.triage_applied["unconfirmed"] == ["tok-eval-orphan-unconfirmed"]
@@ -680,6 +695,8 @@ def test_offline_migration_rollback_drill_and_last_admin_protection(
     db_path = fixture["db_path"]
     source_repo = fixture["source_repo"]
     baseline_before = capture_pre_migration_snapshot(db_path)
+    cfg = _alembic_config(db_path)
+    current_head = _current_alembic_head(cfg)
 
     # 1. Attempting to triage ALL active admins away aborts and rolls back automatically
     bad_decisions = {
@@ -745,7 +762,7 @@ def test_offline_migration_rollback_drill_and_last_admin_protection(
         source_dirs=[source_repo],
     )
     assert ok_result.verification.ok
-    assert _schema_version(db_path) == "0058"
+    assert _schema_version(db_path) == current_head
 
     assert (
         cli.main(["migrate-rollback", "--backup", str(backup_ok), "--db", str(db_path)])

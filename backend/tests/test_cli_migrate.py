@@ -30,6 +30,13 @@ def _assert_single_alembic_head(cfg: Config) -> None:
     assert len(heads) == 1, heads
 
 
+def _current_alembic_head(cfg: Config) -> str:
+    _assert_single_alembic_head(cfg)
+    current_head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert current_head is not None
+    return current_head
+
+
 def _old_database(path: Path) -> None:
     command.upgrade(_config(path), "0016")
     with sqlite3.connect(path) as db:
@@ -65,12 +72,14 @@ def database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 def test_migrate_upgrades_from_0016_and_keeps_data(database, capsys):
     _old_database(database)
+    config = _config(database)
+    current_head = _current_alembic_head(config)
 
     assert cli.main(["migrate"]) == 0
 
     output = capsys.readouterr().out
-    assert "0016" in output and "0058" in output
-    assert _schema_version(database) == "0058"
+    assert "0016" in output and current_head in output
+    assert _schema_version(database) == current_head
     assert _kept_rows(database) == ("kept value",)
 
 
@@ -155,6 +164,8 @@ def test_migrate_creates_pending_builds_table(database):
 
 def test_migrate_backs_up_before_upgrade_and_is_repeatable(database, capsys):
     _old_database(database)
+    config = _config(database)
+    current_head = _current_alembic_head(config)
 
     assert cli.main(["migrate"]) == 0
     backups = _backups(database)
@@ -164,7 +175,7 @@ def test_migrate_backs_up_before_upgrade_and_is_repeatable(database, capsys):
 
     capsys.readouterr()
     assert cli.main(["migrate"]) == 0
-    assert "0058" in capsys.readouterr().out
+    assert current_head in capsys.readouterr().out
     assert len(_backups(database)) == 1
 
 
@@ -184,19 +195,21 @@ def test_migrate_keeps_only_three_backups(database):
 
 def test_serve_migrates_before_starting(database, capsys, monkeypatch):
     _old_database(database)
+    config = _config(database)
+    current_head = _current_alembic_head(config)
     started = []
     monkeypatch.setattr(cli, "_serve", lambda: started.append(True))
 
     assert cli.main(["serve"]) == 0
     assert started == [True]
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     assert _kept_rows(database) == ("kept value",)
     assert len(_backups(database)) == 1
 
     assert cli.main(["serve"]) == 0
     assert started == [True, True]
     assert len(_backups(database)) == 1
-    assert "0058" in capsys.readouterr().out
+    assert current_head in capsys.readouterr().out
 
 
 def test_serve_does_not_start_when_migration_fails(database, capsys, monkeypatch):
@@ -214,17 +227,21 @@ def test_serve_does_not_start_when_migration_fails(database, capsys, monkeypatch
 
 
 def test_init_still_initializes_an_empty_database(database):
+    config = _config(database)
+    current_head = _current_alembic_head(config)
     token = cli.initialize()
 
     assert token
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         row = db.execute("SELECT name, role FROM tokens").fetchone()
     assert row == ("initial admin", "admin")
 
 
 def test_serve_upgrades_0023_conversations_and_backs_up(database, monkeypatch):
-    command.upgrade(_config(database), "0023")
+    config = _config(database)
+    current_head = _current_alembic_head(config)
+    command.upgrade(config, "0023")
     with sqlite3.connect(database) as db:
         db.execute(
             "INSERT INTO conversations (id, owner_id, title, agent, provider_id, model, created_at, updated_at, resumable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -242,7 +259,7 @@ def test_serve_upgrades_0023_conversations_and_backs_up(database, monkeypatch):
         )
     monkeypatch.setattr(cli, "_serve", lambda: None)
     assert cli.main(["serve"]) == 0
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         assert db.execute(
             "SELECT title, pinned_at, archived_at FROM conversations WHERE id='old'"
@@ -250,7 +267,7 @@ def test_serve_upgrades_0023_conversations_and_backs_up(database, monkeypatch):
     backups = _backups(database)
     assert len(backups) == 1
     assert _schema_version(backups[0]) == "0023"
-    command.downgrade(_config(database), "0023")
+    command.downgrade(config, "0023")
     with sqlite3.connect(database) as db:
         assert db.execute(
             "SELECT title FROM conversations WHERE id='old'"
@@ -292,7 +309,9 @@ def test_turn_switch_columns_migrate_without_rewriting_history(database):
 
 
 def test_migrate_adds_empty_model_capabilities_for_existing_providers(database):
-    command.upgrade(_config(database), "0025")
+    config = _config(database)
+    current_head = _current_alembic_head(config)
+    command.upgrade(config, "0025")
     with sqlite3.connect(database) as db:
         db.execute(
             "INSERT INTO providers "
@@ -312,7 +331,7 @@ def test_migrate_adds_empty_model_capabilities_for_existing_providers(database):
 
     assert cli.main(["migrate"]) == 0
 
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         columns = {
             row[1] for row in db.execute("PRAGMA table_info(providers)").fetchall()
@@ -397,7 +416,9 @@ def _previous_release_database(path: Path) -> None:
 
 def test_master_project_database_upgrades_to_audit_table(database):
     """The merged master schema (#175, 0029) upgrades without changing data."""
-    command.upgrade(_config(database), "0029")
+    config = _config(database)
+    current_head = _current_alembic_head(config)
+    command.upgrade(config, "0029")
     with sqlite3.connect(database) as db:
         db.execute(
             "INSERT INTO tokens (digest, name, role, id, created_at, revoked) "
@@ -435,7 +456,7 @@ def test_master_project_database_upgrades_to_audit_table(database):
     assert cli.main(["migrate"]) == 1
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
 
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT count(*) FROM project_audit").fetchone() == (0,)
         assert (
@@ -458,15 +479,17 @@ def test_master_project_database_upgrades_to_audit_table(database):
 
 
 def test_project_migration_preserves_existing_data(database):
+    config = _config(database)
+    current_head = _current_alembic_head(config)
     _previous_release_database(database)
     before = {table: _table_rows(database, table) for table in OLD_TABLES}
     old_columns = {table: _table_columns(database, table) for table in OLD_TABLES}
 
     assert cli.main(["migrate"]) == 1
-    command.upgrade(_config(database), "0054")
+    command.upgrade(config, "0054")
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
 
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     after_tables = {
         table: _table_rows(database, table, old_columns[table]) for table in OLD_TABLES
     }
@@ -532,7 +555,9 @@ def test_empty_database_has_a_single_migration_head(database):
 
 
 def test_migrate_adds_null_effort_for_existing_turns(database):
-    command.upgrade(_config(database), "0026")
+    config = _config(database)
+    current_head = _current_alembic_head(config)
+    command.upgrade(config, "0026")
     with sqlite3.connect(database) as db:
         db.execute(
             "INSERT INTO conversations (id, owner_id, title, agent, provider_id, model, created_at, updated_at, resumable) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
@@ -566,7 +591,7 @@ def test_migrate_adds_null_effort_for_existing_turns(database):
 
     assert cli.main(["migrate"]) == 0
 
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         columns = {row[1] for row in db.execute("PRAGMA table_info(turns)").fetchall()}
         assert "effort" in columns
@@ -576,7 +601,9 @@ def test_migrate_adds_null_effort_for_existing_turns(database):
 
 
 def test_migrate_backfills_agent_credential_project(database):
-    command.upgrade(_config(database), "0031")
+    config = _config(database)
+    current_head = _current_alembic_head(config)
+    command.upgrade(config, "0031")
     with sqlite3.connect(database) as db:
         db.execute(
             "INSERT INTO agent_credentials "
@@ -592,7 +619,7 @@ def test_migrate_backfills_agent_credential_project(database):
             ("credential-digest",),
         ).fetchone()
     assert project == ("default",)
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
 
 
 def test_migrated_builds_index_is_unique_per_project_and_status(database):
@@ -616,6 +643,8 @@ def test_migrated_builds_index_is_unique_per_project_and_status(database):
 
 
 def test_conversations_gain_the_default_project_when_upgrading(database):
+    config = _config(database)
+    current_head = _current_alembic_head(config)
     command.upgrade(_config(database), "0032")
     with sqlite3.connect(database) as db:
         db.execute(
@@ -645,7 +674,7 @@ def test_conversations_gain_the_default_project_when_upgrading(database):
             "FROM conversations WHERE id='old'"
         ).fetchone()
         assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0058",
+            current_head,
         )
     assert after == before + ("default",)
 
@@ -918,8 +947,10 @@ def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database):
         sessions,
     )
 
+    config = _config(database)
+    current_head = _current_alembic_head(config)
     token = "synthetic-migration-token"
-    command.upgrade(_config(database), "0044")
+    command.upgrade(config, "0044")
     with sqlite3.connect(database) as db:
         db.execute(
             "INSERT INTO tokens (digest, name, role, id, created_at) VALUES (?, ?, ?, ?, ?)",
@@ -980,7 +1011,7 @@ def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database):
     }
     assert cli.main(["migrate"]) == 1
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     assert _schema_version(_offline_backups(database)[0]) == "0044"
     after_rows = {
         table: _table_rows(database, table, old_columns[table]) for table in tables
@@ -1011,7 +1042,9 @@ def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database):
 
 
 def test_migrate_0046_preserves_catalog_and_creates_empty_personal_secrets(database):
-    command.upgrade(_config(database), "0045")
+    config = _config(database)
+    current_head = _current_alembic_head(config)
+    command.upgrade(config, "0045")
     with sqlite3.connect(database) as db:
         db.execute(
             "INSERT INTO catalog_skills (name, description, metadata_json, archive, enabled) VALUES (?, ?, ?, ?, ?)",
@@ -1021,7 +1054,7 @@ def test_migrate_0046_preserves_catalog_and_creates_empty_personal_secrets(datab
             "SELECT name, description, metadata_json, archive, enabled FROM catalog_skills"
         ).fetchall()
     assert cli.main(["migrate"]) == 0
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     assert _schema_version(_backups(database)[0]) == "0045"
     with sqlite3.connect(database) as db:
         assert (
@@ -1034,7 +1067,9 @@ def test_migrate_0046_preserves_catalog_and_creates_empty_personal_secrets(datab
 
 
 def test_migrate_0047_preserves_catalog_and_existing_secret(database):
-    command.upgrade(_config(database), "0046")
+    config = _config(database)
+    current_head = _current_alembic_head(config)
+    command.upgrade(config, "0046")
     with sqlite3.connect(database) as db:
         db.execute(
             "INSERT INTO catalog_skills VALUES (?, ?, ?, ?, ?)",
@@ -1045,7 +1080,7 @@ def test_migrate_0047_preserves_catalog_and_existing_secret(database):
             ("owner", "default", "kept", "KEY", "synthetic-ciphertext"),
         )
     assert cli.main(["migrate"]) == 0
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT ciphertext FROM skill_secrets").fetchone() == (
             "synthetic-ciphertext",
@@ -1055,7 +1090,9 @@ def test_migrate_0047_preserves_catalog_and_existing_secret(database):
 
 
 def test_migrate_0048_adds_null_skill_name_for_existing_turns(database):
-    command.upgrade(_config(database), "0047")
+    config = _config(database)
+    current_head = _current_alembic_head(config)
+    command.upgrade(config, "0047")
     with sqlite3.connect(database) as db:
         db.execute(
             "INSERT INTO conversations (id, owner_id, title, agent, provider_id, model, created_at, updated_at, resumable) "
@@ -1066,7 +1103,7 @@ def test_migrate_0048_adds_null_skill_name_for_existing_turns(database):
             "VALUES ('legacy-conv', 1, '旧问题', 'completed', '旧回答', '[]', '[]', '2026-01-01', 'provider', 'model-a')"
         )
     assert cli.main(["migrate"]) == 0
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         cols = {row[1] for row in db.execute("PRAGMA table_info(turns)").fetchall()}
         assert "skill_name" in cols
@@ -1078,7 +1115,9 @@ def test_migrate_0048_adds_null_skill_name_for_existing_turns(database):
 def test_migrate_0049_switches_dtb_to_ai_gateway(database):
     import json
 
-    command.upgrade(_config(database), "0048")
+    config = _config(database)
+    current_head = _current_alembic_head(config)
+    command.upgrade(config, "0048")
     with sqlite3.connect(database) as db:
         db.executemany(
             "INSERT OR REPLACE INTO plugin_config (project_id, category, plugin_id, enabled, parameters) "
@@ -1111,7 +1150,7 @@ def test_migrate_0049_switches_dtb_to_ai_gateway(database):
         )
 
     assert cli.main(["migrate"]) == 0
-    assert _schema_version(database) == "0058"
+    assert _schema_version(database) == current_head
 
     with sqlite3.connect(database) as db:
         configs = {
@@ -1150,7 +1189,7 @@ def test_migrate_0049_switches_dtb_to_ai_gateway(database):
         }
         assert json.loads(inst[3]) == {"token": "enc-tok"}
 
-    command.downgrade(_config(database), "0048")
+    command.downgrade(config, "0048")
     with sqlite3.connect(database) as db:
         configs = {
             (row[0], row[1]): json.loads(row[2])
