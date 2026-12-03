@@ -28,6 +28,7 @@ from semantica_dataagent.semantic_overrides import (
         ("scheme://user@host", "scheme://user@host"),
         ("42+.-mysql://u:p@h", "42+.-[REDACTED]h"),
         ("42+.-://u:p@h", "42+.-://u:p@h"),
+        ("a" * 256 + "://u:p@h", "[REDACTED]h"),
         ("scheme://user:@host", "scheme://user:@host"),
         ("scheme://user:pa:ss@host", "[REDACTED]host"),
         ("one://u:p@two://v:q@host", "[REDACTED][REDACTED]host"),
