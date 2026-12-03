@@ -5,6 +5,7 @@ from time import perf_counter
 
 import pytest
 from semantica_dataagent.semantic_overrides import (
+    _SECRET_PATTERNS,
     scan_secrets_and_injections,
     scrub_untrusted_text,
 )
@@ -46,6 +47,17 @@ def test_connection_string_redaction_and_detection(value: str, expected: str) ->
     assert scan_secrets_and_injections(value) == expected_errors
 
 
+def test_connection_string_checks_each_scheme_run_from_its_start() -> None:
+    pattern = dict(_SECRET_PATTERNS)["connection_string"]
+    value = " db+custom://u:p@host/db"
+    start = 1
+    assert pattern.match(value, start) is not None
+    for offset in range(start + 1, value.index(":")):
+        assert pattern.match(value, offset) is None, (
+            f"retried scheme at offset {offset}"
+        )
+
+
 @pytest.mark.parametrize(
     ("line", "expected_line"),
     [
@@ -63,14 +75,50 @@ def test_connection_string_redaction_and_detection(value: str, expected: str) ->
         ),
     ],
 )
-def test_connection_string_scrubbing_large_text(line: str, expected_line: str) -> None:
+def test_connection_string_scrubbing_many_short_lines(
+    line: str, expected_line: str
+) -> None:
     repeats = 100_000 // len(line) + 1
-    value = line * repeats
-    expected = expected_line * repeats
+    assert_scrubs_quickly(line * repeats, expected_line * repeats)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        pytest.param(
+            "db" + "z" * 100_000 + "://u:p@host/db",
+            "[REDACTED]host/db",
+            id="long-scheme",
+        ),
+        pytest.param(
+            "db+" + "driver.2026-" * 9_000 + "://u:p@host/db",
+            "[REDACTED]host/db",
+            id="compound-scheme",
+        ),
+        pytest.param(
+            "db://u:" + "p%2Fq" * 20_000 + "@host/db",
+            "[REDACTED]host/db",
+            id="long-password",
+        ),
+        pytest.param(
+            "source=2026-" + "catalog." * 12_500 + "db://u:p@host/db",
+            "source=2026-[REDACTED]host/db",
+            id="long-scheme-with-prefix",
+        ),
+    ],
+)
+def test_connection_string_scrubbing_long_valid_values(
+    value: str, expected: str
+) -> None:
+    assert_scrubs_quickly(value, expected)
+
+
+def assert_scrubs_quickly(value: str, expected: str) -> None:
     elapsed = []
     for _ in range(3):
         started = perf_counter()
         actual = scrub_untrusted_text(value)
         elapsed.append(perf_counter() - started)
         assert actual == expected
-    assert median(elapsed) < 0.5
+    median_elapsed = median(elapsed)
+    assert median_elapsed < 0.5, f"median scrubbing time: {median_elapsed:.3f}s"
