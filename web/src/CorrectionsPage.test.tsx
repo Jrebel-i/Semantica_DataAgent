@@ -57,6 +57,40 @@ afterEach(() => {
   }
 });
 
+test("shows builds linked to the selected approved proposal", async () => {
+  const fetcher = vi.fn(async (url: string) => {
+    switch (url) {
+      case "/api/v1/projects":
+        return Response.json([]);
+      case "/api/v1/corrections?project=default":
+        return Response.json([
+          {
+            id: "proposal-1",
+            project_id: "default",
+            target: "document:a",
+            reason: "wrong",
+            diff: "-old\n+new",
+            patch: "new",
+            status: "approved",
+          },
+        ]);
+      case "/api/v1/builds?project=default&correction_proposal_id=proposal-1":
+        return Response.json([{ id: 42, status: "failed" }]);
+      default:
+        return new Response(null, { status: 404 });
+    }
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<CorrectionsPage token="token" messages={getMessages("en")} />);
+  fireEvent.click(await screen.findByRole("button", { name: /document:a/ }));
+
+  expect(await screen.findByText("#42 · Failed")).toBeTruthy();
+  expect(fetcher).toHaveBeenCalledWith(
+    "/api/v1/builds?project=default&correction_proposal_id=proposal-1",
+    expect.objectContaining({ headers: { Authorization: "Bearer token" } }),
+  );
+});
+
 test.each(["approve", "edited", "reject"])(
   "review %s uses the correct endpoint and patch",
   async (action) => {

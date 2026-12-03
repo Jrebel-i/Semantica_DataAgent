@@ -847,6 +847,7 @@ class StaleOverrideWarning(BaseModel):
 class BuildView(BaseModel):
     id: int
     project_id: str
+    correction_proposal_id: str | None
     status: Literal["queued", "running", "succeeded", "failed", "cancelled"]
     started_at: UtcDatetime
     finished_at: UtcDatetime | None
@@ -900,6 +901,7 @@ def build_view(
     return BuildView(
         id=row.id,
         project_id=row.project_id or "default",
+        correction_proposal_id=row.correction_proposal_id,
         status=row.status,
         started_at=row.started_at,
         finished_at=row.finished_at,
@@ -1041,19 +1043,19 @@ def builds(
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
     include_parse_failures: bool = False,
     include_logs: bool = False,
+    correction_proposal_id: str | None = None,
 ):
     with sessions()() as db:
+        query = db.query(Build).filter(Build.project_id == scope.project_id)
+        if correction_proposal_id is not None:
+            query = query.filter(Build.correction_proposal_id == correction_proposal_id)
         return [
             build_view(
                 row,
                 include_parse_failures=include_parse_failures,
                 include_logs=include_logs,
             )
-            for row in db.query(Build)
-            .filter(Build.project_id == scope.project_id)
-            .order_by(Build.id.desc())
-            .limit(limit)
-            .all()
+            for row in query.order_by(Build.id.desc()).limit(limit).all()
         ]
 
 

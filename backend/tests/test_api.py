@@ -346,6 +346,53 @@ def test_sessions_reuse_engine_and_follow_database_path(tmp_path, monkeypatch):
     assert sessions().kw["bind"] is first_factory.kw["bind"]
 
 
+def test_builds_filter_by_correction_proposal_within_project(client):
+    from semantica_dataagent.db import Build, sessions
+
+    c, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    other = c.post(
+        "/api/v1/projects", headers=headers, json={"name": "Other", "type": "warehouse"}
+    )
+    assert other.status_code == 201
+    other_id = other.json()["id"]
+    with sessions()() as db:
+        associated = Build(project_id="default", correction_proposal_id="proposal-own")
+        manual = Build(project_id="default")
+        foreign = Build(project_id=other_id, correction_proposal_id="proposal-other")
+        for build in (associated, manual, foreign):
+            build.status = "succeeded"
+            build.started_at = "2026-01-01T00:00:00Z"
+            build.counts = "{}"
+        db.add_all([associated, manual, foreign])
+        db.flush()
+        associated_id, manual_id, foreign_id = associated.id, manual.id, foreign.id
+        db.commit()
+
+    def list_builds(**params):
+        response = c.get("/api/v1/builds", headers=headers, params=params)
+        assert response.status_code == 200
+        return response.json()
+
+    rows = list_builds()
+    assert [row["id"] for row in rows] == [manual_id, associated_id]
+    matched = list_builds(correction_proposal_id="proposal-own", limit=1)
+    assert [row["id"] for row in matched] == [associated_id]
+    assert list_builds(correction_proposal_id="unknown") == []
+    assert list_builds(correction_proposal_id="proposal-other") == []
+    assert [
+        row["id"]
+        for row in list_builds(
+            project=other_id, correction_proposal_id="proposal-other"
+        )
+    ] == [foreign_id]
+    assert rows[0]["correction_proposal_id"] is None
+    assert matched[0]["correction_proposal_id"] == "proposal-own"
+    detail = c.get(f"/api/v1/builds/{associated_id}", headers=headers)
+    assert detail.status_code == 200
+    assert detail.json()["correction_proposal_id"] == "proposal-own"
+
+
 def test_build_requires_admin_and_reports_failure_when_unconfigured(client):
     import time
 
