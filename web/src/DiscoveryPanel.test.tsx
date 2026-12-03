@@ -14,6 +14,8 @@ import { DiscoveryPage } from "./DiscoveryPage";
 import { DEFAULT_DISCOVERY_CONFIG } from "./DiscoveryPanel";
 import { getMessages } from "./i18n";
 
+const originalFetch = globalThis.fetch;
+
 beforeEach(() => {
   localStorage.clear();
   Object.defineProperty(window, "matchMedia", {
@@ -39,6 +41,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const presetsPayload = {
@@ -141,6 +144,10 @@ test("saving the lookback period leaves the project's enabled discovery schedule
   expect(payload).not.toHaveProperty("schedule_cron");
   expect(payload).not.toHaveProperty("schedule_enabled");
   expect(payload).not.toHaveProperty("timezone");
+});
+
+test("restores the original global fetch after a stubbed test", () => {
+  expect(globalThis.fetch).toBe(originalFetch);
 });
 
 const projects = [
