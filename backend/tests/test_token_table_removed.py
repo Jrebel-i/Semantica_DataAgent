@@ -160,7 +160,8 @@ def test_existing_0058_upgrade_preserves_users_and_grants_and_downgrade_rebuilds
 
 
 # Historical migrations intentionally keep their references to the legacy table.
-_SOURCE_MODULES = Path(__file__).resolve().parents[1] / "src" / "semantica_dataagent"
+_BACKEND = Path(__file__).resolve().parents[1]
+_SOURCE_MODULES = _BACKEND / "src" / "semantica_dataagent"
 
 
 def test_source_does_not_reference_removed_orm_model():
@@ -209,16 +210,23 @@ def test_source_does_not_query_removed_tokens_table():
     # from databases with credentials that still require offline migration.
     allowed_lines = {
         (
-            "legacy_migration.py",
+            "src/semantica_dataagent/legacy_migration.py",
             'if _table_exists(conn, "users") or not _table_exists(conn, "tokens"):',
         ),
         (
-            "legacy_migration.py",
+            "src/semantica_dataagent/legacy_migration.py",
             'return conn.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] > 0',
+        ),
+        # This query reads the pre-upgrade backup, where tokens still exists.
+        (
+            "tests/e2e/checks/issue_98.py",
+            '"SELECT name FROM tokens WHERE id = ?", (kept["id"],)',
         ),
     }
     offenders = []
-    for path in sorted(_SOURCE_MODULES.glob("*.py")):
+    e2e_checks = _BACKEND / "tests" / "e2e" / "checks"
+    for path in sorted([*_SOURCE_MODULES.glob("*.py"), *e2e_checks.glob("*.py")]):
+        filename = path.relative_to(_BACKEND).as_posix()
         source = path.read_text(encoding="utf-8")
         lines = source.splitlines()
         for node in ast.walk(ast.parse(source)):
@@ -237,11 +245,11 @@ def test_source_does_not_query_removed_tokens_table():
             )
             if is_sql or is_schema_probe:
                 line = lines[node.lineno - 1].strip()
-                location = (path.name, line)
+                location = (filename, line)
                 if location in allowed_lines:
                     allowed_lines.remove(location)
                 else:
-                    offenders.append(f"{path.name}:{node.lineno}: {line}")
+                    offenders.append(f"{filename}:{node.lineno}: {line}")
     assert not offenders, f"references to the removed tokens table: {offenders}"
 
 
