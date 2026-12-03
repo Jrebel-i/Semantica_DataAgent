@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.fernet import Fernet
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from .db import (
@@ -1155,9 +1156,19 @@ def _generation_is_readable(
             or setting.value != generation
         ):
             return False
+        # Older incremental attempts recorded the input generation before
+        # planning. The in-place writer persisted affected_files before writes.
         latest = (
             db.query(Build)
-            .filter(Build.project_id == project_id, Build.generation == generation)
+            .filter(
+                Build.project_id == project_id,
+                Build.generation == generation,
+                or_(
+                    Build.build_type.is_distinct_from("incremental"),
+                    Build.status == "succeeded",
+                    Build.affected_files.is_not(None),
+                ),
+            )
             .order_by(Build.id.desc())
             .first()
         )

@@ -126,9 +126,10 @@ def list_concepts(
         "source": source,
         "name": name.lower() if name is not None else None,
     }
-    total = knowledge.execute(
+    counts = knowledge.execute(
         store, _FILTERED_CONCEPTS + "RETURN count(c) AS total", params
-    )[0]["total"]
+    )
+    total = counts[0]["total"] if counts else 0
     offset = (page - 1) * page_size
     rows = (
         knowledge.execute(

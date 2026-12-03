@@ -32,12 +32,12 @@ def client(tmp_path, monkeypatch):
         yield client
 
 
-def _build(db, name=None, *, status="succeeded", project="default"):
+def _build(db, name=None, *, status="succeeded", project="default", build_type="full"):
     row = Build(
         project_id=project,
         generation=name,
         status=status,
-        build_type="full",
+        build_type=build_type,
         started_at=datetime.now(UTC).isoformat(),
         counts="{}",
     )
@@ -222,10 +222,16 @@ def test_invalid_current_generation_does_not_reach_storage(client, graph_reads, 
         assert generation_pointer(db).generation == "bad"
 
 
-def test_generation_listing_hides_foreign_build_metadata(client):
+@pytest.mark.parametrize(
+    ("build_project", "build_generation"),
+    [("other", "shared"), ("default", "different")],
+)
+def test_generation_listing_hides_mismatched_build_metadata(
+    client, build_project, build_generation
+):
     with sessions().begin() as db:
         _foreign_project(db)
-        build_id = _build(db, "shared", project="other")
+        build_id = _build(db, build_generation, project=build_project)
         build = db.get(Build, build_id)
         build.source_commit = "foreign_commit"
         build.counts = '{"table": 42}'
@@ -249,6 +255,71 @@ def test_legacy_shape_with_known_failed_build_is_unreadable(client, graph_reads)
         db.add(KnowledgeGeneration(name="legacy"))
         db.add(GenerationPointer(project_id="default", generation="legacy"))
         db.add(Setting(key="knowledge_generation", value="legacy"))
+    assert _search(client) == []
+    assert graph_reads == []
+
+
+@pytest.mark.parametrize("status", ["queued", "running", "failed"])
+def test_legacy_generation_remains_readable_before_incremental_writes(
+    client, graph_reads, status
+):
+    with sessions().begin() as db:
+        db.add(KnowledgeGeneration(name="legacy"))
+        db.add(GenerationPointer(generation="legacy"))
+        db.add(Setting(key="knowledge_generation", value="legacy"))
+        _build(db, "legacy", status=status, build_type="incremental")
+    assert [hit["ref"] for hit in _search(client)] == ["table:shop.orders"]
+    assert set(graph_reads) == {"legacy"}
+
+
+def test_incremental_source_failure_keeps_legacy_generation_readable(
+    client, graph_reads, tmp_path, monkeypatch
+):
+    with sessions().begin() as db:
+        db.add(KnowledgeGeneration(name="legacy"))
+        db.add(GenerationPointer(generation="legacy"))
+        for key, value in {
+            "knowledge_generation": "legacy",
+            "source_directory": str(tmp_path),
+            "embedding_url": "http://127.0.0.1:1",
+            "milvus_uri": "http://127.0.0.1:1",
+        }.items():
+            db.add(Setting(key=key, value=value))
+        build_id = _build(db, status="running", build_type="incremental")
+
+    during = []
+
+    def fail_sources(*_args):
+        with sessions()() as db:
+            during.append(db.get(Build, build_id).generation)
+        during.append([hit["ref"] for hit in _search(client)])
+        raise ValueError("injected source failure")
+
+    monkeypatch.setattr(knowledge, "read_sources", fail_sources)
+    knowledge.run_build(build_id)
+
+    assert during == [None, ["table:shop.orders"]]
+    with sessions()() as db:
+        build = db.get(Build, build_id)
+        assert build.status == "failed"
+        assert build.error == "injected source failure"
+        assert build.generation is None
+        assert generation_pointer(db).generation == "legacy"
+    assert [hit["ref"] for hit in _search(client)] == ["table:shop.orders"]
+    assert set(graph_reads) == {"legacy"}
+
+
+@pytest.mark.parametrize("build_type", ["full", "incremental"])
+def test_legacy_generation_does_not_ignore_failure_with_possible_writes(
+    client, graph_reads, build_type
+):
+    with sessions().begin() as db:
+        db.add(KnowledgeGeneration(name="legacy"))
+        db.add(GenerationPointer(generation="legacy"))
+        db.add(Setting(key="knowledge_generation", value="legacy"))
+        build_id = _build(db, "legacy", status="failed", build_type=build_type)
+        db.get(Build, build_id).affected_files = "{}"
+        _build(db, "legacy", status="failed", build_type="incremental")
     assert _search(client) == []
     assert graph_reads == []
 
@@ -338,6 +409,50 @@ def test_settings_reject_foreign_or_deleting_registered_name(client, deleting):
     assert response.status_code == 409, response.text
     with sessions()() as db:
         assert db.get(Setting, "knowledge_generation") is None
+
+
+def test_settings_accept_registered_readable_generation_without_pointer(client):
+    with sessions().begin() as db:
+        build_id = _build(db, "registered")
+        db.add(KnowledgeGeneration(name="registered", build_id=build_id))
+        assert generation_pointer(db) is None
+    response = client.put(
+        "/api/v1/settings", json={"values": {"knowledge_generation": "registered"}}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["knowledge_generation"] == "registered"
+    with sessions()() as db:
+        assert db.get(Setting, "knowledge_generation").value == "registered"
+
+
+@pytest.mark.parametrize("state", ["foreign", "deleting", "failed", "missing_build"])
+def test_eval_credential_rejects_unreadable_generation(client, state):
+    with sessions().begin() as db:
+        _foreign_project(db)
+        project = "other" if state == "foreign" else "default"
+        build_id = (
+            100
+            if state == "missing_build"
+            else _build(
+                db,
+                "target",
+                project=project,
+                status="failed" if state == "failed" else "succeeded",
+            )
+        )
+        db.add(
+            KnowledgeGeneration(
+                name="target",
+                project_id=project,
+                build_id=build_id,
+                deleting=state == "deleting",
+            )
+        )
+    response = client.post(
+        "/api/v1/eval-tokens", json={"project_id": "default", "generation": "target"}
+    )
+    assert response.status_code == 404, response.text
+    assert response.json() == {"detail": "Generation not found"}
 
 
 def test_build_does_not_initialize_foreign_generation_pointer(client):
@@ -444,3 +559,41 @@ def test_first_build_publishes_readable_generation_and_failure_keeps_it(
     assert status == "failed" and "injected stage failure" in error
     assert project_context.current_project().generation == name
     assert client.get("/api/v1/projects/default/export/ossie").text == exported.text
+
+
+def test_incremental_falls_back_when_previous_generation_is_unreadable(
+    client, tmp_path, monkeypatch
+):
+    graph, vectors = _make_fake_stores()
+    _wire_fake_stores(monkeypatch, graph, vectors)
+    source = tmp_path / "source"
+    warehouse = source / "warehouse"
+    warehouse.mkdir(parents=True)
+    warehouse.joinpath("tables.json").write_bytes(
+        (Path(__file__).resolve().parents[2] / "samples/demo/tables.json").read_bytes()
+    )
+    with sessions().begin() as db:
+        for key, value in {
+            "source_directory": str(source),
+            "neo4j_uri": "bolt://127.0.0.1:1",
+            "neo4j_user": "fixture",
+            "embedding_url": "http://127.0.0.1:1",
+            "milvus_uri": "http://127.0.0.1:1",
+        }.items():
+            db.add(Setting(key=key, value=value))
+        previous_id = _build(db, "previous")
+        db.get(Build, previous_id).source_hashes = "{}"
+        failed_id = _build(db, "previous", status="failed")
+        db.add(KnowledgeGeneration(name="previous", build_id=failed_id))
+        db.add(GenerationPointer(generation="previous"))
+        build_id = _build(db, status="running", build_type="incremental")
+
+    knowledge.run_build(build_id)
+
+    with sessions()() as db:
+        build = db.get(Build, build_id)
+        assert build.status == "succeeded", build.error
+        assert build.fallback_reason == "no_previous_full"
+        assert build.build_type == "full"
+        assert build.generation != "previous"
+        assert generation_pointer(db).generation == build.generation

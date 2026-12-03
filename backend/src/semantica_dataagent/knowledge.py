@@ -1288,7 +1288,9 @@ def run_build(build_id):
         ).hexdigest()
         with sessions().begin() as db:
             build = db.get(Build, build_id)
-            build.generation = generation
+            # An incremental build still has only an input generation here.
+            if build_type == "full":
+                build.generation = generation
             build.config_hash = config_hash
         records, hashes, commit, adapter_stats = read_sources(values, plugins)
         source_count = len(records)
@@ -1342,7 +1344,6 @@ def run_build(build_id):
         previous_entity_hashes: dict[str, str] | None = None
         with sessions().begin() as db:
             build = db.get(Build, build_id)
-            build.generation = generation
             build.source_commit = commit
             build.source_hashes = json.dumps(hashes, sort_keys=True)
             build.entity_hashes = json.dumps(current_entity_hashes, sort_keys=True)
