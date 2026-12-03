@@ -9,7 +9,7 @@ from threading import Thread
 from unittest.mock import patch
 
 from semantica_dataagent import discovery_runner
-from semantica_dataagent.db import Token, digest, sessions
+from semantica_dataagent.db import User, digest, sessions
 
 HISTORY_KEY = "issue-445-history-fixture"
 RUNS_URL = "/api/v1/projects/default/discovery/runs"
@@ -82,7 +82,12 @@ def check_run_without_warehouse_queries(ctx):
         },
     ):
         with sessions()() as db:
-            owner_id = db.get(Token, digest(ctx.token)).id
+            owner_id = (
+                db.query(User)
+                .filter_by(credential_digest=digest(ctx.token))
+                .one_or_none()
+                .id
+            )
         run = discovery_runner.create_discovery_run(
             "default", owner_id=owner_id, mine_query_history=False
         )

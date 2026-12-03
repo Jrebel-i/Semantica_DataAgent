@@ -14,7 +14,6 @@ from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-
 from semantica_dataagent import cli
 
 
@@ -96,7 +95,7 @@ def _seed_0054_db(db_path: Path, *, with_eval_candidate: bool = True) -> dict[st
 # ---------------------------------------------------------------------------
 
 
-def test_high1_normal_startup_blocks_legacy_0054_db_until_offline_migration_verifies(
+def test_high1_normal_startup_rejects_pre_0055_and_requires_verification(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys
 ):
     from semantica_dataagent.legacy_migration import (
@@ -125,14 +124,19 @@ def test_high1_normal_startup_blocks_legacy_0054_db_until_offline_migration_veri
 
     assert cli.main(["migrate"]) == 1
     err = capsys.readouterr().err
-    assert "migrate-triage" in err and "migrate-offline" in err
+    assert "Pre-0055 databases are no longer supported" in err
+    for subcommand in ("migrate-triage", "migrate-offline"):
+        assert cli.main([subcommand, "--db", str(legacy_db)]) == 1
+        assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
     assert _schema_version(legacy_db) == "0054"
 
     assert cli.main(["serve"]) == 1
     assert started == []
     assert _schema_version(legacy_db) == "0054"
 
-    with pytest.raises(cli.MigrationError, match="migrate-offline"):
+    with pytest.raises(
+        cli.MigrationError, match="Pre-0055 databases are no longer supported"
+    ):
         cli.initialize()
     assert _schema_version(legacy_db) == "0054"
 
@@ -157,6 +161,7 @@ def test_high1_normal_startup_blocks_legacy_0054_db_until_offline_migration_veri
 
     # 4. After migrate-offline completes and verifies, serve starts cleanly
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(legacy_db))
+    command.upgrade(_alembic_config(legacy_db), "0058")
     result = run_offline_migration(
         legacy_db,
         triage_decisions={"tok-eval": "eval"},
@@ -533,6 +538,7 @@ def test_high4_last_explicit_project_manager_consistent_across_roles_and_triage(
     # Case C: Triage attempting to remove/disable the sole explicit project manager aborts & rolls back
     triage_db = tmp_path / "triage_pm.db"
     _seed_0054_db(triage_db, with_eval_candidate=False)
+    command.upgrade(_alembic_config(triage_db), "0058")
     with pytest.raises(
         OfflineMigrationError, match="explicit active project manager"
     ) as raised:
@@ -542,7 +548,7 @@ def test_high4_last_explicit_project_manager_consistent_across_roles_and_triage(
             rollback_on_failure=True,
         )
     assert raised.value.rolled_back is True
-    assert _schema_version(triage_db) == "0054"
+    assert _schema_version(triage_db) == "0058"
 
 
 # ---------------------------------------------------------------------------
@@ -552,7 +558,6 @@ def test_high4_last_explicit_project_manager_consistent_across_roles_and_triage(
 
 def test_high5_mcp_eval_marker_intersection_and_live_agent_credential_recheck(client):
     from mcp.types import CallToolRequest, CallToolRequestParams, ListToolsRequest
-
     from semantica_dataagent.app import create_mcp
 
     mcp = create_mcp()
@@ -699,8 +704,9 @@ def test_high6_offline_rollback_catches_verify_exception_and_rejects_path_aliase
 ):
     from semantica_dataagent import legacy_migration as lm
 
-    db_path = tmp_path / "prod_0054.db"
+    db_path = tmp_path / "prod_0058.db"
     _seed_0054_db(db_path)
+    command.upgrade(_alembic_config(db_path), "0058")
     before = lm.capture_pre_migration_snapshot(db_path)
 
     # 1. Symlinked / aliased backup or rehearsal path rejected before any write
@@ -713,7 +719,7 @@ def test_high6_offline_rollback_catches_verify_exception_and_rejects_path_aliase
         lm.run_offline_migration(db_path, backup_path=symlink_path)
     with pytest.raises(lm.MigrationSafetyError):
         lm.run_offline_migration(db_path, isolated_copy=symlink_path)
-    assert _schema_version(db_path) == "0054"
+    assert _schema_version(db_path) == "0058"
 
     # 2. Exception raised inside verify_migrated_database triggers automatic rollback
     def _boom(*args, **kwargs):
@@ -729,7 +735,7 @@ def test_high6_offline_rollback_catches_verify_exception_and_rejects_path_aliase
             rollback_on_failure=True,
         )
     assert raised.value.rolled_back is True
-    assert _schema_version(db_path) == "0054"
+    assert _schema_version(db_path) == "0058"
     assert lm.capture_pre_migration_snapshot(db_path) == before
 
 

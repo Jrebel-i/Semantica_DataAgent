@@ -215,11 +215,16 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATAAGENT_AGENT_MODE", "local")
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
-    from semantica_dataagent.db import Setting, Token, digest, sessions
+    from semantica_dataagent.db import Setting, User, digest, sessions
 
     admin_token = initialize()
     with sessions().begin() as db:
-        owner_id = db.get(Token, digest(admin_token)).id
+        owner_id = (
+            db.query(User)
+            .filter_by(credential_digest=digest(admin_token))
+            .one_or_none()
+            .id
+        )
         db.add(Setting(key="source_directory", value=str(source_dir)))
     with TestClient(app) as client:
         yield client, admin_token, owner_id, db_path, source_dir
@@ -1219,7 +1224,7 @@ def test_scheduled_history_produces_readable_pending_proposals(
     from semantica_dataagent.db import (
         DiscoveryRun,
         ProjectDiscoveryConfig,
-        Token,
+        User,
         sessions,
     )
     from semantica_dataagent.discovery_runner import (
@@ -1259,7 +1264,7 @@ def test_scheduled_history_produces_readable_pending_proposals(
                 created_at=_DISCOVERY_SLOT - timedelta(days=1),
             )
         )
-        assert db.query(Token).filter_by(id="discovery-scheduler").one_or_none() is None
+        assert db.query(User).filter_by(id="discovery-scheduler").one_or_none() is None
 
     def handle(request: httpx.Request) -> httpx.Response:
         assert request.headers["X-Agent-Key"] == "fixture-history-key"

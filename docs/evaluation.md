@@ -179,7 +179,7 @@ semantica-dataagent eval --project warehouse-a --questions data/eval/questions.y
 
 - 同一批次可重复指定 `--freeze-proposal`。等目标 Build 成功并发布新代后再配对。若另一个 Build 已切换活跃代，仍使用保留的目标代评分。冻结目录的 `baseline.json` 记录代、提案、版本和产物哈希。`scores.enc` 由应用密钥加密，配对时使用同一应用密钥读取。留出集只在共享报告中显示汇总。
 - 显式 `--generation` 可用于单次 `eval`，读取该项目保留的已构建知识代。冻结和配对命令从项目与 Build 记录推导代。
-- 两次运行使用同一份题集和设置。加 `--agent pi --model MODEL` 时，每题三遍，并使用 `DATAAGENT_EVAL_ADMIN_TOKEN` 取得服务端代绑定标记。Agent MCP 的常规身份仍由 `DATAAGENT_EVAL_MCP_TOKEN` 或项目临时令牌提供。冻结评测的 MCP 使用知识读取和临时澄清，结果准确率一栏标注是否完成独立数据验证。
+- 两次运行使用同一份题集和设置。加 `--agent pi --model MODEL` 时，每题三遍，并使用 `DATAAGENT_EVAL_ADMIN_TOKEN` 取得服务端代绑定标记。Agent MCP 的常规身份仍由 `DATAAGENT_EVAL_MCP_TOKEN` 或由服务端签发的项目限定临时评测凭据提供。冻结评测的 MCP 使用知识读取和临时澄清，结果准确率一栏标注是否完成独立数据验证。
 - 配对表按两端都有可比较结果的题计算变化。源提交含多个批准提案时使用批次归因。出现其他同项目构建、来源无法核实或构建配置变化时，报告保守标注「不可单独归因」。
 
 ## 业务文档段落基线评测

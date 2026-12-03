@@ -55,10 +55,12 @@ def create_user(
 
 
 def owner_id(token: str) -> str:
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     with sessions()() as db:
-        return db.get(Token, digest(token)).id
+        return (
+            db.query(User).filter_by(credential_digest=digest(token)).one_or_none().id
+        )
 
 
 def seed_history(token: str, project_id: str) -> tuple[str, str]:
@@ -285,7 +287,6 @@ def test_archived_project_rejects_mcp_and_agent_credentials(client):
     )
 
     from fastapi import HTTPException, status
-
     from semantica_dataagent.auth import Requester, issue_agent_credential
     from semantica_dataagent.mcp_contract import ToolInvalidInput
     from semantica_dataagent.mcp_project import resolve_mcp_project

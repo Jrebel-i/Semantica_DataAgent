@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-
 from semantica_dataagent.agent_runner import DONE, AgentEvent
 
 
@@ -1005,13 +1004,7 @@ def test_signed_download_link_live_reauth_and_token_rotation(client, monkeypatch
     _bind_project_role(user["id"], proj["id"], dl_role["id"])
     assert c.get(csv_link).status_code == 200
 
-    # 4. Disabling user immediately blocks signed link (even if legacy tokens table claims active/admin
-    #    via raw SQL, and even if legacy tokens row is absent while User is active).
-    from sqlalchemy import text
-
-    with sessions().begin() as db:
-        db.execute(text("DELETE FROM tokens WHERE id = :id"), {"id": user["id"]})
-    assert c.get(csv_link).status_code == 200
+    # 4. Disabling user immediately blocks signed link.
 
     assert (
         c.post(
@@ -1019,11 +1012,6 @@ def test_signed_download_link_live_reauth_and_token_rotation(client, monkeypatch
         ).status_code
         == 200
     )
-    with sessions().begin() as db:
-        db.execute(
-            text("UPDATE tokens SET revoked = 0, role = 'admin' WHERE id = :id"),
-            {"id": user["id"]},
-        )
     assert c.get(csv_link).status_code == 404
 
     # Restoring user re-enables link; archiving project blocks it with 409.
@@ -1194,26 +1182,19 @@ def test_anonymous_share_live_reauth_and_token_rotation(client, monkeypatch):
         db.get(Project, proj["id"]).status = "deleting"
     assert c.get(public_url).status_code == 404
 
-    # Restore project to active -> works again (even with no legacy tokens row).
-    from sqlalchemy import text
+    # Restoring the project to active re-enables the share.
 
     with sessions().begin() as db:
         db.get(Project, proj["id"]).status = "active"
-        db.execute(text("DELETE FROM tokens WHERE id = :id"), {"id": user["id"]})
     assert c.get(public_url).status_code == 200
 
-    # 5. Disabling user immediately invalidates anonymous share (even if legacy tokens table claims active).
+    # 5. Disabling user immediately invalidates anonymous share.
     assert (
         c.post(
             f"/api/v1/admin/users/{user['id']}/disable", headers=_h(admin)
         ).status_code
         == 200
     )
-    with sessions().begin() as db:
-        db.execute(
-            text("UPDATE tokens SET revoked = 0, role = 'admin' WHERE id = :id"),
-            {"id": user["id"]},
-        )
     assert c.get(public_url).status_code == 404
 
     # Restoring user re-enables anonymous share.

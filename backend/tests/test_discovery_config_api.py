@@ -569,13 +569,18 @@ def test_discovery_config_provider_model_used_by_project_discovery_run_trigger(
     from semantica_dataagent.db import (
         PersonalDtbToken,
         Provider,
-        Token,
+        User,
         digest,
         sessions,
     )
 
     with sessions().begin() as db:
-        owner_id = db.get(Token, digest(admin_token)).id
+        owner_id = (
+            db.query(User)
+            .filter_by(credential_digest=digest(admin_token))
+            .one_or_none()
+            .id
+        )
         db.add(
             PersonalDtbToken(owner_id=owner_id, encrypted_token=encrypt("tok-cfg-run"))
         )
@@ -664,10 +669,9 @@ def test_discovery_filter_switch_round_trip_and_rejects_corrupt_settings(env):
     from datetime import UTC, datetime
 
     import sqlglot
-    from sqlglot import exp
-
     from semantica_dataagent import discovery_executor, project_context
     from semantica_dataagent.db import ProjectSetting, sessions
+    from sqlglot import exp
 
     client, token = env
     path = "/api/v1/projects/default/discovery-config"
@@ -758,10 +762,9 @@ def test_dtb_audit_readability_is_bounded_and_never_falls_back(
 
     import httpx
     import sqlglot
-    from sqlglot import exp
-
     from semantica_dataagent import discovery_executor
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
+    from sqlglot import exp
 
     client, token = env
     project = _create_project(client, token, "Readability audit project")

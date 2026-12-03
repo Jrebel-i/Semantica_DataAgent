@@ -1,19 +1,9 @@
-"""Pre-migration eval-token triage, offline upgrade, attribution verification, and rollback.
+"""Offline credential triage, upgrade, attribution verification, and rollback.
 
-Implements the offline write-drain migration workflow required by Spec #510 / Ticket #513:
-1. Read-only candidate detection for legacy evaluation tokens (name is only a
-   candidate hint combined with project membership, eval/online turns, personal
-   settings, and governance/audit signals for admin confirmation).
-2. Write-drain check + consistent SQLite backup (using SQLite online backup API)
-   and optional isolated-copy rehearsal.
-3. Idempotent Alembic upgrade to head (1:1 human migration preserving token IDs,
-   never merging same-name humans, revoked -> disabled, legacy project roles
-   preserving prior effective permissions while new grants use preset defaults).
-4. Atomic triage application: confirmed eval tokens move into
-   ``revoked_credential_digests`` (cannot log in, original attribution intact);
-   unconfirmed candidates migrate to ``users`` as ``disabled`` pending review.
-5. Read-only verification across schema, credentials, permissions, and all 11
-   attribution surfaces, with atomic backup restore on verification failure.
+The pre-0055 workflow requires a release that still supports the legacy
+schema. On supported databases the workflow uses users for candidate
+inspection and triage. It keeps a consistent SQLite backup and verifies
+credentials, permissions, and attribution after upgrading.
 """
 
 from __future__ import annotations
@@ -43,6 +33,11 @@ TRIAGE_DECISIONS = frozenset({"eval", "human", "unconfirmed"})
 
 LEGACY_MIGRATION_REQUIRED_KEY = "legacy_migration.requires_offline_verification"
 LEGACY_MIGRATION_VERIFIED_KEY = "legacy_migration.offline_verified_at"
+
+UNSUPPORTED_CREDENTIAL_SCHEMA = (
+    "Pre-0055 databases are no longer supported. "
+    "Complete verified offline migration with a release that supports the legacy schema."
+)
 
 LEGACY_MEMBER_ROLE_ID = "legacy_member_capabilities"
 LEGACY_ADMIN_ROLE_ID = "legacy_project_admin_capabilities"
@@ -130,17 +125,20 @@ def _ensure_distinct_paths(
             pass
 
 
-def database_requires_offline_legacy_migration(db_path: Path) -> bool:
-    """Return True when ``db_path`` is a pre-0055 database containing legacy ``tokens`` rows."""
+def _has_unsupported_credential_schema(conn: sqlite3.Connection) -> bool:
+    return not _table_exists(conn, "users") and _table_exists(conn, "tokens")
+
+
+def _require_supported_credential_schema(conn: sqlite3.Connection) -> None:
+    if _has_unsupported_credential_schema(conn):
+        raise ValueError(UNSUPPORTED_CREDENTIAL_SCHEMA)
+
+
+def database_has_unsupported_credential_schema(db_path: Path) -> bool:
     if not db_path.is_file():
         return False
-    with _connect_readonly(db_path) as conn:
-        if _table_exists(conn, "users"):
-            return False
-        if not _table_exists(conn, "tokens"):
-            return False
-        count = conn.execute("SELECT COUNT(*) FROM tokens").fetchone()[0]
-        return int(count) > 0
+    with closing(_connect_readonly(db_path)) as conn:
+        return _has_unsupported_credential_schema(conn)
 
 
 def database_missing_offline_verification(db_path: Path) -> bool:
@@ -339,12 +337,13 @@ def inspect_eval_token_candidates(db_path: Path) -> dict[str, Any]:
     """
     with _connect_readonly(db_path) as conn:
         revision = _current_revision(conn)
-        if not _table_exists(conn, "tokens"):
-            raise ValueError(f"Database {db_path} has no legacy tokens table")
+        _require_supported_credential_schema(conn)
+        if not _table_exists(conn, "users"):
+            raise ValueError(f"Database {db_path} has no users table")
 
         token_rows = conn.execute(
-            "SELECT id, digest, name, role, revoked, created_at, last_used_at "
-            "FROM tokens ORDER BY created_at, id"
+            "SELECT id, credential_digest, name, role, status != 'active', "
+            "created_at, last_used_at FROM users ORDER BY created_at, id"
         ).fetchall()
 
         members_by_token: dict[str, list[dict[str, str]]] = defaultdict(list)
@@ -606,9 +605,10 @@ def resolve_triage_decisions(
     plan = inspection or inspect_eval_token_candidates(db_path)
     candidate_ids = {entry["token_id"] for entry in plan["candidates"]}
     with _connect_readonly(db_path) as conn:
+        _require_supported_credential_schema(conn)
         all_token_ids = [
             str(row[0])
-            for row in conn.execute("SELECT id FROM tokens ORDER BY id").fetchall()
+            for row in conn.execute("SELECT id FROM users ORDER BY id").fetchall()
         ]
     known_ids = set(all_token_ids)
     explicit = dict(manifest_decisions or {})
@@ -760,14 +760,15 @@ _ATTRIBUTION_TABLE_SPECS: tuple[tuple[str, tuple[str, ...]], ...] = (
 
 
 def capture_pre_migration_snapshot(db_path: Path) -> dict[str, Any]:
-    """Capture a read-only baseline of legacy tokens, memberships, and all attribution rows."""
+    """Capture a read-only baseline of users, memberships, and all attribution rows."""
     with _connect_readonly(db_path) as conn:
         revision = _current_revision(conn)
         tokens: dict[str, dict[str, Any]] = {}
-        if _table_exists(conn, "tokens"):
+        _require_supported_credential_schema(conn)
+        if _table_exists(conn, "users"):
             for row in conn.execute(
-                "SELECT id, digest, name, role, revoked, created_at, last_used_at "
-                "FROM tokens ORDER BY id"
+                "SELECT id, credential_digest, name, role, status != 'active', "
+                "created_at, last_used_at FROM users ORDER BY id"
             ).fetchall():
                 tokens[str(row[0])] = {
                     "id": str(row[0]),
@@ -866,8 +867,7 @@ def apply_eval_triage(
     - ``eval``: moves digest into ``revoked_credential_digests`` (with original
       ``token.id`` as ``user_id``), removes the account from ``users``,
       ``platform_role_bindings``, ``project_role_bindings``, and ``project_members``,
-      and marks the compat ``tokens`` row revoked. Original attribution rows in
-      business/audit tables remain untouched.
+      leaving original attribution rows in business/audit tables intact.
     - ``unconfirmed``: keeps the row in ``users`` (and memberships) with
       ``status = 'disabled'`` pending admin review.
     - ``human``: preserves the migrated ``users`` row as-is.
@@ -901,16 +901,9 @@ def apply_eval_triage(
                     "FROM users WHERE id = ?",
                     (token_id,),
                 ).fetchone()
-                if user_row is not None:
-                    uid, cred_digest, cred_version = user_row
-                else:
-                    tok_row = conn.execute(
-                        "SELECT id, digest FROM tokens WHERE id = ?",
-                        (token_id,),
-                    ).fetchone()
-                    if tok_row is None:
-                        continue
-                    uid, cred_digest, cred_version = tok_row[0], tok_row[1], 1
+                if user_row is None:
+                    continue
+                uid, cred_digest, cred_version = user_row
                 conn.execute(
                     "INSERT OR IGNORE INTO revoked_credential_digests "
                     "(digest, user_id, credential_version, revoked_at) "
@@ -925,13 +918,11 @@ def apply_eval_triage(
                 )
                 conn.execute("DELETE FROM project_members WHERE token_id = ?", (uid,))
                 conn.execute("DELETE FROM users WHERE id = ?", (uid,))
-                conn.execute("UPDATE tokens SET revoked = 1 WHERE id = ?", (uid,))
                 applied["eval"].append(token_id)
             elif decision == "unconfirmed":
                 conn.execute(
                     "UPDATE users SET status = 'disabled' WHERE id = ?", (token_id,)
                 )
-                conn.execute("UPDATE tokens SET revoked = 1 WHERE id = ?", (token_id,))
                 applied["unconfirmed"].append(token_id)
             else:
                 applied["human"].append(token_id)
@@ -1239,9 +1230,6 @@ def verify_migrated_database(
         # 3. Verify attribution across all 11 domains
         known_ids = set(users_by_id) | revoked_user_ids | SYSTEM_ACTOR_IDS
         known_names = {u["name"] for u in users_by_id.values()}
-        if _table_exists(conn, "tokens"):
-            for (tok_name,) in conn.execute("SELECT name FROM tokens").fetchall():
-                known_names.add(str(tok_name))
         if baseline is not None:
             known_names |= {tok["name"] for tok in baseline["tokens"].values()}
 
@@ -1401,6 +1389,8 @@ def run_offline_migration(
     isolation.  When ``rollback_on_failure=True`` and verification fails, the
     target database is atomically restored from the pre-migration backup.
     """
+    with closing(_connect_readonly(db_path)) as conn:
+        _require_supported_credential_schema(conn)
     if isolated_copy is not None:
         _ensure_distinct_paths(
             db_path, isolated_copy, "source database", "isolated copy"

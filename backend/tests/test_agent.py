@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-
 from semantica_dataagent.agent_plugin import build_attachment_prompt
 from semantica_dataagent.agent_runner import (
     CLARIFICATION,
@@ -197,7 +196,7 @@ def test_online_query_plan_uses_persisted_tool_result_when_runner_summary_is_opa
 ):
     from semantica_dataagent import agent_runner, knowledge, query_api, sql_validation
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, sessions
+    from semantica_dataagent.db import User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
 
     class Executor:
@@ -214,7 +213,7 @@ def test_online_query_plan_uses_persisted_tool_result_when_runner_summary_is_opa
     monkeypatch.setattr(query_api, "_config", lambda: (Executor(), {}))
     c, token = client
     with sessions()() as db:
-        owner = db.query(Token).first()
+        owner = db.query(User).first()
         requester = Requester(id=owner.id, role=owner.role, token=token)
 
     class Runner:
@@ -311,7 +310,6 @@ def test_query_plan_stream_waits_for_confirmation_and_persists(client, monkeypat
 def test_agent_mcp_credential_is_bound_to_running_turn(client, monkeypatch):
     from fastapi import HTTPException
     from fastapi.security import HTTPAuthorizationCredentials
-
     from semantica_dataagent import agent_runner
     from semantica_dataagent.auth import authenticate_mcp
 
@@ -375,7 +373,7 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
         telemetry,
     )
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, sessions
+    from semantica_dataagent.db import User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
 
     executions = []
@@ -412,7 +410,7 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
     headers = {"Authorization": f"Bearer {token}"}
     c.put("/api/v1/me/dtb-token", headers=headers, json={"token": "fake"})
     with sessions()() as db:
-        owner = db.query(Token).first()
+        owner = db.query(User).first()
         requester = Requester(id=owner.id, role=owner.role, token=token)
 
     class Runner:
@@ -526,7 +524,7 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
 def test_deleting_conversation_removes_its_query_results(client, monkeypatch):
     from semantica_dataagent import agent_runner, knowledge, query_api, sql_validation
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Conversation, Token, Turn, sessions
+    from semantica_dataagent.db import Conversation, Turn, User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
 
     class Executor:
@@ -553,7 +551,7 @@ def test_deleting_conversation_removes_its_query_results(client, monkeypatch):
     headers = {"Authorization": f"Bearer {token}"}
     c.put("/api/v1/me/dtb-token", headers=headers, json={"token": "fake"})
     with sessions().begin() as db:
-        owner = db.query(Token).first()
+        owner = db.query(User).first()
         requester = Requester(id=owner.id, role=owner.role, token=token)
         db.add(
             Conversation(
@@ -621,7 +619,7 @@ def test_expired_online_confirmation_cannot_execute(client, monkeypatch):
 
     from semantica_dataagent import agent_runner, knowledge, query_api, sql_validation
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import QueryExecution, Token, sessions
+    from semantica_dataagent.db import QueryExecution, User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
 
     executions = []
@@ -653,7 +651,7 @@ def test_expired_online_confirmation_cannot_execute(client, monkeypatch):
     headers = {"Authorization": f"Bearer {token}"}
     c.put("/api/v1/me/dtb-token", headers=headers, json={"token": "fake"})
     with sessions()() as db:
-        owner = db.query(Token).first()
+        owner = db.query(User).first()
         requester = Requester(id=owner.id, role=owner.role, token=token)
 
     class Runner:
@@ -712,7 +710,7 @@ def test_query_plan_sql_survives_post_execution_disconnect_and_historical_rows(
 ):
     from semantica_dataagent import agent_runner, knowledge, query_api, sql_validation
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Conversation, Token, Turn, TurnEvent, sessions
+    from semantica_dataagent.db import Conversation, Turn, TurnEvent, User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
 
     class Executor:
@@ -737,7 +735,7 @@ def test_query_plan_sql_survives_post_execution_disconnect_and_historical_rows(
     headers = {"Authorization": f"Bearer {token}"}
     c.put("/api/v1/me/dtb-token", headers=headers, json={"token": "fake"})
     with sessions()() as db:
-        owner = db.query(Token).first()
+        owner = db.query(User).first()
         requester = Requester(id=owner.id, role=owner.role, token=token)
 
     class DisconnectAfterResultRunner:
@@ -886,16 +884,16 @@ def test_expired_session_removes_saved_query_rows(client):
     from semantica_dataagent.db import (
         Conversation,
         QueryExecution,
-        Token,
         Turn,
         TurnEvent,
+        User,
         sessions,
     )
 
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
     with sessions().begin() as db:
-        owner = db.query(Token).first()
+        owner = db.query(User).first()
         db.add(
             Conversation(
                 id="old-session",
@@ -957,7 +955,7 @@ def test_expired_conversation_result_is_not_visible_or_downloadable(
     from semantica_dataagent.db import (
         Conversation,
         QueryExecution,
-        Token,
+        User,
         sessions,
     )
 
@@ -965,7 +963,7 @@ def test_expired_conversation_result_is_not_visible_or_downloadable(
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
     with sessions().begin() as db:
-        owner = db.query(Token).first()
+        owner = db.query(User).first()
         db.add(
             Conversation(
                 id="expired-read",
@@ -2169,7 +2167,7 @@ def test_mcp_turn_header_selects_owned_turn_and_rejects_forgery(client, monkeypa
     from datetime import UTC, datetime
 
     from semantica_dataagent import telemetry
-    from semantica_dataagent.db import Conversation, Token, Turn, digest, sessions
+    from semantica_dataagent.db import Conversation, Turn, User, digest, sessions
 
     c, admin = client
     auth = {"Authorization": f"Bearer {admin}"}
@@ -2177,7 +2175,7 @@ def test_mcp_turn_header_selects_owned_turn_and_rejects_forgery(client, monkeypa
         "/api/v1/tokens", headers=auth, json={"name": "other", "role": "user"}
     ).json()["token"]
     with sessions().begin() as db:
-        owner = db.get(Token, digest(admin))
+        owner = db.query(User).filter_by(credential_digest=digest(admin)).one_or_none()
         now = datetime.now(UTC)
         db.add(
             Conversation(
@@ -2587,11 +2585,13 @@ def test_conversation_switches_provider_with_new_credentials(client, monkeypatch
 
 
 def test_conversation_still_rejects_changed_agent(client):
-    from semantica_dataagent.db import Conversation, Token, digest, sessions
+    from semantica_dataagent.db import Conversation, User, digest, sessions
 
     c, token = client
     with sessions().begin() as db:
-        owner_id = db.get(Token, digest(token)).id
+        owner_id = (
+            db.query(User).filter_by(credential_digest=digest(token)).one_or_none().id
+        )
         db.add(
             Conversation(
                 id="fixed-agent",
@@ -2696,12 +2696,12 @@ def test_switched_model_must_belong_to_the_provider(client, monkeypatch):
 
 
 def test_conversation_can_be_renamed_and_archived(client):
-    from semantica_dataagent.db import Conversation, Token, sessions
+    from semantica_dataagent.db import Conversation, User, sessions
 
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
     with sessions().begin() as db:
-        owner = db.query(Token).first()
+        owner = db.query(User).first()
         db.add(
             Conversation(
                 id="menu-test",
@@ -2728,13 +2728,13 @@ def test_conversation_can_be_renamed_and_archived(client):
 def test_conversation_management_sorting_validation_and_ownership(client):
     from datetime import UTC, datetime, timedelta
 
-    from semantica_dataagent.db import Conversation, Token, Turn, sessions
+    from semantica_dataagent.db import Conversation, Turn, User, sessions
 
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
     now = datetime.now(UTC)
     with sessions().begin() as db:
-        owner = db.query(Token).first()
+        owner = db.query(User).first()
         for i in range(3):
             db.add(
                 Conversation(
@@ -2821,9 +2821,8 @@ def test_conversation_management_sorting_validation_and_ownership(client):
 
 
 def test_sqlite_sessions_enable_wal_mode(client):
-    from sqlalchemy import text
-
     from semantica_dataagent.db import sessions
+    from sqlalchemy import text
 
     with sessions()() as db:
         mode = db.execute(text("PRAGMA journal_mode")).scalar()
@@ -2833,10 +2832,9 @@ def test_sqlite_sessions_enable_wal_mode(client):
 def test_cleanup_expired_sessions_skips_write_lock_when_nothing_expired(client):
     from datetime import UTC, datetime, timedelta
 
-    from sqlalchemy import event
-
     from semantica_dataagent import conversation_api
-    from semantica_dataagent.db import Conversation, Token, sessions
+    from semantica_dataagent.db import Conversation, User, sessions
+    from sqlalchemy import event
 
     engine = sessions().kw["bind"]
     begin_immediate_calls: list[str] = []
@@ -2851,7 +2849,7 @@ def test_cleanup_expired_sessions_skips_write_lock_when_nothing_expired(client):
         assert begin_immediate_calls == []
 
         with sessions().begin() as db:
-            owner = db.query(Token).first()
+            owner = db.query(User).first()
             db.add(
                 Conversation(
                     id="expired-fast-path",

@@ -23,11 +23,11 @@ def _configure(tmp_path: Path, monkeypatch) -> str:
 def _create_user(name: str) -> tuple[str, str]:
     import secrets
 
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     plaintext = secrets.token_urlsafe(24)
     with sessions().begin() as db:
-        row = Token(digest=digest(plaintext), name=name, role="user")
+        row = User(credential_digest=digest(plaintext), name=name, role="user")
         db.add(row)
         db.flush()
         return plaintext, row.id
@@ -577,10 +577,15 @@ def test_correction_draft_pluggable_llm_scrubs_secrets_and_runs_gate(
     monkeypatch.setattr(correction_draft, "generate_with_llm", fake_llm_pass)
 
     with TestClient(app, headers=headers) as client:
-        from semantica_dataagent.db import Token, digest, sessions
+        from semantica_dataagent.db import User, digest, sessions
 
         with sessions()() as db:
-            admin_id = db.get(Token, digest(admin_token)).id
+            admin_id = (
+                db.query(User)
+                .filter_by(credential_digest=digest(admin_token))
+                .one_or_none()
+                .id
+            )
 
         conv_id, turn_id = _seed_turn(
             project.id,

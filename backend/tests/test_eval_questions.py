@@ -22,11 +22,11 @@ def _configure(tmp_path: Path, monkeypatch) -> str:
 def _create_user_token(name: str) -> tuple[str, str]:
     import secrets
 
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     plaintext = secrets.token_urlsafe(24)
     with sessions().begin() as db:
-        row = Token(digest=digest(plaintext), name=name, role="user")
+        row = User(credential_digest=digest(plaintext), name=name, role="user")
         db.add(row)
         db.flush()
         return plaintext, row.id
@@ -441,13 +441,18 @@ def test_turn_feedback_accurate_requires_ownership_scope_and_validated_sql(
 ):
     from semantica_dataagent import sql_validation
     from semantica_dataagent.app import app
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
     from semantica_dataagent.project_api import create_project_record
 
     admin_token = _configure(tmp_path, monkeypatch)
     admin_headers = {"Authorization": f"Bearer {admin_token}"}
     with sessions()() as db:
-        admin_id = db.get(Token, digest(admin_token)).id
+        admin_id = (
+            db.query(User)
+            .filter_by(credential_digest=digest(admin_token))
+            .one_or_none()
+            .id
+        )
     project = create_project_record("Feedback Warehouse", "warehouse")
 
     member_token, member_id = _create_user_token("fb-member")
@@ -944,13 +949,18 @@ def test_revoke_turn_feedback_removes_draft_and_respects_confirmations(
 ):
     from semantica_dataagent import sql_validation
     from semantica_dataagent.app import app
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
     from semantica_dataagent.project_api import create_project_record
 
     admin_token = _configure(tmp_path, monkeypatch)
     admin_headers = {"Authorization": f"Bearer {admin_token}"}
     with sessions()() as db:
-        admin_id = db.get(Token, digest(admin_token)).id
+        admin_id = (
+            db.query(User)
+            .filter_by(credential_digest=digest(admin_token))
+            .one_or_none()
+            .id
+        )
     project = create_project_record("Revoke Feedback Project", "warehouse")
 
     member_token, member_id = _create_user_token("revoke-member")
@@ -1124,9 +1134,9 @@ def test_turn_feedback_accurate_accepts_propose_query_plan_turn(
     from semantica_dataagent.app import app
     from semantica_dataagent.db import (
         Conversation,
-        Token,
         Turn,
         TurnEvent,
+        User,
         digest,
         sessions,
     )
@@ -1135,7 +1145,12 @@ def test_turn_feedback_accurate_accepts_propose_query_plan_turn(
     admin_token = _configure(tmp_path, monkeypatch)
     admin_headers = {"Authorization": f"Bearer {admin_token}"}
     with sessions()() as db:
-        admin_id = db.get(Token, digest(admin_token)).id
+        admin_id = (
+            db.query(User)
+            .filter_by(credential_digest=digest(admin_token))
+            .one_or_none()
+            .id
+        )
     project = create_project_record("Propose Query Warehouse", "warehouse")
 
     now = datetime.now(UTC)
@@ -1288,7 +1303,6 @@ import pytest
 )
 def test_duplicate_eval_sql_variants(tmp_path, monkeypatch, sql, duplicate):
     import yaml
-
     from semantica_dataagent import eval_questions, project_context
 
     path = tmp_path / "questions.yaml"
@@ -1347,7 +1361,6 @@ def test_duplicate_eval_sql_self_join_and_top_n(
     tmp_path, monkeypatch, candidate, duplicate
 ):
     import yaml
-
     from semantica_dataagent import eval_questions, project_context
 
     path = tmp_path / "questions.yaml"
@@ -1375,7 +1388,6 @@ def test_duplicate_eval_sql_exists_aggregate_does_not_hide_row_limit(
     tmp_path, monkeypatch
 ):
     import yaml
-
     from semantica_dataagent import eval_questions, project_context
 
     sql = "SELECT EXISTS(SELECT COUNT(*) FROM shop.refunds r) FROM shop.orders o"

@@ -459,7 +459,6 @@ def test_deep_archive_path_is_rejected(client):
 @pytest.mark.parametrize("operation", ["validate_package", "_persist_skill"])
 def test_slow_upload_does_not_block_other_requests(client, monkeypatch, operation):
     import httpx
-
     from semantica_dataagent import skill_api
 
     c, token = client
@@ -716,9 +715,8 @@ def test_preview_and_audit_do_not_publish_the_package(client):
 
 def test_runtime_lookup_rechecks_skill_and_project_authority(client):
     from fastapi import HTTPException
-
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
     from semantica_dataagent.skill_catalog import resolve_skill
 
     c, token = client
@@ -730,7 +728,7 @@ def test_runtime_lookup_rechecks_skill_and_project_authority(client):
     )
     assert c.post("/api/v1/skills", headers=headers, content=package).status_code == 201
     with sessions()() as db:
-        admin = db.get(Token, digest(token))
+        admin = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         requester = Requester(id=admin.id, role=admin.role, token=token)
         with pytest.raises(HTTPException):
             resolve_skill(db, requester, "default", "sample")
@@ -756,9 +754,8 @@ def test_runtime_lookup_rechecks_skill_and_project_authority(client):
 
 def test_runtime_lookup_fails_closed_for_corrupt_stored_archive(client):
     from fastapi import HTTPException
-
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import CatalogSkill, Token, digest, sessions
+    from semantica_dataagent.db import CatalogSkill, User, digest, sessions
     from semantica_dataagent.skill_catalog import resolve_skill
 
     c, token = client
@@ -774,7 +771,7 @@ def test_runtime_lookup_fails_closed_for_corrupt_stored_archive(client):
         == 200
     )
     with sessions().begin() as db:
-        owner = db.get(Token, digest(token))
+        owner = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         requester = Requester(id=owner.id, role=owner.role, token=token)
         db.get(CatalogSkill, "sample").archive = b"damaged"
     with sessions()() as db, pytest.raises(HTTPException):
@@ -783,9 +780,8 @@ def test_runtime_lookup_fails_closed_for_corrupt_stored_archive(client):
 
 def test_runtime_does_not_reveal_corrupt_skill_to_other_project(client):
     from fastapi import HTTPException
-
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import CatalogSkill, Token, digest, sessions
+    from semantica_dataagent.db import CatalogSkill, User, digest, sessions
     from semantica_dataagent.skill_catalog import resolve_skill
 
     c, token = client
@@ -806,7 +802,7 @@ def test_runtime_does_not_reveal_corrupt_skill_to_other_project(client):
         == 200
     )
     with sessions().begin() as db:
-        owner = db.get(Token, digest(token))
+        owner = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         requester = Requester(id=owner.id, role=owner.role, token=token)
         db.get(CatalogSkill, "sample").archive = b"damaged"
     with sessions()() as db, pytest.raises(HTTPException) as error:
@@ -816,11 +812,10 @@ def test_runtime_does_not_reveal_corrupt_skill_to_other_project(client):
 
 def test_runtime_rejects_same_name_replacement_that_is_disabled(client):
     from fastapi import HTTPException
-    from sqlalchemy import event
-
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
     from semantica_dataagent.skill_catalog import resolve_skill
+    from sqlalchemy import event
 
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
@@ -840,7 +835,7 @@ def test_runtime_rejects_same_name_replacement_that_is_disabled(client):
         == 200
     )
     with sessions()() as db:
-        owner = db.get(Token, digest(token))
+        owner = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         requester = Requester(id=owner.id, role=owner.role, token=token)
         engine = db.get_bind()
     before_read = threading.Event()
@@ -888,11 +883,10 @@ def test_runtime_rejects_same_name_replacement_that_is_disabled(client):
 @pytest.mark.parametrize("change, expected", [("revoke", 404), ("archive", 409)])
 def test_runtime_rechecks_project_access_at_snapshot(client, change, expected):
     from fastapi import HTTPException
-    from sqlalchemy import event
-
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import sessions
     from semantica_dataagent.skill_catalog import resolve_skill
+    from sqlalchemy import event
 
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
@@ -965,9 +959,8 @@ def test_runtime_rechecks_project_access_at_snapshot(client, change, expected):
 
 
 def test_available_list_rechecks_revoked_membership_at_query(client):
-    from sqlalchemy import event
-
     from semantica_dataagent.db import sessions
+    from sqlalchemy import event
 
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
@@ -1031,7 +1024,6 @@ def test_available_list_rechecks_revoked_membership_at_query(client):
 
 def test_runtime_lookup_reflects_revocation_and_project_membership(client):
     from fastapi import HTTPException
-
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import sessions
     from semantica_dataagent.skill_catalog import resolve_skill
@@ -1127,11 +1119,10 @@ def test_builtin_snapshot_uses_authority_at_lookup(client, monkeypatch, change):
 
 def test_explicit_sqlite_read_transaction_keeps_its_prior_snapshot(client):
     from fastapi import HTTPException
-    from sqlalchemy import text
-
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import sessions
     from semantica_dataagent.skill_catalog import resolve_skill
+    from sqlalchemy import text
 
     c, admin = client
     headers = {"Authorization": f"Bearer {admin}"}
@@ -1162,16 +1153,15 @@ def test_explicit_sqlite_read_transaction_keeps_its_prior_snapshot(client):
 
 
 def test_builtin_lookup_accepts_current_immediate_transaction(client):
-    from sqlalchemy import text
-
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
     from semantica_dataagent.skill_catalog import resolve_skill
+    from sqlalchemy import text
 
     _, token = client
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        owner = db.get(Token, digest(token))
+        owner = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         requester = Requester(id=owner.id, role=owner.role, token=token)
         assert (
             resolve_skill(db, requester, "default", "dataagent-retrieval").source
@@ -1349,7 +1339,7 @@ def test_upload_allows_ordinary_secret_names(client):
 def test_flat_root_zip_preview_upload_and_normalized_snapshot(client):
     from semantica_dataagent import skill_catalog as catalog
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
@@ -1380,7 +1370,7 @@ def test_flat_root_zip_preview_upload_and_normalized_snapshot(client):
     )
 
     with sessions()() as db:
-        admin = db.get(Token, digest(token))
+        admin = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         requester = Requester(id=admin.id, role=admin.role, token=token)
         snapshot = catalog.resolve_skill(db, requester, "default", "dtb-demo")
         assert snapshot.name == "dtb-demo"

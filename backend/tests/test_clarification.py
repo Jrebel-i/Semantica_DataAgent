@@ -10,14 +10,13 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from mcp.types import CallToolRequest, CallToolRequestParams
-
 from semantica_dataagent.agent_runner import DONE, TEXT_DELTA, AgentEvent
 from semantica_dataagent.auth import Requester
 from semantica_dataagent.db import (
     Clarification,
     Conversation,
-    Token,
     Turn,
+    User,
     digest,
     sessions,
 )
@@ -97,8 +96,8 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def _requester(role: str = "admin", token: str = "admin-token") -> Requester:
     with sessions().begin() as db:
-        row = Token(
-            digest=digest(token),
+        row = User(
+            credential_digest=digest(token),
             name=f"{role} caller",
             role=role,
         )
@@ -678,7 +677,6 @@ def test_ask_dataagent_uses_configured_default_agent_provider_and_model(
 
 def test_clarification_schema_survives_clients_that_rebuild_the_root():
     from jsonschema import Draft202012Validator
-
     from semantica_dataagent.app import create_mcp
 
     tool = next(

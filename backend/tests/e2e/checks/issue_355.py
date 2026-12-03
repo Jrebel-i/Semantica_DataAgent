@@ -47,7 +47,7 @@ def _server_encryption_key(ctx):
 
 
 def check_issue_355_eval_project_scopes_mcp(ctx):
-    from semantica_dataagent.db import EvalCredential, Token, User, sessions
+    from semantica_dataagent.db import EvalCredential, User, sessions
     from semantica_dataagent.eval import issue_eval_credential, revoke_eval_credential
 
     name = f"i355_{ctx.generation}_{uuid.uuid4().hex[:6]}"
@@ -72,13 +72,12 @@ def check_issue_355_eval_project_scopes_mcp(ctx):
         os.environ["DATAAGENT_ENCRYPTION_KEY"] = _server_encryption_key(ctx)
         with sessions()() as db:
             users_before = db.query(User).count()
-            tokens_before = db.query(Token).count()
+
         token, cred_id = issue_eval_credential(project)
         with sessions()() as db:
             ctx.require(
-                db.query(User).count() == users_before
-                and db.query(Token).count() == tokens_before,
-                "专用评测凭据不得写入 users 或 tokens 表",
+                db.query(User).count() == users_before,
+                "专用评测凭据不得写入 users 表",
             )
             row = db.query(EvalCredential).filter_by(id=cred_id).one_or_none()
             ctx.require(

@@ -43,9 +43,8 @@ def test_personal_secret_is_write_only_and_can_be_replaced_and_deleted(client):
 def test_runtime_requires_personal_secrets_and_clears_scope(client):
     import pytest
     from fastapi import HTTPException
-
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
     from semantica_dataagent.skill_secrets import skill_run_secrets
 
     c, token = client
@@ -63,7 +62,7 @@ def test_runtime_requires_personal_secrets_and_clears_scope(client):
         == 200
     )
     with sessions()() as db:
-        actor = db.get(Token, digest(token))
+        actor = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         requester = Requester(id=actor.id, role=actor.role, token=token)
     with (
         pytest.raises(HTTPException) as missing,
@@ -100,7 +99,6 @@ def test_runtime_requires_personal_secrets_and_clears_scope(client):
 def test_secrets_are_isolated_by_user_and_project(client):
     import pytest
     from fastapi import HTTPException
-
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.skill_secrets import skill_run_secrets
 
@@ -304,7 +302,6 @@ TestClient(app).delete("/api/v1/skills/sample", headers={"Authorization": "Beare
 def test_revocation_blocks_new_runtime_and_context_clears_on_error(client):
     import pytest
     from fastapi import HTTPException
-
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.skill_secrets import skill_run_secrets
 
@@ -453,7 +450,7 @@ def test_crashed_replacement_retains_prior_secret(client):
     import sys
 
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
     from semantica_dataagent.skill_secrets import skill_run_secrets
 
     c, token = client
@@ -496,7 +493,7 @@ TestClient(app).put("/api/v1/skills/sample/secrets/API_KEY?project=default", hea
     )
     assert proc.returncode == 73
     with sessions()() as db:
-        actor = db.get(Token, digest(token))
+        actor = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         requester = Requester(id=actor.id, role=actor.role, token=token)
     with skill_run_secrets(requester, "default", "sample") as (_, values):
         assert values == {"API_KEY": "synthetic-original"}
@@ -509,7 +506,7 @@ def test_slow_package_validation_does_not_block_writes(client, monkeypatch, oper
 
     import semantica_dataagent.skill_catalog as catalog
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
     from semantica_dataagent.skill_secrets import skill_run_secrets
 
     c, token = client
@@ -535,7 +532,7 @@ def test_slow_package_validation_does_not_block_writes(client, monkeypatch, oper
         == 204
     )
     with sessions()() as db:
-        actor = db.get(Token, digest(token))
+        actor = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         requester = Requester(id=actor.id, role=actor.role, token=token)
     started, release = threading.Event(), threading.Event()
     original = catalog.validate_package
@@ -594,9 +591,8 @@ def test_prepared_skill_rechecks_changes_before_secret_access(
     import threading
     from concurrent.futures import ThreadPoolExecutor
 
-    from fastapi import HTTPException
-
     import semantica_dataagent.skill_catalog as catalog
+    from fastapi import HTTPException
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.skill_secrets import skill_run_secrets
 

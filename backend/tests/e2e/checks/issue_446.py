@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from semantica_dataagent import discovery_executor, discovery_runner, knowledge
-from semantica_dataagent.db import CorrectionProposal, Token, digest, sessions
+from semantica_dataagent.db import CorrectionProposal, User, digest, sessions
 
 HISTORY_SQL = "SELECT SUM(amount) FROM shop.dwd_orders"
 RUNS_URL = "/api/v1/projects/default/discovery/runs"
@@ -108,7 +108,12 @@ def check_discovery_concept_candidates_are_queued_and_deduplicated(ctx):
         ),
     ):
         with sessions()() as db:
-            owner_id = db.get(Token, digest(ctx.token)).id
+            owner_id = (
+                db.query(User)
+                .filter_by(credential_digest=digest(ctx.token))
+                .one_or_none()
+                .id
+            )
         first = _run(ctx, owner_id, lambda _: {"proposals": [_proposal()]})
         second = _run(ctx, owner_id, lambda _: {"proposals": [_proposal()]})
         with sessions()() as db:

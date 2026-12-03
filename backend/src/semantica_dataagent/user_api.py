@@ -21,7 +21,6 @@ from .db import (
     ProjectRoleBinding,
     RevokedCredentialDigest,
     Role,
-    Token,
     User,
     UserAudit,
     digest,
@@ -91,22 +90,6 @@ class UserPlatformRolesUpdate(BaseModel):
     model_config = {"extra": "forbid"}
 
     role_ids: list[str]
-
-
-def _sync_compat_token(db, user: User) -> None:
-    """Keep the legacy ``tokens`` mirror aligned with the authoritative ``users`` row."""
-    db.query(Token).filter_by(id=user.id).delete()
-    db.add(
-        Token(
-            id=user.id,
-            digest=user.credential_digest,
-            name=user.name,
-            role=user.role,
-            created_at=user.created_at,
-            last_used_at=user.last_used_at,
-            revoked=user.status != "active",
-        )
-    )
 
 
 def _actor_id(actor: Requester | str) -> str:
@@ -289,7 +272,6 @@ def create_user_tx(
                                 role=item.role,
                             )
                         )
-            _sync_compat_token(db, row)
             view = user_view(db, row)
             audit_event = _record_user_audit_in_tx(
                 db,
@@ -356,7 +338,6 @@ def reset_user_token_tx(
             row.credential_version = old_version + 1
             row.issued_at = now
             db.flush()
-            _sync_compat_token(db, row)
             view = user_view(db, row)
             audit_event = _record_user_audit_in_tx(
                 db,
@@ -416,7 +397,6 @@ def disable_user_tx(
                     )
             row.status = "disabled"
             db.flush()
-            _sync_compat_token(db, row)
             view = user_view(db, row)
             audit_event = _record_user_audit_in_tx(
                 db,
@@ -479,7 +459,6 @@ def restore_user_tx(
             row.credential_version = old_version + 1
             row.issued_at = now
             db.flush()
-            _sync_compat_token(db, row)
             view = user_view(db, row)
             audit_event = _record_user_audit_in_tx(
                 db,
@@ -645,7 +624,6 @@ def set_admin_user_platform_roles(
                         granted_by=actor.id,
                     )
                 )
-            _sync_compat_token(db, row)
             view = user_view(db, row)
             audit_event = _record_user_audit_in_tx(
                 db,

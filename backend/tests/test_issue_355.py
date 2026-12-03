@@ -8,18 +8,17 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import pytest
-from test_conversation_project import _headers, _project
-from test_conversation_project import client as client  # noqa: PLC0414
-
 from semantica_dataagent import cli, sql_validation, table_api
 from semantica_dataagent import eval as eval_module
-from semantica_dataagent.db import EvalCredential, ProjectMember, Token, User, sessions
+from semantica_dataagent.db import EvalCredential, ProjectMember, User, sessions
 from semantica_dataagent.eval import (
     _mcp_url_with_project,
     issue_eval_credential,
     revoke_eval_credential,
 )
 from semantica_dataagent.mcp_context import resolve_eval_credential
+from test_conversation_project import _headers, _project
+from test_conversation_project import client as client  # noqa: PLC0414
 
 
 def _eval_args(tmp_path: Path, **overrides):
@@ -217,13 +216,11 @@ def test_eval_credential_scopes_only_the_target_project_without_creating_user(cl
 
     with sessions()() as db:
         users_before = db.query(User).count()
-        tokens_before = db.query(Token).count()
 
     token, cred_id = issue_eval_credential(project)
     try:
         with sessions()() as db:
             assert db.query(User).count() == users_before
-            assert db.query(Token).count() == tokens_before
             assert db.get(ProjectMember, (project, cred_id)) is None
             assert db.get(ProjectMember, ("default", cred_id)) is None
             row = db.query(EvalCredential).filter_by(id=cred_id).one_or_none()

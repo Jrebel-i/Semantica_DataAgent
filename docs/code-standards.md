@@ -42,9 +42,9 @@
 ## 用户、唯一登录令牌与作用域角色权限（Spec #510）
 
 - **用户与登录凭据严格 1:1 绑定**：`users` 表以稳定 `id` 为身份，在同一行保存 `NOT NULL UNIQUE` 的 `credential_digest`、显示名、`status`（`active`/`disabled`）、`credential_version`、`issued_at`、`last_used_at` 与 `created_at`；旧摘要在重置/恢复事务内写入 `revoked_credential_digests` 仅用于 401 审计归因，随查询审计保留周期清理，两处均不存明文。
-- **短 `BEGIN IMMEDIATE` 事务与乐观锁**：`/api/v1/admin/users` 支持创建（明文仅展示一次）、列表、停用、带预期 `credential_version` 的乐观锁重置令牌（并发冲突返回 409）与同步旋转凭据的恢复；所有停用/撤权/角色修改在 `BEGIN IMMEDIATE` 事务中串行保护最后一位活跃平台管理员，以及已显式存在项目级管理者的项目的最后一位项目管理者（返回 409）。兼容期 `/api/v1/tokens` 仅支持 `admin`/`user` 两档并走统一用户与停用事务。
+- **短 `BEGIN IMMEDIATE` 事务与乐观锁**：`/api/v1/admin/users` 支持创建（明文仅展示一次）、列表、停用、带预期 `credential_version` 的乐观锁重置令牌（并发冲突返回 409）与同步旋转凭据的恢复；所有停用/撤权/角色修改在 `BEGIN IMMEDIATE` 事务中串行保护最后一位活跃平台管理员，以及已显式存在项目级管理者的项目的最后一位项目管理者（返回 409）。`/api/v1/tokens` 是 `/api/v1/admin/users` 的兼容别名，只支持 `admin`/`user` 两档，读取同一份用户数据并共用创建与停用事务。
 - **作用域角色与统一评估器**：`roles`、`platform_role_bindings` 与 `project_role_bindings`（`project_id NOT NULL`）分表存储；内置四类预置角色（`platform_admin`、`knowledge_maintainer`、`project_manager`、`platform_user`），由 `/api/v1/admin/roles` 提供目录与自定义角色管理（预置角色不可改；扩充自定义角色导致已有非管理员项目委派越界时返回 409 与冲突列表）。`GET /api/v1/me` 返回 `user_id`、`name`、`permissions` 与兼容 `role`；`GET /api/v1/projects` 返回兼容 `my_role` 与当前项目有效 `permissions`。
-- **权限拆分与入口矩阵守护**：新建项目对 `platform_admin` 与 `knowledge_maintainer` 开放（后者不自动获 `member.manage`）；归档/恢复/永久删除仅 `platform_admin` 可用；项目改名对有 `project.rename` 者开放但冻结项目一律返回 409；数据源（`datasource.manage`）、执行器（`executor.manage`）、发现（`discovery.manage`）、演化（`evolution.manage`）、取数（`sql.execute`）、下载（`result.download`）与分享（`conversation.share`）各自独立鉴权。`AgentCredential` 绑定 `credential_version`，`EvalCredential`（`eval_credentials`）限时限项目限只读工具，均不可登录工作台/REST。新增 REST 路由或 MCP 工具必须同步登记到 `backend/tests/test_permission_matrix_guard.py` 与 `permissions.py`，业务模块不得新增对旧 `db.Token` 表的直读。
+- **权限拆分与入口矩阵守护**：新建项目对 `platform_admin` 与 `knowledge_maintainer` 开放（后者不自动获 `member.manage`）；归档/恢复/永久删除仅 `platform_admin` 可用；项目改名对有 `project.rename` 者开放但冻结项目一律返回 409；数据源（`datasource.manage`）、执行器（`executor.manage`）、发现（`discovery.manage`）、演化（`evolution.manage`）、取数（`sql.execute`）、下载（`result.download`）与分享（`conversation.share`）各自独立鉴权。`AgentCredential` 绑定 `credential_version`，`EvalCredential`（`eval_credentials`）限时限项目限只读工具，均不可登录工作台/REST。新增 REST 路由或 MCP 工具必须同步登记到 `backend/tests/test_permission_matrix_guard.py` 与 `permissions.py`，迁移 `0059` 已移除 `tokens` 表，任何代码不得再引用 `db.Token`。
 
 ## 项目接口
 
@@ -66,7 +66,7 @@ Skill 目录、上传包格式、管理员权限及运行时查询契约见 [ski
 - 成员管理接口使用项目路径上的 `admin_project_path_scope`：`GET/PUT/DELETE /api/v1/projects/{id}/members[/{token_id}]`（`PUT` 请求体 `{role}`）。目标必须存在且未吊销；不能移除或降级最后一个项目管理员（409）；系统管理员令牌不能加成员行（422）。吊销令牌保留成员行，但访问立即被拒。
 - `GET /api/v1/users` 只对系统管理员和项目管理员开放，返回未吊销令牌的 `id`、`name`、`role`，不返回其它字段。
 - 项目审计写入 `project_audit` 表（迁移 `0030`），覆盖项目创建、改名、成员增删改、归档、恢复与删除请求。`GET /api/v1/projects/{id}/audit` 对项目管理员与系统管理员开放，用 `limit` / `offset` 分页，按时间倒序；项目删除后审计行仍保留。
-- `POST /api/v1/tokens` 接受可选的 `projects: [{project_id, role}]`，仅系统管理员可用。不传时普通用户自动加入默认项目的 `member`；传了（包括空数组）就只加入列出的项目。管理员令牌忽略该字段。令牌列表返回每个令牌的项目与角色。
+- 用户管理兼容别名 `POST /api/v1/tokens` 接受可选的 `projects: [{project_id, role}]`，仅系统管理员可用。不传时普通用户自动加入默认项目的 `member`；传了（包括空数组）就只加入列出的项目。管理员令牌忽略该字段。令牌列表返回每个令牌的项目与角色。
 - `project_context` 显式传入项目 id 时解析该项目；请求、令牌与会话上下文仍以请求解析结果为准，名称、类型、状态来自 `projects` 表。
 
 ## MCP 项目作用域
@@ -118,7 +118,7 @@ MCP 请求必须解析出**一个**项目，所有读知识库的工具都只经
 - 迁移号接在合并时 `origin/master` 的最大迁移号之后；并行票可能先合并，提交前重新 `git fetch` 并核对，空库 `alembic heads` 只能有一个头。
 - 迁移必须幂等：用 `INSERT ... WHERE NOT EXISTS` 或等价的“先查再插”处理种子数据，重复运行不能产生重复项目或成员。
 - 升级即生效，不重建、不停服、不移动检索存储数据。`serve` / `migrate` 在版本不是 head 时先自动备份 SQLite，再执行迁移；已是 head 时不备份。
-- 迁移测试用上一版本（合并时的 master）的数据库升级，逐行比较会话、令牌、纠错审批、构建记录、设置和知识代指针，并检查默认项目、成员回填、自动备份与空库单头。
+- 迁移测试用上一版本（合并时的 master）的数据库升级，逐行比较会话、用户凭据与授权、纠错审批、构建记录、设置和知识代指针，并检查默认项目、成员回填、自动备份与空库单头。
 
 ### 单向门清单
 
@@ -126,6 +126,7 @@ MCP 请求必须解析出**一个**项目，所有读知识库的工具都只经
 - `0053_turn_attachments_and_conversation_shares`（#453）为对话轮次增加附件元数据，并新增会话分享表。降回 `0052` 会删除附件元数据和分享记录，保留原有对话轮次。
 - `0054_discovery_schedule`（#396 D1）新增项目发现调度表。降回 `0053` 会删除表及其中的 Cron、时区、启停状态和时隙认领记录。发现运行与查询审计保留。
 - `0055_users_and_revoked_credential_digests` / `0056_roles_and_scoped_bindings` / `0057_eval_credentials_and_legacy_grants` / `0058_user_audit`（#510–#513）引入唯一登录用户表、拒绝审计摘要表、作用域角色与绑定表、专用评测凭据表、旧项目角色兼容授权与事务内用户生命周期审计表 `user_audit`。升级前须在全量停写窗口执行一致性备份、评测候选分流确认与只读核验；验收失败可直接恢复停写备份，开放业务写入后默认向前修复，不建议直接降级。
+- `0059_remove_tokens`（#560）移除登录凭据镜像表。降级从 `users` 重建镜像，缺少对应用户的历史撤销行无法恢复。pre-0055 数据库须用支持旧模式的版本先完成验证过的离线迁移。
 
 ## 平台与环境矩阵
 

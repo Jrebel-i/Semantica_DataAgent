@@ -6,7 +6,6 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
-
 from semantica_dataagent import cli
 
 
@@ -38,7 +37,7 @@ def _current_alembic_head(cfg: Config) -> str:
 
 
 def _old_database(path: Path) -> None:
-    command.upgrade(_config(path), "0016")
+    command.upgrade(_config(path), "0058")
     with sqlite3.connect(path) as db:
         db.execute(
             "INSERT INTO settings (key, value) VALUES (?, ?)",
@@ -70,7 +69,7 @@ def database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return path
 
 
-def test_migrate_upgrades_from_0016_and_keeps_data(database, capsys):
+def test_migrate_upgrades_from_0058_and_keeps_data(database, capsys):
     _old_database(database)
     config = _config(database)
     current_head = _current_alembic_head(config)
@@ -78,7 +77,7 @@ def test_migrate_upgrades_from_0016_and_keeps_data(database, capsys):
     assert cli.main(["migrate"]) == 0
 
     output = capsys.readouterr().out
-    assert "0016" in output and current_head in output
+    assert "0058" in output and current_head in output
     assert _schema_version(database) == current_head
     assert _kept_rows(database) == ("kept value",)
 
@@ -170,7 +169,7 @@ def test_migrate_backs_up_before_upgrade_and_is_repeatable(database, capsys):
     assert cli.main(["migrate"]) == 0
     backups = _backups(database)
     assert len(backups) == 1
-    assert _schema_version(backups[0]) == "0016"
+    assert _schema_version(backups[0]) == "0058"
     assert _kept_rows(backups[0]) == _kept_rows(database)
 
     capsys.readouterr()
@@ -234,11 +233,11 @@ def test_init_still_initializes_an_empty_database(database):
     assert token
     assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
-        row = db.execute("SELECT name, role FROM tokens").fetchone()
+        row = db.execute("SELECT name, role FROM users").fetchone()
     assert row == ("initial admin", "admin")
 
 
-def test_serve_upgrades_0023_conversations_and_backs_up(database, monkeypatch):
+def test_serve_preserves_0023_conversations_and_backs_up(database, monkeypatch):
     config = _config(database)
     current_head = _current_alembic_head(config)
     command.upgrade(config, "0023")
@@ -257,6 +256,7 @@ def test_serve_upgrades_0023_conversations_and_backs_up(database, monkeypatch):
                 1,
             ),
         )
+    command.upgrade(config, "0058")
     monkeypatch.setattr(cli, "_serve", lambda: None)
     assert cli.main(["serve"]) == 0
     assert _schema_version(database) == current_head
@@ -266,7 +266,7 @@ def test_serve_upgrades_0023_conversations_and_backs_up(database, monkeypatch):
         ).fetchone() == ("旧会话", None, None)
     backups = _backups(database)
     assert len(backups) == 1
-    assert _schema_version(backups[0]) == "0023"
+    assert _schema_version(backups[0]) == "0058"
     command.downgrade(config, "0023")
     with sqlite3.connect(database) as db:
         assert db.execute(
@@ -329,7 +329,7 @@ def test_migrate_adds_empty_model_capabilities_for_existing_providers(database):
             ),
         )
 
-    assert cli.main(["migrate"]) == 0
+    command.upgrade(_config(database), "head")
 
     assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
@@ -343,7 +343,6 @@ def test_migrate_adds_empty_model_capabilities_for_existing_providers(database):
 
 
 OLD_TABLES = (
-    "tokens",
     "settings",
     "conversations",
     "turns",
@@ -414,7 +413,7 @@ def _previous_release_database(path: Path) -> None:
         )
 
 
-def test_master_project_database_upgrades_to_audit_table(database):
+def test_master_project_database_upgrades_to_audit_table(database, capsys):
     """The merged master schema (#175, 0029) upgrades without changing data."""
     config = _config(database)
     current_head = _current_alembic_head(config)
@@ -441,7 +440,6 @@ def test_master_project_database_upgrades_to_audit_table(database):
             "WHERE project_id = 'default'"
         )
     tables = (
-        "tokens",
         "project_members",
         "projects",
         "builds",
@@ -454,6 +452,10 @@ def test_master_project_database_upgrades_to_audit_table(database):
     }
 
     assert cli.main(["migrate"]) == 1
+    assert cli.main(["migrate-offline", "--db", str(database)]) == 1
+    assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
+    assert not _offline_backups(database)
+    command.upgrade(_config(database), "0058")
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
 
     assert _schema_version(database) == current_head
@@ -475,10 +477,10 @@ def test_master_project_database_upgrades_to_audit_table(database):
         )
     backups = _offline_backups(database)
     assert len(backups) == 1
-    assert _schema_version(backups[0]) == "0029"
+    assert _schema_version(backups[0]) == "0058"
 
 
-def test_project_migration_preserves_existing_data(database):
+def test_project_migration_preserves_existing_data(database, capsys):
     config = _config(database)
     current_head = _current_alembic_head(config)
     _previous_release_database(database)
@@ -487,6 +489,10 @@ def test_project_migration_preserves_existing_data(database):
 
     assert cli.main(["migrate"]) == 1
     command.upgrade(config, "0054")
+    assert cli.main(["migrate-offline", "--db", str(database)]) == 1
+    assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
+    assert not _offline_backups(database)
+    command.upgrade(_config(database), "0058")
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
 
     assert _schema_version(database) == current_head
@@ -524,13 +530,17 @@ def test_project_migration_preserves_existing_data(database):
 
     backups = _offline_backups(database)
     assert len(backups) == 1
-    assert _schema_version(backups[0]) == "0054"
+    assert _schema_version(backups[0]) == "0058"
 
 
-def test_project_migration_is_repeatable(database):
+def test_project_migration_is_repeatable(database, capsys):
     _previous_release_database(database)
     assert cli.main(["migrate"]) == 1
     command.upgrade(_config(database), "0054")
+    assert cli.main(["migrate-offline", "--db", str(database)]) == 1
+    assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
+    assert not _offline_backups(database)
+    command.upgrade(_config(database), "0058")
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
     assert cli.main(["migrate"]) == 0
 
@@ -589,7 +599,7 @@ def test_migrate_adds_null_effort_for_existing_turns(database):
             ),
         )
 
-    assert cli.main(["migrate"]) == 0
+    command.upgrade(_config(database), "head")
 
     assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
@@ -611,7 +621,7 @@ def test_migrate_backfills_agent_credential_project(database):
             ("credential-digest", "owner", "conversation", 1),
         )
 
-    assert cli.main(["migrate"]) == 0
+    command.upgrade(_config(database), "head")
 
     with sqlite3.connect(database) as db:
         project = db.execute(
@@ -930,12 +940,11 @@ def test_migrate_0044_unified_evolution_and_downgrade(
     assert _schema_version(db_path) == "0044"
 
 
-def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database):
+def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database, capsys):
     import io
     import zipfile
 
     from fastapi.testclient import TestClient
-
     from semantica_dataagent.app import app
     from semantica_dataagent.db import (
         Build,
@@ -995,7 +1004,6 @@ def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database):
             ]
         )
     tables = (
-        "tokens",
         "settings",
         "projects",
         "project_members",
@@ -1010,9 +1018,13 @@ def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database):
         table: _table_rows(database, table, old_columns[table]) for table in tables
     }
     assert cli.main(["migrate"]) == 1
+    assert cli.main(["migrate-offline", "--db", str(database)]) == 1
+    assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
+    assert not _offline_backups(database)
+    command.upgrade(_config(database), "0058")
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
     assert _schema_version(database) == current_head
-    assert _schema_version(_offline_backups(database)[0]) == "0044"
+    assert _schema_version(_offline_backups(database)[0]) == "0058"
     after_rows = {
         table: _table_rows(database, table, old_columns[table]) for table in tables
     }
@@ -1053,9 +1065,10 @@ def test_migrate_0046_preserves_catalog_and_creates_empty_personal_secrets(datab
         before = db.execute(
             "SELECT name, description, metadata_json, archive, enabled FROM catalog_skills"
         ).fetchall()
+    command.upgrade(config, "0058")
     assert cli.main(["migrate"]) == 0
     assert _schema_version(database) == current_head
-    assert _schema_version(_backups(database)[0]) == "0045"
+    assert _schema_version(_backups(database)[0]) == "0058"
     with sqlite3.connect(database) as db:
         assert (
             db.execute(
@@ -1079,7 +1092,7 @@ def test_migrate_0047_preserves_catalog_and_existing_secret(database):
             "INSERT INTO skill_secrets VALUES (?, ?, ?, ?, ?)",
             ("owner", "default", "kept", "KEY", "synthetic-ciphertext"),
         )
-    assert cli.main(["migrate"]) == 0
+    command.upgrade(_config(database), "head")
     assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT ciphertext FROM skill_secrets").fetchone() == (
@@ -1102,7 +1115,7 @@ def test_migrate_0048_adds_null_skill_name_for_existing_turns(database):
             "INSERT INTO turns (conversation_id, sequence, question, status, answer, sql, citations, started_at, provider_id, model) "
             "VALUES ('legacy-conv', 1, '旧问题', 'completed', '旧回答', '[]', '[]', '2026-01-01', 'provider', 'model-a')"
         )
-    assert cli.main(["migrate"]) == 0
+    command.upgrade(_config(database), "head")
     assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         cols = {row[1] for row in db.execute("PRAGMA table_info(turns)").fetchall()}
@@ -1149,7 +1162,7 @@ def test_migrate_0049_switches_dtb_to_ai_gateway(database):
             "'{\"token\": \"enc-tok\"}', 'Asia/Shanghai', 0.5, '2026-01-01', '2026-01-01')"
         )
 
-    assert cli.main(["migrate"]) == 0
+    command.upgrade(_config(database), "head")
     assert _schema_version(database) == current_head
 
     with sqlite3.connect(database) as db:
@@ -1311,7 +1324,7 @@ def test_migrate_0050_agent_profiles_catalog_and_downgrade(database):
             ),
         )
 
-    assert cli.main(["migrate"]) == 0
+    command.upgrade(_config(database), "head")
     current_head = ScriptDirectory.from_config(cfg).get_current_head()
     assert current_head is not None
     assert _schema_version(database) == current_head

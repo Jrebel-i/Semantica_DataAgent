@@ -12,17 +12,6 @@ class Base(DeclarativeBase):
     pass
 
 
-class Token(Base):
-    __tablename__ = "tokens"
-    digest: Mapped[str] = mapped_column(primary_key=True)
-    name: Mapped[str]
-    role: Mapped[str]
-    id: Mapped[str] = mapped_column(unique=True, default=lambda: uuid.uuid4().hex)
-    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
-    last_used_at: Mapped[datetime | None]
-    revoked: Mapped[bool] = mapped_column(default=False)
-
-
 class User(Base):
     __tablename__ = "users"
     id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid.uuid4().hex)
@@ -87,64 +76,6 @@ class ProjectRoleBinding(Base):
     role_id: Mapped[str] = mapped_column(primary_key=True)
     granted_by: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
-
-
-@event.listens_for(Token, "after_insert")
-def _sync_user_after_token_insert(_mapper, connection, target: Token) -> None:
-    created = target.created_at or datetime.now(UTC)
-    if created.tzinfo is not None:
-        created = created.astimezone(UTC).replace(tzinfo=None)
-    last_used = target.last_used_at
-    if last_used is not None and last_used.tzinfo is not None:
-        last_used = last_used.astimezone(UTC).replace(tzinfo=None)
-    connection.execute(
-        text(
-            "INSERT OR IGNORE INTO users "
-            "(id, credential_digest, name, role, status, credential_version, "
-            "issued_at, last_used_at, created_at) "
-            "VALUES (:id, :digest, :name, :role, :status, 1, :issued_at, :last_used_at, :created_at)"
-        ),
-        {
-            "id": target.id,
-            "digest": target.digest,
-            "name": target.name,
-            "role": target.role,
-            "status": "disabled" if target.revoked else "active",
-            "issued_at": created,
-            "last_used_at": last_used,
-            "created_at": created,
-        },
-    )
-
-
-@event.listens_for(Token, "after_update")
-def _sync_user_after_token_update(_mapper, connection, target: Token) -> None:
-    last_used = target.last_used_at
-    if last_used is not None and last_used.tzinfo is not None:
-        last_used = last_used.astimezone(UTC).replace(tzinfo=None)
-    connection.execute(
-        text(
-            "UPDATE users SET name = :name, role = :role, status = :status, "
-            "last_used_at = :last_used_at "
-            "WHERE id = :id AND credential_digest = :digest"
-        ),
-        {
-            "id": target.id,
-            "digest": target.digest,
-            "name": target.name,
-            "role": target.role,
-            "status": "disabled" if target.revoked else "active",
-            "last_used_at": last_used,
-        },
-    )
-
-
-@event.listens_for(Token, "after_delete")
-def _sync_user_after_token_delete(_mapper, connection, target: Token) -> None:
-    connection.execute(
-        text("DELETE FROM users WHERE id = :id AND credential_digest = :digest"),
-        {"id": target.id, "digest": target.digest},
-    )
 
 
 class Project(Base):

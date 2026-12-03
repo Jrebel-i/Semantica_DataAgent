@@ -17,7 +17,7 @@ from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
 
-from .db import Token, User, digest, sessions
+from .db import User, digest, sessions
 
 
 class MigrationError(RuntimeError):
@@ -83,15 +83,13 @@ def _backup_database(path: Path) -> Path:
 
 
 def _check_offline_legacy_migration_gate(path: Path) -> None:
-    from .legacy_migration import database_requires_offline_legacy_migration
+    from .legacy_migration import (
+        UNSUPPORTED_CREDENTIAL_SCHEMA,
+        database_has_unsupported_credential_schema,
+    )
 
-    if database_requires_offline_legacy_migration(path):
-        raise MigrationError(
-            f"database {path} contains legacy pre-0055 tokens and cannot be "
-            "auto-upgraded directly; run `semantica-dataagent migrate-triage` "
-            "followed by `semantica-dataagent migrate-offline` during a "
-            "write-drained maintenance window"
-        )
+    if database_has_unsupported_credential_schema(path):
+        raise MigrationError(f"database {path}: {UNSUPPORTED_CREDENTIAL_SCHEMA}")
 
 
 def _check_legacy_migration_verified_for_serve(path: Path) -> None:
@@ -149,7 +147,7 @@ def initialize() -> str:
     config = _migration_config()
     command.upgrade(config, "head")
     with sessions().begin() as db:
-        if db.query(User).first() or db.query(Token).first():
+        if db.query(User).first():
             raise RuntimeError("Database already has a token")
         token = secrets.token_urlsafe(32)
         now = datetime.now(UTC)
@@ -164,18 +162,6 @@ def initialize() -> str:
             created_at=now,
         )
         db.add(user)
-        db.flush()
-        db.add(
-            Token(
-                id=user.id,
-                digest=user.credential_digest,
-                name=user.name,
-                role=user.role,
-                created_at=now,
-                last_used_at=None,
-                revoked=False,
-            )
-        )
     return token
 
 
