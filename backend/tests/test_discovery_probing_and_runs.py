@@ -6086,6 +6086,49 @@ def test_document_discovery_draft_count_budget(document_discovery, count):
     ]
 
 
+def test_document_discovery_draft_count_budget_counts_rejected_candidates(
+    document_discovery,
+):
+    env, _ = document_discovery
+    output = {
+        "proposals": [
+            {"chunk_index": 0},
+            "not-an-object",
+            *[
+                {
+                    "chunk_index": 0,
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {f"orders-{i:02d}": {"name": f"订单分类 {i}"}},
+                    },
+                }
+                for i in range(20)
+            ],
+        ],
+    }
+
+    run = _run_document_discovery(env, lambda _: output)
+
+    assert run["status"] == "completed"
+    assert run["stage_counts"].get("doc_drafts_discarded") == {
+        "count": 2,
+        "of": 22,
+    }
+    assert "超出预算丢弃草稿 2 条" in run["summary"]
+    assert run["proposals_created"] == 18
+    assert run["l1_rejected"] == 2
+    assert [draft["target"] for draft in run["candidates"]] == [
+        "document_source",
+        "document_source",
+        *[f"concept:orders-{i:02d}" for i in range(18)],
+    ]
+    assert [draft["decision"] for draft in run["candidates"]] == [
+        "rejected",
+        "rejected",
+        *(["proposed"] * 18),
+    ]
+
+
 @pytest.mark.parametrize(
     ("extra_characters", "expected_targets"),
     [(0, ["concept:paid-orders", "concept:new-orders"]), (1, ["concept:paid-orders"])],
@@ -6130,6 +6173,84 @@ def test_document_discovery_draft_character_budget_spans_batches(
         "of": 3,
     }
     assert f"超出预算丢弃草稿 {3 - len(expected_targets)} 条" in run["summary"]
+    assert [draft["target"] for draft in run["candidates"]] == expected_targets
+
+
+@pytest.mark.parametrize(
+    ("reason_characters", "expected_targets", "discarded"),
+    [(3998, ["document_source"], 0), (3999, [], 1)],
+)
+def test_document_discovery_draft_character_budget_counts_rejected_candidates(
+    document_discovery, monkeypatch, reason_characters, expected_targets, discarded
+):
+    from semantica_dataagent import discovery_doc_source
+
+    env, _ = document_discovery
+    rejection_reason = "x" * reason_characters
+
+    def reject(_raw):
+        raise ValueError(rejection_reason)
+
+    monkeypatch.setattr(discovery_doc_source, "_draft_patches", reject)
+    output = {
+        "proposals": [
+            {
+                "chunk_index": 0,
+                "structured_patch": {"version": 1},
+            }
+        ]
+    }
+
+    run = _run_document_discovery(env, lambda _: output)
+
+    assert len(rejection_reason) == reason_characters
+    assert len(json.dumps({}, separators=(",", ":"))) == 2
+    assert run["status"] == "completed"
+    assert run["stage_counts"]["doc_llm_batches"] == {"count": 1, "of": 1}
+    assert run["stage_counts"]["doc_drafts_discarded"] == {
+        "count": discarded,
+        "of": 1,
+    }
+    assert run["proposals_created"] == 0
+    assert run["l1_rejected"] == 1 - discarded
+    assert [draft["target"] for draft in run["candidates"]] == expected_targets
+
+
+@pytest.mark.parametrize(
+    ("extra_characters", "expected_targets"),
+    [(0, ["concept:chinese-orders"]), (1, [])],
+)
+def test_document_discovery_draft_character_budget_counts_unicode_characters(
+    document_discovery, extra_characters, expected_targets
+):
+    env, _ = document_discovery
+    name = "中文订单分类"
+    slug = "chinese-orders"
+    patch = {"version": 1, "concepts": {slug: {"name": name}}}
+    patch_text = json.dumps(patch, ensure_ascii=False, separators=(",", ":"))
+    reason_characters = 4000 - len(patch_text) + extra_characters
+    reason = "x" * reason_characters
+    output = {
+        "proposals": [
+            {
+                "chunk_index": 0,
+                "reason": reason,
+                "structured_patch": patch,
+            }
+        ]
+    }
+
+    run = _run_document_discovery(env, lambda _: output)
+
+    assert len(name.encode("utf-8")) > len(name)
+    assert len(patch_text.encode("utf-8")) > len(patch_text)
+    assert len(patch_text) + len(reason) == 4000 + extra_characters
+    assert run["status"] == "completed"
+    assert run["stage_counts"]["doc_llm_batches"] == {"count": 1, "of": 1}
+    assert run["stage_counts"]["doc_drafts_discarded"] == {
+        "count": extra_characters,
+        "of": 1,
+    }
     assert [draft["target"] for draft in run["candidates"]] == expected_targets
 
 
