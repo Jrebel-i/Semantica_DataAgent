@@ -163,11 +163,11 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 
 | 测试 | 失败摘要 | issue |
 | --- | --- | --- |
-| `backend/tests/test_incremental.py::test_run_build_full_and_incremental_relates_to_with_in_memory_stores` | 关系集合多出 `orders_customer` | #470 |
+| `backend/tests/test_incremental.py::test_run_build_full_and_incremental_relates_to_with_in_memory_stores` | 关系集合多出 `orders_customer`；已由 #536 修复（测试读取陈旧，改经 `load_snapshot()` 读当前代，生产路径无回归） | #470 |
 | `backend/tests/test_incremental_integration.py::test_incremental_build_preserves_other_documents_and_removes_deleted` | `build_id` 前后同为 1 | #470 |
 | `backend/tests/test_incremental_integration.py::test_incremental_build_rebuilds_only_changed_task_and_edges` | `counts["task"]` 为 2，期望 1 | #470 |
 | `backend/tests/test_incremental_integration.py::test_dtb_incremental_rebuilds_tasks_from_the_task_file_only` | `counts["table"]` 为 9，期望 0 | #470 |
-| `backend/tests/test_discovery_probing_and_runs.py::test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup[holdout]` | `eval_drafts_created` 为 2，期望 1 | #470 |
+| `backend/tests/test_discovery_probing_and_runs.py::test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup[holdout]` | `eval_drafts_created` 为 2，期望 1；已由 #536 修复（holdout 日期改为 runner 实际渲染值 `2025-01-01`，`2026-11-10` 保留为同形异值反例，契约保留字面量） | #470 |
 | `backend/tests/test_ossie_source.py::test_ossie_end_to_end_build_search_join_sql_override_and_corrections` | `assert 'ossie' in {}` | #470 |
 | `backend/tests/test_ossie_source.py::test_ossie_incremental_build_with_shared_table_models` | `d_year` 向量不应在 `vector_store.items` | #470 |
 | `backend/tests/test_issue_346.py::test_deleted_entity_drives_real_incremental_stage_dispatch[table/field]` | `assert not [False]` | #470 |
@@ -240,7 +240,21 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 
 - spec #383：#463 首轮 16 项里合并理由截断和 newest-pending 两项 SURVIVED，补用例后 16/16 KILLED；#396 的 agy 任务书含 23 项变异，单项约 325 秒，必超 30 分钟，白跑约 1.5 小时。
 - spec #433：#438、#439 首轮变异分别存活 4、2 个，#441 补出 C2、C4 两处测试缺口。
-- spec #434：#450 的 5 项 Break check 全部变红，其中 `_finalize` 跳过自动入队一项开发方只做过静态自审，由 agy 实测确认。
+- spec #434：#450 的 5 项 Break check 全部变红，其中 `_finalize` 跳过自动入队一项开发方只做过静态自审，由 agy 实测确认；#531 的 3 项独立自选变异、#532 的 1 项没被开发自带用例抓到，补用例后才全部变红，实现都没改。
+
+### 存储查询结构的改动要有真实存储验证
+
+规则：
+
+1. 改动 Cypher 的 `generation` 条件、UNION 分支、`WITH … ORDER BY … LIMIT` 结构、正则或 `null` 比较，单测里的图查询替身覆盖不了真实行为，测试任务书要加只读真实存储探针。
+2. 探针只允许 `MATCH` / `RETURN`，连指定测试库，不连生产与共享开发库：确认语法被接受、返回列存在；统计 `null`、真、假各多少（`null =~` 会被代码当“不安全”整批跳过）；对最长的节点计时，超过 5 秒记为风险。
+3. 静态守护测试覆盖全部 Cypher 时可作为 e2e 之前的门禁，但不替代真实存储验证。
+
+证据：
+
+- spec #333：#346、#348、#353 的三项变异在单测里没变红，只有 e2e 抓到；#357 D2 的静态守护测试覆盖 84 条 Cypher。
+- spec #433：#441 文档查询的 generation 限定，mock 抓不到，留到 #442 用真实图才变红。
+- spec #434：#531 把私钥检查写进 Cypher（`NOT (d.content =~ $pattern)` 加 `WITH … ORDER BY … LIMIT`），测试任务书补只读探针：50 个文档节点 `document_safe` 全为真、无 `null`，最长文档 61.5 万字符耗时 1.4 秒。
 
 ## 语言与框架规则
 
