@@ -49,6 +49,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   if (originalGetComputedStyle) {
     Object.defineProperty(window, "getComputedStyle", originalGetComputedStyle);
   } else {
@@ -1608,9 +1609,12 @@ test("displays explicit source and destination badges and filters feedback propo
   ).toBeTruthy();
 });
 
-test.each(["discovery", "evolution"])(
-  "%s 业务概念提案显示类型标签和结构化 concepts diff",
-  async (source) => {
+test.each([
+  { source: "discovery", showsDiscoveryRun: true, showsEvolutionRun: false },
+  { source: "evolution", showsDiscoveryRun: false, showsEvolutionRun: true },
+])(
+  "$source 业务概念提案显示对应运行、类型标签和结构化 concepts diff",
+  async ({ source, showsDiscoveryRun, showsEvolutionRun }) => {
     const structuredPatch = {
       version: 1,
       concepts: { "retail-orders": { name: "零售订单", synonyms: ["交易"] } },
@@ -1677,9 +1681,12 @@ test.each(["discovery", "evolution"])(
       '"零售订单"',
     );
     expect(await screen.findByText("业务概念")).toBeTruthy();
-    if (source === "evolution") {
-      expect(screen.getByText(/erun-concepts/)).toBeTruthy();
-    }
+    expect(Boolean(screen.queryByText(/drun-concepts/))).toBe(
+      showsDiscoveryRun,
+    );
+    expect(Boolean(screen.queryByText(/erun-concepts/))).toBe(
+      showsEvolutionRun,
+    );
     expect(
       (screen.getByLabelText("修改内容") as HTMLTextAreaElement).value,
     ).toBe(JSON.stringify(structuredPatch, null, 2));
