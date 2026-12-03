@@ -5456,7 +5456,14 @@ def document_model_payloads(monkeypatch):
             "联系synthetic.person@example.invalid处理",
             ("synthetic.person@example.invalid",),
         ),
-        ("手机+86 138-0013-8000可用", ("+86 138-0013-8000", "138-0013-8000")),
+        (
+            "联系Synthetic.Person@Example.COM处理",
+            ("Synthetic.Person@Example.COM",),
+        ),
+        (
+            "手机+86 138-0013-8000可用",
+            ("+86 138-0013-8000", "138-0013-8000", "+86 ", "86 "),
+        ),
         ("手机13800138000可用", ("13800138000",)),
         ("证件99010119900101001X已校验", ("99010119900101001X",)),
         (
@@ -5485,6 +5492,7 @@ def document_model_payloads(monkeypatch):
     ],
     ids=[
         "email",
+        "email-uppercase",
         "phone-formatted",
         "phone",
         "id",
@@ -5571,6 +5579,7 @@ def test_document_discovery_preserves_sample_and_business_numbers(
     sample = rows[0]["content"]
     numbers = (
         "订单 ORD-13800138000、138001380001234567890、123456789012345678、"
+        "123456199099011234、123456209913011234、"
         "v13800138000.2、2026-12-03、192.0.2.31、2001:db8::1，Basic information"
     )
     rows[0]["section"] = numbers
