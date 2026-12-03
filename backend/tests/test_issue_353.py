@@ -65,6 +65,9 @@ def test_search_escapes_reserved_words(monkeypatch, query, escaped):
 
     monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "test"})
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: Vectors())
     monkeypatch.setattr(knowledge, "execute", execute)

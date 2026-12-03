@@ -387,9 +387,13 @@ def run_document_source(
         return result
     try:
         graph = knowledge.read_graph(project.values)
-        total = knowledge.execute(
+        counts = knowledge.execute(
             graph, _CHUNK_MATCH + "RETURN count(c) AS total", params
-        )[0]["total"]
+        )
+        if not counts:
+            result.message = "文档来源已跳过（缺少已构建的知识代）"
+            return result
+        total = counts[0]["total"]
         chunks = (
             knowledge.execute(
                 graph,

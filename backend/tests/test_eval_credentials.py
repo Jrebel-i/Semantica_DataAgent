@@ -15,6 +15,7 @@ from semantica_dataagent import app as app_module
 from semantica_dataagent import eval as eval_module
 from semantica_dataagent import mcp_context, telemetry
 from semantica_dataagent.db import (
+    Build,
     EvalCredential,
     KnowledgeGeneration,
     ProjectMember,
@@ -203,7 +204,20 @@ def test_eval_credential_mcp_project_generation_tool_limits_ttl_and_revocation(
     c, admin = client
     project_b = _create_project(c, admin, f"EvalScopeB {uuid4().hex[:6]}")["id"]
     with sessions().begin() as db:
-        db.add(KnowledgeGeneration(name="eval_gen_b", project_id=project_b, build_id=1))
+        build = Build(
+            project_id=project_b,
+            generation="eval_gen_b",
+            status="succeeded",
+            started_at="2026-12-01T00:00:00Z",
+            counts="{}",
+        )
+        db.add(build)
+        db.flush()
+        db.add(
+            KnowledgeGeneration(
+                name="eval_gen_b", project_id=project_b, build_id=build.id
+            )
+        )
 
     telemetry_events = []
     monkeypatch.setattr(

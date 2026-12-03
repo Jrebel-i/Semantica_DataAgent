@@ -36,6 +36,9 @@ def test_document_business_term_recalls_english_table(monkeypatch):
 
     monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "test"})
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: Vectors())
     monkeypatch.setattr(knowledge, "execute", execute)
@@ -104,6 +107,9 @@ def test_inventory_turnover_uses_fused_scores_below_exact_match(
 
     monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "test"})
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: Vectors())
     monkeypatch.setattr(knowledge, "execute", execute)
@@ -134,6 +140,9 @@ def test_exact_match_is_not_displaced_by_many_fused_tables(monkeypatch):
 
     monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "test"})
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0, 0.0]])
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: Vectors())
     monkeypatch.setattr(knowledge, "execute", execute)

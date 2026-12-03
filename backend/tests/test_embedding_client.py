@@ -445,6 +445,9 @@ def test_search_embeds_the_query_at_the_configured_dimension(
         "settings",
         lambda: values(server.url, knowledge_generation="dimension_test"),
     )
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "execute", lambda *args: [])
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: vectors)

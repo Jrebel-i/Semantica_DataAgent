@@ -20,7 +20,7 @@ from mcp.server.fastmcp import FastMCP
 from neo4j import AsyncGraphDatabase
 from pydantic import BaseModel, Field
 from pymilvus import MilvusClient
-from sqlalchemy import text, update
+from sqlalchemy import and_, text, update
 
 from . import auto_build, knowledge, project_context, rerank_config
 from .api_time import UtcDatetime
@@ -966,16 +966,21 @@ def list_generations(
     with sessions()() as db:
         pointer = generation_pointer(db, project.project_id)
         rows = (
-            db.query(KnowledgeGeneration)
-            .filter(
-                KnowledgeGeneration.project_id == project.project_id,
+            db.query(KnowledgeGeneration, Build)
+            .outerjoin(
+                Build,
+                and_(
+                    Build.id == KnowledgeGeneration.build_id,
+                    Build.project_id == KnowledgeGeneration.project_id,
+                    Build.generation == KnowledgeGeneration.name,
+                ),
             )
+            .filter(KnowledgeGeneration.project_id == project.project_id)
             .order_by(KnowledgeGeneration.created_at.desc())
             .all()
         )
         result = []
-        for row in rows:
-            build = db.get(Build, row.build_id) if row.build_id else None
+        for row, build in rows:
             result.append(
                 GenerationView(
                     name=row.name,

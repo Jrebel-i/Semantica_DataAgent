@@ -1148,12 +1148,20 @@ def _generation_is_readable(
             return False
         pointer = generation_pointer(db, project_id)
         setting = db.get(Setting, GENERATION_KEY)
-        return (
-            pointer is not None
-            and pointer.generation == generation
-            and setting is not None
-            and setting.value == generation
+        if (
+            pointer is None
+            or pointer.generation != generation
+            or setting is None
+            or setting.value != generation
+        ):
+            return False
+        latest = (
+            db.query(Build)
+            .filter(Build.project_id == project_id, Build.generation == generation)
+            .order_by(Build.id.desc())
+            .first()
         )
+        return latest is None or latest.status == "succeeded"
     if row.build_id == 0:
         return allow_candidate
     return successful_generation_build(db, row) is not None

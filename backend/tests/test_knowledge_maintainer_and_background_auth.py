@@ -330,7 +330,12 @@ def test_knowledge_maintainer_maintains_knowledge_builds_and_corrections_while_i
     client, monkeypatch
 ):
     from semantica_dataagent import knowledge
-    from semantica_dataagent.db import KnowledgeGap, KnowledgeGeneration, sessions
+    from semantica_dataagent.db import (
+        Build,
+        KnowledgeGap,
+        KnowledgeGeneration,
+        sessions,
+    )
 
     c, admin, _ = client
     wh = _create_project(c, admin, "Maint WH", "warehouse")
@@ -433,7 +438,18 @@ def test_knowledge_maintainer_maintains_knowledge_builds_and_corrections_while_i
 
     gen_name = f"{wh['id']}_v2"
     with sessions().begin() as db:
-        db.add(KnowledgeGeneration(name=gen_name, project_id=wh["id"]))
+        build = Build(
+            generation=gen_name,
+            project_id=wh["id"],
+            status="succeeded",
+            started_at="2026-12-01T00:00:00Z",
+            counts="{}",
+        )
+        db.add(build)
+        db.flush()
+        db.add(
+            KnowledgeGeneration(name=gen_name, project_id=wh["id"], build_id=build.id)
+        )
     sw = c.post(
         f"/api/v1/generations/{gen_name}/switch",
         params={"project": wh["id"]},

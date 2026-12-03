@@ -5222,7 +5222,7 @@ def document_discovery(env, monkeypatch):
     monkeypatch.setattr(knowledge, "execute", execute)
     monkeypatch.setattr(
         project_context,
-        "generation_is_built",
+        "generation_is_readable",
         lambda project_id, generation: (
             (project_id, generation) == ("default", "doc_test")
         ),
@@ -5691,7 +5691,7 @@ def test_document_discovery_disabled_or_unavailable(
                 "[broken",
             )
     if case == "no-generation":
-        monkeypatch.setattr(project_context, "generation_is_built", lambda *_: False)
+        monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: False)
     if case != "no-category":
         monkeypatch.setattr(
             knowledge, "read_graph", lambda *_: pytest.fail("unexpected graph read")

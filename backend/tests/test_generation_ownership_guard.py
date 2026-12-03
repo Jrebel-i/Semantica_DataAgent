@@ -222,6 +222,68 @@ def test_invalid_current_generation_does_not_reach_storage(client, graph_reads, 
         assert generation_pointer(db).generation == "bad"
 
 
+def test_generation_listing_hides_foreign_build_metadata(client):
+    with sessions().begin() as db:
+        _foreign_project(db)
+        build_id = _build(db, "shared", project="other")
+        build = db.get(Build, build_id)
+        build.source_commit = "foreign_commit"
+        build.counts = '{"table": 42}'
+        db.add(KnowledgeGeneration(name="shared", build_id=build_id))
+    response = client.get("/api/v1/generations")
+    assert response.status_code == 200, response.text
+    assert response.json()["generations"] == [
+        {
+            "name": "shared",
+            "current": False,
+            "created_at": None,
+            "source_commit": None,
+            "counts": {},
+        }
+    ]
+
+
+def test_legacy_shape_with_known_failed_build_is_unreadable(client, graph_reads):
+    with sessions().begin() as db:
+        _build(db, "legacy", status="failed")
+        db.add(KnowledgeGeneration(name="legacy"))
+        db.add(GenerationPointer(project_id="default", generation="legacy"))
+        db.add(Setting(key="knowledge_generation", value="legacy"))
+    assert _search(client) == []
+    assert graph_reads == []
+
+
+def test_document_discovery_skips_generation_deleted_before_graph_read(
+    client, tmp_path, monkeypatch
+):
+    from semantica_dataagent.auth import Requester
+    from semantica_dataagent.discovery_doc_source import run_document_source
+
+    with sessions().begin() as db:
+        build_id = _build(db, "current")
+        db.add(KnowledgeGeneration(name="current", build_id=build_id))
+        db.add(GenerationPointer(generation="current"))
+        db.add(Setting(key="source_directory", value=str(tmp_path)))
+    read_graph = knowledge.read_graph
+
+    def mark_deleting_then_read(values):
+        with sessions().begin() as db:
+            db.get(KnowledgeGeneration, "current").deleting = True
+        return read_graph(values)
+
+    monkeypatch.setattr(knowledge, "read_graph", mark_deleting_then_read)
+    result = run_document_source(
+        "default",
+        "fixture",
+        Requester(id="fixture", role="admin", token=""),
+        {"doc_source_categories": ["metrics"]},
+        [],
+        llm_fn=lambda _: pytest.fail("unexpected LLM call"),
+    )
+    assert result.message == "文档来源已跳过（缺少已构建的知识代）"
+    assert result.errors == []
+
+
 def test_cached_sql_snapshot_respects_generation_deletion(
     client, graph_reads, monkeypatch
 ):

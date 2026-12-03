@@ -92,7 +92,9 @@ def rerank_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
     monkeypatch.setenv("DATAAGENT_RERANK_API_KEY", "sk-secret-rerank-token-999")
     monkeypatch.setattr(rerank_config, "_rerank_transport", None)
-    monkeypatch.setattr(project_context, "generation_is_built", lambda *_a, **_kw: True)
+    monkeypatch.setattr(
+        project_context, "generation_is_readable", lambda *_a, **_kw: True
+    )
     admin_token = initialize()
     from semantica_dataagent.app import app
 

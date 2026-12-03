@@ -537,16 +537,28 @@ def test_feedback_uses_one_snapshot_when_eval_turn_arrives_during_validation(
 
 
 def test_eval_mcp_header_binds_only_its_project_and_generation(client, monkeypatch):
+    from starlette.responses import JSONResponse
+
     from semantica_dataagent import app as app_module
     from semantica_dataagent import project_context
-    from semantica_dataagent.db import KnowledgeGeneration, sessions
+    from semantica_dataagent.db import Build, KnowledgeGeneration, sessions
     from semantica_dataagent.mcp_context import current_suppress_trajectory
-    from starlette.responses import JSONResponse
 
     c, admin = client
     with sessions().begin() as db:
+        build = Build(
+            project_id="default",
+            generation="fixture_old",
+            status="succeeded",
+            started_at="2026-12-01T00:00:00Z",
+            counts="{}",
+        )
+        db.add(build)
+        db.flush()
         db.add(
-            KnowledgeGeneration(name="fixture_old", project_id="default", build_id=1)
+            KnowledgeGeneration(
+                name="fixture_old", project_id="default", build_id=build.id
+            )
         )
 
     async def probe(scope, receive, send):

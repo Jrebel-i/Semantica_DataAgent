@@ -537,6 +537,9 @@ def test_milvus_connect_failure_is_unavailable_through_registered_tool(
 
     values = storage_values(unavailable_port)
     monkeypatch.setattr(knowledge, "settings", lambda: values)
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "execute", lambda *_: [])
     monkeypatch.setattr(
@@ -570,6 +573,9 @@ def test_milvus_timeout_is_unavailable_through_registered_tool(monkeypatch):
                 raise MilvusException(message="deadline exceeded") from exc
 
     monkeypatch.setattr(knowledge, "settings", lambda: storage_values(1))
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "execute", lambda *_: [])
     monkeypatch.setattr(
@@ -597,6 +603,9 @@ def test_milvus_non_connectivity_failure_is_internal_error(monkeypatch):
             raise CollectionNotExistException(message="private collection")
 
     monkeypatch.setattr(knowledge, "settings", lambda: storage_values(1))
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "execute", lambda *_: [])
     monkeypatch.setattr(

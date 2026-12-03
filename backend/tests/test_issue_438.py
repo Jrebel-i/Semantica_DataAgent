@@ -94,6 +94,9 @@ class Stores:
 def stores(monkeypatch):
     stores = Stores()
     monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "g"})
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: stores)
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: stores)
     monkeypatch.setattr(knowledge, "embedding_embed", lambda *_: [[1.0, 0.0]])
