@@ -540,10 +540,10 @@ def test_run_build_full_and_incremental_relates_to_with_in_memory_stores(
 
     from semantica_dataagent import knowledge, sql_validation
     from semantica_dataagent.cli import initialize
-    from semantica_dataagent.db import Build, GenerationPointer, sessions
+    from semantica_dataagent.db import Build, generation_pointer, sessions
     from semantica_dataagent.sql_validation import find_join_path, validate_sql
 
-    sql_validation._snapshot_cache = None
+    monkeypatch.setattr(sql_validation, "_snapshot_cache", None)
 
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
@@ -1141,8 +1141,10 @@ def test_run_build_full_and_incremental_relates_to_with_in_memory_stores(
         knowledge.run_build(bid)
         with sessions()() as db:
             row = db.get(Build, bid)
-            pointer = db.get(GenerationPointer, 1)
-            if pointer:
+            pointer = generation_pointer(db, row.project_id)
+            if row.status == "succeeded":
+                assert pointer is not None
+                assert pointer.generation == row.generation
                 base_settings["knowledge_generation"] = pointer.generation
             return row.id, row.status, row.error, json.loads(row.counts)
 
@@ -1152,9 +1154,7 @@ def test_run_build_full_and_incremental_relates_to_with_in_memory_stores(
 
     def current_rels():
         return {
-            rel["props"]["name"]: dict(rel["props"])
-            for rel in graph_store.rels
-            if rel["type"] == "RELATES_TO"
+            rel["name"]: rel for rel in sql_validation.load_snapshot().relationships
         }
 
     rels_v1 = current_rels()
@@ -1197,7 +1197,7 @@ def test_run_build_full_and_incremental_relates_to_with_in_memory_stores(
         for issue in unqualified_sql["issues"]
     )
 
-    # Incremental build modifying dir_a only keeps dir_b build_id untouched
+    # The new snapshot includes the renamed edge and rewrites the untouched edge.
     (dir_a / "relationships.json").write_text(
         json.dumps(
             [
@@ -1221,15 +1221,15 @@ def test_run_build_full_and_incremental_relates_to_with_in_memory_stores(
     rels_v2 = current_rels()
     assert set(rels_v2) == {"orders_customer_v2", "items_orders"}
     assert rels_v2["orders_customer_v2"]["build_id"] == inc1_id
-    assert rels_v2["items_orders"]["build_id"] == full_id
+    assert rels_v2["items_orders"]["build_id"] == inc1_id
 
     # Incremental build deleting dir_a/relationships.json cleans up its RELATES_TO edge
     (dir_a / "relationships.json").unlink()
-    _, status, err, _ = run_one("incremental")
+    inc2_id, status, err, _ = run_one("incremental")
     assert status == "succeeded", err
     rels_v3 = current_rels()
     assert set(rels_v3) == {"items_orders"}
-    assert rels_v3["items_orders"]["build_id"] == full_id
+    assert rels_v3["items_orders"]["build_id"] == inc2_id
     assert (
         find_join_path(["hive.shop.orders", "hive.shop.customers"])["status"]
         == "no_path"
@@ -1289,7 +1289,6 @@ def test_run_build_full_and_incremental_relates_to_with_in_memory_stores(
     _, status, err, _ = run_one("incremental")
     assert status == "failed"
     assert "order_id" in (err or "")
-    sql_validation._snapshot_cache = None
 
 
 def test_incremental_relates_to_cleanup_matches_source_files(tmp_path, monkeypatch):

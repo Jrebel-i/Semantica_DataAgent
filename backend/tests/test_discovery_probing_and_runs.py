@@ -1834,10 +1834,18 @@ def test_discovery_run_summary_counts_pending_historical_ticket_proposals(
 
 
 @pytest.mark.parametrize(
-    "with_holdout", [True, False], ids=["holdout", "sample-evidence"]
+    ("holdout_date", "expect_duplicate"),
+    [
+        pytest.param("2025-01-01", True, id="holdout"),
+        pytest.param("2026-11-10", False, id="holdout-different-literal"),
+        pytest.param(None, False, id="sample-evidence"),
+    ],
 )
 def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
-    env, monkeypatch: pytest.MonkeyPatch, with_holdout: bool
+    env,
+    monkeypatch: pytest.MonkeyPatch,
+    holdout_date: str | None,
+    expect_duplicate: bool,
 ):
     from semantica_dataagent import (
         eval_questions,
@@ -1872,13 +1880,13 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
 
     monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", capture_ticket_prompt)
 
-    if with_holdout:
-        # Seed one existing holdout question matching query #2's scrubbed template!
+    if holdout_date is not None:
+        # The runner renders template 2's partition parameter as 2025-01-01.
         eval_questions.upsert_eval_question(
             "default",
             question="已存在的留出集问题",
             caliber="已确认留出集口径",
-            reference_sql="SELECT COUNT(order_id) FROM shop.dwd_orders WHERE dt = '2026-11-10'",
+            reference_sql=f"SELECT COUNT(order_id) FROM shop.dwd_orders WHERE dt = '{holdout_date}'",
             dialect="doris",
             split="holdout",
             answer_confirmed=True,
@@ -1909,7 +1917,7 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
             "shop",
             "u3",
         ],
-        # Template 2: duplicates existing holdout question -> MUST be deduplicated!
+        # Template 2: only the holdout with the rendered partition literal matches.
         [
             "SELECT COUNT(order_id) FROM shop.dwd_orders WHERE dt = '2026-11-18'",
             "EOF",
@@ -2007,7 +2015,7 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
     ticket_cands = [
         c for c in detail["candidates"] if c["candidate_kind"] == "historical_ticket"
     ]
-    assert ticket_cands
+    assert len(ticket_cands) == 3
     for candidate in ticket_cands:
         assert candidate["evidence"]["query_history_sample"] == {
             "matches": 3,
@@ -2023,7 +2031,13 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
         assert "query_history_frequency" not in payload["discovery_evidence"]
         assert "抽样 3/9 条" in payload["user_notes"]
         assert "执行频次" not in payload["user_notes"]
-    decisions = {c["decision"] for c in ticket_cands}
+    duplicates = [c for c in ticket_cands if c["decision"] == "deduplicated"]
+    assert [c["reason"] for c in duplicates] == (
+        ["eval_benchmark_leakage_guard"] if expect_duplicate else []
+    )
+    rejected = [c for c in ticket_cands if c["decision"] == "rejected"]
+    assert len(rejected) == 1
+    assert rejected[0]["reason"].startswith("validate_sql_failed:")
 
     # Benchmark eval questions MUST remain untouched (still only the manual holdout item)
     admin_eval_list = client.get(
@@ -2031,7 +2045,7 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
         headers=_headers(admin_token),
     )
     assert admin_eval_list.status_code == 200
-    assert len(admin_eval_list.json()) == int(with_holdout)
+    assert len(admin_eval_list.json()) == int(holdout_date is not None)
 
     # Stage 3 creates pending historical-ticket CorrectionProposal (NOT eval_question)
     corr_list = client.get(
@@ -2058,14 +2072,10 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
         assert prop["destination_kind"] == "historical_ticket"
         assert "/historical-tickets/" in prop["target"]
         assert "paid" not in prop["patch"]
-    expected_drafts = 1 if with_holdout else 2
+    expected_drafts = 1 if expect_duplicate else 2
     assert detail["eval_drafts_created"] == expected_drafts
     assert len(props) == expected_drafts
-    assert decisions == (
-        {"proposed", "deduplicated", "rejected"}
-        if with_holdout
-        else {"proposed", "rejected"}
-    )
+    assert sum(c["decision"] == "proposed" for c in ticket_cands) == expected_drafts
 
 
 def test_crash_recovery_in_independent_subprocess_and_project_deletion_cascade(
