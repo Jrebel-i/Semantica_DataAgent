@@ -1806,6 +1806,7 @@ test("从带 ref 的知识库网址直接打开术语详情", async () => {
     expect(
       await screen.findByRole("heading", { name: "零售订单" }),
     ).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "返回原问答" })).toBeNull();
     expect(fetcher).toHaveBeenCalledWith(
       "/api/v1/concepts/concept%3Aretail-orders?project=default",
       expect.any(Object),
@@ -1877,6 +1878,13 @@ test.each([
       turns: [
         {
           ...conversation.detail.turns[0],
+          question: "上一轮问题",
+          citations: [{ ref, type: ref.split(":")[0] }],
+        },
+        {
+          ...conversation.detail.turns[0],
+          id: 17,
+          sequence: 2,
           citations: [{ ref, type: ref.split(":")[0] }],
         },
       ],
@@ -1938,8 +1946,10 @@ test.each([
     });
     vi.stubGlobal("fetch", fetcher);
     try {
-      render(<App />);
-      fireEvent.click(await screen.findByRole("button", { name: ref }));
+      const view = render(<App />);
+      const originalQuestion = await screen.findByText("营收如何定义？");
+      const answerTurn = originalQuestion.closest("article")!;
+      fireEvent.click(within(answerTurn).getByRole("button", { name: ref }));
       fireEvent.click(
         await screen.findByRole("button", { name: "打开知识详情" }),
       );
@@ -1947,6 +1957,19 @@ test.each([
       expect(new URLSearchParams(window.location.search).get("ref")).toBe(ref);
       expect(new URLSearchParams(window.location.search).get("project")).toBe(
         "retail",
+      );
+      expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
+      view.unmount();
+      render(<App />);
+      fireEvent.click(await screen.findByRole("link", { name: "返回原问答" }));
+      expect(window.location.pathname).toBe("/chat/conv-reference");
+      expect(window.location.hash).toBe("#turn-17");
+      const restoredQuestion = await screen.findByText("营收如何定义？");
+      const originalTurn = restoredQuestion.closest("article")!;
+      await waitFor(() => expect(document.activeElement).toBe(originalTurn));
+      fireEvent.click(within(originalTurn).getByRole("button", { name: ref }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "打开知识详情" }),
       );
       expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
       if (ref.startsWith("field:"))

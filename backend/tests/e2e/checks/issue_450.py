@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Any
@@ -427,8 +427,10 @@ def check_approved_alias_is_searchable(ctx: CheckContext) -> dict[str, Any]:
     with (
         patch.dict(os.environ, _service_database_environment(ctx)),
         patch.dict(agent_runner.RUNNERS, {"pi": RetrievalRunner()}),
+        closing(
+            TestClient(app, headers={"Authorization": f"Bearer {ctx.token}"})
+        ) as client,
     ):
-        client = TestClient(app, headers={"Authorization": f"Bearer {ctx.token}"})
         original, original_turn = ask(client)
         ctx.require(
             all(citation["ref"] != ref for citation in original_turn["citations"]),

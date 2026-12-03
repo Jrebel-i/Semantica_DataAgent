@@ -490,6 +490,10 @@ export function useAsk({
               onConversationCreated?.(data.conversation_id);
             }
           }
+          if (typeof data.turn_id === "number") {
+            const turnId = data.turn_id;
+            updateLive((current) => ({ ...current, turnId }));
+          }
           if (Array.isArray(data.attachments)) {
             const serverAttachments = data.attachments;
             updateLive((current) => ({

@@ -796,6 +796,7 @@ export function CorrectionsPage({
   const [patch, setPatch] = useState("");
   const [error, setError] = useState("");
   const [reverting, setReverting] = useState(false);
+  const [buildRefresh, setBuildRefresh] = useState(0);
 
   const projectQuery = `project=${encodeURIComponent(project)}`;
 
@@ -1053,7 +1054,13 @@ export function CorrectionsPage({
           </h1>
           <p className="page-subtitle">{gaps ? t.gapHint : t.correctionHint}</p>
         </div>
-        <button type="button" onClick={() => void refresh()}>
+        <button
+          type="button"
+          onClick={() => {
+            setBuildRefresh((value) => value + 1);
+            void refresh();
+          }}
+        >
           {t.refresh}
         </button>
         <ProjectSelector
@@ -1482,7 +1489,11 @@ export function CorrectionsPage({
                   {selected.project_id === project &&
                     (canRevert || selected.status === "reverted") && (
                       <ProposalBuilds
-                        key={JSON.stringify([project, selected.id])}
+                        key={JSON.stringify([
+                          project,
+                          selected.id,
+                          buildRefresh,
+                        ])}
                         token={token}
                         project={project}
                         proposalId={selected.id}

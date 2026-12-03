@@ -210,6 +210,7 @@ export function App() {
   const [newTarget, setNewTarget] = useState<HTMLDivElement | null>(null);
   const [personalOpen, setPersonalOpen] = useState(false);
   const [path, setPath] = useState(window.location.pathname);
+  const [chatHash, setChatHash] = useState(window.location.hash);
   const [knowledgeQuery, setKnowledgeQuery] = useState(() =>
     path === "/knowledge" ? window.location.search : "",
   );
@@ -303,8 +304,9 @@ export function App() {
 
   useEffect(() => {
     const onPop = () => {
-      const { pathname, search } = window.location;
+      const { pathname, search, hash } = window.location;
       setPath(pathname);
+      setChatHash(hash);
       setKnowledgeQuery(pathname === "/knowledge" ? search : "");
     };
     window.addEventListener("popstate", onPop);
@@ -396,34 +398,56 @@ export function App() {
     }
     history.pushState(null, "", next);
     setPath(nextPath || "/");
+    setChatHash("");
     setKnowledgeQuery(nextPath === "/knowledge" ? (nextQuery ?? "") : "");
     setDrawerOpen(false);
     setPersonalOpen(false);
   };
 
-  const navigateToKnowledge = (ref?: string, project?: string) => {
+  const navigateToKnowledge = (
+    ref?: string,
+    project?: string,
+    origin?: { conversationId: string; turnId: number },
+  ) => {
     const params = new URLSearchParams();
     if (ref) params.set("ref", ref);
     if (project) params.set("project", project);
+    if (origin) {
+      params.set("conversation_id", origin.conversationId);
+      params.set("turn_id", String(origin.turnId));
+    }
     navigate(params.size ? `/knowledge?${params}` : "/knowledge");
   };
   const knowledgeParams = new URLSearchParams(knowledgeQuery);
   const knowledgeRef = knowledgeParams.get("ref") ?? "";
   const knowledgeProject = knowledgeParams.get("project") ?? undefined;
 
+  const originConversation = knowledgeParams.get("conversation_id");
+  const originTurn = knowledgeParams.get("turn_id");
+  const originHref =
+    knowledgeProject &&
+    isKnowledgeDetailRef(knowledgeRef) &&
+    originConversation &&
+    originTurn &&
+    /^[1-9]\d*$/.test(originTurn)
+      ? `/chat/${encodeURIComponent(originConversation)}#turn-${originTurn}`
+      : undefined;
+
   const navigateChat = useCallback(
-    (nextConversationId?: string, replace = false) => {
+    (nextConversationId?: string, replace = false, hash = "") => {
       const target = nextConversationId
         ? `/chat/${encodeURIComponent(nextConversationId)}`
         : "/chat";
-      if (window.location.pathname !== target) {
+      const destination = target + hash;
+      if (window.location.pathname + window.location.hash !== destination) {
         if (replace) {
-          history.replaceState(null, "", target);
+          history.replaceState(null, "", destination);
         } else {
-          history.pushState(null, "", target);
+          history.pushState(null, "", destination);
         }
       }
       setPath(target);
+      setChatHash(hash);
       setDrawerOpen(false);
       setPersonalOpen(false);
     },
@@ -894,6 +918,12 @@ export function App() {
         initialRef={
           isKnowledgeDetailRef(knowledgeRef) ? knowledgeRef : undefined
         }
+        originHref={originHref}
+        onReturnToOrigin={() => {
+          if (originHref && originConversation && originTurn) {
+            navigateChat(originConversation, false, `#turn-${originTurn}`);
+          }
+        }}
       />
     ) : (
       <StatusPage
@@ -1277,6 +1307,7 @@ export function App() {
                     sessionTarget={sessionTarget}
                     newTarget={newTarget}
                     initialConversationId={conversationId}
+                    initialTurnAnchor={chatHash.slice(1)}
                     onNavigateChat={navigateChat}
                     pendingConceptQuestion={pendingConceptQuestion}
                     onConsumeConceptQuestion={() =>

@@ -58,6 +58,7 @@ afterEach(() => {
 });
 
 test("shows builds linked to the selected approved proposal", async () => {
+  let buildAvailable = false;
   const fetcher = vi.fn(async (url: string) => {
     switch (url) {
       case "/api/v1/projects":
@@ -75,7 +76,9 @@ test("shows builds linked to the selected approved proposal", async () => {
           },
         ]);
       case "/api/v1/builds?project=default&correction_proposal_id=proposal-1":
-        return Response.json([{ id: 42, status: "failed" }]);
+        return buildAvailable
+          ? Response.json([{ id: 42, status: "failed" }])
+          : new Response(null, { status: 503 });
       default:
         return new Response(null, { status: 404 });
     }
@@ -84,6 +87,11 @@ test("shows builds linked to the selected approved proposal", async () => {
   render(<CorrectionsPage token="token" messages={getMessages("en")} />);
   fireEvent.click(await screen.findByRole("button", { name: /document:a/ }));
 
+  expect(
+    await screen.findByText("Could not load proposal builds"),
+  ).toBeTruthy();
+  buildAvailable = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   expect(await screen.findByText("#42 · Failed")).toBeTruthy();
   expect(fetcher).toHaveBeenCalledWith(
     "/api/v1/builds?project=default&correction_proposal_id=proposal-1",
