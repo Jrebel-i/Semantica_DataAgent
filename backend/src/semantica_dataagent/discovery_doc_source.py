@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -23,6 +24,7 @@ from .semantic_overrides import (
     dump_overrides_yaml,
     load_overrides_file,
     normalize_structured_patch,
+    reuse_l1_schema_for_run,
     run_l1_gate,
     scrub_document_model_text,
     scrub_untrusted_text,
@@ -46,6 +48,10 @@ table 或 tables、concept_ref（裸 slug）。expression 和 filters 使用 SQL
 _MAX_TABLES = 20
 _MAX_FIELDS_PER_TABLE = 40
 _MAX_KNOWN_CONCEPTS = 100
+# Use the input defaults as fixed per-run output ceilings. One output draft can
+# create a review item, and the output character budget applies across all batches.
+_MAX_DRAFTS = 20
+_MAX_DRAFT_CHARS = 4000
 _METRIC_DIALECTS = {"hive", "spark", "doris"}
 DraftKind = Literal["concept", "metric"]
 _DRAFT_SECTIONS: tuple[tuple[DraftKind, str], ...] = (
@@ -71,6 +77,36 @@ class DocumentSourceResult:
     errors: list[str] = field(default_factory=list)
     message: str = ""
     llm_used: bool = False
+
+
+@dataclass(frozen=True)
+class _DraftCandidate:
+    kind: DraftKind
+    slug: str
+    patch: dict
+    reason: str
+    evidence: dict[str, Any]
+
+
+@dataclass
+class _DraftBudget:
+    remaining_drafts: int = _MAX_DRAFTS
+    remaining_chars: int = _MAX_DRAFT_CHARS
+    discarded: int = 0
+
+    def retain(self, patch: dict, reason: str) -> bool:
+        if self.remaining_drafts and len(reason) <= self.remaining_chars:
+            size = len(reason) + len(
+                json.dumps(patch, ensure_ascii=False, separators=(",", ":"))
+            )
+            if size <= self.remaining_chars:
+                self.remaining_drafts -= 1
+                self.remaining_chars -= size
+                return True
+        # Keep a prefix even if a later, smaller candidate could still fit.
+        self.remaining_drafts = 0
+        self.discarded += 1
+        return False
 
 
 def _bounded_int(value: Any, default: int, maximum: int) -> int:
@@ -111,11 +147,11 @@ def _draft_patches(
         raise ValueError("文档候选只接受 concepts 和 metrics")
     if not any(raw.get(section) for section in ("concepts", "metrics")):
         raise ValueError("文档候选缺少概念或指标定义")
-    for kind, section in _DRAFT_SECTIONS:
-        entries = raw.get(section, {})
-        if not isinstance(entries, dict):
+    for _, section in _DRAFT_SECTIONS:
+        if not isinstance(raw.get(section, {}), dict):
             raise TypeError(f"文档候选 {section} 必须是对象")
-        for slug, entry in entries.items():
+    for kind, section in _DRAFT_SECTIONS:
+        for slug, entry in raw.get(section, {}).items():
             yield kind, slug, {"version": 1, section: {slug: entry}}
 
 
@@ -239,16 +275,11 @@ def _submit_draft(
     )
 
 
-def _process_batch(
+def _batch_candidates(
     output: Mapping[str, Any],
     batch: Sequence[dict[str, Any]],
-    *,
-    project_id: str,
     run_id: str,
-    concepts: set[str],
-    existing: Mapping[str, Any],
-) -> Iterator[DocumentDraft]:
-    drafts: list[tuple[DraftKind, str, dict, str, dict[str, Any]]] = []
+) -> Iterator[DocumentDraft | _DraftCandidate]:
     for item in output["proposals"]:
         if not isinstance(item, dict):
             yield DocumentDraft(
@@ -276,28 +307,42 @@ def _process_batch(
         }
         reason = str(item.get("reason") or "").strip() or "从 Markdown 文档提取定义"
         try:
-            patches = list(_draft_patches(item.get("structured_patch")))
+            for kind, slug, patch in _draft_patches(item.get("structured_patch")):
+                yield _DraftCandidate(kind, slug, patch, reason, evidence)
         except (TypeError, ValueError) as exc:
             yield DocumentDraft(
                 "override", "document_source", evidence, "rejected", str(exc)
             )
-            continue
-        drafts.extend(
-            (kind, slug, patch, reason, evidence) for kind, slug, patch in patches
-        )
+
+
+def _process_batch(
+    output: Mapping[str, Any],
+    batch: Sequence[dict[str, Any]],
+    *,
+    project_id: str,
+    run_id: str,
+    concepts: set[str],
+    existing: Mapping[str, Any],
+    budget: _DraftBudget,
+) -> Iterator[DocumentDraft]:
+    drafts: list[_DraftCandidate] = []
+    for candidate in _batch_candidates(output, batch, run_id):
+        if isinstance(candidate, DocumentDraft):
+            if budget.retain({}, candidate.reason or ""):
+                yield candidate
+        elif budget.retain(candidate.patch, candidate.reason):
+            drafts.append(candidate)
 
     # Process concepts first so a linked metric can reference an independently
     # reviewable new concept, even when the model returned it later in the batch.
-    for kind, slug, patch, reason, evidence in sorted(
-        drafts, key=lambda draft: draft[0]
-    ):
+    for candidate in sorted(drafts, key=lambda draft: draft.kind):
         yield _submit_draft(
             project_id=project_id,
-            kind=kind,
-            slug=slug,
-            patch=patch,
-            reason=reason,
-            evidence=evidence,
+            kind=candidate.kind,
+            slug=candidate.slug,
+            patch=candidate.patch,
+            reason=candidate.reason,
+            evidence=candidate.evidence,
             existing=existing,
             concepts=concepts,
         )
@@ -424,6 +469,7 @@ def run_document_source(
         len(chunk["content"]) + len(chunk["section"]) for chunk in clean_chunks
     )
     sent_chars = attempted = completed = 0
+    budget = _DraftBudget()
     concepts = {item["ref"].removeprefix("concept:") for item in known_concepts}
     concepts.update(
         slug for slug, entry in existing["concepts"].items() if entry.get("name")
@@ -453,6 +499,7 @@ def run_document_source(
         project_context.bind_generation(project_id, project.generation),
         bind_mcp_context(requester),
         corrections.trusted_discovery_source(),
+        reuse_l1_schema_for_run(),
     ):
         for batch in _batches(clean_chunks, max_chars):
             payload = {
@@ -493,14 +540,21 @@ def run_document_source(
                     run_id=run_id,
                     concepts=concepts,
                     existing=existing,
+                    budget=budget,
                 )
             )
     result.llm_used = completed > 0
     result.counts.update(
         doc_characters_sent={"count": sent_chars, "of": available_chars},
         doc_llm_batches={"count": completed, "of": attempted},
+        doc_drafts_discarded={
+            "count": budget.discarded,
+            "of": len(result.drafts) + budget.discarded,
+        },
     )
     result.message = (
         f"文档块 {len(chunks)}/{total}，文档字符 {sent_chars}/{available_chars}"
     )
+    if budget.discarded:
+        result.message += f"，超出预算丢弃草稿 {budget.discarded} 条"
     return result

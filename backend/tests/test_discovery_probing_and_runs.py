@@ -5428,6 +5428,7 @@ def test_document_discovery_budgets_batches_and_scrubs_chunks(document_discovery
         "doc_chunks_selected": {"count": 3, "of": 4},
         "doc_characters_sent": {"count": 92, "of": 130},
         "doc_llm_batches": {"count": 2, "of": 2},
+        "doc_drafts_discarded": {"count": 0, "of": 0},
     }
     assert "文档块 3/4，文档字符 92/130" in run["summary"]
 
@@ -6052,3 +6053,184 @@ def test_document_discovery_records_l1_rejection_before_pending_coverage(
     )
     assert metric["decision"] == "rejected"
     assert "invented" in metric["reason"]
+
+
+@pytest.mark.parametrize("count", [20, 21, 65])
+def test_document_discovery_draft_count_budget(document_discovery, count):
+    env, _ = document_discovery
+    output = {
+        "proposals": [
+            {
+                "chunk_index": 0,
+                "structured_patch": {
+                    "version": 1,
+                    "concepts": {
+                        f"orders-{i:02d}": {"name": f"订单分类 {i}"}
+                        for i in range(count)
+                    },
+                },
+            }
+        ],
+    }
+
+    run = _run_document_discovery(env, lambda _: output)
+
+    assert run["status"] == "completed"
+    assert run["proposals_created"] == 20
+    assert run["stage_counts"].get("doc_drafts_discarded") == {
+        "count": count - 20,
+        "of": count,
+    }
+    assert [draft["target"] for draft in run["candidates"]] == [
+        f"concept:orders-{i:02d}" for i in range(20)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("extra_characters", "expected_targets"),
+    [(0, ["concept:paid-orders", "concept:new-orders"]), (1, ["concept:paid-orders"])],
+)
+def test_document_discovery_draft_character_budget_spans_batches(
+    document_discovery, extra_characters, expected_targets
+):
+    env, rows = document_discovery
+    rows.extend(rows[0] | {"chunk_ref": f"{_DOC_REF}#chunk-{i}"} for i in (3, 4))
+    patch_characters = len(
+        '{"version":1,"concepts":{"paid-orders":{"name":"已支付订单"}}}'
+        '{"version":1,"concepts":{"new-orders":{"name":"新订单"}}}'
+    )
+    outputs = iter(
+        {
+            "proposals": [
+                {
+                    "chunk_index": 0,
+                    "reason": "据" * reason_chars,
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {slug: {"name": name}},
+                    },
+                }
+            ]
+        }
+        for slug, name, reason_chars in [
+            ("paid-orders", "已支付订单", 1900),
+            ("new-orders", "新订单", 2100 - patch_characters + extra_characters),
+            ("other-orders", "其他订单", 1),
+        ]
+    )
+
+    run = _run_document_discovery(
+        env, lambda _: next(outputs), overrides={"doc_source_max_chars": 1}
+    )
+
+    assert run["status"] == "completed"
+    assert run["stage_counts"]["doc_llm_batches"] == {"count": 3, "of": 3}
+    assert run["stage_counts"].get("doc_drafts_discarded") == {
+        "count": 3 - len(expected_targets),
+        "of": 3,
+    }
+    assert f"超出预算丢弃草稿 {3 - len(expected_targets)} 条" in run["summary"]
+    assert [draft["target"] for draft in run["candidates"]] == expected_targets
+
+
+def test_document_discovery_schema_reads_do_not_scale(document_discovery, monkeypatch):
+    from semantica_dataagent import corrections, knowledge
+
+    env, _ = document_discovery
+    describe = knowledge.describe
+    persistence_gate = corrections.run_l1_gate
+    reads = []
+    persistence_reads = []
+    persisted_gates = []
+
+    def counted_describe(**kwargs):
+        reads.append(kwargs)
+        return describe(**kwargs)
+
+    def counted_persistence_gate(**kwargs):
+        before = len(reads)
+        report = persistence_gate(**kwargs)
+        persistence_reads.append(len(reads) - before)
+        persisted_gates.append(kwargs["target"])
+        return report
+
+    monkeypatch.setattr(knowledge, "describe", counted_describe)
+    monkeypatch.setattr(corrections, "run_l1_gate", counted_persistence_gate)
+
+    def run_count(count):
+        reads.clear()
+        persistence_reads.clear()
+        persisted_gates.clear()
+        targets = [f"order_count_{count}_{i}" for i in range(count)]
+        output = _document_drafts()
+        patch = output["proposals"][0]["structured_patch"]
+        patch.pop("concepts")
+        patch["metrics"] = {
+            slug: _DOC_METRIC | {"expression": f"COUNT(order_id) + {count * 10 + i}"}
+            for i, slug in enumerate(targets)
+        }
+        run = _run_document_discovery(env, lambda _: output)
+
+        assert run["proposals_created"] == count, run["candidates"]
+        assert persisted_gates == [f"metric:{slug}" for slug in targets]
+        return len(reads), sum(persistence_reads)
+
+    small = run_count(3)
+    large = run_count(6)
+    assert small == large
+    assert small == (2, 0)  # Runner catalog read plus one shared L1 catalog read.
+
+
+def test_document_discovery_schema_cache_isolates_project_generation_and_run(
+    document_discovery, monkeypatch
+):
+    from semantica_dataagent import knowledge, project_context, semantic_overrides
+    from semantica_dataagent.db import Project, sessions
+
+    with sessions().begin() as db:
+        db.add(Project(id="other", name="Other", type="warehouse"))
+
+    contexts = [
+        ("default", "doc_test", "order_id"),
+        ("other", "doc_test", "user_id"),
+        ("default", "doc_next", "amount"),
+    ]
+    columns = {
+        (project, generation): column for project, generation, column in contexts
+    }
+    reads = []
+
+    def describe(*, summary, project_id):
+        assert summary is False
+        key = (project_id, project_context.current_project(project_id).generation)
+        reads.append(key)
+        table = _sample_tables()[0]
+        return [table | {"fields": [{"name": columns[key]}]}]
+
+    monkeypatch.setattr(knowledge, "describe", describe)
+
+    def validate(project, generation, column):
+        with project_context.bind_generation(project, generation):
+            report = semantic_overrides.run_l1_gate(
+                target="metric:order_count",
+                patch="",
+                reason="订单统计依据",
+                structured_patch={
+                    "version": 1,
+                    "metrics": {
+                        "order_count": _DOC_METRIC | {"expression": f"COUNT({column})"}
+                    },
+                },
+                target_kind="override",
+                project_id=project,
+            )
+        assert report.passed, report.errors
+
+    with semantic_overrides.reuse_l1_schema_for_run():
+        for context in [*contexts, contexts[0]]:
+            validate(*context)
+    assert reads == [(project, generation) for project, generation, _ in contexts]
+
+    with semantic_overrides.reuse_l1_schema_for_run():
+        validate(*contexts[0])
+    assert reads[-2:] == [("default", "doc_next"), ("default", "doc_test")]

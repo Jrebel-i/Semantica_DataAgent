@@ -10,6 +10,9 @@ import logging
 import os
 import re
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path, PurePosixPath
@@ -1212,6 +1215,40 @@ def _current_schema_index(project_id: str) -> tuple[_SchemaIndex | None, str | N
     return _SchemaIndex.from_described(described), None
 
 
+_SchemaRead = tuple[_SchemaIndex | None, str | None]
+_run_schema_reads: ContextVar[dict[tuple[str, str], _SchemaRead] | None] = ContextVar(
+    "run_schema_reads", default=None
+)
+
+
+@contextmanager
+def reuse_l1_schema_for_run() -> Iterator[None]:
+    """Share physical schema reads between L1 gates within one discovery run."""
+    reads: dict[tuple[str, str], _SchemaRead] = {}
+    token = _run_schema_reads.set(reads)
+    try:
+        yield
+    finally:
+        reads.clear()
+        _run_schema_reads.reset(token)
+
+
+def _l1_schema_index(project_id: str) -> _SchemaRead:
+    from . import project_context
+
+    reads = _run_schema_reads.get()
+    if reads is None:
+        return _current_schema_index(project_id)
+    generation = project_context.current_project(project_id).generation
+    key = (project_id, generation)
+    if key not in reads:
+        # Keep describe on the generation used for the cache key if a build
+        # publishes before describe reads the project settings.
+        with project_context.bind_generation(project_id, generation):
+            reads[key] = _current_schema_index(project_id)
+    return reads[key]
+
+
 def validate_markdown_relpath(
     raw_path: str,
     *,
@@ -1379,7 +1416,7 @@ def run_l1_gate(
     if normalized_patch is not None and any(
         normalized_patch[section] for section in _SECTION_KEYS if section != "concepts"
     ):
-        schema_index, graph_err = _current_schema_index(project_id)
+        schema_index, graph_err = _l1_schema_index(project_id)
         if schema_index is None or not schema_index.tables:
             # Structured patches require target physical tables/columns in current generation
             if structured_patch is not None:
