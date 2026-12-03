@@ -135,6 +135,10 @@ def load_snapshot(project_id: str | None = None):
         else knowledge.settings(project_id)
     )
     project = project_context.from_values(values)
+    if not project_context.generation_is_readable(
+        project.project_id, project.generation
+    ):
+        return Snapshot(tables=[], edges=[], documents=[])
     version = _build_version(project.project_id)
     key = (
         os.environ["DATAAGENT_DB_PATH"],

@@ -362,7 +362,7 @@ def run_document_source(
     if not project.source_directory_value or not project.source_directory.is_dir():
         result.message = "文档来源已跳过（缺少 source_directory）"
         return result
-    if not project_context.generation_is_built(project_id, project.generation):
+    if not project_context.generation_is_readable(project_id, project.generation):
         result.message = "文档来源已跳过（缺少已构建的知识代）"
         return result
 

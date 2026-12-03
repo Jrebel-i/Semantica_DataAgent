@@ -204,13 +204,22 @@ def test_eval_reads_the_requested_generation_in_search_and_validation(
 
     _seed(tmp_path, monkeypatch)
     _project("alpha", "Alpha", "alpha_new")
-    from semantica_dataagent.db import KnowledgeGeneration, sessions
+    from semantica_dataagent.db import Build, KnowledgeGeneration, sessions
 
     with sessions().begin() as db:
-        db.add_all(
-            KnowledgeGeneration(name=name, project_id="alpha", build_id=index)
-            for index, name in enumerate(("alpha_old", "alpha_new"), 1)
-        )
+        for name in ("alpha_old", "alpha_new"):
+            build = Build(
+                project_id="alpha",
+                generation=name,
+                status="succeeded",
+                started_at="2026-12-01T00:00:00Z",
+                counts="{}",
+            )
+            db.add(build)
+            db.flush()
+            db.add(
+                KnowledgeGeneration(name=name, project_id="alpha", build_id=build.id)
+            )
 
     def search(query, scope, top_k, category, project_id=None):
         generation = project_context.current_project(project_id).generation

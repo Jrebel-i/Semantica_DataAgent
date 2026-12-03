@@ -61,6 +61,7 @@ class Exemption:
 
     query: str
     reason: str
+    projection_only: bool = False
 
 
 WHITELIST = (
@@ -92,6 +93,16 @@ WHITELIST = (
     Exemption(
         query="MERGE (route:{} {name:$index})",
         reason="全文索引升级发布全局读指针，与知识代无关。",
+    ),
+    Exemption(
+        query=(
+            "WITH seed RETURN null AS item, null AS concept_ref, null AS concept_name, "
+            "null AS mapping_description, null AS mapping_condition, "
+            "null AS mapping_is_primary, null AS target_ref, null AS table_ref, "
+            "'none' AS row_kind, true AS visible"
+        ),
+        reason="搜索图扩展的空占位分支只投影常量，seed 已在外层 MATCH 按代限定。",
+        projection_only=True,
     ),
     Exemption(
         query="$batch_size",
@@ -229,7 +240,12 @@ def _audit() -> list[Violation]:
 
 
 def _matching(violation: Violation, entries) -> list[Exemption]:
-    return [entry for entry in entries if entry.query in violation.normalized]
+    return [
+        entry
+        for entry in entries
+        if entry.query in violation.normalized
+        and (not entry.projection_only or not _CYPHER.search(violation.text))
+    ]
 
 
 def _format(violation: Violation) -> str:
@@ -256,7 +272,7 @@ def test_whitelist_entries_are_live_and_reasoned():
     violations = _audit()
     for entry in WHITELIST:
         assert entry.reason.strip(), f"白名单 {entry.query!r} 缺少理由"
-        matched = [v for v in violations if entry.query in v.normalized]
+        matched = [v for v in violations if _matching(v, (entry,))]
         assert matched, f"白名单项已过期，没有任何查询命中: {entry.query!r}"
 
 
@@ -264,7 +280,7 @@ def test_known_gaps_are_live_and_reasoned():
     violations = _audit()
     for entry in KNOWN_GAPS:
         assert entry.reason.strip(), f"已知缺口 {entry.query!r} 缺少说明"
-        matched = [v for v in violations if entry.query in v.normalized]
+        matched = [v for v in violations if _matching(v, (entry,))]
         assert matched, (
             f"已知缺口已不再命中任何查询（可能已修复），请从 KNOWN_GAPS 删除: "
             f"{entry.query!r}"

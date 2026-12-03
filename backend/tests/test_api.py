@@ -887,13 +887,27 @@ def test_search_hit_accepts_all_sources(concept_search_hit):
 
 
 def test_generation_listing_and_switch(client):
-    from semantica_dataagent.db import GenerationPointer, KnowledgeGeneration, sessions
+    from semantica_dataagent.db import (
+        Build,
+        GenerationPointer,
+        KnowledgeGeneration,
+        sessions,
+    )
     from semantica_dataagent.knowledge import settings
 
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
     with sessions().begin() as db:
-        db.add_all([KnowledgeGeneration(name="old"), KnowledgeGeneration(name="new")])
+        for name in ("old", "new"):
+            build = Build(
+                generation=name,
+                status="succeeded",
+                started_at="2026-12-01T00:00:00Z",
+                counts="{}",
+            )
+            db.add(build)
+            db.flush()
+            db.add(KnowledgeGeneration(name=name, build_id=build.id))
         db.add(GenerationPointer(id=1, generation="new"))
     assert c.get("/api/v1/generations").status_code == 401
     response = c.get("/api/v1/generations", headers=headers)

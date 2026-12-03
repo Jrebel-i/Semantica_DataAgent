@@ -604,6 +604,27 @@ def _wire_fake_stores(monkeypatch: pytest.MonkeyPatch, graph_store, vector_store
     monkeypatch.setattr(knowledge, "prune_generations", lambda values: None)
 
 
+def _register_default_snapshot():
+    from semantica_dataagent.db import (
+        Build,
+        GenerationPointer,
+        KnowledgeGeneration,
+        sessions,
+    )
+
+    with sessions().begin() as db:
+        build = Build(
+            generation="default",
+            status="succeeded",
+            started_at="2026-12-01T00:00:00Z",
+            counts="{}",
+        )
+        db.add(build)
+        db.flush()
+        db.add(KnowledgeGeneration(name="default", build_id=build.id))
+        db.add(GenerationPointer(generation="default"))
+
+
 def test_export_ossie_yaml_and_json_pass_schema_with_types_and_extensions(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -615,6 +636,7 @@ def test_export_ossie_yaml_and_json_pass_schema_with_types_and_extensions(
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     initialize()
 
+    _register_default_snapshot()
     graph_store, vector_store = _make_fake_stores()
     _wire_fake_stores(monkeypatch, graph_store, vector_store)
     gen = "default"
@@ -757,6 +779,7 @@ def test_export_disambiguates_cross_db_and_catalog_filters_db_rels_and_builds_ai
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     initialize()
 
+    _register_default_snapshot()
     graph_store, vector_store = _make_fake_stores()
     _wire_fake_stores(monkeypatch, graph_store, vector_store)
     gen = "default"
@@ -1294,6 +1317,7 @@ def test_cli_export_ossie_stdout_atomic_output_help_and_failures(
     assert bad_fmt_exc.value.code != 0
     assert not bad_flag_target.exists()
 
+    _register_default_snapshot()
     graph_store, vector_store = _make_fake_stores()
     _wire_fake_stores(monkeypatch, graph_store, vector_store)
     monkeypatch.setattr(
@@ -1656,6 +1680,7 @@ def test_export_rejects_invalid_schema_before_returning_or_writing(
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     cli.initialize()
 
+    _register_default_snapshot()
     graph_store, vector_store = _make_fake_stores()
     _wire_fake_stores(monkeypatch, graph_store, vector_store)
     monkeypatch.setattr(

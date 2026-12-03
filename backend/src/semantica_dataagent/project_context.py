@@ -30,8 +30,10 @@ from pathlib import Path
 from typing import Any
 
 from cryptography.fernet import Fernet
+from sqlalchemy.orm import Session
 
 from .db import (
+    Build,
     KnowledgeGeneration,
     PluginConfig,
     Project,
@@ -1102,16 +1104,77 @@ def delete_project_eval_directory(project_id: str) -> None:
         shutil.rmtree(eval_dir)
 
 
-def generation_is_built(project_id: str, generation: str) -> bool:
-    """True when the generation has been produced by a successful build."""
-    with sessions()() as db:
-        row = db.get(KnowledgeGeneration, generation)
-        return bool(
-            row is not None
-            and row.project_id == project_id
-            and row.build_id is not None
-            and not row.deleting
+def generation_access_error(row: KnowledgeGeneration, project_id: str) -> str | None:
+    if row.project_id != project_id:
+        return "Generation belongs to another project"
+    if row.deleting:
+        return "Generation is being deleted"
+    return None
+
+
+def successful_generation_build(db: Session, row: KnowledgeGeneration) -> Build | None:
+    if not row.build_id:
+        return None
+    build = db.get(Build, row.build_id)
+    if (
+        build is not None
+        and build.status == "succeeded"
+        and build.project_id == row.project_id
+        and build.generation == row.name
+    ):
+        return build
+    return None
+
+
+def _generation_is_readable(
+    db: Session,
+    project_id: str,
+    generation: str,
+    *,
+    allow_candidate: bool,
+    allow_legacy: bool = False,
+) -> bool:
+    row = db.get(KnowledgeGeneration, generation)
+    if row is None or generation_access_error(row, project_id) is not None:
+        return False
+    if row.build_id is None:
+        # 0009 registered the default project's current generation. 0010
+        # left both fields NULL when no matching successful build existed.
+        if (
+            not allow_legacy
+            or project_id != DEFAULT_PROJECT_ID
+            or row.created_at is not None
+        ):
+            return False
+        pointer = generation_pointer(db, project_id)
+        setting = db.get(Setting, GENERATION_KEY)
+        return (
+            pointer is not None
+            and pointer.generation == generation
+            and setting is not None
+            and setting.value == generation
         )
+    if row.build_id == 0:
+        return allow_candidate
+    return successful_generation_build(db, row) is not None
+
+
+def generation_is_readable(project_id: str, generation: str) -> bool:
+    """Check the resolved generation before querying a knowledge store."""
+    with sessions()() as db:
+        return _generation_is_readable(
+            db,
+            project_id,
+            generation,
+            allow_candidate=bound_generation(project_id) == generation,
+            allow_legacy=True,
+        )
+
+
+def generation_is_built(project_id: str, generation: str) -> bool:
+    """Check an explicitly requested evaluation generation before binding it."""
+    with sessions()() as db:
+        return _generation_is_readable(db, project_id, generation, allow_candidate=True)
 
 
 def recover_projects() -> None:

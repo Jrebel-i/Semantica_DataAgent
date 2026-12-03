@@ -314,11 +314,8 @@ def _query_graph_snapshot(
         else knowledge.settings(project_id)
     )
     project = project_context.from_values(values, project_id)
-    if (
-        project.project_id != project_context.DEFAULT_PROJECT_ID
-        and not project_context.generation_is_built(
-            project.project_id, project.generation
-        )
+    if not project_context.generation_is_readable(
+        project.project_id, project.generation
     ):
         raise EmptyKnowledgeGenerationError(
             f"项目 {project_id!r} 当前知识代尚无已构建的物理表"
