@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import select
 import signal
 import sqlite3
@@ -5151,7 +5152,19 @@ def document_discovery(env, monkeypatch):
             ]
             if "count(" in query:
                 return [{"total": len(selected)}]
-            return selected[: params["limit"]]
+            selected = selected[: params["limit"]]
+            if "AS document_safe" in query:
+                return [
+                    row
+                    | {
+                        "document_safe": not re.fullmatch(
+                            params["private_key_document_pattern"],
+                            row.get("document_content", ""),
+                        )
+                    }
+                    for row in selected
+                ]
+            return selected
         if "SDAConcept" in query:
             return [{"ref": "concept:orders", "name": "订单"}]
         raise AssertionError(query)
@@ -5413,6 +5426,170 @@ def test_document_discovery_budgets_batches_and_scrubs_chunks(document_discovery
         "doc_llm_batches": {"count": 2, "of": 2},
     }
     assert "文档块 3/4，文档字符 92/130" in run["summary"]
+
+
+@pytest.fixture
+def document_model_payloads(monkeypatch):
+    from semantica_dataagent import knowledge_synthesizer
+
+    payloads = []
+
+    def capture(_provider, _prompt, payload):
+        payloads.append(payload)
+        return {"proposals": []}
+
+    monkeypatch.setattr(
+        knowledge_synthesizer, "resolve_llm_provider", lambda *args, **kwargs: {}
+    )
+    monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", capture)
+    return payloads
+
+
+@pytest.mark.parametrize(
+    ("example", "sensitive"),
+    [
+        (
+            "联系synthetic.person@example.invalid处理",
+            ("synthetic.person@example.invalid",),
+        ),
+        ("手机+86 138-0013-8000可用", ("+86 138-0013-8000", "138-0013-8000")),
+        ("手机13800138000可用", ("13800138000",)),
+        ("证件99010119900101001X已校验", ("99010119900101001X",)),
+        (
+            (
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nU1lOVEhFVElDLUtFWQ==\n"
+                "U0VDT05ELUxJTkU=\n-----END OPENSSH PRIVATE KEY-----"
+            ),
+            ("U1lOVEhFVElDLUtFWQ==", "U0VDT05ELUxJTkU=", "PRIVATE KEY-----"),
+        ),
+        (
+            "-----BEGIN PRIVATE KEY-----\nVW5jbG9zZWRTYW1wbGU=",
+            ("VW5jbG9zZWRTYW1wbGU=", "PRIVATE KEY-----"),
+        ),
+        ('"client_secret": "synthetic with spaces"', ("synthetic with spaces",)),
+        ("Basic U1lOVEhFVElDOkJBU0lD", ("U1lOVEhFVElDOkJBU0lD",)),
+        (
+            "https://example.invalid/?X-Amz-Signature=made-up-signature",
+            ("made-up-signature",),
+        ),
+        (
+            "eyJzdWIiOiJzeW50aGV0aWMifQ.eyJmb28iOiJiYXIifQ.c3ludGhldGlj",
+            ("eyJmb28iOiJiYXIifQ",),
+        ),
+        ("Bearer synthetic-token-531", ("synthetic-token-531",)),
+    ],
+    ids=[
+        "email",
+        "phone-formatted",
+        "phone",
+        "id",
+        "pem",
+        "open-pem",
+        "assignment",
+        "basic",
+        "signature",
+        "jwt",
+        "bearer",
+    ],
+)
+def test_document_discovery_redacts_external_model_payload(
+    document_discovery, document_model_payloads, monkeypatch, example, sensitive
+):
+    from semantica_dataagent import knowledge
+
+    env, rows = document_discovery
+    rows[0].update(content=f"正文 {example}", section=f"章节 {example}")
+    execute = knowledge.execute
+    monkeypatch.setattr(
+        knowledge,
+        "execute",
+        lambda graph, query, params: (
+            [{"ref": f"concept:{example}", "name": example}]
+            if "SDAConcept" in query
+            else execute(graph, query, params)
+        ),
+    )
+    monkeypatch.setattr(
+        knowledge,
+        "describe",
+        lambda **_: [{"ref": f"table:{example}", "fields": [{"name": example}]}],
+    )
+
+    assert _run_document_discovery(env, None)["status"] == "completed"
+    (payload,) = document_model_payloads
+    assert payload.keys() == {"chunks", "sections", "concepts", "tables"}
+    assert payload["chunks"][0].startswith("正文 ")
+    assert payload["sections"][0].startswith("章节 ")
+    assert payload["concepts"] and payload["tables"][0]["columns"]
+    serialized = json.dumps(payload, ensure_ascii=False)
+    assert all(serialized.count(value) == 0 for value in sensitive)
+
+
+def test_document_discovery_rejects_split_private_key(
+    document_discovery, document_model_payloads
+):
+    from semantica_dataagent import markdown
+
+    env, rows = document_discovery
+    clean = rows[0]["content"]
+    document = (
+        "-----BEGIN RSA PRIVATE KEY-----\n"
+        + "U1lOVEhFVElDLUtFWQ==\n" * 100
+        + "-----END RSA PRIVATE KEY-----"
+    )
+    parts = markdown.chunks(document)
+    assert len(parts) >= 3 and "PRIVATE KEY" not in parts[1]["content"]
+    rows.insert(
+        0,
+        {
+            "document_ref": "document:metrics/synthetic.md",
+            "document_content": document,
+            "chunk_ref": "document:metrics/synthetic.md#chunk-2",
+            "section": "合成数据",
+            "content": parts[1]["content"],
+        },
+    )
+
+    assert _run_document_discovery(env, None)["status"] == "completed"
+    (payload,) = document_model_payloads
+    assert payload["chunks"] == [clean]
+
+
+def test_document_discovery_preserves_sample_and_business_numbers(
+    document_discovery, document_model_payloads
+):
+    env, rows = document_discovery
+    sample = rows[0]["content"]
+    numbers = (
+        "订单 ORD-13800138000、138001380001234567890、123456789012345678、"
+        "v13800138000.2、2026-12-03、192.0.2.31、2001:db8::1，basic information"
+    )
+    rows[0]["section"] = numbers
+
+    assert _run_document_discovery(env, None)["status"] == "completed"
+    (payload,) = document_model_payloads
+    assert (
+        hashlib.sha256(payload["chunks"][0].encode()).digest()
+        == hashlib.sha256(sample.encode()).digest()
+    )
+    assert payload["sections"] == [numbers]
+
+
+def test_document_discovery_redacts_before_character_budget(
+    document_discovery, document_model_payloads
+):
+    env, rows = document_discovery
+    rows[0].update(content="正文", section="person@example.invalid")
+
+    assert (
+        _run_document_discovery(env, None, overrides={"doc_source_max_chars": 12})[
+            "status"
+        ]
+        == "completed"
+    )
+    (payload,) = document_model_payloads
+    assert payload["chunks"] == ["正文"]
+    assert payload["sections"] == ["[REDACTED]"]
 
 
 @pytest.mark.parametrize(

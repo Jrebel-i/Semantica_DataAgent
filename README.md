@@ -117,6 +117,7 @@ pnpm --dir web dev
 ## 接入自己的数据
 
 - **已有指标手册或业务规范**：按示例的 `knowledge/` 目录组织 Markdown。只做文档问答时可创建文档型项目，按团队划分知识范围。[示例知识目录](samples/demo/knowledge/)
+- **用文档生成知识草稿**：数仓项目可在知识发现中启用文档来源。[发往外部模型的数据](docs/discovery-model-data.md)
 - **已有数仓元数据**：将表、字段、任务和依赖整理为标准 JSON，与 Markdown 一起构建。已有 Apache Ossie 语义模型的团队也可以启用 `ossie` 适配器。[数据格式](schemas/README.md) · [样例文件](samples/demo/)
 - **需要执行查询**：为数仓项目配置查询执行器及相应凭据。Agent 可以先提出查询计划，经用户确认后执行。仓库内置 DTB AI Gateway 执行器，其他数据平台可以通过 Python 插件接入。[插件接口](docs/plugins.md)
 

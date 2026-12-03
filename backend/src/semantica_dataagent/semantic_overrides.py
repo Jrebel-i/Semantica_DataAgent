@@ -102,6 +102,54 @@ def scrub_untrusted_text(value: str) -> str:
     return cleaned
 
 
+_PRIVATE_KEY_LABEL = r"[A-Z0-9 ]*PRIVATE KEY"
+DOCUMENT_PRIVATE_KEY_PATTERN = rf"(?is).*-----(?:BEGIN|END) {_PRIVATE_KEY_LABEL}-----.*"
+_DOCUMENT_PRIVATE_KEY_BLOCK = re.compile(
+    rf"-----BEGIN ({_PRIVATE_KEY_LABEL})-----.*?(?:-----END \1-----|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+_DOCUMENT_CREDENTIALS = (
+    re.compile(
+        r"""(?i)\bauthorization["']?[ \t]*[:=][ \t]*["']?"""
+        r"(?:basic|bearer)[ \t]+[A-Za-z0-9._~+/=-]+"
+    ),
+    re.compile(r"\bBasic[ \t]+[A-Za-z0-9+/]{8,}={0,2}"),
+    re.compile(r"(?<![A-Za-z0-9_-])eyJ[\w-]+\.[\w-]+\.[\w-]+", re.ASCII),
+    re.compile(
+        r"(?i)(?<![A-Za-z0-9_-])"
+        r"(?:[A-Za-z0-9]+[-_])*(?:password|passwd|pwd|secret|token|"
+        r"api[-_]?key|access[-_]?key(?:[-_]id)?|private[-_]?key|client[-_]?secret|"
+        r"credential|signature|sig)[\"']?[ \t]*[:=][ \t]*"
+        r"""(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"'&,;<>|)\]}]+)"""
+    ),
+)
+# ASCII identifier boundaries still allow matches next to Chinese prose.
+_NUMBER_START = r"(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][.-])"
+_NUMBER_END = r"(?![A-Za-z0-9_]|\.[0-9])"
+_DOCUMENT_PERSONAL_INFO = (
+    re.compile(
+        r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@"
+        r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+        r"[A-Za-z]{2,63}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"
+    ),
+    re.compile(
+        rf"{_NUMBER_START}(?:(?:\+?86)[ -]?)?1[3-9][0-9](?:[ -]?[0-9]{{4}}){{2}}{_NUMBER_END}"
+    ),
+    re.compile(
+        rf"{_NUMBER_START}[1-9][0-9]{{5}}(?:18|19|20)[0-9]{{2}}"
+        rf"(?:0[1-9]|1[0-2])(?:0[1-9]|[12][0-9]|3[01])[0-9]{{3}}[0-9Xx]{_NUMBER_END}"
+    ),
+)
+
+
+def scrub_document_model_text(value: str) -> str:
+    """Redact document draft input before any model payload truncation."""
+    cleaned = _DOCUMENT_PRIVATE_KEY_BLOCK.sub("[REDACTED]", str(value or ""))
+    for pattern in (*_DOCUMENT_CREDENTIALS, *_DOCUMENT_PERSONAL_INFO):
+        cleaned = pattern.sub("[REDACTED]", cleaned)
+    return scrub_untrusted_text(cleaned)
+
+
 @dataclass(frozen=True)
 class OverrideApplyResult:
     """Result of overlaying structured semantic overrides onto build records."""
