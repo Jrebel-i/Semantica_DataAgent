@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 import os
@@ -20,9 +21,10 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import text
+from sqlalchemy import select, text
+from sqlalchemy.exc import IntegrityError
 
-from . import knowledge, project_context
+from . import knowledge, markdown, project_context
 from .api_time import UtcDatetime
 from .auth import Requester
 from .auth import current_requester as rest_requester
@@ -347,6 +349,87 @@ def propose_correction(
     )
 
 
+def _changed_document_sections(original: str, patch: str) -> list[tuple[str, ...]]:
+    """Use the Markdown heading paths addressed by a full-document replacement."""
+    if not original:
+        return []
+
+    def sections(content: str) -> dict[tuple[str, ...], list[str]]:
+        result: dict[tuple[str, ...], list[str]] = {}
+        for part in markdown.chunks(content):
+            result.setdefault(tuple(part["section"]), []).extend(
+                line.strip() for line in part["content"].splitlines() if line.strip()
+            )
+        return result
+
+    before, after = sections(original), sections(patch)
+    return sorted(
+        key for key in before.keys() | after.keys() if before.get(key) != after.get(key)
+    )
+
+
+def _evolution_queue_id(
+    project_id: str,
+    plugin: str,
+    trace_ids: list[str],
+    kind: TargetKind,
+    target: str,
+    change: object,
+) -> str:
+    payload = json.dumps(
+        [project_id, plugin, sorted(set(trace_ids)), kind, target, change],
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()[:32]
+
+
+def _enqueued_evolution_proposal(
+    project_id: str, proposal_id: str
+) -> dict[str, Any] | None:
+    with sessions()() as db:
+        row = db.get(CorrectionProposal, proposal_id)
+        if row is None or row.project_id != project_id or row.source != "evolution":
+            return None
+        return _already_enqueued(row)
+
+
+def _already_enqueued(row: CorrectionProposal) -> dict[str, Any]:
+    view = ProposalView.model_validate(row)
+    return {
+        **view.model_dump(mode="json"),
+        "proposal_id": row.id,
+        "already_enqueued": True,
+    }
+
+
+def _legacy_evolution_document(
+    project_id: str, path: str, plugin: str, trace_ids: list[str], patch: str
+) -> dict[str, Any] | None:
+    with sessions()() as db:
+        rows = db.scalars(
+            select(CorrectionProposal).where(
+                CorrectionProposal.project_id == project_id,
+                CorrectionProposal.source == "evolution",
+                CorrectionProposal.target_kind == "document",
+                CorrectionProposal.source_path == path,
+            )
+        )
+        for row in rows:
+            evidence = ProposalView.model_validate(row).evidence or {}
+            trigger = evidence.get("trigger_evidence") or {}
+            if (
+                trigger.get("trace_source_plugin") == plugin
+                and sorted(set(trigger.get("trace_ids") or []))
+                == sorted(set(trace_ids))
+                and _changed_document_sections(
+                    row.original, row.original_patch or row.patch
+                )
+                == _changed_document_sections(row.original, patch)
+            ):
+                return _already_enqueued(row)
+    return None
+
+
 def propose_in_project(
     project_id: str,
     target: Text,
@@ -498,6 +581,35 @@ def propose_in_project(
                     if cand.is_file():
                         original = cand.read_text(encoding="utf-8")
 
+    trace_ids = (evidence or {}).get("trace_ids")
+    plugin = (evidence or {}).get("trace_source_plugin")
+    evolution_idempotent = (
+        source == "evolution"
+        and proposal_id is None
+        and bool(trace_ids)
+        and bool(plugin)
+        and (doc_source_path is not None or parsed_patch is not None)
+    )
+    if evolution_idempotent:
+        assert isinstance(trace_ids, list) and isinstance(plugin, str)
+        proposal_id = _evolution_queue_id(
+            project_id,
+            plugin,
+            trace_ids,
+            resolved_kind,
+            doc_source_path or target,
+            _changed_document_sections(original, patch_text)
+            if doc_source_path is not None
+            else parsed_patch,
+        )
+        existing = _enqueued_evolution_proposal(project_id, proposal_id)
+        if existing is None and doc_source_path is not None:
+            existing = _legacy_evolution_document(
+                project_id, doc_source_path, plugin, trace_ids, patch_text
+            )
+        if existing is not None:
+            return existing
+
     gate_report = run_l1_gate(
         target=target,
         patch=patch_text,
@@ -596,40 +708,48 @@ def propose_in_project(
     }
 
     proposal_id = proposal_id or uuid.uuid4().hex
-    with sessions().begin() as db:
-        row = CorrectionProposal(
-            id=proposal_id,
-            project_id=project_id,
-            owner_id=requester.id,
-            conversation_id=resolved_conversation_id,
-            knowledge_gap_id=knowledge_gap_id,
-            target=target,
-            patch=patch_text,
-            original_patch=patch_text,
-            original=original,
-            diff=diff,
-            reason=reason,
-            status="pending",
-            source=source,
-            target_kind=resolved_kind,
-            source_path=(
-                doc_source_path
-                if resolved_kind == "document"
-                else (
-                    OVERRIDE_RELATIVE_PATH
-                    if resolved_kind == "override" and project.source_directory_value
+    try:
+        with sessions().begin() as db:
+            row = CorrectionProposal(
+                id=proposal_id,
+                project_id=project_id,
+                owner_id=requester.id,
+                conversation_id=resolved_conversation_id,
+                knowledge_gap_id=knowledge_gap_id,
+                target=target,
+                patch=patch_text,
+                original_patch=patch_text,
+                original=original,
+                diff=diff,
+                reason=reason,
+                status="pending",
+                source=source,
+                target_kind=resolved_kind,
+                source_path=(
+                    doc_source_path
+                    if resolved_kind == "document"
+                    else (
+                        OVERRIDE_RELATIVE_PATH
+                        if resolved_kind == "override"
+                        and project.source_directory_value
+                        else None
+                    )
+                ),
+                structured_patch=(
+                    json.dumps(stored_structured_patch, ensure_ascii=False)
+                    if stored_structured_patch is not None
                     else None
-                )
-            ),
-            structured_patch=(
-                json.dumps(stored_structured_patch, ensure_ascii=False)
-                if stored_structured_patch is not None
-                else None
-            ),
-            gate_report=json.dumps(gate_payload, ensure_ascii=False),
-        )
-        db.add(row)
-        db.flush()
+                ),
+                gate_report=json.dumps(gate_payload, ensure_ascii=False),
+            )
+            db.add(row)
+            db.flush()
+    except IntegrityError:
+        if evolution_idempotent:
+            existing = _enqueued_evolution_proposal(project_id, proposal_id)
+            if existing is not None:
+                return existing
+        raise
 
     if not require_review:
         assert author is not None
@@ -879,7 +999,7 @@ def reject(
         project_context.ProjectContext,
         Depends(project_permission_scope("correction.review")),
     ],
-    requester: Annotated[object, Depends(rest_requester)],
+    requester: Annotated[Requester, Depends(rest_requester)],
 ):
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -1025,6 +1145,7 @@ def _recover_git_applying_row(row_snapshot: _ApplyingSnapshot) -> None:
         elif any(item != source_path for item in staged):
             raise ValueError("Unrelated staged changes prevent correction recovery")
         if staged:
+            assert source_path is not None
             if (target_kind == "document" or journal is not None) and git(
                 root, "show", f":{source_path}"
             ).decode() != after_content:
@@ -1327,6 +1448,7 @@ def _apply_proposal(
                 row, effective_patch, structured_override
             )
             if patch_override is None and structured_override is not None:
+                assert effective_structured is not None
                 effective_patch = dump_overrides_yaml(effective_structured)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
@@ -1572,7 +1694,7 @@ def approve(
         project_context.ProjectContext,
         Depends(project_permission_scope("correction.review")),
     ],
-    requester: Annotated[object, Depends(rest_requester)],
+    requester: Annotated[Requester, Depends(rest_requester)],
     body: Approval | None = None,
 ):
     project_id = scope.project_id
@@ -1764,7 +1886,7 @@ def revert(
         project_context.ProjectContext,
         Depends(project_permission_scope("correction.review")),
     ],
-    requester: Annotated[object, Depends(rest_requester)],
+    requester: Annotated[Requester, Depends(rest_requester)],
 ):
     project_id = scope.project_id
     with sessions().begin() as db:

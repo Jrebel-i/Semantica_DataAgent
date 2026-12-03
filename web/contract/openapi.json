@@ -5024,6 +5024,39 @@
       },
       "EvolutionRunView": {
         "properties": {
+          "catalog_deferred": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Deferred"
+          },
+          "catalog_pending_batches": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Pending Batches"
+          },
+          "catalog_retried": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Retried"
+          },
           "conversations_after_filter": {
             "anyOf": [
               {
@@ -5211,6 +5244,18 @@
           "trigger_type": {
             "title": "Trigger Type",
             "type": "string"
+          },
+          "watermark_after": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Watermark After"
           },
           "window_since": {
             "anyOf": [

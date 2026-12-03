@@ -141,6 +141,10 @@ class EvolutionRunView(BaseModel):
     proposals_generated: int | None = None
     duplicates_skipped: int | None = None
     l1_rejected: int | None = None
+    catalog_deferred: int | None = None
+    catalog_retried: int | None = None
+    catalog_pending_batches: int | None = None
+    watermark_after: UtcDatetime | None = None
     proposal_ids: list[str] = Field(default_factory=list)
     proposal_id: str | None = None
     window_since: UtcDatetime | None = None
@@ -325,8 +329,6 @@ def list_trace_source_plugins(_: Annotated[str, Depends(current_user)]):
         )
         if category == "trace_source"
     ]
-
-
 
 
 @router.get(

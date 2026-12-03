@@ -10,7 +10,6 @@ from typing import Any, ClassVar
 
 import pytest
 from cryptography.fernet import Fernet
-
 from semantica_dataagent.storage_errors import StorageUnavailable
 
 
@@ -700,9 +699,8 @@ def test_legacy_truncation_preserves_watermark_and_scheduled_claim_is_atomic(
 
 
 def _run_with_langfuse(monkeypatch, handler, *, page_size=1):
-    from test_trace_sources import _make_source
-
     from semantica_dataagent import evolution_runner
+    from test_trace_sources import _make_source
 
     source = _make_source(handler)
     monkeypatch.setattr(
@@ -739,7 +737,6 @@ def test_langfuse_run_reports_scan_terminal_state(
     tmp_path, monkeypatch, rows, reason, no_content
 ):
     import httpx
-
     from semantica_dataagent import evolution_runner, knowledge_synthesizer
 
     _setup_env(tmp_path, monkeypatch)
@@ -850,7 +847,6 @@ def test_delayed_update_cannot_skip_older_page_and_same_second_traces(
     tmp_path, monkeypatch
 ):
     import httpx
-
     from semantica_dataagent import evolution_runner
     from semantica_dataagent.db import (
         CorrectionProposal,
@@ -1042,7 +1038,6 @@ def test_cursor_loop_splits_windows_and_preserves_contiguous_coverage(
     tmp_path, monkeypatch
 ):
     import httpx
-
     from semantica_dataagent import (
         evolution_runner,
         knowledge_synthesizer,
@@ -1247,12 +1242,19 @@ def run_concept_evolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
                 )
             ]
 
-    def run(proposals, *, project_type="warehouse"):
+    def run(proposals, *, project_type="warehouse", documents=(), **options):
         project_id = "conceptdocs" if project_type == "document" else "concepts"
         _seed_project(project_id, source_dir=src, project_type=project_type)
+        for document in documents:
+            path = src / document["source_file"]
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(document["content"], encoding="utf-8")
+        if documents:
+            _mock_graph(monkeypatch, list(documents), tables)
         result = evolution_runner.run_evolution(
             project_id,
-            trace_source=TraceSource(),
+            trace_source=options.pop("trace_source", TraceSource()),
+            **options,
             llm_fn=lambda ctx: proposals(ctx) if callable(proposals) else proposals,
             created_by=_admin_id(),
         )
@@ -1406,7 +1408,7 @@ def test_trace_evolution_requires_schema_only_for_concept_mappings(
         {"proposals": [_concept_proposal("net-order-value", **concept)]}
     )
     if with_mapping:
-        assert result["status"] == "failed", result
+        assert result["status"] == "incomplete", result
         assert "schema unavailable" in result["error"]
         assert result["proposal_ids"] == []
         assert queued == []
@@ -1451,7 +1453,7 @@ def test_trace_evolution_preserves_document_proposal_when_schema_is_unavailable(
             ]
         }
     )
-    assert result["status"] == "failed", result
+    assert result["status"] == "incomplete", result
     assert "schema unavailable" in result["error"]
     assert result["l1_rejected"] == 0
     assert result["proposals_created"] == 1
@@ -1459,6 +1461,194 @@ def test_trace_evolution_preserves_document_proposal_when_schema_is_unavailable(
     assert result["proposal_ids"] == [proposal.id]
     assert proposal.target_kind == "document"
     assert proposal.status == "pending"
+
+
+def _retry_document(path, patch):
+    return {
+        "route": "new_document",
+        "new_doc_path": f"knowledge/rules/{path}.md",
+        "reason": patch,
+        "patch": patch,
+    }
+
+
+def test_catalog_retry_deduplicates_rewritten_documents(
+    run_concept_evolution, monkeypatch
+):
+    from semantica_dataagent import knowledge
+
+    def unavailable(*args, **kwargs):
+        raise StorageUnavailable("schema unavailable")
+
+    monkeypatch.setattr(knowledge, "describe", unavailable)
+    mapping = _concept_proposal(
+        "net-order-value",
+        name="成交金额",
+        maps_to=[{"ref": "field:hive.shop.orders.net_amount"}],
+    )
+    first, queued = run_concept_evolution(
+        {"proposals": [mapping, _retry_document("net", "# 净额\n\n扣掉退款。")]}
+    )
+    assert first["proposals_created"] == 1
+    assert len(queued) == 1
+
+    second, queued = run_concept_evolution(
+        {
+            "proposals": [
+                _retry_document(
+                    "net", "# Settlement\n\nReconcile with payable totals."
+                ),
+                _retry_document("refunds", "# Refunds\n\nUse the debit ledger."),
+            ]
+        },
+        since=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert len(queued) == 2
+    assert second["proposals_created"] == 1
+    assert second["duplicates_skipped"] == 1
+
+
+@pytest.mark.parametrize("legacy_id", [False, True], ids=["stable-id", "legacy-id"])
+def test_document_replay_after_success_keeps_distinct_sections(
+    run_concept_evolution, legacy_id
+):
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    document = {
+        "ref": "document:rules/amounts.md",
+        "source_file": "knowledge/rules/amounts.md",
+        "content": "# 净额\n\n甲。\n\n# 退款\n\n乙。\n",
+    }
+
+    def change(patch, reason):
+        return {
+            "route": "existing_document",
+            "target": document["ref"],
+            "patch": patch,
+            "reason": reason,
+        }
+
+    first, _ = run_concept_evolution(
+        {"proposals": [change("# 净额\n\n扣掉退款。\n\n# 退款\n\n乙。\n", "净额定义")]},
+        documents=[document],
+    )
+    (prior_id,) = first["proposal_ids"]
+    assert first["status"] == "succeeded"
+    if legacy_id:
+        with sessions().begin() as db:
+            row = db.get(CorrectionProposal, prior_id)
+            assert row is not None
+            row.id = prior_id = "legacy-random-id"
+
+    second, queued = run_concept_evolution(
+        {
+            "proposals": [
+                change(
+                    "# 净额\n\nSum the settled ledger after returns.\n\n# 退款\n\n乙。\n",
+                    "Settlement basis",
+                ),
+                change(
+                    "# 净额\n\n甲。\n\n# 退款\n\nRequire a debit receipt.\n",
+                    "Refund evidence",
+                ),
+            ]
+        }
+    )
+    assert second["status"] == "succeeded", second
+    assert second["proposals_generated"] == 2
+    assert second["proposals_created"] == 1
+    assert second["duplicates_skipped"] == 1
+    assert sorted(proposal.id for proposal in queued) == sorted(
+        [prior_id, *second["proposal_ids"]]
+    )
+
+
+def test_catalog_retry_keeps_later_batches_moving(run_concept_evolution, monkeypatch):
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.db import ProjectEvolutionConfig, sessions
+    from semantica_dataagent.plugins import TraceBatch, TraceConversation, TraceMessage
+
+    started = datetime(2026, 1, 1, tzinfo=UTC)
+
+    class TraceSource:
+        id = "catalog-retry"
+
+        def fetch_traces_with_stats(self, query):
+            return TraceBatch(
+                [
+                    TraceConversation(
+                        trace_id=name,
+                        project_id=query.project_id,
+                        started_at=stamp,
+                        messages=[TraceMessage(role="user", content=name)],
+                    )
+                    for name, stamp in (
+                        ("mapping", started),
+                        ("document", started + timedelta(seconds=1)),
+                    )
+                    if (query.since is None or stamp >= query.since)
+                    and stamp < query.until
+                ],
+                complete=True,
+                trace_total=2,
+            )
+
+    catalog = knowledge.describe
+    catalog_attempts: set[int] = set()
+
+    def flaky_catalog(*args, **kwargs):
+        catalog_attempts.add(attempt)
+        if attempt <= 2:
+            raise StorageUnavailable("schema unavailable")
+        return catalog(*args, **kwargs)
+
+    monkeypatch.setattr(knowledge, "describe", flaky_catalog)
+    responses = iter(
+        [
+            {
+                "proposals": [
+                    _concept_proposal(
+                        "net-order-value",
+                        name="成交金额",
+                        maps_to=[{"ref": "field:hive.shop.orders.net_amount"}],
+                    ),
+                    _retry_document("net", "# 净额\n\n扣掉退款。"),
+                ]
+            },
+            {
+                "proposals": [
+                    _retry_document("refunds", "# Refunds\n\nUse the debit ledger.")
+                ]
+            },
+        ]
+    )
+    source = TraceSource()
+    for attempt, (status, new, generated, deferred, retried, queued_count) in enumerate(
+        [
+            ("incomplete", 2, 3, 1, 0, 2),
+            ("incomplete", 0, 0, 1, 1, 2),
+            ("succeeded", 1, 0, 0, 1, 3),
+        ],
+        start=1,
+    ):
+        now = started + timedelta(minutes=attempt * 2)
+        result, queued = run_concept_evolution(
+            lambda _: next(responses), trace_source=source, now=now, batch_size=1
+        )
+        assert result["proposals_created"] == new, result
+        assert result["status"] == status, result
+        assert result["proposals_generated"] == generated
+        assert result["catalog_deferred"] == deferred
+        assert result["catalog_retried"] == retried
+        assert generated + retried == (
+            new + result["duplicates_skipped"] + result["l1_rejected"] + deferred
+        )
+        assert len(queued) == queued_count
+        with sessions()() as db:
+            config = db.get(ProjectEvolutionConfig, "concepts")
+            assert config is not None
+            assert config.last_trace_timestamp.replace(tzinfo=UTC) == now
+    assert catalog_attempts == {1, 2, 3}
 
 
 def test_trace_evolution_document_project_skips_concept_override(run_concept_evolution):

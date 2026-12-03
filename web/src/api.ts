@@ -3822,6 +3822,12 @@ export interface components {
         };
         /** EvolutionRunView */
         EvolutionRunView: {
+            /** Catalog Deferred */
+            catalog_deferred?: number | null;
+            /** Catalog Pending Batches */
+            catalog_pending_batches?: number | null;
+            /** Catalog Retried */
+            catalog_retried?: number | null;
             /** Conversations After Filter */
             conversations_after_filter?: number | null;
             /**
@@ -3884,6 +3890,8 @@ export interface components {
             traces_fetched: number;
             /** Trigger Type */
             trigger_type: string;
+            /** Watermark After */
+            watermark_after?: string | null;
             /** Window Since */
             window_since?: string | null;
             /** Window Until */
