@@ -2577,6 +2577,8 @@ export interface components {
              * @enum {string}
              */
             build_type: "full" | "incremental";
+            /** Correction Proposal Id */
+            correction_proposal_id: string | null;
             /** Counts */
             counts: {
                 [key: string]: number;
@@ -6243,6 +6245,7 @@ export interface operations {
                 limit?: number;
                 include_parse_failures?: boolean;
                 include_logs?: boolean;
+                correction_proposal_id?: string | null;
                 project?: string | null;
             };
             header?: never;

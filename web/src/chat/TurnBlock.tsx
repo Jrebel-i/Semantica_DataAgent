@@ -55,6 +55,7 @@ function hasLocalValidatedSql(turn: TurnBlockTurn, sqlCount: number): boolean {
 
 export function TurnBlock<T extends TurnBlockTurn = Turn>({
   turn,
+  anchorId,
   messages,
   copied,
   onCopy,
@@ -72,6 +73,7 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
   readOnly = false,
 }: {
   turn: T;
+  anchorId?: string;
   messages: Messages;
   copied: string;
   onCopy: (sql: string) => void;
@@ -116,7 +118,11 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
     : rawSql;
   const planExpired = plan ? expiredPlans.includes(plan.id) : false;
   return (
-    <article className="turn">
+    <article
+      className="turn"
+      id={anchorId}
+      tabIndex={anchorId ? -1 : undefined}
+    >
       <div className="message" data-role="user">
         <span className="avatar user" aria-hidden="true">
           我

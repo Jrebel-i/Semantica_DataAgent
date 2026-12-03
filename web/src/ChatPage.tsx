@@ -73,6 +73,7 @@ export function ChatPage({
   sessionTarget,
   newTarget,
   initialConversationId = "",
+  initialTurnAnchor = "",
   pendingConceptQuestion,
   onConsumeConceptQuestion,
   onNavigateChat,
@@ -88,10 +89,15 @@ export function ChatPage({
   sessionTarget?: HTMLElement | null;
   newTarget?: HTMLElement | null;
   initialConversationId?: string;
+  initialTurnAnchor?: string;
   pendingConceptQuestion?: ConceptQuestionDraft | null;
   onConsumeConceptQuestion?: () => void;
   onNavigateChat?: (conversationId?: string, replace?: boolean) => void;
-  onNavigateKnowledge?: (ref?: string, project?: string) => void;
+  onNavigateKnowledge?: (
+    ref?: string,
+    project?: string,
+    origin?: { conversationId: string; turnId: number },
+  ) => void;
   onNavigatePersonalSettings?: () => void;
   language?: Language;
   onChangeLanguage?: () => void;
@@ -286,6 +292,41 @@ export function ChatPage({
     messages: t,
     setError,
   });
+
+  const [citationOrigin, setCitationOrigin] = useState<{
+    conversationId: string;
+    turnId: number;
+  }>();
+
+  function openTurnCitation(ref: string, turnId?: number) {
+    setCitationOrigin(
+      currentConversationId && turnId !== undefined
+        ? { conversationId: currentConversationId, turnId }
+        : undefined,
+    );
+    void openCitation(ref);
+  }
+
+  const targetTurn = turns.find(
+    (turn) => `turn-${turn.id}` === initialTurnAnchor,
+  );
+  useEffect(() => {
+    if (
+      !active ||
+      initialConversationId !== currentConversationId ||
+      !targetTurn
+    )
+      return;
+    const element = document.getElementById(initialTurnAnchor);
+    element?.scrollIntoView?.({ block: "start" });
+    element?.focus({ preventScroll: true });
+  }, [
+    active,
+    currentConversationId,
+    initialConversationId,
+    initialTurnAnchor,
+    targetTurn,
+  ]);
 
   const selectedProject = projects.find((project) => project.id === projectId);
   const projectArchived = selectedProject?.status === "archived";
@@ -526,10 +567,13 @@ export function ChatPage({
     setLoadingConversation(true);
     setError("");
     try {
-      const response = await fetch(`/api/v1/conversations/${id}`, {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      });
+      const response = await fetch(
+        `/api/v1/conversations/${encodeURIComponent(id)}`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        },
+      );
       if (!response.ok) throw new Error();
       const detail = (await response.json()) as ConversationDetail;
       if (conversationLoad.current.sequence !== sequence) return;
@@ -964,12 +1008,11 @@ export function ChatPage({
                 <TurnBlock
                   key={turn.id}
                   turn={turn}
+                  anchorId={`turn-${turn.id}`}
                   messages={t}
                   copied={copied}
                   onCopy={(sql) => void copySql(sql)}
-                  onOpen={(ref) => {
-                    void openCitation(ref);
-                  }}
+                  onOpen={(ref) => openTurnCitation(ref, turn.id)}
                   onClarify={chooseClarification}
                   onExecute={(turn, plan) => void executePlan(turn, plan)}
                   onDownload={(id, format) => void downloadQuery(id, format)}
@@ -1033,9 +1076,7 @@ export function ChatPage({
                       <CitationList
                         citations={liveCitations}
                         messages={t}
-                        onOpen={(ref) => {
-                          void openCitation(ref);
-                        }}
+                        onOpen={(ref) => openTurnCitation(ref, live.turnId)}
                       />
                       <ClarificationList
                         groups={live.clarifications}
@@ -1126,7 +1167,14 @@ export function ChatPage({
               }
               onOpenKnowledge={
                 canOpenKnowledge && onNavigateKnowledge
-                  ? () => onNavigateKnowledge(knowledgeRef, citationProject)
+                  ? () => {
+                      onNavigateKnowledge(
+                        knowledgeRef,
+                        citationProject,
+                        citationOrigin,
+                      );
+                      closeCitation();
+                    }
                   : undefined
               }
               onClose={closeCitation}

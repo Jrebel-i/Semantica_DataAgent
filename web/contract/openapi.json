@@ -1500,6 +1500,17 @@
             "title": "Build Type",
             "type": "string"
           },
+          "correction_proposal_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Correction Proposal Id"
+          },
           "counts": {
             "additionalProperties": {
               "type": "integer"
@@ -1615,6 +1626,7 @@
         "required": [
           "id",
           "project_id",
+          "correction_proposal_id",
           "status",
           "started_at",
           "finished_at",
@@ -11129,6 +11141,22 @@
               "default": false,
               "title": "Include Logs",
               "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "correction_proposal_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Correction Proposal Id"
             }
           },
           {

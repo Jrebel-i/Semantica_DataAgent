@@ -103,6 +103,7 @@ export type QueryResult = {
   row_count: number;
 };
 export type LiveTurn = {
+  turnId?: number;
   question: string;
   attachments: LiveAttachment[];
   text: string;

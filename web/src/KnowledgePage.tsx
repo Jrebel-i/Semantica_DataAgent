@@ -86,11 +86,15 @@ export function KnowledgePage({
   messages,
   initialProject,
   initialRef,
+  originHref,
+  onReturnToOrigin,
 }: {
   token: string;
   messages: Messages;
   initialProject?: string;
   initialRef?: string;
+  originHref?: string;
+  onReturnToOrigin?: () => void;
 }) {
   const [project, setProject] = useState(
     () => initialProject ?? storedProject(),
@@ -996,6 +1000,25 @@ export function KnowledgePage({
       <div className="knowledge-layout admin-page">
         <aside className="knowledge-tree-panel">
           <div className="knowledge-tree-head">
+            {originHref && project === initialProject && (
+              <a
+                href={originHref}
+                onClick={(event) => {
+                  if (
+                    !onReturnToOrigin ||
+                    event.ctrlKey ||
+                    event.metaKey ||
+                    event.shiftKey ||
+                    event.altKey
+                  )
+                    return;
+                  event.preventDefault();
+                  onReturnToOrigin();
+                }}
+              >
+                {messages.returnToSourceTurn}
+              </a>
+            )}
             <ProjectSelector
               token={token}
               value={project}

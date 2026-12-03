@@ -4,15 +4,19 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from pathlib import Path
 from time import monotonic, sleep
 from typing import Any
 from unittest.mock import patch
 
-from checks import issue_443, issue_446, issue_447
+from checks import issue_446, issue_447
+from checks._conversation import parse_sse
+from fastapi.testclient import TestClient
 from harness import CheckContext
-from semantica_dataagent import discovery_executor, knowledge
+
+from semantica_dataagent import agent_runner, discovery_executor, knowledge
+from semantica_dataagent.agent_types import DONE, AgentEvent
 from semantica_dataagent.semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
     load_overrides_file,
@@ -27,8 +31,7 @@ ORDER_FIELD = "field:shop.orders.id"
 DISCOVERY_FIELD = "field:shop.dwd_orders.amount"
 
 
-@contextmanager
-def _history_discovery(ctx: CheckContext) -> Iterator[None]:
+def _service_database_environment(ctx: CheckContext) -> dict[str, str]:
     service = ctx.runtime.server
     assert service is not None, "harness service is not running"
     environment = dict(
@@ -36,6 +39,16 @@ def _history_discovery(ctx: CheckContext) -> Iterator[None]:
         for item in Path(f"/proc/{service.pid}/environ").read_bytes().split(b"\0")
         if b"=" in item
     )
+    return {
+        "DATAAGENT_DB_PATH": str(ctx.runtime.db_path),
+        "DATAAGENT_ENCRYPTION_KEY": os.fsdecode(
+            environment[b"DATAAGENT_ENCRYPTION_KEY"]
+        ),
+    }
+
+
+@contextmanager
+def _history_discovery(ctx: CheckContext) -> Iterator[None]:
     rows = [[issue_446.HISTORY_SQL, "EOF", f"caller-{index}"] for index in range(3)]
 
     async def execute(**kwargs: Any) -> discovery_executor.DiscoveryQueryResult:
@@ -47,10 +60,7 @@ def _history_discovery(ctx: CheckContext) -> Iterator[None]:
         patch.dict(
             os.environ,
             {
-                "DATAAGENT_DB_PATH": str(ctx.runtime.db_path),
-                "DATAAGENT_ENCRYPTION_KEY": os.fsdecode(
-                    environment[b"DATAAGENT_ENCRYPTION_KEY"]
-                ),
+                **_service_database_environment(ctx),
                 "GATEWAY_AGENT_KEY": "fixture-agent-key",
                 "DATAAGENT_SYNTH_BATCH_SIZE": "50",
             },
@@ -180,9 +190,8 @@ def _require_disposable_source(ctx: CheckContext) -> None:
     )
 
 
-def _approve(ctx: CheckContext, proposal_id: str) -> tuple[int, str]:
+def _approve(ctx: CheckContext, proposal_id: str) -> str:
     _require_disposable_source(ctx)
-    previous_id = issue_443._latest_build(ctx)["id"]
     response = ctx.rest.post(f"{CORRECTIONS}/{proposal_id}/approve", params=PROJECT)
     ctx.require(response.status_code == 200, response.text)
     proposal = response.json()
@@ -190,7 +199,7 @@ def _approve(ctx: CheckContext, proposal_id: str) -> tuple[int, str]:
         proposal["status"] == "approved" and proposal["commit_sha"],
         f"批准后缺少源仓库提交: {proposal}",
     )
-    return previous_id, proposal["commit_sha"]
+    return proposal["commit_sha"]
 
 
 def _read_concept(ctx: CheckContext, slug: str, field: str) -> dict[str, Any]:
@@ -218,8 +227,9 @@ def check_approved_discovery_concept_build(ctx: CheckContext) -> dict[str, Any]:
         f"待批准的发现提案未入队: {run}",
     )
 
-    previous_id, commit = _approve(ctx, run["proposal_ids"][0])
-    build_id = issue_443._wait_for_correction_build(ctx, previous_id)
+    proposal_id = run["proposal_ids"][0]
+    commit = _approve(ctx, proposal_id)
+    build = _wait_for_proposal_build(ctx, proposal_id, "succeeded")
     override_path = ctx.source_dir / OVERRIDE_RELATIVE_PATH
     ctx.require(
         git(ctx.source_dir, "show", f"{commit}:{OVERRIDE_RELATIVE_PATH}")
@@ -229,7 +239,7 @@ def check_approved_discovery_concept_build(ctx: CheckContext) -> dict[str, Any]:
     overrides, _ = load_overrides_file(ctx.source_dir)
     ctx.require(slug in overrides["concepts"], f"批准未写入覆盖层: {ref}")
     _read_concept(ctx, slug, DISCOVERY_FIELD)
-    return {"proposal_id": run["proposal_ids"][0], "build_id": build_id, "ref": ref}
+    return {"proposal_id": proposal_id, "build_id": build["id"], "ref": ref}
 
 
 def _alias_payload(alias: str) -> dict[str, Any]:
@@ -325,46 +335,142 @@ def _current_generation(ctx: CheckContext) -> str:
     return current
 
 
-def check_approved_alias_is_searchable(ctx: CheckContext) -> dict[str, Any]:
-    alias = "商家交易识别号"
-    before = _read_concept(ctx, ORDER_SLUG, ORDER_FIELD)
-    ctx.require(alias not in before["synonyms"], f"夹具已有待补别名: {before}")
-    generation = _current_generation(ctx)
-    proposal_id = _submit_alias(ctx, alias)
-    previous_id, _ = _approve(ctx, proposal_id)
-    build_id = issue_443._wait_for_correction_build(ctx, previous_id)
-    current = _current_generation(ctx)
-    ctx.require(current != generation, f"增量构建没有发布新知识代: {current}")
-
-    concept = _read_concept(ctx, ORDER_SLUG, ORDER_FIELD)
-    ctx.require(alias in concept["synonyms"], f"新代概念缺少已批准别名: {concept}")
-    response = ctx.rest.get(
-        "/api/v1/search",
-        params={**PROJECT, "scope": "concepts", "query": alias, "top_k": 5},
-    )
-    ctx.require(response.status_code == 200, response.text)
-    hits = response.json()
-    ctx.require(
-        any(hit["ref"] == concept["ref"] and "alias" in hit["sources"] for hit in hits),
-        f"概念检索没有用别名命中 {concept['ref']}: {hits}",
-    )
-    return {"proposal_id": proposal_id, "build_id": build_id, "generation": current}
-
-
-def _wait_for_failed_build(ctx: CheckContext, previous_id: int) -> dict[str, Any]:
+def _wait_for_proposal_build(
+    ctx: CheckContext, proposal_id: str, expected_status: str
+) -> dict[str, Any]:
     deadline = monotonic() + ctx.config.build_timeout
     while monotonic() < deadline:
-        build = issue_443._latest_build(ctx)
-        if build["id"] > previous_id:
+        response = ctx.rest.get(
+            "/api/v1/builds",
+            params={**PROJECT, "correction_proposal_id": proposal_id},
+        )
+        ctx.require(response.status_code == 200, response.text)
+        for build in response.json():
             ctx.require(
-                build["status"] not in {"succeeded", "cancelled"},
-                f"预期构建失败: {build}",
+                build["correction_proposal_id"] == proposal_id
+                and build["project_id"] == PROJECT["project"]
+                and build["build_type"] == "incremental",
+                f"构建关联不符: {build}",
             )
-            if build["status"] == "failed":
-                ctx.require(build["build_type"] == "incremental", str(build))
+            if build["status"] in {"succeeded", "failed", "cancelled"}:
+                ctx.require(build["status"] == expected_status, str(build))
                 return build
         sleep(ctx.config.poll_interval)
-    raise AssertionError(f"未等到 {previous_id} 后失败的构建")
+    raise AssertionError(f"未等到提案 {proposal_id} 的构建进入 {expected_status}")
+
+
+def check_approved_alias_is_searchable(ctx: CheckContext) -> dict[str, Any]:
+    from semantica_dataagent.app import app
+
+    question = "商家交易识别号"
+    ref = f"concept:{ORDER_SLUG}"
+    model = "fixture"
+    provider = ctx.rest.post(
+        "/api/v1/providers",
+        json={
+            "name": "Issue 537 fixture",
+            "type": "anthropic-messages",
+            "base_url": "http://127.0.0.1:1",
+            "models": [model],
+        },
+    )
+    ctx.require(provider.status_code == 201, provider.text)
+
+    class RetrievalRunner:
+        agent_id = "pi"
+
+        def available(self):
+            return True
+
+        async def run(self, request):
+            ctx.require(question in request.prompt, "问答没有收到原问题")
+            search = ctx.rest.get(
+                "/api/v1/search",
+                params={**PROJECT, "scope": "concepts", "query": question, "top_k": 5},
+            )
+            ctx.require(search.status_code == 200, search.text)
+            citations = [
+                {"ref": hit["ref"], "type": "concept"}
+                for hit in search.json()
+                if "alias" in hit["sources"]
+            ]
+            yield AgentEvent(DONE, {"text": "术语检索完成", "citations": citations})
+
+    def ask(client: TestClient) -> tuple[dict[str, Any], dict[str, Any]]:
+        response = client.post(
+            "/api/v1/conversations/ask",
+            json={
+                **PROJECT,
+                "question": question,
+                "agent": "pi",
+                "provider_id": provider.json()["id"],
+                "model": model,
+            },
+        )
+        ctx.require(response.status_code == 200, response.text)
+        events = parse_sse(response.text)
+        ctx.require(bool(events) and events[-1][0] == "done", f"问答失败: {events}")
+        done = events[-1][1]
+        detail = ctx.rest.get(f"/api/v1/conversations/{done['conversation_id']}")
+        ctx.require(detail.status_code == 200, detail.text)
+        conversation = detail.json()
+        [turn] = conversation["turns"]
+        ctx.require(
+            conversation["project_id"] == PROJECT["project"]
+            and turn["id"] == done["turn_id"]
+            and turn["question"] == question
+            and turn["citations"] == done["citations"],
+            "持久化的问答轮次与回答不一致",
+        )
+        return conversation, turn
+
+    with (
+        patch.dict(os.environ, _service_database_environment(ctx)),
+        patch.dict(agent_runner.RUNNERS, {"pi": RetrievalRunner()}),
+        closing(
+            TestClient(app, headers={"Authorization": f"Bearer {ctx.token}"})
+        ) as client,
+    ):
+        original, original_turn = ask(client)
+        ctx.require(
+            all(citation["ref"] != ref for citation in original_turn["citations"]),
+            f"发布前已命中新增别名 {question}",
+        )
+        generation = _current_generation(ctx)
+        payload = {
+            **_alias_payload(question),
+            "conversation_id": original["id"],
+        }
+        response = ctx.rest.post(CORRECTIONS, params=PROJECT, json=payload)
+        ctx.require(response.status_code == 201, response.text)
+        proposal = response.json()
+        proposal_id = proposal["id"]
+        ctx.require(
+            proposal["conversation_id"] == original["id"]
+            and proposal["status"] == "pending",
+            "提案没有保留原对话",
+        )
+        _approve(ctx, proposal_id)
+        build = _wait_for_proposal_build(ctx, proposal_id, "succeeded")
+        current = _current_generation(ctx)
+        ctx.require(current != generation, f"增量构建没有发布新知识代: {current}")
+        concept = _read_concept(ctx, ORDER_SLUG, ORDER_FIELD)
+        ctx.require(question in concept["synonyms"], "新代概念缺少已批准的别名")
+        _, repeated_turn = ask(client)
+
+    ctx.require(
+        {"ref": ref, "type": "concept"} in repeated_turn["citations"],
+        f"原问题复查没有引用 {ref}: {repeated_turn['citations']}",
+    )
+    return {
+        "proposal_id": proposal_id,
+        "build_id": build["id"],
+        "generation": current,
+        "question": question,
+        "original_turn_id": original_turn["id"],
+        "repeated_turn_id": repeated_turn["id"],
+        "citation": ref,
+    }
 
 
 def check_failed_correction_build_keeps_published_aliases(
@@ -383,8 +489,8 @@ def check_failed_correction_build_keeps_published_aliases(
     original = fields.read_bytes()
     try:
         fields.write_text("{}", encoding="utf-8")
-        previous_id, _ = _approve(ctx, proposal_id)
-        build = _wait_for_failed_build(ctx, previous_id)
+        _approve(ctx, proposal_id)
+        build = _wait_for_proposal_build(ctx, proposal_id, "failed")
         error = build["error"] or ""
         ctx.require(
             "fields.json" in error and "Expected an array" in error,

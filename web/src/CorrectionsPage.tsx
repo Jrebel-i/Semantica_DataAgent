@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, Select, Space, Tag } from "antd";
 import { readErrorDetail } from "./httpErrors";
 import { DiffViewer } from "./DiffViewer";
+import type { components } from "./api";
 import type { Messages } from "./i18n";
 import { safeDecodePath } from "./paths";
 import { ProjectSelector, storedProject } from "./ProjectSelector";
@@ -161,6 +162,7 @@ type DestinationKind =
 
 type Proposal = {
   id: string;
+  project_id: string;
   target: string;
   reason: string;
   diff: string;
@@ -653,6 +655,79 @@ function ProposalEvidenceCard({
   );
 }
 
+type Build = components["schemas"]["BuildView"];
+
+function ProposalBuilds({
+  token,
+  project,
+  proposalId,
+  t,
+}: {
+  token: string;
+  project: string;
+  proposalId: string;
+  t: Messages;
+}) {
+  const [builds, setBuilds] = useState<Build[] | null>(null);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const query = new URLSearchParams({
+      project,
+      correction_proposal_id: proposalId,
+    });
+    let timer: number | undefined;
+
+    async function load() {
+      try {
+        const response = await fetch(`/api/v1/builds?${query}`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: controller.signal,
+        });
+        if (!response.ok) throw new Error();
+        const rows = (await response.json()) as Build[];
+        if (controller.signal.aborted) return;
+        setBuilds(rows);
+        setFailed(false);
+        if (
+          rows.some(({ status }) => status === "queued" || status === "running")
+        ) {
+          timer = window.setTimeout(() => void load(), 2000);
+        }
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    }
+
+    void load();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+    };
+  }, [project, proposalId, token]);
+
+  return (
+    <div>
+      <strong>{t.proposalBuilds}</strong>
+      {failed && <p role="alert">{t.proposalBuildsLoadError}</p>}
+      {builds === null && !failed && (
+        <p aria-busy="true">{t.proposalBuildsLoading}</p>
+      )}
+      {builds?.length === 0 && <p>{t.noBuilds}</p>}
+      {builds && builds.length > 0 && (
+        <ul>
+          {builds.map((build) => (
+            <li key={build.id}>
+              #{build.id} · {t[build.status]}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 export function CorrectionsPage({
   token,
   gaps = false,
@@ -721,6 +796,7 @@ export function CorrectionsPage({
   const [patch, setPatch] = useState("");
   const [error, setError] = useState("");
   const [reverting, setReverting] = useState(false);
+  const [buildRefresh, setBuildRefresh] = useState(0);
 
   const projectQuery = `project=${encodeURIComponent(project)}`;
 
@@ -978,7 +1054,13 @@ export function CorrectionsPage({
           </h1>
           <p className="page-subtitle">{gaps ? t.gapHint : t.correctionHint}</p>
         </div>
-        <button type="button" onClick={() => void refresh()}>
+        <button
+          type="button"
+          onClick={() => {
+            setBuildRefresh((value) => value + 1);
+            void refresh();
+          }}
+        >
           {t.refresh}
         </button>
         <ProjectSelector
@@ -1404,6 +1486,20 @@ export function CorrectionsPage({
                       )}
                     </>
                   )}
+                  {selected.project_id === project &&
+                    (canRevert || selected.status === "reverted") && (
+                      <ProposalBuilds
+                        key={JSON.stringify([
+                          project,
+                          selected.id,
+                          buildRefresh,
+                        ])}
+                        token={token}
+                        project={project}
+                        proposalId={selected.id}
+                        t={t}
+                      />
+                    )}
                   <ProposalEvidenceCard proposal={selected} t={t} />
                   <DiffViewer
                     diff={
