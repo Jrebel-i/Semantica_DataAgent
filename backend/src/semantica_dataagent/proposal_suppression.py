@@ -119,9 +119,9 @@ def _candidate_tables(patch: Mapping[str, Any]) -> set[str]:
             for mapping in entry.get("maps_to") or ():
                 if not isinstance(mapping, Mapping):
                     continue
-                table = concept_mapping_table(mapping.get("ref"))
-                if table:
-                    refs.add(table)
+                mapped_table = concept_mapping_table(mapping.get("ref"))
+                if mapped_table:
+                    refs.add(mapped_table)
     return {name.lower() for name in refs}
 
 
@@ -405,13 +405,27 @@ def retry_evidence(
     if not previous:
         return None
     if "chunk_ref" in current:
+        chunk_ref = current["chunk_ref"]
+        if not isinstance(chunk_ref, str) or not chunk_ref:
+            return None
+        if chunk_ref != previous.get("chunk_ref"):
+            return None
         old_hash = previous.get("chunk_sha256")
         new_hash = current.get("chunk_sha256")
         if (
-            current["chunk_ref"] == previous.get("chunk_ref")
-            and isinstance(old_hash, str)
+            isinstance(old_hash, str)
             and isinstance(new_hash, str)
             and old_hash != new_hash
+        ):
+            return current
+        # Older proposals already store the section path alongside the body hash.
+        # An empty path identifies unsectioned content. A missing path is unknown.
+        old_section = previous.get("section")
+        new_section = current.get("section")
+        if (
+            isinstance(old_section, str)
+            and isinstance(new_section, str)
+            and old_section != new_section
         ):
             return current
         return None

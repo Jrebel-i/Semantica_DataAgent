@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import select
@@ -5336,6 +5337,44 @@ def test_document_discovery_deduplicates_pending_rejection_and_yaml(document_dis
     assert all(
         "semantic_overrides.yaml" in item["reason"] for item in after_yaml["candidates"]
     )
+
+
+@pytest.mark.parametrize(
+    "change_body", [False, True], ids=["section", "section-and-body"]
+)
+def test_document_discovery_retries_changed_section_with_legacy_hash(
+    document_discovery, change_body
+):
+    from semantica_dataagent.db import CorrectionProposal, sessions
+    from semantica_dataagent.semantic_overrides import scrub_untrusted_text
+
+    env, rows = document_discovery
+    original_content = scrub_untrusted_text(rows[0]["content"])
+    legacy_hash = hashlib.sha256(original_content.encode("utf-8")).hexdigest()
+    first = _run_document_discovery(env, lambda _: _document_drafts())
+    assert first["proposals_created"] == 2
+
+    with sessions().begin() as db:
+        for row in db.query(CorrectionProposal):
+            evidence = json.loads(row.gate_report)["evidence"]["trigger_evidence"]
+            assert evidence["chunk_sha256"] == legacy_hash
+            assert evidence["section"] == "订单数"
+            row.status = "rejected"
+            row.reviewed_at = datetime.now(UTC)
+
+    unchanged = _run_document_discovery(env, lambda _: _document_drafts())
+    assert unchanged["proposals_created"] == 0
+    assert unchanged["duplicates_skipped"] == 2
+
+    rows[0]["section"] = "历史指标 / 订单数"
+    if change_body:
+        rows[0]["content"] += "\n不含内部试单。"
+    changed = _run_document_discovery(env, lambda _: _document_drafts())
+    assert changed["proposals_created"] == 2
+    assert changed["duplicates_skipped"] == 0
+    assert {item["evidence"]["section"] for item in changed["candidates"]} == {
+        "历史指标 / 订单数"
+    }
 
 
 def test_document_discovery_budgets_batches_and_scrubs_chunks(document_discovery):

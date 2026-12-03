@@ -268,6 +268,7 @@ def _process_batch(
             "discovery_run_id": run_id,
             "document_ref": chunk["document_ref"],
             "chunk_ref": chunk["chunk_ref"],
+            # Cooldown compares the full section path separately from the body hash.
             "section": chunk["section"],
             "chunk_sha256": chunk["chunk_sha256"],
         }
