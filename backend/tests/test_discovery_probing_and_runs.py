@@ -1987,7 +1987,7 @@ def test_seed_eval_drafts_switch_validate_sql_and_dev_holdout_dedup(
     ticket_cands = [
         c for c in detail["candidates"] if c["candidate_kind"] == "historical_ticket"
     ]
-    assert ticket_cands
+    assert len(ticket_cands) == 3
     for candidate in ticket_cands:
         assert candidate["evidence"]["query_history_sample"] == {
             "matches": 3,
