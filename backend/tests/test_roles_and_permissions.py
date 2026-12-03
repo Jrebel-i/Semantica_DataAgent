@@ -8,6 +8,8 @@ from pathlib import Path
 
 import pytest
 from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
@@ -26,6 +28,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def _h(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
+
+
+def _assert_single_alembic_head(cfg: Config) -> None:
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1, heads
 
 
 def _make_user(c, admin_token, name="U", role="user", projects=None):
@@ -390,6 +397,5 @@ def test_migration_0056_seeds_and_backfills_bindings(tmp_path: Path, monkeypatch
 
     for preset in PRESET_ROLES:
         assert stored[preset.id] == sorted(preset.permissions)
-    from alembic.script import ScriptDirectory
 
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0058"]
+    _assert_single_alembic_head(cfg)

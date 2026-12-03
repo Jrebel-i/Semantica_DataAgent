@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 from alembic import command
 from alembic.config import Config
+from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
 
 from semantica_dataagent import cli
@@ -22,6 +23,11 @@ def _schema_version(path: Path) -> str | None:
     with sqlite3.connect(path) as db:
         row = db.execute("SELECT version_num FROM alembic_version").fetchone()
     return row[0] if row else None
+
+
+def _assert_single_alembic_head(cfg: Config) -> None:
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1, heads
 
 
 def _old_database(path: Path) -> None:
@@ -513,12 +519,12 @@ def test_project_migration_is_repeatable(database):
 
 
 def test_empty_database_has_a_single_migration_head(database):
-    from alembic.script import ScriptDirectory
-
     config = _config(database)
-    assert ScriptDirectory.from_config(config).get_heads() == ["0058"]
+    _assert_single_alembic_head(config)
     command.upgrade(config, "head")
-    assert _schema_version(database) == "0058"
+    current_head = ScriptDirectory.from_config(config).get_current_head()
+    assert current_head is not None
+    assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
         assert db.execute("SELECT count(*) FROM projects").fetchone() == (1,)
         assert db.execute("SELECT count(*) FROM project_members").fetchone() == (0,)
@@ -703,14 +709,12 @@ def test_migrate_0043_pull_instances_and_idempotency(
 ):
     import json
 
-    from alembic.script import ScriptDirectory
-
     db_path = tmp_path / "migrate_0043.db"
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(db_path))
     monkeypatch.delenv("DATAAGENT_ENCRYPTION_KEY", raising=False)
 
     cfg = _config(db_path)
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0058"]
+    _assert_single_alembic_head(cfg)
     command.upgrade(cfg, "0042")
 
     legacy_cipher_default = "fernet-ciphertext-default-do-not-decrypt"
@@ -810,14 +814,12 @@ def test_migrate_0043_pull_instances_and_idempotency(
 def test_migrate_0044_unified_evolution_and_downgrade(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    from alembic.script import ScriptDirectory
-
     db_path = tmp_path / "migrate_0044.db"
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(db_path))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
     cfg = _config(db_path)
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0058"]
+    _assert_single_alembic_head(cfg)
     command.upgrade(cfg, "0043")
 
     with sqlite3.connect(db_path) as db:
@@ -1173,10 +1175,8 @@ def test_migrate_0049_switches_dtb_to_ai_gateway(database):
 def test_migrate_0050_agent_profiles_catalog_and_downgrade(database):
     import json
 
-    from alembic.script import ScriptDirectory
-
     cfg = _config(database)
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0058"]
+    _assert_single_alembic_head(cfg)
     command.upgrade(cfg, "0049")
 
     with sqlite3.connect(database) as db:
@@ -1273,7 +1273,9 @@ def test_migrate_0050_agent_profiles_catalog_and_downgrade(database):
         )
 
     assert cli.main(["migrate"]) == 0
-    assert _schema_version(database) == "0058"
+    current_head = ScriptDirectory.from_config(cfg).get_current_head()
+    assert current_head is not None
+    assert _schema_version(database) == current_head
 
     with sqlite3.connect(database) as db:
         prov_cols = {
@@ -1398,10 +1400,8 @@ def test_migrate_0050_agent_profiles_catalog_and_downgrade(database):
 
 
 def test_migrate_0053_turn_attachments_and_conversation_shares(database):
-    from alembic.script import ScriptDirectory
-
     cfg = _config(database)
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0058"]
+    _assert_single_alembic_head(cfg)
     command.upgrade(cfg, "0052")
 
     with sqlite3.connect(database) as db:
