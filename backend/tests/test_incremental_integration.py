@@ -27,6 +27,46 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def configure_neo4j_auth(monkeypatch):
+    user = os.environ["TEST_NEO4J_USER"]
+    password = os.environ["TEST_NEO4J_PASSWORD"]
+    monkeypatch.setenv("DATAAGENT_NEO4J_AUTH", f"{user}/{password}")
+
+
+def current_generation(client):
+    response = client.get("/api/v1/generations")
+    assert response.status_code == 200, response.text
+    (current,) = [
+        item["name"] for item in response.json()["generations"] if item["current"]
+    ]
+    return current
+
+
+def published_generation(client, previous):
+    current = current_generation(client)
+    assert current != previous
+    return current
+
+
+def task_state(driver, generation):
+    rows, _, _ = driver.execute_query(
+        "MATCH (t:SDATask {generation:$generation}) RETURN t.name AS name, t.sql AS sql, t.build_id AS build_id",
+        generation=generation,
+    )
+    return {row["name"]: (row["sql"], row["build_id"]) for row in rows}
+
+
+def disable_auto_build(client):
+    response = client.put(
+        "/api/v1/projects/default/auto-build", json={"enabled": False}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {"enabled": False}
+
+
+# This test runs 15 sequential builds, including fallback cases.
+@pytest.mark.extended_timeout(600)
 def test_incremental_build_preserves_other_documents_and_removes_deleted(
     tmp_path, monkeypatch
 ):
@@ -98,13 +138,14 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
     vectors = MilvusClient(uri=os.environ["TEST_MILVUS_URI"])
     collection = "sda_" + generation
     try:
-        with TestClient(app, headers=headers) as client:
+        with TestClient(app, headers=headers, raise_server_exceptions=False) as client:
+            disable_auto_build(client)
             values = {
                 "neo4j_uri": os.environ["TEST_NEO4J_URI"],
                 "neo4j_user": os.environ["TEST_NEO4J_USER"],
-                "neo4j_password": os.environ["TEST_NEO4J_PASSWORD"],
                 "milvus_uri": os.environ["TEST_MILVUS_URI"],
                 "embedding_url": os.environ["TEST_EMBEDDING_URL"],
+                "embedding_model": os.environ["TEST_EMBEDDING_MODEL"],
                 "source_directory": str(source),
                 "knowledge_generation": generation,
             }
@@ -116,7 +157,9 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
             def wait_build(build_id):
                 deadline = time.monotonic() + 900
                 while time.monotonic() < deadline:
-                    build = client.get("/api/v1/builds/" + str(build_id)).json()
+                    response = client.get("/api/v1/builds/" + str(build_id))
+                    assert response.status_code == 200, response.text
+                    build = response.json()
                     if build["status"] in {"succeeded", "failed", "cancelled"}:
                         return build
                     time.sleep(0.1)
@@ -128,27 +171,29 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
                 assert result.status_code == 202, result.text
                 build = wait_build(result.json()["id"])
                 assert build["status"] == "succeeded", build.get("error")
-                if kind == "full":
-                    from semantica_dataagent.knowledge import settings
-
-                    generation = settings()["knowledge_generation"]
-                    collection = "sda_" + generation
+                assert build["build_type"] == kind, build.get("fallback_reason")
+                generation = published_generation(client, generation)
+                collection = "sda_" + generation
                 return build
 
             first = build("full")
 
             def document_state(path):
                 rows, _, _ = driver.execute_query(
-                    "MATCH (d:SDADocument {generation:$generation, source_file:$source}) OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:SDAChunk) RETURN elementId(d) AS id, d.build_id AS build_id, collect(c.ref) AS chunks",
+                    "MATCH (d:SDADocument {generation:$generation, source_file:$source}) OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:SDAChunk {generation:$generation}) RETURN d.ref AS ref, d.content AS content, d.build_id AS build_id, collect(c.ref) AS chunks",
                     generation=generation,
                     source=path,
                 )
-                return dict(rows[0]) if rows else None
+                if not rows:
+                    return None
+                (row,) = rows
+                return {**dict(row), "chunks": sorted(row["chunks"])}
 
             a = "knowledge/metrics/sales.md"
             b = "knowledge/metrics/orders.md"
             before_a, before_b = document_state(a), document_state(b)
             assert before_a and before_b and before_a["chunks"] and before_b["chunks"]
+            assert before_a["build_id"] == before_b["build_id"] == first["id"]
             before_vector = vectors.get(
                 collection_name=collection,
                 ids=before_b["chunks"],
@@ -156,6 +201,11 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
             )
             assert len(before_vector) == len(before_b["chunks"])
             assert all(hit["metadata"]["source_file"] == b for hit in before_vector)
+            assert all(
+                hit["metadata"]["build_id"] == first["id"]
+                and hit["metadata"]["generation"] == generation
+                for hit in before_vector
+            )
 
             def upload(files, replace=False, target="knowledge/metrics"):
                 payload = [
@@ -177,15 +227,23 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
             )
             second = build("incremental")
             assert second["counts"]["changed"] == 1
-            assert document_state(a)["build_id"] != before_a["build_id"]
-            assert document_state(b) == before_b
+            after_a = document_state(a)
+            assert after_a["build_id"] == second["id"]
+            assert after_a["ref"] == before_a["ref"]
+            assert after_a["content"] == before_a["content"] + "\nnew paragraph\n"
+            assert document_state(b) == {**before_b, "build_id": second["id"]}
             after_vector = vectors.get(
                 collection_name=collection,
                 ids=before_b["chunks"],
                 output_fields=["metadata"],
             )
             assert {hit["id"]: hit["metadata"] for hit in after_vector} == {
-                hit["id"]: hit["metadata"] for hit in before_vector
+                hit["id"]: {
+                    **hit["metadata"],
+                    "build_id": second["id"],
+                    "generation": generation,
+                }
+                for hit in before_vector
             }
             upload(
                 {
@@ -251,11 +309,16 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
             build("incremental")
             assert relations() == {"fields": 1, "docs": 1, "upstream": 1}
             assert dimension_link() == len(dimensions)
-            original_dimension, _, _ = driver.execute_query(
-                "MATCH (v:SDADimensionValue {generation:$generation, database:'shop', table:'channels'}) RETURN v.ref AS ref, elementId(v) AS id",
-                generation=generation,
-            )
-            original_dimension = {row["ref"]: row["id"] for row in original_dimension}
+
+            def dimension_values():
+                rows, _, _ = driver.execute_query(
+                    "MATCH (v:SDADimensionValue {generation:$generation, database:'shop', table:'channels'}) RETURN v.ref AS ref, v.value AS value, v.build_id AS build_id",
+                    generation=generation,
+                )
+                return {row["ref"]: (row["value"], row["build_id"]) for row in rows}
+
+            original_dimension = dimension_values()
+            assert len(original_dimension) == len(dimensions)
             changed_fields = [
                 {
                     **selected_fields[0],
@@ -266,16 +329,13 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
             upload(
                 {"fields.json": json.dumps(changed_fields).encode()}, target="warehouse"
             )
-            build("incremental")
+            fields_build = build("incremental")
             assert relations() == {"fields": 1, "docs": 1, "upstream": 1}
             assert dimension_link() == len(dimensions)
-            current_dimension, _, _ = driver.execute_query(
-                "MATCH (v:SDADimensionValue {generation:$generation, database:'shop', table:'channels'}) RETURN v.ref AS ref, elementId(v) AS id",
-                generation=generation,
-            )
-            assert {
-                row["ref"]: row["id"] for row in current_dimension
-            } == original_dimension
+            assert dimension_values() == {
+                ref: (value, fields_build["id"])
+                for ref, (value, _) in original_dimension.items()
+            }
             upload(
                 {"dimension_values.json": json.dumps(dimensions[:1]).encode()},
                 target="warehouse",
@@ -283,7 +343,10 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
             build("incremental")
             assert dimension_link() == 1
             upload(
-                {"tables.json": json.dumps([channel, upstream]).encode()},
+                {
+                    "tables.json": json.dumps([channel, upstream]).encode(),
+                    "fields.json": json.dumps([changed_fields[1]]).encode(),
+                },
                 target="warehouse",
             )
             build("incremental")
@@ -299,7 +362,7 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
 
             original_embed = knowledge.embed
 
-            def fail_embedding(values, texts):
+            def fail_embedding(values, texts, stats=None):
                 raise RuntimeError("Injected embedding failure")
 
             upload(
@@ -307,8 +370,17 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
             )
             monkeypatch.setattr(knowledge, "embed", fail_embedding)
             response = client.post("/api/v1/builds", json={"build_type": "incremental"})
+            assert response.status_code == 202, response.text
             failed = wait_build(response.json()["id"])
             assert failed["status"] == "failed"
+            assert "Injected embedding failure" in failed["error"]
+            assert failed["fallback_reason"] == "incremental_failed"
+            assert any(
+                log["level"] == "info"
+                and "falling back to full build" in log["message"]
+                for log in failed["logs"]
+            )
+            assert current_generation(client) == generation
             monkeypatch.setattr(knowledge, "embed", original_embed)
             upload(
                 {
@@ -330,8 +402,11 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
             )
             monkeypatch.setattr(knowledge, "embed", fail_embedding)
             result = client.post("/api/v1/builds", json={"build_type": "incremental"})
+            assert result.status_code == 202, result.text
             failed = wait_build(result.json()["id"])
             assert failed["status"] == "failed"
+            assert "Injected embedding failure" in failed["error"]
+            assert current_generation(client) == generation
             monkeypatch.setattr(knowledge, "embed", original_embed)
             upload(
                 {
@@ -356,27 +431,31 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
                 == empty_build["counts"]["deleted"]
                 == 0
             )
-            assert all(
-                empty_build["counts"][kind] == 0
-                for kind in (
-                    "table",
-                    "field",
-                    "task",
-                    "lineage",
-                    "dimension_value",
-                    "document",
-                    "chunk",
-                    "category",
-                )
-            )
-            assert document_state(a) == before_noop
+            for kind in (
+                "table",
+                "field",
+                "task",
+                "lineage",
+                "dimension_value",
+                "document",
+                "chunk",
+                "category",
+            ):
+                assert empty_build["counts"][kind] == recovered["counts"][kind], kind
+            assert document_state(a) == {**before_noop, "build_id": empty_build["id"]}
             categories = client.get("/api/v1/categories").json()
             assert sorted(item["name"] for item in categories) == [
                 "metrics",
                 "unindexed",
             ]
             assert all(item["documents"] for item in categories)
-            upload({"tables.json": json.dumps(changed).encode()}, target="warehouse")
+            upload(
+                {
+                    "tables.json": json.dumps(changed).encode(),
+                    "fields.json": json.dumps(changed_fields).encode(),
+                },
+                target="warehouse",
+            )
             rebuild = build("full")
             assert rebuild["build_type"] == "full"
             assert document_state(a)["build_id"] == rebuild["id"]
@@ -396,6 +475,8 @@ def test_incremental_build_preserves_other_documents_and_removes_deleted(
                 and fallback_full["build_type"] == "full"
                 and fallback_full["fallback_reason"] == "config_changed"
             )
+            generation = published_generation(client, generation)
+            assert document_state(a)["build_id"] == fallback_full["id"]
 
     finally:
         try:
@@ -457,15 +538,14 @@ def test_incremental_build_rebuilds_only_changed_task_and_edges(tmp_path, monkey
         auth=(os.environ["TEST_NEO4J_USER"], os.environ["TEST_NEO4J_PASSWORD"]),
     )
     vectors = MilvusClient(uri=os.environ["TEST_MILVUS_URI"])
-    collection = "sda_" + generation
     try:
         with TestClient(app, headers=headers) as client:
             values = {
                 "neo4j_uri": os.environ["TEST_NEO4J_URI"],
                 "neo4j_user": os.environ["TEST_NEO4J_USER"],
-                "neo4j_password": os.environ["TEST_NEO4J_PASSWORD"],
                 "milvus_uri": os.environ["TEST_MILVUS_URI"],
                 "embedding_url": os.environ["TEST_EMBEDDING_URL"],
+                "embedding_model": os.environ["TEST_EMBEDDING_MODEL"],
                 "source_directory": str(source),
                 "knowledge_generation": generation,
             }
@@ -475,7 +555,7 @@ def test_incremental_build_rebuilds_only_changed_task_and_edges(tmp_path, monkey
             )
 
             def build(kind):
-                nonlocal generation, collection
+                nonlocal generation
                 result = client.post("/api/v1/builds", json={"build_type": kind})
                 assert result.status_code == 202, result.text
                 deadline = time.monotonic() + 900
@@ -487,19 +567,9 @@ def test_incremental_build_rebuilds_only_changed_task_and_edges(tmp_path, monkey
                         break
                     time.sleep(0.2)
                 assert record["status"] == "succeeded", record.get("error")
-                if kind == "full":
-                    from semantica_dataagent.knowledge import settings
-
-                    generation = settings()["knowledge_generation"]
-                    collection = "sda_" + generation
+                assert record["build_type"] == kind, record.get("fallback_reason")
+                generation = published_generation(client, generation)
                 return record
-
-            def tasks():
-                rows, _, _ = driver.execute_query(
-                    "MATCH (t:SDATask {generation:$generation}) RETURN t.name AS name, t.build_id AS build_id",
-                    generation=generation,
-                )
-                return {row["name"]: row["build_id"] for row in rows}
 
             def edges():
                 rows, _, _ = driver.execute_query(
@@ -512,7 +582,10 @@ def test_incremental_build_rebuilds_only_changed_task_and_edges(tmp_path, monkey
                 }
 
             first = build("full")
-            assert tasks() == {"load_a": first["id"], "load_b": first["id"]}
+            assert task_state(driver, generation) == {
+                "load_a": ("INSERT INTO shop.a SELECT * FROM raw.a", first["id"]),
+                "load_b": ("INSERT INTO shop.b SELECT * FROM raw.b", first["id"]),
+            }
             assert edges() == {
                 ("raw.a", "shop.a"): first["id"],
                 ("raw.b", "shop.b"): first["id"],
@@ -529,13 +602,20 @@ def test_incremental_build_rebuilds_only_changed_task_and_edges(tmp_path, monkey
                 )
             )
             second = build("incremental")
-            assert second["counts"]["changed"] == 1
-            assert second["counts"]["task"] == 1
-            assert second["counts"]["lineage"] == 1
-            assert tasks() == {"load_a": second["id"], "load_b": first["id"]}
+            assert (
+                second["counts"]["added"],
+                second["counts"]["changed"],
+                second["counts"]["deleted"],
+            ) == (0, 1, 0)
+            assert second["counts"]["task"] == 2
+            assert second["counts"]["lineage"] == 2
+            assert task_state(driver, generation) == {
+                "load_a": ("INSERT INTO shop.a SELECT * FROM raw.c", second["id"]),
+                "load_b": ("INSERT INTO shop.b SELECT * FROM raw.b", second["id"]),
+            }
             assert edges() == {
                 ("raw.c", "shop.a"): second["id"],
-                ("raw.b", "shop.b"): first["id"],
+                ("raw.b", "shop.b"): second["id"],
             }
     finally:
         try:
@@ -575,12 +655,13 @@ def test_incremental_build_refreshes_fulltext_and_vector_search(tmp_path, monkey
     collection = "sda_" + generation
     try:
         with TestClient(app, headers=headers) as client:
+            disable_auto_build(client)
             values = {
                 "neo4j_uri": os.environ["TEST_NEO4J_URI"],
                 "neo4j_user": os.environ["TEST_NEO4J_USER"],
-                "neo4j_password": os.environ["TEST_NEO4J_PASSWORD"],
                 "milvus_uri": os.environ["TEST_MILVUS_URI"],
                 "embedding_url": os.environ["TEST_EMBEDDING_URL"],
+                "embedding_model": os.environ["TEST_EMBEDDING_MODEL"],
                 "source_directory": str(source),
                 "knowledge_generation": generation,
             }
@@ -674,6 +755,7 @@ def test_dtb_incremental_rebuilds_tasks_from_the_task_file_only(tmp_path, monkey
     target_task = next(
         item for item in tasks_payload if item["name"] == "air_orders_spark"
     )
+    original_tasks = {item["name"]: item["sql"] for item in tasks_payload}
     target_task["sql"] = (
         "INSERT OVERWRITE TABLE dwd.air_orders_d SELECT * FROM ods.air_orders_raw_v2"
     )
@@ -684,15 +766,14 @@ def test_dtb_incremental_rebuilds_tasks_from_the_task_file_only(tmp_path, monkey
         auth=(os.environ["TEST_NEO4J_USER"], os.environ["TEST_NEO4J_PASSWORD"]),
     )
     vectors = MilvusClient(uri=os.environ["TEST_MILVUS_URI"])
-    collection = "sda_" + generation
     try:
         with TestClient(app, headers=headers) as client:
             values = {
                 "neo4j_uri": os.environ["TEST_NEO4J_URI"],
                 "neo4j_user": os.environ["TEST_NEO4J_USER"],
-                "neo4j_password": os.environ["TEST_NEO4J_PASSWORD"],
                 "milvus_uri": os.environ["TEST_MILVUS_URI"],
                 "embedding_url": os.environ["TEST_EMBEDDING_URL"],
+                "embedding_model": os.environ["TEST_EMBEDDING_MODEL"],
                 "source_directory": str(source),
                 "knowledge_generation": generation,
             }
@@ -716,7 +797,7 @@ def test_dtb_incremental_rebuilds_tasks_from_the_task_file_only(tmp_path, monkey
             )
 
             def build(kind):
-                nonlocal generation, collection
+                nonlocal generation
                 result = client.post("/api/v1/builds", json={"build_type": kind})
                 assert result.status_code == 202, result.text
                 deadline = time.monotonic() + 900
@@ -728,40 +809,47 @@ def test_dtb_incremental_rebuilds_tasks_from_the_task_file_only(tmp_path, monkey
                         break
                     time.sleep(0.2)
                 assert record["status"] == "succeeded", record.get("error")
-                if kind == "full":
-                    from semantica_dataagent.knowledge import settings
-
-                    generation = settings()["knowledge_generation"]
-                    collection = "sda_" + generation
+                assert record["build_type"] == kind, record.get("fallback_reason")
+                generation = published_generation(client, generation)
                 return record
 
-            def nodes(label, key):
+            def tables(build_id):
                 rows, _, _ = driver.execute_query(
-                    f"MATCH (n:{label} {{generation:$generation}}) RETURN n.{key} AS name, n.build_id AS build_id",
+                    "MATCH (t:SDATable {generation:$generation}) RETURN properties(t) AS table",
                     generation=generation,
                 )
-                return {row["name"]: row["build_id"] for row in rows}
+                tables = {}
+                for row in rows:
+                    table = row["table"]
+                    assert table.pop("build_id") == build_id
+                    assert table.pop("generation") == generation
+                    tables[table["ref"]] = table
+                return tables
 
             first = build("full")
-            tables_before = nodes("SDATable", "name")
-            assert "air_orders_d" in tables_before
-            assert tables_before["air_orders_d"] == first["id"]
+            tables_before = tables(first["id"])
+            assert any(
+                table["name"] == "air_orders_d" for table in tables_before.values()
+            )
+            assert task_state(driver, generation) == {
+                name: (sql, first["id"]) for name, sql in original_tasks.items()
+            }
 
             task_file.write_text(
                 json.dumps(tasks_payload, ensure_ascii=False, indent=2),
                 encoding="utf-8",
             )
             second = build("incremental")
-            assert second["counts"]["changed"] == 1
-            assert second["counts"]["table"] == 0
-            tasks = nodes("SDATask", "name")
-            assert tasks["air_orders_spark"] == second["id"]
-            assert nodes("SDATable", "name") == tables_before
-            rows, _, _ = driver.execute_query(
-                "MATCH (t:SDATask {generation:$generation, name:'air_orders_spark'}) RETURN t.sql AS sql",
-                generation=generation,
-            )
-            assert "air_orders_raw_v2" in rows[0]["sql"]
+            assert (
+                second["counts"]["added"],
+                second["counts"]["changed"],
+                second["counts"]["deleted"],
+            ) == (0, 1, 0)
+            assert second["counts"]["table"] == len(tables_before)
+            assert tables(second["id"]) == tables_before
+            assert task_state(driver, generation) == {
+                item["name"]: (item["sql"], second["id"]) for item in tasks_payload
+            }
     finally:
         try:
             cleanup_test_generations(driver, vectors, generation)
