@@ -5157,9 +5157,13 @@ def document_discovery(env, monkeypatch):
                 return [
                     row
                     | {
-                        "document_safe": not re.fullmatch(
-                            params["private_key_document_pattern"],
-                            row.get("document_content", ""),
+                        "document_safe": (
+                            None
+                            if row.get("document_content", "") is None
+                            else not re.fullmatch(
+                                params["private_key_document_pattern"],
+                                row.get("document_content", ""),
+                            )
                         )
                     }
                     for row in selected
@@ -5477,6 +5481,7 @@ def document_model_payloads(monkeypatch):
             ("eyJmb28iOiJiYXIifQ",),
         ),
         ("Bearer synthetic-token-531", ("synthetic-token-531",)),
+        ("password=synthetic;tail531", ("synthetic", "tail531")),
     ],
     ids=[
         "email",
@@ -5490,6 +5495,7 @@ def document_model_payloads(monkeypatch):
         "signature",
         "jwt",
         "bearer",
+        "assignment-punctuation",
     ],
 )
 def test_document_discovery_redacts_external_model_payload(
@@ -5525,8 +5531,11 @@ def test_document_discovery_redacts_external_model_payload(
     assert all(serialized.count(value) == 0 for value in sensitive)
 
 
-def test_document_discovery_rejects_split_private_key(
-    document_discovery, document_model_payloads
+@pytest.mark.parametrize(
+    "has_full_text", [True, False], ids=["split-pem", "missing-text"]
+)
+def test_document_discovery_rejects_unsafe_parent_document(
+    document_discovery, document_model_payloads, has_full_text
 ):
     from semantica_dataagent import markdown
 
@@ -5543,7 +5552,7 @@ def test_document_discovery_rejects_split_private_key(
         0,
         {
             "document_ref": "document:metrics/synthetic.md",
-            "document_content": document,
+            "document_content": document if has_full_text else None,
             "chunk_ref": "document:metrics/synthetic.md#chunk-2",
             "section": "合成数据",
             "content": parts[1]["content"],
@@ -5562,7 +5571,7 @@ def test_document_discovery_preserves_sample_and_business_numbers(
     sample = rows[0]["content"]
     numbers = (
         "订单 ORD-13800138000、138001380001234567890、123456789012345678、"
-        "v13800138000.2、2026-12-03、192.0.2.31、2001:db8::1，basic information"
+        "v13800138000.2、2026-12-03、192.0.2.31、2001:db8::1，Basic information"
     )
     rows[0]["section"] = numbers
 

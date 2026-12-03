@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import logging
@@ -108,19 +110,22 @@ _DOCUMENT_PRIVATE_KEY_BLOCK = re.compile(
     rf"-----BEGIN ({_PRIVATE_KEY_LABEL})-----.*?(?:-----END \1-----|\Z)",
     re.IGNORECASE | re.DOTALL,
 )
+_DOCUMENT_BASIC_AUTH = re.compile(r"\bBasic[ \t]+([A-Za-z0-9+/]{8,}={0,2})")
+_DOCUMENT_CREDENTIAL_KEY = (
+    r"(?:[A-Za-z0-9]+[-_])*(?:password|passwd|pwd|secret|token|"
+    r"api[-_]?key|access[-_]?key(?:[-_]id)?|private[-_]?key|client[-_]?secret|"
+    r"credential|signature|sig)"
+)
 _DOCUMENT_CREDENTIALS = (
     re.compile(
         r"""(?i)\bauthorization["']?[ \t]*[:=][ \t]*["']?"""
         r"(?:basic|bearer)[ \t]+[A-Za-z0-9._~+/=-]+"
     ),
-    re.compile(r"\bBasic[ \t]+[A-Za-z0-9+/]{8,}={0,2}"),
     re.compile(r"(?<![A-Za-z0-9_-])eyJ[\w-]+\.[\w-]+\.[\w-]+", re.ASCII),
+    re.compile(rf"""(?i)(?<=[?&]){_DOCUMENT_CREDENTIAL_KEY}=[^&\s"']+"""),
     re.compile(
-        r"(?i)(?<![A-Za-z0-9_-])"
-        r"(?:[A-Za-z0-9]+[-_])*(?:password|passwd|pwd|secret|token|"
-        r"api[-_]?key|access[-_]?key(?:[-_]id)?|private[-_]?key|client[-_]?secret|"
-        r"credential|signature|sig)[\"']?[ \t]*[:=][ \t]*"
-        r"""(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"'&,;<>|)\]}]+)"""
+        rf"""(?i)(?<![A-Za-z0-9_-]){_DOCUMENT_CREDENTIAL_KEY}["']?[ \t]*[:=][ \t]*"""
+        r"""(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"']+)"""
     ),
 )
 # ASCII identifier boundaries still allow matches next to Chinese prose.
@@ -142,9 +147,19 @@ _DOCUMENT_PERSONAL_INFO = (
 )
 
 
+def _scrub_basic_auth(match: re.Match[str]) -> str:
+    # An unlabelled Basic scheme needs a base64 user:password pair to distinguish prose.
+    try:
+        decoded = base64.b64decode(match[1], validate=True)
+    except binascii.Error:
+        return match[0]
+    return "[REDACTED]" if b":" in decoded else match[0]
+
+
 def scrub_document_model_text(value: str) -> str:
     """Redact document draft input before any model payload truncation."""
     cleaned = _DOCUMENT_PRIVATE_KEY_BLOCK.sub("[REDACTED]", str(value or ""))
+    cleaned = _DOCUMENT_BASIC_AUTH.sub(_scrub_basic_auth, cleaned)
     for pattern in (*_DOCUMENT_CREDENTIALS, *_DOCUMENT_PERSONAL_INFO):
         cleaned = pattern.sub("[REDACTED]", cleaned)
     return scrub_untrusted_text(cleaned)
