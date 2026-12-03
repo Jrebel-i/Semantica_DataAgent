@@ -44,6 +44,11 @@ def _alembic_config(db_path: Path) -> Config:
     return cfg
 
 
+def _assert_single_alembic_head(cfg: Config) -> None:
+    heads = ScriptDirectory.from_config(cfg).get_heads()
+    assert len(heads) == 1, heads
+
+
 def _init_git_source_dir(source_dir: Path) -> None:
     source_dir.mkdir(parents=True, exist_ok=True)
     (source_dir / "README.md").write_text("# Source\n", encoding="utf-8")
@@ -246,46 +251,46 @@ def test_alembic_0041_single_head_upgrade_downgrade_and_partial_unique_index(
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
 
     cfg = _alembic_config(db_path)
-    heads = ScriptDirectory.from_config(cfg).get_heads()
-    assert heads == ["0054"]
 
-    command.upgrade(cfg, "0040")
-    command.upgrade(cfg, "0041")
+    def assert_schema_and_constraints() -> None:
+        with sqlite3.connect(db_path) as conn:
+            tables = {
+                row[0]
+                for row in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            assert {"discovery_runs", "discovery_candidates"}.issubset(tables)
 
-    with sqlite3.connect(db_path) as conn:
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table'"
-            ).fetchall()
-        }
-        assert {"discovery_runs", "discovery_candidates"}.issubset(tables)
-
-        now = "2026-11-19T00:00:00+00:00"
-        conn.execute(
-            "INSERT INTO discovery_runs (id, project_id, status, started_at, created_at) "
-            "VALUES ('d-run-1', 'default', 'running', ?, ?)",
-            (now, now),
-        )
-        # Different project running simultaneously is allowed
-        conn.execute(
-            "INSERT INTO discovery_runs (id, project_id, status, started_at, created_at) "
-            "VALUES ('d-run-other', 'alpha', 'running', ?, ?)",
-            (now, now),
-        )
-        # Terminal runs for same project are allowed
-        conn.execute(
-            "INSERT INTO discovery_runs (id, project_id, status, started_at, created_at) "
-            "VALUES ('d-run-done', 'default', 'completed', ?, ?)",
-            (now, now),
-        )
-        # Second running run on same project violates partial unique index
-        with pytest.raises(sqlite3.IntegrityError):
+            now = "2026-11-19T00:00:00+00:00"
             conn.execute(
                 "INSERT INTO discovery_runs (id, project_id, status, started_at, created_at) "
-                "VALUES ('d-run-2', 'default', 'running', ?, ?)",
+                "VALUES ('d-run-1', 'default', 'running', ?, ?)",
                 (now, now),
             )
+            # Different project running simultaneously is allowed
+            conn.execute(
+                "INSERT INTO discovery_runs (id, project_id, status, started_at, created_at) "
+                "VALUES ('d-run-other', 'alpha', 'running', ?, ?)",
+                (now, now),
+            )
+            # Terminal runs for same project are allowed
+            conn.execute(
+                "INSERT INTO discovery_runs (id, project_id, status, started_at, created_at) "
+                "VALUES ('d-run-done', 'default', 'completed', ?, ?)",
+                (now, now),
+            )
+            # Second running run on same project violates partial unique index
+            with pytest.raises(sqlite3.IntegrityError):
+                conn.execute(
+                    "INSERT INTO discovery_runs (id, project_id, status, started_at, created_at) "
+                    "VALUES ('d-run-2', 'default', 'running', ?, ?)",
+                    (now, now),
+                )
+
+    command.upgrade(cfg, "head")
+    _assert_single_alembic_head(cfg)
+    assert_schema_and_constraints()
 
     command.downgrade(cfg, "0040")
     with sqlite3.connect(db_path) as conn:
@@ -297,6 +302,10 @@ def test_alembic_0041_single_head_upgrade_downgrade_and_partial_unique_index(
         }
         assert "discovery_runs" not in tables_after
         assert "discovery_candidates" not in tables_after
+
+    command.upgrade(cfg, "head")
+    _assert_single_alembic_head(cfg)
+    assert_schema_and_constraints()
 
 
 @pytest.mark.parametrize("with_legacy_rows", [False, True])
@@ -329,7 +338,7 @@ def test_alembic_0052_discovery_audit_round_trip(tmp_path, with_legacy_rows):
         run_indexes = db.execute("PRAGMA index_list(discovery_runs)").fetchall()
 
     command.upgrade(cfg, "head")
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0054"]
+    _assert_single_alembic_head(cfg)
     with sqlite3.connect(db_path) as db:
         assert db.execute(
             "SELECT project_id, run_id, trigger_type FROM query_audit"
@@ -360,6 +369,25 @@ def test_alembic_0052_discovery_audit_round_trip(tmp_path, with_legacy_rows):
         ).fetchone() == ("discovery_history_service_account",)
         columns = {row[1] for row in db.execute("PRAGMA table_info(query_audit)")}
         assert columns.isdisjoint({"project_id", "run_id", "trigger_type"})
+        assert {row[1:] for row in db.execute("PRAGMA index_list(discovery_runs)")} == {
+            row[1:] for row in run_indexes
+        }
+
+    command.upgrade(cfg, "head")
+    _assert_single_alembic_head(cfg)
+    with sqlite3.connect(db_path) as db:
+        expected_audit_count = len(legacy_audits) + 1
+        assert (
+            db.execute(
+                "SELECT project_id, run_id, trigger_type FROM query_audit"
+            ).fetchall()
+            == [(None, None, None)] * expected_audit_count
+        )
+        assert db.execute("SELECT trigger_type FROM discovery_runs").fetchall() == [
+            ("manual",)
+        ] * len(legacy_runs)
+        columns = {row[1] for row in db.execute("PRAGMA table_info(query_audit)")}
+        assert {"project_id", "run_id", "trigger_type"}.issubset(columns)
         assert {row[1:] for row in db.execute("PRAGMA index_list(discovery_runs)")} == {
             row[1:] for row in run_indexes
         }
@@ -3369,21 +3397,23 @@ def test_discovery_schedule_migration_round_trip(tmp_path, with_legacy_rows):
             legacy_runs = db.execute("SELECT * FROM discovery_runs").fetchall()
             legacy_settings = db.execute("SELECT * FROM project_settings").fetchall()
 
-    assert ScriptDirectory.from_config(cfg).get_heads() == ["0054"]
+    def assert_fresh_schedule_table() -> None:
+        with sqlite3.connect(db_path) as db:
+            assert (
+                db.execute("SELECT * FROM project_discovery_configs").fetchall() == []
+            )
+            db.execute(
+                "INSERT INTO project_discovery_configs (project_id, created_at, updated_at) "
+                "VALUES ('default', '2026-01-01', '2026-01-01')"
+            )
+            assert db.execute(
+                "SELECT enabled, schedule_cron, timezone, last_triggered_at "
+                "FROM project_discovery_configs"
+            ).fetchone() == (0, None, "Asia/Shanghai", None)
+
     command.upgrade(cfg, "head")
-    with sqlite3.connect(db_path) as db:
-        assert db.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0054",
-        )
-        assert db.execute("SELECT * FROM project_discovery_configs").fetchall() == []
-        db.execute(
-            "INSERT INTO project_discovery_configs (project_id, created_at, updated_at) "
-            "VALUES ('default', '2026-01-01', '2026-01-01')"
-        )
-        assert db.execute(
-            "SELECT enabled, schedule_cron, timezone, last_triggered_at "
-            "FROM project_discovery_configs"
-        ).fetchone() == (0, None, "Asia/Shanghai", None)
+    _assert_single_alembic_head(cfg)
+    assert_fresh_schedule_table()
 
     command.downgrade(cfg, "0053")
     with sqlite3.connect(db_path) as db:
@@ -3399,6 +3429,10 @@ def test_discovery_schedule_migration_round_trip(tmp_path, with_legacy_rows):
                 db.execute("SELECT * FROM project_settings").fetchall()
                 == legacy_settings
             )
+
+    command.upgrade(cfg, "head")
+    _assert_single_alembic_head(cfg)
+    assert_fresh_schedule_table()
 
 
 def test_discovery_schedule_migration_acquires_write_lock_before_ddl(tmp_path):
