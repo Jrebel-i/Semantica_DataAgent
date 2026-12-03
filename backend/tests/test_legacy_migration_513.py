@@ -13,7 +13,6 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-
 from semantica_dataagent import cli
 from semantica_dataagent.db import (
     QueryAudit,
@@ -355,11 +354,12 @@ def _build_realistic_0054_fixture(tmp_path: Path, fernet_key: str) -> dict:
 def test_triage_candidate_detection_treats_name_as_hint_only(tmp_path: Path):
     fernet_key = Fernet.generate_key().decode()
     fixture = _build_realistic_0054_fixture(tmp_path, fernet_key)
+    command.upgrade(_alembic_config(fixture["db_path"]), "0058")
     db_path = fixture["db_path"]
 
     manifest_path = tmp_path / "triage.json"
     manifest = write_triage_manifest(db_path, manifest_path)
-    assert manifest["source_db_revision"] == "0054"
+    assert manifest["source_db_revision"] == "0058"
     assert manifest["total_tokens"] == 7
     assert manifest["candidate_count"] == 3
 
@@ -411,6 +411,7 @@ def test_offline_migration_isolated_drill_live_auth_legacy_permissions_and_attri
 ):
     fernet_key = Fernet.generate_key().decode()
     fixture = _build_realistic_0054_fixture(tmp_path, fernet_key)
+    command.upgrade(_alembic_config(fixture["db_path"]), "0058")
     source_db = fixture["db_path"]
     source_repo = fixture["source_repo"]
     secrets_map = fixture["secrets"]
@@ -434,7 +435,7 @@ def test_offline_migration_isolated_drill_live_auth_legacy_permissions_and_attri
         # Leave tok-eval-orphan-unconfirmed as "unconfirmed"
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
-    # Step 2: Rehearse on isolated copy via CLI — source DB must stay untouched at 0054
+    # Step 2: Rehearse on isolated copy via CLI — source DB must stay untouched at 0058
     isolated_db = tmp_path / "isolated_upgrade.db"
     isolated_backup = tmp_path / "isolated.bak"
     assert (
@@ -455,8 +456,8 @@ def test_offline_migration_isolated_drill_live_auth_legacy_permissions_and_attri
         )
         == 0
     )
-    assert _schema_version(source_db) == "0054"
-    assert _schema_version(isolated_backup) == "0054"
+    assert _schema_version(source_db) == "0058"
+    assert _schema_version(isolated_backup) == "0058"
     assert _schema_version(isolated_db) == current_head
 
     # Read-only CLI verify passes on isolated copy
@@ -488,17 +489,17 @@ def test_offline_migration_isolated_drill_live_auth_legacy_permissions_and_attri
     finally:
         blocker.execute("ROLLBACK")
         blocker.close()
-    assert _schema_version(source_db) == "0054"
+    assert _schema_version(source_db) == "0058"
 
     # Step 4: Execute offline production migration once write-drained
-    prod_backup = tmp_path / "prod_0054.bak"
+    prod_backup = tmp_path / "prod_0058.bak"
     result = run_offline_migration(
         source_db,
         triage_decisions=load_triage_manifest(manifest_path),
         backup_path=prod_backup,
         source_dirs=[source_repo],
     )
-    assert result.before_revision == "0054"
+    assert result.before_revision == "0058"
     assert result.after_revision == current_head
     assert result.verification.ok
     assert result.triage_applied["eval"] == ["tok-eval-orphan-confirmed"]
@@ -692,6 +693,7 @@ def test_offline_migration_rollback_drill_and_last_admin_protection(
 ):
     fernet_key = Fernet.generate_key().decode()
     fixture = _build_realistic_0054_fixture(tmp_path, fernet_key)
+    command.upgrade(_alembic_config(fixture["db_path"]), "0058")
     db_path = fixture["db_path"]
     source_repo = fixture["source_repo"]
     baseline_before = capture_pre_migration_snapshot(db_path)
@@ -712,7 +714,7 @@ def test_offline_migration_rollback_drill_and_last_admin_protection(
             rollback_on_failure=True,
         )
     assert raised.value.rolled_back is True
-    assert _schema_version(db_path) == "0054"
+    assert _schema_version(db_path) == "0058"
     assert capture_pre_migration_snapshot(db_path) == baseline_before
 
     # 2. Simulate post-migration verification failure (unresolved source repo author) -> auto-rollback
@@ -747,11 +749,11 @@ def test_offline_migration_rollback_drill_and_last_admin_protection(
     assert raised.value.rolled_back is True
     assert raised.value.verification is not None
     assert not raised.value.verification.ok
-    assert _schema_version(db_path) == "0054"
+    assert _schema_version(db_path) == "0058"
     assert capture_pre_migration_snapshot(db_path) == baseline_before
 
-    # 3. Explicit CLI migrate-rollback restores a successfully migrated DB back to 0054
-    backup_ok = tmp_path / "good_pre_0054.bak"
+    # 3. Explicit CLI migrate-rollback restores a successfully migrated DB back to 0058
+    backup_ok = tmp_path / "good_pre_0058.bak"
     ok_result = run_offline_migration(
         db_path,
         triage_decisions={
@@ -768,9 +770,9 @@ def test_offline_migration_rollback_drill_and_last_admin_protection(
         cli.main(["migrate-rollback", "--backup", str(backup_ok), "--db", str(db_path)])
         == 0
     )
-    assert _schema_version(db_path) == "0054"
+    assert _schema_version(db_path) == "0058"
     assert capture_pre_migration_snapshot(db_path) == baseline_before
-    # Confirm new tables are completely absent after rollback
+    # Confirm rollback restores the 0058 table set.
     with sqlite3.connect(db_path) as conn:
         tables = {
             r[0]
@@ -778,9 +780,10 @@ def test_offline_migration_rollback_drill_and_last_admin_protection(
                 "SELECT name FROM sqlite_master WHERE type='table'"
             ).fetchall()
         }
-        assert "users" not in tables
-        assert "eval_credentials" not in tables
-        assert "roles" not in tables
+        assert "users" in tables
+        assert "eval_credentials" in tables
+        assert "roles" in tables
+        assert "tokens" in tables
 
     # Helper restore_database_backup rejects missing backup cleanly
     with pytest.raises(OfflineMigrationError):
@@ -792,6 +795,7 @@ def test_verify_migrated_database_detects_missing_revoked_digest_or_corrupted_at
 ):
     fernet_key = Fernet.generate_key().decode()
     fixture = _build_realistic_0054_fixture(tmp_path, fernet_key)
+    command.upgrade(_alembic_config(fixture["db_path"]), "0058")
     db_path = fixture["db_path"]
     decisions = {
         "tok-eval-orphan-confirmed": "eval",

@@ -708,7 +708,6 @@ def test_migrated_pending_verification_resolves_after_refresh_models(
 
     from alembic import command
     from alembic.config import Config
-
     from semantica_dataagent import agent_runner, cli, provider_api
 
     class ReadyRunner:
@@ -737,15 +736,6 @@ def test_migrated_pending_verification_resolves_after_refresh_models(
 
     with sqlite3.connect(db_path) as db:
         db.execute(
-            "INSERT INTO tokens (digest, name, role, id, created_at, revoked) "
-            "VALUES (?, 'admin', 'admin', 'admin-id', '2026-01-01', 0)",
-            (
-                __import__("semantica_dataagent.db", fromlist=["digest"]).digest(
-                    "admin-tok"
-                ),
-            ),
-        )
-        db.execute(
             "INSERT INTO providers "
             "(id, name, type, base_url, api_key, models, model_capabilities, created_at, updated_at) "
             "VALUES ('p-old', 'Legacy GW', 'openai-completions', 'https://old.example.test', NULL, ?, NULL, '2026-01-01', '2026-01-01')",
@@ -761,12 +751,12 @@ def test_migrated_pending_verification_resolves_after_refresh_models(
             "INSERT INTO settings (key, value) VALUES ('assistant_model', 'kept-model')"
         )
 
-    command.upgrade(cfg, "0050")
+    admin_token = cli.initialize()
 
     from semantica_dataagent.app import app
 
     with TestClient(app) as c:
-        headers = _headers("admin-tok")
+        headers = _headers(admin_token)
         before = c.get("/api/v1/agent-profiles/claude", headers=headers)
         assert before.status_code == 200, before.text
         assert before.json()["pending_verification"] == {
@@ -828,11 +818,16 @@ def test_governance_mutations_emit_structured_audit_without_secrets(
     import logging
 
     from semantica_dataagent import agent_runner, provider_api
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     c, admin_token, _ = client
     with sessions()() as db:
-        admin_id = db.get(Token, digest(admin_token)).id
+        admin_id = (
+            db.query(User)
+            .filter_by(credential_digest=digest(admin_token))
+            .one_or_none()
+            .id
+        )
 
     class ReadyRunner:
         agent_id = "claude"

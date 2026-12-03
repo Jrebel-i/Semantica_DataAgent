@@ -301,11 +301,10 @@ def test_mcp_proposes_only_validated_sql_without_executing(client, monkeypatch):
     import asyncio
 
     from mcp.types import CallToolRequest, CallToolRequestParams
-
     from semantica_dataagent import knowledge, query_api, sql_validation
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, sessions
+    from semantica_dataagent.db import User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
 
     submissions = []
@@ -333,7 +332,7 @@ def test_mcp_proposes_only_validated_sql_without_executing(client, monkeypatch):
         server.get_context = lambda: None
         handler = server._mcp_server.request_handlers[CallToolRequest]
         with sessions()() as db:
-            owner = db.query(Token).first()
+            owner = db.query(User).first()
             requester = Requester(id=owner.id, role=owner.role, token=token)
         with bind_mcp_context(requester):
             return (
@@ -685,11 +684,10 @@ def test_local_mcp_confirmation_and_download(client, monkeypatch):
     from datetime import UTC, datetime, timedelta
 
     from mcp.types import CallToolRequest, CallToolRequestParams
-
     from semantica_dataagent import knowledge, query_api
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import QueryAudit, QueryExecution, Token, sessions
+    from semantica_dataagent.db import QueryAudit, QueryExecution, User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
 
     calls = []
@@ -716,7 +714,7 @@ def test_local_mcp_confirmation_and_download(client, monkeypatch):
         "/api/v1/tokens", headers=headers, json={"name": "other", "role": "user"}
     ).json()["token"]
     with sessions()() as db:
-        owners = db.query(Token).all()
+        owners = db.query(User).all()
         owner = next(x for x in owners if x.role == "admin")
         other = next(x for x in owners if x.role == "user")
         first = Requester(
@@ -864,7 +862,7 @@ def test_mcp_and_online_use_same_execution_service(client, monkeypatch):
 
     from semantica_dataagent import query_api
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import QueryExecution, Token, sessions
+    from semantica_dataagent.db import QueryExecution, User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
 
     calls = []
@@ -878,7 +876,7 @@ def test_mcp_and_online_use_same_execution_service(client, monkeypatch):
     monkeypatch.setattr(query_api, "_execute_with_audit", service)
     _, headers = client
     with sessions().begin() as db:
-        token = db.query(Token).filter_by(role="admin").first()
+        token = db.query(User).filter_by(role="admin").first()
         requester = Requester(
             id=token.id, role=token.role, token=headers["Authorization"][7:]
         )

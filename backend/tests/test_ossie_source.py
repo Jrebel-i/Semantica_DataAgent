@@ -1659,7 +1659,7 @@ def test_ossie_end_to_end_build_search_join_sql_override_and_corrections(
     from semantica_dataagent import knowledge, sql_validation
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Build, MetadataOverride, Token, sessions
+    from semantica_dataagent.db import Build, MetadataOverride, User, sessions
     from semantica_dataagent.document_api import (
         list_categories,
         read_category_index,
@@ -1914,7 +1914,7 @@ def test_ossie_end_to_end_build_search_join_sql_override_and_corrections(
 
     # Derived documents are protected from direct correction proposals
     with sessions()() as db:
-        admin_id = db.query(Token).first().id
+        admin_id = db.query(User).first().id
     admin_req = Requester(id=admin_id, role="admin", token=admin)
 
     def mcp_call(tool_name: str, arguments: dict):

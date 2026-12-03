@@ -76,13 +76,14 @@ def _project(
 
 def _requester(token: str):
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, sessions
+    from semantica_dataagent.db import User, sessions
 
     with sessions()() as db:
         row = (
-            db.query(Token)
+            db.query(User)
             .filter(
-                Token.digest == __import__("hashlib").sha256(token.encode()).hexdigest()
+                User.credential_digest
+                == __import__("hashlib").sha256(token.encode()).hexdigest()
             )
             .one()
         )

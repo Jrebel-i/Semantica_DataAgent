@@ -80,10 +80,12 @@ def _issue_token(ctx, name, projects):
 
 
 def _owner_id(token):
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     with sessions()() as db:
-        return db.get(Token, digest(token)).id
+        return (
+            db.query(User).filter_by(credential_digest=digest(token)).one_or_none().id
+        )
 
 
 def _seed_project(ctx, project, generation, owner_id, suffix):

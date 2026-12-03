@@ -1,8 +1,7 @@
-"""Ticket #518: Full-surface REST/MCP permission matrix guard, legacy Token AST guard, and Spec #510 E2E acceptance."""
+"""Ticket #518: Full-surface REST/MCP permission matrix guard, and Spec #510 E2E acceptance."""
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import re
 import sqlite3
@@ -274,8 +273,6 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/queries/{query_id}/download-links"): "project:result.download",
 }
 
-ALLOWED_LEGACY_TOKEN_MODULES = frozenset({"db.py", "auth.py", "user_api.py", "cli.py"})
-
 
 def test_every_rest_route_is_declared_in_permission_manifest():
     from semantica_dataagent.app import app
@@ -346,23 +343,6 @@ def test_every_mcp_tool_is_declared_in_mcp_tool_permissions():
         assert perm in ALL_PERMISSIONS, f"Unknown MCP permission {perm!r} for {name}"
 
 
-def test_legacy_token_table_references_restricted_to_allowlist():
-    src_root = Path(__file__).resolve().parents[1] / "src" / "semantica_dataagent"
-    offenders: list[str] = []
-    for path in sorted(src_root.glob("*.py")):
-        if path.name in ALLOWED_LEGACY_TOKEN_MODULES:
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ImportFrom) and node.module and "db" in node.module:
-                for alias in node.names:
-                    if alias.name == "Token":
-                        offenders.append(f"{path.name}:{node.lineno} imports db.Token")
-    assert not offenders, (
-        f"Business modules must not import legacy db.Token: {offenders}"
-    )
-
-
 def _h(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
@@ -374,7 +354,6 @@ def _assert_mcp_role_matrix(client, tokens_by_role, project_id, monkeypatch):
         ListToolsRequest,
         TextContent,
     )
-
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.mcp_context import bind_mcp_context
@@ -667,6 +646,8 @@ def test_spec_510_end_to_end_legacy_upgrade_rollback_and_auth_enforcement(
         )
         conn.commit()
 
+    command.upgrade(cfg, "0058")
+
     # 1. Triage detects eval orphan & flags same-name humans (never auto-merged)
     manifest = write_triage_manifest(db_path, tmp_path / "triage.json")
     assert any(c["token_id"] == "u-eval" for c in manifest["candidates"])
@@ -679,11 +660,11 @@ def test_spec_510_end_to_end_legacy_upgrade_rollback_and_auth_enforcement(
     report = verify_migrated_database(db_path)
     assert report.ok, report.errors
 
-    # 3. Rollback drill restores 0054 cleanly, then re-run offline migration for live REST/MCP checks
+    # 3. Rollback drill restores 0058 cleanly, then re-run offline migration for live REST/MCP checks
     restore_database_backup(mig.backup, db_path)
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0054",
+            "0058",
         )
     run_offline_migration(db_path, triage_decisions=triage_decisions)
 

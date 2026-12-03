@@ -10,13 +10,12 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from test_mcp_contract import call_registered
-
 from semantica_dataagent import knowledge, mcp_contract, table_api
 from semantica_dataagent.app import create_mcp
 from semantica_dataagent.cli import initialize
-from semantica_dataagent.db import Token, sessions
+from semantica_dataagent.db import User, sessions
 from semantica_dataagent.mcp_context import bind_mcp_context
+from test_mcp_contract import call_registered
 
 
 @pytest.fixture
@@ -36,7 +35,7 @@ def _requester(token: str):
 
     token_digest = hashlib.sha256(token.encode()).hexdigest()
     with sessions()() as db:
-        row = db.query(Token).filter(Token.digest == token_digest).one()
+        row = db.query(User).filter(User.credential_digest == token_digest).one()
     return Requester(id=row.id, role=row.role, token=token)
 
 

@@ -761,10 +761,10 @@ def _mcp_call(mcp, name: str, arguments: dict, requester):
 
 def _requester_for(token: str):
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     with sessions()() as db:
-        row = db.get(Token, digest(token))
+        row = db.query(User).filter_by(credential_digest=digest(token)).one_or_none()
         return Requester(id=row.id, role=row.role, token=token)
 
 
@@ -947,9 +947,7 @@ def test_migrated_pending_verification_blocked_until_catalog_refresh(
 
     from alembic import command
     from alembic.config import Config
-
     from semantica_dataagent import agent_runner, cli, provider_api
-    from semantica_dataagent.db import digest
 
     runner = StubRunner("claude", ok=True)
     monkeypatch.setitem(agent_runner.RUNNERS, "claude", runner)
@@ -968,11 +966,6 @@ def test_migrated_pending_verification_blocked_until_catalog_refresh(
 
     with sqlite3.connect(db_path) as db:
         db.execute(
-            "INSERT INTO tokens (digest, name, role, id, created_at, revoked) "
-            "VALUES (?, 'admin', 'admin', 'admin-id', '2026-01-01', 0)",
-            (digest("admin-tok"),),
-        )
-        db.execute(
             "INSERT INTO providers "
             "(id, name, type, base_url, api_key, models, model_capabilities, created_at, updated_at) "
             "VALUES ('p-old', 'Legacy GW', 'openai-completions', 'https://old.example.test', NULL, ?, NULL, '2026-01-01', '2026-01-01')",
@@ -988,12 +981,12 @@ def test_migrated_pending_verification_blocked_until_catalog_refresh(
             "INSERT INTO settings (key, value) VALUES ('assistant_model', 'kept-model')"
         )
 
-    command.upgrade(cfg, "0050")
+    admin_token = cli.initialize()
 
     from semantica_dataagent.app import app
 
     with TestClient(app) as c:
-        headers = _headers("admin-tok")
+        headers = _headers(admin_token)
         # Before catalog refresh: pending_verification models are NOT published and cannot be invoked
         cat_before = c.get("/api/v1/assistant-catalog", headers=headers).json()
         assert cat_before["agents"] == []
@@ -1057,13 +1050,18 @@ def test_personal_default_mutations_emit_structured_audit(client, monkeypatch, c
     import logging
 
     from semantica_dataagent import agent_runner
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     c, admin_token, member_token, _ = client
     monkeypatch.setitem(agent_runner.RUNNERS, "claude", StubRunner("claude", ok=True))
 
     with sessions()() as db:
-        member_id = db.get(Token, digest(member_token)).id
+        member_id = (
+            db.query(User)
+            .filter_by(credential_digest=digest(member_token))
+            .one_or_none()
+            .id
+        )
 
     secret = "sk-personal-default-audit-secret"
     prov = _create_catalog_provider(

@@ -6,7 +6,6 @@ from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
-
 from semantica_dataagent import cli
 
 
@@ -234,7 +233,7 @@ def test_init_still_initializes_an_empty_database(database):
     assert token
     assert _schema_version(database) == current_head
     with sqlite3.connect(database) as db:
-        row = db.execute("SELECT name, role FROM tokens").fetchone()
+        row = db.execute("SELECT name, role FROM users").fetchone()
     assert row == ("initial admin", "admin")
 
 
@@ -343,7 +342,6 @@ def test_migrate_adds_empty_model_capabilities_for_existing_providers(database):
 
 
 OLD_TABLES = (
-    "tokens",
     "settings",
     "conversations",
     "turns",
@@ -414,7 +412,7 @@ def _previous_release_database(path: Path) -> None:
         )
 
 
-def test_master_project_database_upgrades_to_audit_table(database):
+def test_master_project_database_upgrades_to_audit_table(database, capsys):
     """The merged master schema (#175, 0029) upgrades without changing data."""
     config = _config(database)
     current_head = _current_alembic_head(config)
@@ -441,7 +439,6 @@ def test_master_project_database_upgrades_to_audit_table(database):
             "WHERE project_id = 'default'"
         )
     tables = (
-        "tokens",
         "project_members",
         "projects",
         "builds",
@@ -454,6 +451,10 @@ def test_master_project_database_upgrades_to_audit_table(database):
     }
 
     assert cli.main(["migrate"]) == 1
+    assert cli.main(["migrate-offline", "--db", str(database)]) == 1
+    assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
+    assert not _offline_backups(database)
+    command.upgrade(_config(database), "0058")
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
 
     assert _schema_version(database) == current_head
@@ -475,10 +476,10 @@ def test_master_project_database_upgrades_to_audit_table(database):
         )
     backups = _offline_backups(database)
     assert len(backups) == 1
-    assert _schema_version(backups[0]) == "0029"
+    assert _schema_version(backups[0]) == "0058"
 
 
-def test_project_migration_preserves_existing_data(database):
+def test_project_migration_preserves_existing_data(database, capsys):
     config = _config(database)
     current_head = _current_alembic_head(config)
     _previous_release_database(database)
@@ -487,6 +488,10 @@ def test_project_migration_preserves_existing_data(database):
 
     assert cli.main(["migrate"]) == 1
     command.upgrade(config, "0054")
+    assert cli.main(["migrate-offline", "--db", str(database)]) == 1
+    assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
+    assert not _offline_backups(database)
+    command.upgrade(_config(database), "0058")
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
 
     assert _schema_version(database) == current_head
@@ -524,13 +529,17 @@ def test_project_migration_preserves_existing_data(database):
 
     backups = _offline_backups(database)
     assert len(backups) == 1
-    assert _schema_version(backups[0]) == "0054"
+    assert _schema_version(backups[0]) == "0058"
 
 
-def test_project_migration_is_repeatable(database):
+def test_project_migration_is_repeatable(database, capsys):
     _previous_release_database(database)
     assert cli.main(["migrate"]) == 1
     command.upgrade(_config(database), "0054")
+    assert cli.main(["migrate-offline", "--db", str(database)]) == 1
+    assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
+    assert not _offline_backups(database)
+    command.upgrade(_config(database), "0058")
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
     assert cli.main(["migrate"]) == 0
 
@@ -930,12 +939,11 @@ def test_migrate_0044_unified_evolution_and_downgrade(
     assert _schema_version(db_path) == "0044"
 
 
-def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database):
+def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database, capsys):
     import io
     import zipfile
 
     from fastapi.testclient import TestClient
-
     from semantica_dataagent.app import app
     from semantica_dataagent.db import (
         Build,
@@ -995,7 +1003,6 @@ def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database):
             ]
         )
     tables = (
-        "tokens",
         "settings",
         "projects",
         "project_members",
@@ -1010,9 +1017,13 @@ def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database):
         table: _table_rows(database, table, old_columns[table]) for table in tables
     }
     assert cli.main(["migrate"]) == 1
+    assert cli.main(["migrate-offline", "--db", str(database)]) == 1
+    assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
+    assert not _offline_backups(database)
+    command.upgrade(_config(database), "0058")
     assert cli.main(["migrate-offline", "--db", str(database)]) == 0
     assert _schema_version(database) == current_head
-    assert _schema_version(_offline_backups(database)[0]) == "0044"
+    assert _schema_version(_offline_backups(database)[0]) == "0058"
     after_rows = {
         table: _table_rows(database, table, old_columns[table]) for table in tables
     }

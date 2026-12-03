@@ -10,7 +10,6 @@ from uuid import uuid4
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-
 from semantica_dataagent import app as app_module
 from semantica_dataagent import eval as eval_module
 from semantica_dataagent import mcp_context, telemetry
@@ -20,7 +19,6 @@ from semantica_dataagent.db import (
     KnowledgeGeneration,
     ProjectMember,
     ProjectRoleBinding,
-    Token,
     User,
     digest,
     sessions,
@@ -110,7 +108,6 @@ def test_legacy_temporary_token_helpers_removed_and_eval_credential_never_touche
 
     with sessions()() as db:
         users_before = db.query(User).count()
-        tokens_before = db.query(Token).count()
         members_before = db.query(ProjectMember).count()
         bindings_before = db.query(ProjectRoleBinding).count()
 
@@ -163,12 +160,11 @@ def test_legacy_temporary_token_helpers_removed_and_eval_credential_never_touche
     assert set(body["allowed_tools"]) == DEFAULT_EVAL_ALLOWED_TOOLS
     assert body["expires_at"].endswith("Z")
 
-    # Plaintext never written to SQLite; zero new users/tokens/members/bindings
+    # Plaintext never written to SQLite; zero new users/members/bindings
     db_bytes = Path(os.environ["DATAAGENT_DB_PATH"]).read_bytes().decode("latin1")
     assert eval_token not in db_bytes
     with sessions()() as db:
         assert db.query(User).count() == users_before + 1  # only NormalUser
-        assert db.query(Token).count() == tokens_before + 1
         assert db.query(ProjectMember).count() == members_before + 1
         assert db.query(ProjectRoleBinding).count() == bindings_before + 1
         row = db.get(EvalCredential, digest(eval_token))

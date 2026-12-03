@@ -54,10 +54,12 @@ def create_user(
 
 
 def owner_id(token: str) -> str:
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     with sessions()() as db:
-        return db.get(Token, digest(token)).id
+        return (
+            db.query(User).filter_by(credential_digest=digest(token)).one_or_none().id
+        )
 
 
 def seed_project_data(
@@ -218,8 +220,8 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
         ProjectSetting,
         PullRecord,
         SkillSecret,
-        Token,
         Turn,
+        User,
         digest,
         sessions,
     )
@@ -320,7 +322,12 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
         assert db.get(ProjectMember, (project_id, user["id"])) is None
         assert db.get(SkillSecret, (user["id"], project_id, "sample", "KEY")) is None
         assert db.get(SkillSecret, (user["id"], DEFAULT, "sample", "KEY")) is not None
-        assert db.get(Token, digest(user["token"])) is not None
+        assert (
+            db.query(User)
+            .filter_by(credential_digest=digest(user["token"]))
+            .one_or_none()
+            is not None
+        )
         assert db.get(KnowledgeGeneration, f"{project_id}_gen") is None
         assert (
             db.query(GenerationPointer)

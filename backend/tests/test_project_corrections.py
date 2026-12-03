@@ -279,9 +279,9 @@ def test_interrupted_project_approval_recovers_only_that_project(
 
     with sessions().begin() as db:
         from semantica_dataagent.auth import digest
-        from semantica_dataagent.db import Token
+        from semantica_dataagent.db import User
 
-        row = db.query(Token).filter_by(digest=digest(token)).one()
+        row = db.query(User).filter_by(credential_digest=digest(token)).one()
         reviewer = Requester(id=row.id, role="admin", token=token)
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(
@@ -389,7 +389,7 @@ def test_project_all_sources_default_pending_and_expose_unified_evidence(
     from semantica_dataagent import corrections, knowledge, mcp_context, project_context
     from semantica_dataagent.app import app
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     token = configure(tmp_path, monkeypatch)
     a, _ = project_source_a_and_b(tmp_path)
@@ -400,7 +400,9 @@ def test_project_all_sources_default_pending_and_expose_unified_evidence(
     monkeypatch.setattr(project_context, "wake_build_queue", lambda: None)
 
     with sessions()() as db:
-        admin_id = db.get(Token, digest(token)).id
+        admin_id = (
+            db.query(User).filter_by(credential_digest=digest(token)).one_or_none().id
+        )
 
     with TestClient(app, headers=headers) as client:
         # 1) Manual new document proposal via REST -> strictly pending with unified evidence

@@ -18,9 +18,9 @@ VALID_PARTITION = (
 def _owner_id(ctx) -> str:
     with sqlite3.connect(ctx.runtime.db_path) as db:
         row = db.execute(
-            "SELECT id FROM tokens WHERE revoked = 0 ORDER BY created_at LIMIT 1"
+            "SELECT id FROM users WHERE status = 'active' ORDER BY created_at LIMIT 1"
         ).fetchone()
-    ctx.require(row is not None, "no token owner in the test database")
+    ctx.require(row is not None, "no active user in the test database")
     return row[0]
 
 

@@ -195,14 +195,13 @@ def test_review_permissions_and_concurrent_decisions(tmp_path, monkeypatch):
         )
 
 
-def test_upgrade_preserves_historical_gaps_as_pending(tmp_path, monkeypatch):
+def test_upgrade_preserves_historical_gaps_as_pending(tmp_path, monkeypatch, capsys):
     import sqlite3
 
     from alembic import command
     from cryptography.fernet import Fernet
-    from test_cli_migrate import _config
-
     from semantica_dataagent import cli
+    from test_cli_migrate import _config
 
     path = tmp_path / "old.sqlite"
     config = _config(path)
@@ -239,7 +238,6 @@ def test_upgrade_preserves_historical_gaps_as_pending(tmp_path, monkeypatch):
         )
         tables = (
             "conversations",
-            "tokens",
             "correction_proposals",
             "builds",
             "settings",
@@ -262,29 +260,11 @@ def test_upgrade_preserves_historical_gaps_as_pending(tmp_path, monkeypatch):
             ).fetchall()
             for table in tables
         }
-    manifest = tmp_path / "triage.json"
-    backup_path = tmp_path / "old.backup.sqlite"
-    assert (
-        cli.main(["migrate-triage", "--db", str(path), "--output", str(manifest)]) == 0
-    )
-    assert (
-        cli.main(
-            [
-                "migrate-offline",
-                "--db",
-                str(path),
-                "--triage-manifest",
-                str(manifest),
-                "--backup",
-                str(backup_path),
-            ]
-        )
-        == 0
-    )
-    with sqlite3.connect(backup_path) as backup:
-        assert backup.execute("SELECT version_num FROM alembic_version").fetchone() == (
-            "0041",
-        )
+    for subcommand in ("migrate-triage", "migrate-offline"):
+        assert cli.main([subcommand, "--db", str(path)]) == 1
+        assert "Pre-0055 databases are no longer supported" in capsys.readouterr().err
+    command.upgrade(config, "0058")
+    assert cli.main(["migrate-offline", "--db", str(path)]) == 0
     with sqlite3.connect(path) as db:
         after = {
             table: db.execute(

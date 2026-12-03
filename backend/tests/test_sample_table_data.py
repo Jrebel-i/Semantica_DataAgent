@@ -174,10 +174,10 @@ def set_token(client, token):
 
 def requester(token):
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Token, sessions
+    from semantica_dataagent.db import User, sessions
 
     with sessions()() as db:
-        row = db.query(Token).first()
+        row = db.query(User).first()
         return Requester(id=row.id, role=row.role, token=token)
 
 

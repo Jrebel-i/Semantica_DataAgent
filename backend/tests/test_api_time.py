@@ -93,8 +93,8 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         Provider,
         PullRecord,
         SkillAudit,
-        Token,
         Turn,
+        User,
         UserAgentDefault,
         digest,
         sessions,
@@ -111,7 +111,11 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
     c, admin_token = client
     headers = {"Authorization": f"Bearer {admin_token}"}
     with sessions().begin() as db:
-        owner = db.get(Token, digest(admin_token))
+        owner = (
+            db.query(User)
+            .filter_by(credential_digest=digest(admin_token))
+            .one_or_none()
+        )
         build = Build(
             generation="naive",
             status="succeeded",
@@ -361,7 +365,11 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
     )
 
     with sessions().begin() as db:
-        owner = db.get(Token, digest(admin_token))
+        owner = (
+            db.query(User)
+            .filter_by(credential_digest=digest(admin_token))
+            .one_or_none()
+        )
         db.add(
             PersonalDtbToken(
                 owner_id=owner.id,

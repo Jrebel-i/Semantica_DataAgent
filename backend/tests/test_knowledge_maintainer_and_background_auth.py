@@ -1533,11 +1533,13 @@ def test_legacy_token_table_decoupled_across_business_paths(client, monkeypatch)
     old_km_token = km["token"]
     km_token = rotated.json()["token"]
 
-    # Wipe the legacy `tokens` mirror table completely (raw SQL so ORM delete hook won't touch `users`).
     with sqlite3.connect(os.environ["DATAAGENT_DB_PATH"]) as conn:
-        conn.execute("DELETE FROM tokens")
-        conn.commit()
-        assert conn.execute("SELECT COUNT(*) FROM tokens").fetchone() == (0,)
+        assert (
+            conn.execute(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tokens'"
+            ).fetchone()
+            is None
+        )
 
     # 1. Source upload & build author lookups read `users`, not `tokens`.
     up = c.post(
@@ -1690,7 +1692,6 @@ def test_legacy_token_table_decoupled_across_business_paths(client, monkeypatch)
 
     # Old rotated token fails personal identity verification.
     from fastapi import HTTPException
-
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.skill_catalog import require_personal_identity
 

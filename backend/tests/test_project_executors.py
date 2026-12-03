@@ -9,8 +9,6 @@ from typing import ClassVar
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from test_mcp_contract import call_registered
-
 from semantica_dataagent import (
     discovery_executor,
     knowledge,
@@ -20,8 +18,9 @@ from semantica_dataagent import (
     sql_validation,
 )
 from semantica_dataagent.auth import Requester
-from semantica_dataagent.db import QueryAudit, QueryExecution, Token, digest, sessions
+from semantica_dataagent.db import QueryAudit, QueryExecution, User, digest, sessions
 from semantica_dataagent.mcp_context import bind_mcp_context
+from test_mcp_contract import call_registered
 
 
 class _StubPullerPlugin:
@@ -135,7 +134,7 @@ def _headers(token: str) -> dict[str, str]:
 
 def _requester(token: str) -> Requester:
     with sessions()() as db:
-        row = db.query(Token).filter(Token.digest == digest(token)).one()
+        row = db.query(User).filter(User.credential_digest == digest(token)).one()
         return Requester(id=row.id, role=row.role, token=token)
 
 
@@ -901,7 +900,6 @@ def test_discovery_runner_and_fk_probing_use_target_project_executor(env, monkey
 
 def test_non_string_executor_url_is_rejected_with_503(env):
     from fastapi import HTTPException
-
     from semantica_dataagent import query_api
 
     with pytest.raises(HTTPException) as exc:

@@ -19,11 +19,16 @@ def db_env(tmp_path, monkeypatch):
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
     from semantica_dataagent.cli import initialize
-    from semantica_dataagent.db import Token, digest, sessions
+    from semantica_dataagent.db import User, digest, sessions
 
     admin_token = initialize()
     with sessions()() as db:
-        owner_id = db.get(Token, digest(admin_token)).id
+        owner_id = (
+            db.query(User)
+            .filter_by(credential_digest=digest(admin_token))
+            .one_or_none()
+            .id
+        )
     return owner_id, admin_token
 
 

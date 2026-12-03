@@ -141,7 +141,6 @@ def test_existing_tokens_survive_upgrade(tmp_path, monkeypatch):
 
     from alembic import command
     from alembic.config import Config
-
     from semantica_dataagent import cli
     from semantica_dataagent.app import app
     from semantica_dataagent.db import digest
@@ -168,11 +167,11 @@ def test_existing_tokens_survive_upgrade(tmp_path, monkeypatch):
 
 
 def test_user_cannot_read_or_write_settings(client):
-    from semantica_dataagent.db import ProjectMember, Token, digest, sessions
+    from semantica_dataagent.db import ProjectMember, User, digest, sessions
 
     c, _ = client
     with sessions().begin() as db:
-        user = Token(digest=digest("user-token"), name="user", role="user")
+        user = User(credential_digest=digest("user-token"), name="user", role="user")
         db.add(user)
         db.flush()
         db.add(ProjectMember(project_id="default", token_id=user.id, role="member"))
@@ -190,7 +189,6 @@ def test_settings_are_secret_and_health_uses_new_values(client, monkeypatch):
     import time
 
     import httpx
-
     import semantica_dataagent.app as app_module
 
     async def unavailable_neo4j(_values):
@@ -324,7 +322,7 @@ def test_embedding_settings_are_validated_and_saved(client):
 
 
 def test_sessions_reuse_engine_and_follow_database_path(tmp_path, monkeypatch):
-    from semantica_dataagent.db import Base, Token, sessions
+    from semantica_dataagent.db import Base, User, sessions
 
     first = str(tmp_path / "first.db")
     second = str(tmp_path / "second.db")
@@ -332,17 +330,17 @@ def test_sessions_reuse_engine_and_follow_database_path(tmp_path, monkeypatch):
     first_factory = sessions()
     Base.metadata.create_all(first_factory.kw["bind"])
     with first_factory.begin() as db:
-        db.add(Token(digest="first", name="first", role="admin"))
+        db.add(User(id="first", credential_digest="first", name="first", role="admin"))
     assert sessions().kw["bind"] is first_factory.kw["bind"]
 
     monkeypatch.setenv("DATAAGENT_DB_PATH", second)
     second_factory = sessions()
     Base.metadata.create_all(second_factory.kw["bind"])
     with second_factory() as db:
-        assert db.get(Token, "first") is None
+        assert db.get(User, "first") is None
     monkeypatch.setenv("DATAAGENT_DB_PATH", first)
     with sessions()() as db:
-        assert db.get(Token, "first") is not None
+        assert db.get(User, "first") is not None
     assert sessions().kw["bind"] is first_factory.kw["bind"]
 
 
@@ -821,7 +819,6 @@ def test_search_hit_validates_concept_matches(concept_search_hit):
 @pytest.mark.parametrize("required_field", ["concept_ref", "is_primary"])
 def test_search_hit_requires_concept_match_field(concept_search_hit, required_field):
     from pydantic import ValidationError
-
     from semantica_dataagent.table_api import SearchHit
 
     match = {
@@ -843,7 +840,6 @@ def test_search_hit_requires_concept_match_field(concept_search_hit, required_fi
 
 def test_search_hit_rejects_empty_sources(concept_search_hit):
     from pydantic import ValidationError
-
     from semantica_dataagent.table_api import SearchHit
 
     with pytest.raises(ValidationError, match="sources"):

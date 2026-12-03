@@ -7,9 +7,7 @@ from alembic import command
 from alembic.config import Config
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-
 from semantica_dataagent import cli
-from semantica_dataagent.db import digest
 
 DEFAULT_CAPABILITY = {"description": "", "vision": False, "effort_levels": []}
 
@@ -248,28 +246,15 @@ def test_old_provider_without_capability_column_reads_as_defaults(
                 "2026-01-01",
             ),
         )
-        db.execute(
-            "INSERT INTO tokens "
-            "(digest, name, role, id, created_at, last_used_at, revoked) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (
-                digest("old-admin-token"),
-                "old admin",
-                "admin",
-                "old-id",
-                "2026-01-01",
-                None,
-                0,
-            ),
-        )
     command.upgrade(config, "head")
+    admin_token = cli.initialize()
 
     from semantica_dataagent.app import app
 
     with TestClient(app) as c:
         response = c.get(
             "/api/v1/providers",
-            headers={"Authorization": "Bearer old-admin-token"},
+            headers=_headers(admin_token),
         )
 
     assert response.status_code == 200

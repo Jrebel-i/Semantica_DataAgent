@@ -5,13 +5,11 @@ from typing import Annotated
 
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import update
 
 from .db import (
     AgentCredential,
     Conversation,
     Project,
-    Token,
     Turn,
     User,
     digest,
@@ -54,9 +52,6 @@ def _authenticated(
         now = datetime.now(UTC).replace(tzinfo=None)
         if user.last_used_at is None or user.last_used_at < now - timedelta(minutes=1):
             user.last_used_at = now
-            db.execute(
-                update(Token).where(Token.id == user.id).values(last_used_at=now)
-            )
         return Requester(id=user.id, role=user.role, token=credentials.credentials)
 
 

@@ -18,7 +18,7 @@ from semantica_dataagent import (
     proposal_suppression,
 )
 from semantica_dataagent.auth import Requester
-from semantica_dataagent.db import CorrectionProposal, Token, digest, sessions
+from semantica_dataagent.db import CorrectionProposal, User, digest, sessions
 from semantica_dataagent.mcp_context import bind_mcp_context
 from semantica_dataagent.project_api import create_project_record
 from test_historical_tickets import _configure
@@ -45,7 +45,9 @@ def proposals(tmp_path, monkeypatch):
     project = create_project_record("Refund Review", "warehouse")
     other = create_project_record("Other Review", "warehouse")
     with sessions()() as db:
-        token_id = db.get(Token, digest(token)).id
+        token_id = (
+            db.query(User).filter_by(credential_digest=digest(token)).one_or_none().id
+        )
     return (
         TestClient(app, headers={"Authorization": f"Bearer {token}"}),
         Requester(id=token_id, role="admin", token=token),

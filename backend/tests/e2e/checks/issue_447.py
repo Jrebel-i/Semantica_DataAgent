@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from semantica_dataagent import discovery_runner, knowledge, project_context
-from semantica_dataagent.db import Token, digest, sessions
+from semantica_dataagent.db import User, digest, sessions
 
 DOCUMENT_REF = "document:metrics/orders.md"
 CONCEPT = "e2e-created-orders"
@@ -70,7 +70,12 @@ def check_markdown_discovery_queues_metric_and_concept_drafts(ctx):
         },
     ):
         with sessions()() as db:
-            owner_id = db.get(Token, digest(ctx.token)).id
+            owner_id = (
+                db.query(User)
+                .filter_by(credential_digest=digest(ctx.token))
+                .one_or_none()
+                .id
+            )
         project = project_context.current_project("default")
         # Reuse the harness's reserved pre-build generation so its cleanup
         # removes both ends of the deliberately cross-generation fixtures.

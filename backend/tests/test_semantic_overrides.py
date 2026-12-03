@@ -1176,7 +1176,6 @@ def test_structured_overrides_overlay_canonical_and_ossie_and_survive_repulls(
     client, tmp_path, monkeypatch
 ):
     import yaml
-
     from semantica_dataagent import (
         app as app_module,
     )
@@ -1499,7 +1498,6 @@ def test_upstream_drift_soft_skips_stale_overrides_without_failing_build(
     client, tmp_path, monkeypatch
 ):
     import yaml
-
     from semantica_dataagent import project_context, source_directory
 
     c, admin = client
@@ -1631,7 +1629,6 @@ def test_upstream_drift_soft_skips_stale_overrides_without_failing_build(
 
 def test_legacy_metadata_overrides_migrate_idempotently_to_git_yaml(client, tmp_path):
     import yaml
-
     from semantica_dataagent import project_context, source_directory
     from semantica_dataagent.canonical import Record
     from semantica_dataagent.db import MetadataOverride, sessions
@@ -1851,7 +1848,7 @@ def test_l1_static_gate_rejects_invalid_and_unsafe_proposals(client, monkeypatch
     from semantica_dataagent import mcp_context, source_directory
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import CorrectionProposal, Token, sessions
+    from semantica_dataagent.db import CorrectionProposal, User, sessions
 
     c, admin = client
     headers = _headers(admin)
@@ -1867,7 +1864,7 @@ def test_l1_static_gate_rejects_invalid_and_unsafe_proposals(client, monkeypatch
         },
     ).json()
     with sessions()() as db:
-        tok_row = db.query(Token).filter_by(name="l1-member").one()
+        tok_row = db.query(User).filter_by(name="l1-member").one()
         member_id = tok_row.id
     mheaders = _headers(member_tok["token"])
 
@@ -2123,7 +2120,7 @@ def test_review_required_approve_and_auto_apply_when_policy_disabled(
     from semantica_dataagent import mcp_context, source_directory
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import Build, Token, sessions
+    from semantica_dataagent.db import Build, User, sessions
 
     c, admin = client
     headers = _headers(admin)
@@ -2139,7 +2136,7 @@ def test_review_required_approve_and_auto_apply_when_policy_disabled(
         },
     ).json()["token"]
     with sessions()() as db:
-        member_id = db.query(Token).filter_by(name="alice-member").one().id
+        member_id = db.query(User).filter_by(name="alice-member").one().id
     mheaders = _headers(member_tok)
 
     def wait_for_build(proposal_id: str | None = None, *, min_builds: int = 1):
@@ -2379,7 +2376,6 @@ def test_interrupted_structured_override_approval_recovers(
     import subprocess
 
     import yaml
-
     from semantica_dataagent import (
         corrections,
         knowledge,
@@ -2394,7 +2390,7 @@ def test_interrupted_structured_override_approval_recovers(
         Project,
         ProjectMember,
         ProjectSetting,
-        Token,
+        User,
         digest,
         sessions,
     )
@@ -2415,7 +2411,9 @@ def test_interrupted_structured_override_approval_recovers(
                 project_id="proj-rec", key="source_directory", value=str(root)
             )
         )
-        tok = Token(digest=digest("rec-admin"), name="rec-admin", role="admin")
+        tok = User(
+            credential_digest=digest("rec-admin"), name="rec-admin", role="admin"
+        )
         db.add(tok)
         db.flush()
         reviewer_id = tok.id
@@ -2568,7 +2566,6 @@ def test_approval_deep_merge_writes_yaml_and_incremental_build(client, monkeypat
     import time
 
     import yaml
-
     from semantica_dataagent.db import Build, sessions
 
     def wait_for_build(proposal_id: str) -> None:
@@ -2719,7 +2716,6 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
     import subprocess
 
     import yaml
-
     from semantica_dataagent import corrections, knowledge, mcp_context, project_context
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.cli import initialize
@@ -2729,7 +2725,7 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
         Project,
         ProjectMember,
         ProjectSetting,
-        Token,
+        User,
         digest,
         sessions,
     )
@@ -2754,7 +2750,9 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
                 value=str(root),
             )
         )
-        tok = Token(digest=digest("auto-member"), name="auto-member", role="user")
+        tok = User(
+            credential_digest=digest("auto-member"), name="auto-member", role="user"
+        )
         db.add(tok)
         db.flush()
         member_id = tok.id
@@ -2895,7 +2893,6 @@ def test_revert_approved_and_auto_applied_proposals_with_git_conflict_abort(
     import time
 
     import yaml
-
     from semantica_dataagent import project_context, source_directory
 
     c, admin = client
@@ -3753,7 +3750,6 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
     import subprocess
 
     import yaml
-
     from semantica_dataagent import (
         corrections,
         project_context,
@@ -3767,7 +3763,7 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
         Project,
         ProjectMember,
         ProjectSetting,
-        Token,
+        User,
         digest,
         sessions,
     )
@@ -3793,7 +3789,9 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
                 project_id="proj-rev-rec", key="source_directory", value=str(root)
             )
         )
-        tok = Token(digest=digest("rev-admin"), name="rev-admin", role="admin")
+        tok = User(
+            credential_digest=digest("rev-admin"), name="rev-admin", role="admin"
+        )
         db.add(tok)
         db.flush()
         reviewer_id = tok.id
@@ -4041,7 +4039,6 @@ def test_issue_341_approval_rejects_other_ambiguous_references(
     client, monkeypatch, section, entry
 ):
     import yaml
-
     from semantica_dataagent import semantic_overrides
 
     c, admin = client
@@ -4098,7 +4095,6 @@ def test_issue_341_existing_uncatalogued_override_still_applies_at_build(
     client, tmp_path
 ):
     import yaml
-
     from semantica_dataagent.canonical import Record
     from semantica_dataagent.semantic_overrides import apply_overrides_detailed
 
@@ -4137,7 +4133,6 @@ def test_issue_341_existing_uncatalogued_override_still_applies_at_build(
 
 def test_issue_341_catalogued_override_applies_only_to_target(client, tmp_path):
     import yaml
-
     from semantica_dataagent.canonical import Record
     from semantica_dataagent.semantic_overrides import apply_overrides_detailed
 
@@ -4196,7 +4191,6 @@ def test_issue_341_metric_sql_qualified_columns_approval(
     client, monkeypatch, expression, refs, expected
 ):
     import yaml
-
     from semantica_dataagent import semantic_overrides
 
     c, admin = client
