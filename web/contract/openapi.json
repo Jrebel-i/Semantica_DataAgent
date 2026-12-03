@@ -5182,6 +5182,17 @@
             ],
             "title": "Proposals Generated"
           },
+          "proposals_unprocessed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Proposals Unprocessed"
+          },
           "started_at": {
             "format": "date-time",
             "title": "Started At",

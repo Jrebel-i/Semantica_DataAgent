@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 
 import pytest
 from cryptography.fernet import Fernet
+from semantica.utils.exceptions import ProcessingError
 from semantica_dataagent.storage_errors import StorageUnavailable
 
 
@@ -105,7 +106,13 @@ def _seed_project(
             row.value = str(source_dir)
 
 
-def _mock_graph(monkeypatch: pytest.MonkeyPatch, docs: list[dict], tables: list[dict]):
+def _mock_graph(
+    monkeypatch: pytest.MonkeyPatch,
+    docs: list[dict],
+    tables: list[dict],
+    *,
+    project_id: str,
+):
     from semantica_dataagent import knowledge
 
     def fake_execute(_store, query, params):
@@ -119,8 +126,13 @@ def _mock_graph(monkeypatch: pytest.MonkeyPatch, docs: list[dict], tables: list[
 
     monkeypatch.setattr(knowledge, "read_graph", lambda _v: object())
     monkeypatch.setattr(knowledge, "execute", fake_execute)
+    catalog_project_id = project_id
     monkeypatch.setattr(
-        knowledge, "describe", lambda summary=False, project_id=None: tables
+        knowledge,
+        "describe",
+        lambda summary=False, project_id=None: (
+            tables if project_id == catalog_project_id else []
+        ),
     )
     monkeypatch.setattr(knowledge, "search", lambda *a, **kw: [])
 
@@ -301,7 +313,7 @@ def test_trace_evolution_synthesizes_pending_proposals_dedups_and_isolates_legac
             ],
         }
     ]
-    _mock_graph(monkeypatch, docs, tables)
+    _mock_graph(monkeypatch, docs, tables, project_id="projalpha")
 
     secret_val = "sk-proj-alpha-secret-xyz"
     wm0 = datetime(2026, 11, 24, 1, 0, tzinfo=UTC)
@@ -858,7 +870,7 @@ def test_delayed_update_cannot_skip_older_page_and_same_second_traces(
     source_dir = tmp_path / "source"
     _init_git_repo(source_dir, {"knowledge/metrics/overview.md": "# Overview\n"})
     _seed_project("default", source_dir=source_dir)
-    _mock_graph(monkeypatch, [], [])
+    _mock_graph(monkeypatch, [], [], project_id="default")
     start = datetime(2026, 11, 24, 1, tzinfo=UTC)
     shared = start + timedelta(minutes=10)
     delayed = start + timedelta(minutes=15)
@@ -1223,7 +1235,7 @@ def run_concept_evolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         tables.append(
             {**table, "ref": knowledge.reference("table", table), "fields": fields}
         )
-    _mock_graph(monkeypatch, [], tables)
+    _mock_graph(monkeypatch, [], tables, project_id="concepts")
 
     class TraceSource:
         def fetch_traces(self, query):
@@ -1250,7 +1262,7 @@ def run_concept_evolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(document["content"], encoding="utf-8")
         if documents:
-            _mock_graph(monkeypatch, list(documents), tables)
+            _mock_graph(monkeypatch, list(documents), tables, project_id=project_id)
         result = evolution_runner.run_evolution(
             project_id,
             trace_source=options.pop("trace_source", TraceSource()),
@@ -1419,23 +1431,39 @@ def test_trace_evolution_requires_schema_only_for_concept_mappings(
 
 
 @pytest.mark.parametrize(
-    "schema_error",
+    ("schema_error", "malformed_rows", "error_text"),
     [
-        pytest.param(StorageUnavailable, id="storage-unavailable"),
-        pytest.param(RuntimeError, id="failed-query"),
-        pytest.param(KeyError, id="missing-config"),
-        pytest.param(ValueError, id="invalid-config"),
+        pytest.param(
+            StorageUnavailable, None, "schema unavailable", id="storage-unavailable"
+        ),
+        pytest.param(ProcessingError, None, "schema unavailable", id="failed-query"),
+        pytest.param(KeyError, None, "schema unavailable", id="missing-config"),
+        pytest.param(ValueError, None, "schema unavailable", id="invalid-config"),
+        pytest.param(
+            None,
+            [{"database": "shop", "name": "orders"}],
+            "ref",
+            id="missing-table-ref",
+        ),
+        pytest.param(
+            None,
+            [{"ref": "table:shop.orders", "fields": [{"name": "id"}]}],
+            "ref",
+            id="missing-field-ref",
+        ),
     ],
 )
 def test_trace_evolution_preserves_document_proposal_when_schema_is_unavailable(
-    run_concept_evolution, monkeypatch, schema_error
+    run_concept_evolution, monkeypatch, schema_error, malformed_rows, error_text
 ):
     from semantica_dataagent import knowledge
 
-    def unavailable(*args, **kwargs):
-        raise schema_error("schema unavailable")
+    def unreadable(*args, **kwargs):
+        if schema_error is not None:
+            raise schema_error("schema unavailable")
+        return malformed_rows
 
-    monkeypatch.setattr(knowledge, "describe", unavailable)
+    monkeypatch.setattr(knowledge, "describe", unreadable)
     result, queued = run_concept_evolution(
         {
             "proposals": [
@@ -1454,9 +1482,19 @@ def test_trace_evolution_preserves_document_proposal_when_schema_is_unavailable(
         }
     )
     assert result["status"] == "incomplete", result
-    assert "schema unavailable" in result["error"]
+    assert error_text in result["error"]
+    assert result["stop_reason"] == "catalog_retry_pending"
+    assert result["catalog_deferred"] == 1
+    assert result["catalog_pending_batches"] == 1
     assert result["l1_rejected"] == 0
     assert result["proposals_created"] == 1
+    assert result.get("proposals_unprocessed") == 0
+    assert result["proposals_generated"] == (
+        result["proposals_created"]
+        + result["duplicates_skipped"]
+        + result["l1_rejected"]
+        + result["catalog_deferred"]
+    )
     (proposal,) = queued
     assert result["proposal_ids"] == [proposal.id]
     assert proposal.target_kind == "document"
@@ -1470,6 +1508,44 @@ def _retry_document(path, patch):
         "reason": patch,
         "patch": patch,
     }
+
+
+def test_evolution_accounts_for_candidates_left_by_unexpected_enqueue_failure(
+    run_concept_evolution, monkeypatch
+):
+    from semantica_dataagent import evolution_runner
+
+    persist = evolution_runner._persist_evolution_proposal
+
+    def fail_after_first(**kwargs):
+        if kwargs["candidate"].resolved_path.endswith("/middle.md"):
+            raise RuntimeError("enqueue failed")
+        return persist(**kwargs)
+
+    monkeypatch.setattr(
+        evolution_runner, "_persist_evolution_proposal", fail_after_first
+    )
+    result, queued = run_concept_evolution(
+        {
+            "proposals": [
+                _retry_document("first", "# Amounts\n\nRecord the total."),
+                _retry_document("middle", "# Refunds\n\nKeep the receipt."),
+                _retry_document("last", "# Reconciliation\n\nUse the debit ledger."),
+            ]
+        }
+    )
+
+    assert result["status"] == "failed", result
+    assert result["error"] == "enqueue failed"
+    assert result["proposals_generated"] == 3
+    assert result["proposals_created"] == len(queued) == 1
+    assert result.get("proposals_unprocessed") == 2
+    assert (
+        result["duplicates_skipped"]
+        == result["l1_rejected"]
+        == result["catalog_deferred"]
+        == 0
+    )
 
 
 def test_catalog_retry_deduplicates_rewritten_documents(
@@ -1640,6 +1716,7 @@ def test_catalog_retry_keeps_later_batches_moving(run_concept_evolution, monkeyp
         assert result["proposals_generated"] == generated
         assert result["catalog_deferred"] == deferred
         assert result["catalog_retried"] == retried
+        assert result["proposals_unprocessed"] == 0
         assert generated + retried == (
             new + result["duplicates_skipped"] + result["l1_rejected"] + deferred
         )

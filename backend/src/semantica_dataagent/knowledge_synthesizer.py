@@ -18,6 +18,7 @@ from typing import Any, Literal, TypedDict
 
 import httpx
 from cryptography.fernet import InvalidToken
+from semantica.utils.exceptions import ProcessingError
 
 from . import (
     knowledge,
@@ -724,6 +725,7 @@ def collect_project_context(
             described = knowledge.describe(summary=False, project_id=project_id)
         except (
             KeyError,
+            ProcessingError,
             StorageUnavailable,
             ValueError,
             RuntimeError,
@@ -879,6 +881,7 @@ def _table_identity(
 ) -> tuple[str, tuple[Any, ...]] | None:
     status, key = _resolve_dup_table(schema_index, catalog, database, name)
     if status == "resolved":
+        assert key is not None
         return "resolved", key
     if status == "ambiguous":
         return None
@@ -1569,12 +1572,13 @@ def _build_single_candidate(
         or scrub_untrusted_text(description_hint)[:200]
     )
     raw_structured = item.get("structured_patch")
-    raw_patch = item.get("patch") if isinstance(item.get("patch"), str) else ""
+    patch_value = item.get("patch")
+    raw_patch = patch_value if isinstance(patch_value, str) else ""
     new_doc_path = str(item.get("new_doc_path") or "").strip()
+    sql_value = item.get("reference_sql")
     reference_sql = (
-        str(item.get("reference_sql")).strip()
-        if isinstance(item.get("reference_sql"), str)
-        and item.get("reference_sql").strip()
+        sql_value.strip()
+        if isinstance(sql_value, str) and sql_value.strip()
         else default_reference_sql
     )
 
@@ -2173,7 +2177,7 @@ def synthesize_proposals(
 
     for batch_index, batch in enumerate(batches, start=1):
         started = time.monotonic()
-        reason = "知识合成发生内部错误"
+        reason: str | None = "知识合成发生内部错误"
         try:
             _synthesize_batch(
                 batch,
