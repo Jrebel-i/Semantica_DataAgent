@@ -113,6 +113,33 @@ def test_connection_string_scrubbing_long_valid_values(
     assert_scrubs_quickly(value, expected)
 
 
+@pytest.mark.parametrize(
+    ("suffix", "expected_suffix"),
+    [
+        pytest.param("", "", id="prose"),
+        pytest.param("daily+rollup-2026", "daily+rollup-2026", id="identifier"),
+        pytest.param("db=postgresql://u:p", "db=postgresql://u:p", id="incomplete"),
+        pytest.param(
+            "db=postgresql://u:p@host/db",
+            "db=[REDACTED]host/db",
+            id="connection-string",
+        ),
+    ],
+)
+def test_connection_string_scrubbing_linear_on_plain_text(
+    suffix: str, expected_suffix: str
+) -> None:
+    prefix = "Daily totals are reconciled against the source ledger. " * 1_900
+    value = prefix + suffix
+    assert_scrubs_quickly(value, prefix + expected_suffix)
+    expected_errors = (
+        ["Detected potential secret/credential (connection_string) in <text>"]
+        if suffix != expected_suffix
+        else []
+    )
+    assert scan_secrets_and_injections(value) == expected_errors
+
+
 def assert_scrubs_quickly(value: str, expected: str) -> None:
     elapsed = []
     for _ in range(3):
