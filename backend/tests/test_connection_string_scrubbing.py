@@ -4,6 +4,7 @@ from statistics import median
 from time import perf_counter
 
 import pytest
+
 from semantica_dataagent.semantic_overrides import (
     _SECRET_PATTERNS,
     scan_secrets_and_injections,
