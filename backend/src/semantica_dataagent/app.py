@@ -884,9 +884,15 @@ def build_logs(value: str | None) -> list[BuildLog]:
         return []
     if not isinstance(entries, list):
         return []
-    return [
-        BuildLog.model_validate(entry) for entry in entries if isinstance(entry, dict)
-    ]
+    result = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("level") == "warning":
+            # Incremental fallback persists warnings. The API exposes info and error.
+            entry["level"] = "info"
+        result.append(BuildLog.model_validate(entry))
+    return result
 
 
 def build_stale_overrides(value: str | None) -> list[StaleOverrideWarning]:
