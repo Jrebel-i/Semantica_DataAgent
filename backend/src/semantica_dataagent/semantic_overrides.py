@@ -79,7 +79,14 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
             r"(?i)\b(?:password|passwd|pwd|secret|api_key|apikey|access_key|secret_key|auth_token|private_key)\b\s*[:=]\s*['\"]?[^\s'\"]{4,}"
         ),
     ),
-    ("connection_string", re.compile(r"[a-z][a-z0-9+.-]*://[^:\s/@]+:[^@\s/@]+@")),
+    (
+        "connection_string",
+        # Try each scheme-character run once. Preserve any characters before its first letter.
+        re.compile(
+            r"(?<![a-z0-9+.-])(?P<scheme_prefix>[0-9+.-]*+)"
+            r"[a-z][a-z0-9+.-]*+://[^:\s/@]+:[^@\s/@]+@"
+        ),
+    ),
 )
 
 _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -100,8 +107,13 @@ _INJECTION_PATTERNS: tuple[re.Pattern[str], ...] = (
 def scrub_untrusted_text(value: str) -> str:
     """Redact credentials/secrets and neutralize prompt-injection directives in text."""
     cleaned = str(value or "")
-    for _, pattern in _SECRET_PATTERNS:
-        cleaned = pattern.sub("[REDACTED]", cleaned)
+    for kind, pattern in _SECRET_PATTERNS:
+        replacement = (
+            r"\g<scheme_prefix>[REDACTED]"
+            if kind == "connection_string"
+            else "[REDACTED]"
+        )
+        cleaned = pattern.sub(replacement, cleaned)
     for pattern in _INJECTION_PATTERNS:
         cleaned = pattern.sub("[FILTERED]", cleaned)
     return cleaned
