@@ -2,6 +2,7 @@
 
 import ast
 import io
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -50,6 +51,27 @@ def test_empty_init_removes_tokens_and_has_one_head(database):
             "SELECT credential_digest, role, status FROM users"
         ).fetchall() == [(digest(admin), "admin", "active")]
     _assert_one_head(_config(database))
+
+
+@pytest.mark.parametrize(
+    ("revision", "subcommand"), [("0016", "migrate"), ("0023", "serve")]
+)
+def test_cli_upgrades_legacy_database_with_empty_tokens(
+    database, monkeypatch, revision, subcommand
+):
+    command.upgrade(_config(database), revision)
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT COUNT(*) FROM tokens").fetchone() == (0,)
+
+    served = []
+    monkeypatch.setattr(cli, "_serve", lambda: served.append(True))
+    assert cli.main([subcommand]) == 0
+    assert served == ([True] if subcommand == "serve" else [])
+    with closing(sqlite3.connect(database)) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("0059",)
+        ]
+        _assert_tokens_absent(db)
 
 
 def test_existing_0058_upgrade_preserves_users_and_grants_and_downgrade_rebuilds_tokens(
@@ -137,10 +159,16 @@ def test_existing_0058_upgrade_preserves_users_and_grants_and_downgrade_rebuilds
     _assert_one_head(config)
 
 
+# Historical migrations intentionally keep their references to the legacy table.
+_SOURCE_MODULES = Path(__file__).resolve().parents[1] / "src" / "semantica_dataagent"
+
+
 def test_source_does_not_reference_removed_orm_model():
-    source = Path(__file__).resolve().parents[1] / "src"
+    source = _SOURCE_MODULES
     offenders = []
     for path in sorted(source.rglob("*.py")):
+        if path.relative_to(source).parts[0] == "migrations":
+            continue
         nodes = list(ast.walk(ast.parse(path.read_text(encoding="utf-8"))))
         db_names = {"db", "semantica_dataagent.db"}
         for node in nodes:
@@ -169,6 +197,52 @@ def test_source_does_not_reference_removed_orm_model():
             and ast.unparse(node.value) in db_names
         )
     assert not offenders, f"references to the removed db.Token model: {offenders}"
+
+
+def test_source_does_not_query_removed_tokens_table():
+    table_reference = re.compile(
+        r"\b(?:FROM|INTO|UPDATE|TABLE|JOIN)\s+"
+        r'(?:["`\[]?\w+["`\]]?\s*\.\s*)?["`\[]?tokens\b',
+        re.IGNORECASE,
+    )
+    # These two exact lines let the pre-0055 gate distinguish empty tables
+    # from databases with credentials that still require offline migration.
+    allowed_lines = {
+        (
+            "legacy_migration.py",
+            'if _table_exists(conn, "users") or not _table_exists(conn, "tokens"):',
+        ),
+        (
+            "legacy_migration.py",
+            'return conn.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] > 0',
+        ),
+    }
+    offenders = []
+    for path in sorted(_SOURCE_MODULES.glob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        lines = source.splitlines()
+        for node in ast.walk(ast.parse(source)):
+            is_sql = (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and table_reference.search(node.value)
+            )
+            is_schema_probe = (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "_table_exists"
+                and len(node.args) == 2
+                and isinstance(node.args[1], ast.Constant)
+                and node.args[1].value == "tokens"
+            )
+            if is_sql or is_schema_probe:
+                line = lines[node.lineno - 1].strip()
+                location = (path.name, line)
+                if location in allowed_lines:
+                    allowed_lines.remove(location)
+                else:
+                    offenders.append(f"{path.name}:{node.lineno}: {line}")
+    assert not offenders, f"references to the removed tokens table: {offenders}"
 
 
 def test_user_lifecycle_and_token_aliases_on_database_without_tokens(database):

@@ -1,7 +1,7 @@
 """Offline credential triage, upgrade, attribution verification, and rollback.
 
-The pre-0055 workflow requires a release that still supports the legacy
-schema. On supported databases the workflow uses users for candidate
+Pre-0055 databases with credentials require a release that still supports
+the legacy schema. On supported databases the workflow uses users for candidate
 inspection and triage. It keeps a consistent SQLite backup and verifies
 credentials, permissions, and attribution after upgrading.
 """
@@ -126,7 +126,9 @@ def _ensure_distinct_paths(
 
 
 def _has_unsupported_credential_schema(conn: sqlite3.Connection) -> bool:
-    return not _table_exists(conn, "users") and _table_exists(conn, "tokens")
+    if _table_exists(conn, "users") or not _table_exists(conn, "tokens"):
+        return False
+    return conn.execute("SELECT COUNT(*) FROM tokens").fetchone()[0] > 0
 
 
 def _require_supported_credential_schema(conn: sqlite3.Connection) -> None:

@@ -751,7 +751,6 @@ def test_migrated_pending_verification_resolves_after_refresh_models(
             "INSERT INTO settings (key, value) VALUES ('assistant_model', 'kept-model')"
         )
 
-    command.upgrade(cfg, "head")
     admin_token = cli.initialize()
 
     from semantica_dataagent.app import app
