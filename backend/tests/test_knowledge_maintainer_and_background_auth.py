@@ -1508,8 +1508,11 @@ def test_legacy_token_table_decoupled_across_business_paths(client, monkeypatch)
 
     from semantica_dataagent import eval_questions, knowledge
     from semantica_dataagent.db import (
+        Build,
         CorrectionProposal,
         KnowledgeGap,
+        KnowledgeGeneration,
+        generation_pointer,
         sessions,
     )
 
@@ -1627,6 +1630,19 @@ def test_legacy_token_table_decoupled_across_business_paths(client, monkeypatch)
     )
 
     # 4. Historical ticket CRUD reads `users` by stable user_id.
+    with sessions().begin() as db:
+        project_id = wh["id"]
+        pointer = generation_pointer(db, project_id)
+        build = Build(
+            generation=pointer.generation,
+            project_id=project_id,
+            status="succeeded",
+            started_at=datetime.now(UTC).isoformat(),
+            counts="{}",
+        )
+        db.add(build)
+        db.flush()
+        db.get(KnowledgeGeneration, pointer.generation).build_id = build.id
     tkt = c.post(
         "/api/v1/historical-tickets",
         params={"project": wh["id"]},

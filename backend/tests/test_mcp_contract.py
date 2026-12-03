@@ -357,6 +357,10 @@ def test_embedding_retry_exhaustion_is_unavailable_through_registered_tool(
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp
 
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
+
     values = storage_values(unavailable_port)
     values["embedding_url"] = f"http://127.0.0.1:{unavailable_port}"
     values.update(
@@ -384,6 +388,10 @@ def test_embedding_4xx_is_internal_error_through_registered_tool(monkeypatch):
 
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp
+
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
 
     embedding = FakeEmbedding(actions=[{"status": 400}]).start()
     try:
@@ -460,6 +468,10 @@ def test_neo4j_connect_failure_is_unavailable_through_registered_tool(
 ):
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp
+
+    monkeypatch.setattr(
+        knowledge.project_context, "generation_is_readable", lambda *_: True
+    )
 
     monkeypatch.setattr(knowledge, "settings", lambda: storage_values(unavailable_port))
     result = call_registered(create_mcp(), "describe_tables", {"names": []})
