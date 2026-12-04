@@ -545,9 +545,11 @@ export function ChatPage({
     }
   }
   async function copyDownloadLink(id: string) {
+    setError("");
     try {
       const links = await downloadLinks(id);
-      await copyText(links.csv);
+      const { verified } = await copyText(links.csv);
+      if (!verified) setError(t.copyUnverified);
     } catch {
       setError(t.copyError);
     }
@@ -819,9 +821,11 @@ export function ChatPage({
 
   async function copyConversationId(id: string) {
     setError("");
+    setFeedbackNotice("");
     try {
-      await copyText(id);
-      setFeedbackNotice(t.conversationIdCopied);
+      const { verified } = await copyText(id);
+      if (verified) setFeedbackNotice(t.conversationIdCopied);
+      else setError(t.copyUnverified);
     } catch {
       setError(t.copyError);
     }
@@ -966,7 +970,12 @@ export function ChatPage({
               </div>
             )}
             <div className="chat-scroll">
-              {error && <Alert type="error" title={error} />}
+              {error && (
+                <Alert
+                  type={error === t.copyUnverified ? "warning" : "error"}
+                  title={error}
+                />
+              )}
               {feedbackNotice && (
                 <Alert
                   type="success"
@@ -1060,7 +1069,7 @@ export function ChatPage({
                       />
                       <div className="answer">
                         {liveAnswer.text ? (
-                          <Markdown text={liveAnswer.text} />
+                          <Markdown text={liveAnswer.text} messages={t} />
                         ) : live.status === "running" ? (
                           <div className="thinking-block" role="status">
                             <div className="dots-row">

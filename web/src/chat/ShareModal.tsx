@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { Alert, Button, Modal } from "antd";
 import {
   CopyOutlined,
@@ -18,6 +18,11 @@ function formatShareTime(value: string | null | undefined) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toLocaleString();
+}
+
+function selectCopyField(field: HTMLInputElement | null) {
+  field?.focus();
+  field?.select();
 }
 
 export function ShareModal({
@@ -41,7 +46,21 @@ export function ShareModal({
   const [submitting, setSubmitting] = useState(false);
   const [status, setStatus] = useState<ShareStatus | null>(null);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [notice, setNotice] = useState<{
+    type: "success" | "warning";
+    title: string;
+  } | null>(null);
+  const idInput = useRef<HTMLInputElement>(null);
+  const linkInput = useRef<HTMLInputElement>(null);
+  const idLabel = useId();
+  const shareUrl =
+    status?.shared && status.share_path
+      ? `${window.location.origin}${status.share_path}`
+      : "";
+
+  useEffect(() => {
+    if (open) selectCopyField(linkInput.current ?? idInput.current);
+  }, [open, conversationId, shareUrl, loading]);
 
   useEffect(() => {
     if (!open || !conversationId) return;
@@ -49,7 +68,7 @@ export function ShareModal({
     let active = true;
     setLoading(true);
     setError("");
-    setNotice("");
+    setNotice(null);
     setStatus(null);
     void fetch(
       `/api/v1/conversations/${encodeURIComponent(conversationId)}/share`,
@@ -81,14 +100,25 @@ export function ShareModal({
     };
   }, [open, conversationId, token, t.operationFailed]);
 
-  async function handleCopyId() {
-    if (!conversationId) return;
+  async function handleCopy(
+    value: string,
+    successTitle: string,
+    field: HTMLInputElement | null,
+  ) {
+    if (!value) return;
     setError("");
+    setNotice(null);
     try {
-      await copyText(conversationId);
-      setNotice(t.conversationIdCopied);
+      const { verified } = await copyText(value);
+      if (verified) {
+        setNotice({ type: "success", title: successTitle });
+      } else {
+        setNotice({ type: "warning", title: t.copyUnverified });
+        selectCopyField(field);
+      }
     } catch {
       setError(t.copyError);
+      selectCopyField(field);
     }
   }
 
@@ -96,7 +126,7 @@ export function ShareModal({
     if (!conversationId || submitting) return;
     setSubmitting(true);
     setError("");
-    setNotice("");
+    setNotice(null);
     try {
       const response = await fetch(
         `/api/v1/conversations/${encodeURIComponent(conversationId)}/share`,
@@ -122,7 +152,7 @@ export function ShareModal({
     if (!conversationId || submitting) return;
     setSubmitting(true);
     setError("");
-    setNotice("");
+    setNotice(null);
     try {
       const response = await fetch(
         `/api/v1/conversations/${encodeURIComponent(conversationId)}/share`,
@@ -140,7 +170,7 @@ export function ShareModal({
         share_path: null,
         created_at: null,
       });
-      setNotice(t.shareRevoked);
+      setNotice({ type: "success", title: t.shareRevoked });
       onShareChanged?.();
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : t.operationFailed);
@@ -149,26 +179,13 @@ export function ShareModal({
     }
   }
 
-  const shareUrl =
-    status?.shared && status.share_path
-      ? `${window.location.origin}${status.share_path}`
-      : "";
-
-  async function handleCopyLink() {
-    if (!shareUrl) return;
-    setError("");
-    try {
-      await copyText(shareUrl);
-      setNotice(t.shareLinkCopied);
-    } catch {
-      setError(t.copyError);
-    }
-  }
-
   return (
     <Modal
       destroyOnHidden
       open={open}
+      afterOpenChange={(visible) => {
+        if (visible) selectCopyField(linkInput.current ?? idInput.current);
+      }}
       title={t.shareDialogTitle}
       onCancel={onClose}
       footer={[
@@ -183,16 +200,30 @@ export function ShareModal({
         )}
         <div className="share-modal-id-row">
           <div className="share-modal-id-info">
-            <span className="share-modal-id-label">{t.conversationId}</span>
-            <span className="share-modal-id-value" title={conversationId}>
-              {conversationId}
-            </span>
+            <label className="share-modal-id-label" htmlFor={idLabel}>
+              {t.conversationId}
+            </label>
+            <input
+              ref={idInput}
+              id={idLabel}
+              className="share-modal-id-value"
+              title={conversationId}
+              value={conversationId}
+              readOnly
+              onFocus={(event) => event.currentTarget.select()}
+            />
           </div>
           <Button
             size="small"
             autoInsertSpace={false}
             icon={<CopyOutlined aria-hidden="true" />}
-            onClick={() => void handleCopyId()}
+            onClick={() =>
+              void handleCopy(
+                conversationId,
+                t.conversationIdCopied,
+                idInput.current,
+              )
+            }
           >
             {t.copyConversationId}
           </Button>
@@ -204,10 +235,10 @@ export function ShareModal({
         {notice && (
           <Alert
             className="share-modal-feedback"
-            type="success"
-            title={notice}
+            type={notice.type}
+            title={notice.title}
             closable
-            onClose={() => setNotice("")}
+            onClose={() => setNotice(null)}
           />
         )}
 
@@ -230,7 +261,15 @@ export function ShareModal({
         {!loading && status?.shared && shareUrl && (
           <>
             <div className="share-modal-url-box">
-              <div className="share-modal-url">{shareUrl}</div>
+              <input
+                ref={linkInput}
+                className="share-modal-url"
+                aria-label={t.shareLink}
+                title={shareUrl}
+                value={shareUrl}
+                readOnly
+                onFocus={(event) => event.currentTarget.select()}
+              />
               {status.created_at && (
                 <div className="share-modal-meta">
                   {t.sharedAt}: {formatShareTime(status.created_at)}
@@ -242,7 +281,13 @@ export function ShareModal({
                 type="primary"
                 autoInsertSpace={false}
                 icon={<CopyOutlined aria-hidden="true" />}
-                onClick={() => void handleCopyLink()}
+                onClick={() =>
+                  void handleCopy(
+                    shareUrl,
+                    t.shareLinkCopied,
+                    linkInput.current,
+                  )
+                }
               >
                 {t.copyShareLink}
               </Button>

@@ -138,9 +138,15 @@ beforeEach(() => {
       disconnect() {}
     },
   );
+  let clipboardValue = "";
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
-    value: { writeText: vi.fn(async () => undefined) },
+    value: {
+      writeText: vi.fn(async (value: string) => {
+        clipboardValue = value;
+      }),
+      readText: async () => clipboardValue,
+    },
   });
 });
 

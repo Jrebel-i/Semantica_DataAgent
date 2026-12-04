@@ -425,9 +425,14 @@ export function AgentProfilesPage({
 
   async function copyModelId(row: CatalogRow) {
     const key = `${row.providerId}:${row.modelId}`;
+    setCopyError("");
+    setCopiedModelKey("");
     try {
-      await copyText(row.modelId);
-      setCopyError("");
+      const { verified } = await copyText(row.modelId);
+      if (!verified) {
+        setCopyError(t.copyUnverified);
+        return;
+      }
       setCopiedModelKey(key);
       window.setTimeout(() => {
         setCopiedModelKey((curr) => (curr === key ? "" : curr));
@@ -619,7 +624,12 @@ export function AgentProfilesPage({
       {loadError && <Alert type="error" title={loadError} />}
       {notice && <Alert type="success" title={notice} />}
       {errorMsg && !conflict && <Alert type="error" title={errorMsg} />}
-      {copyError && <Alert type="error" title={copyError} />}
+      {copyError && (
+        <Alert
+          type={copyError === t.copyUnverified ? "warning" : "error"}
+          title={copyError}
+        />
+      )}
 
       {conflict?.kind === "version" && (
         <Alert

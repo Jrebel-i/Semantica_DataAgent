@@ -2146,8 +2146,13 @@ test("映射到无 catalog 的表时，详情请求仍限定该 catalog", async 
 
 test("复制指标表达式保留服务端的换行和缩进", async () => {
   const expression = "COUNT(*)\n  + COUNT(id)";
-  const writeText = vi.fn(async () => {});
-  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  let clipboardValue = "";
+  const writeText = vi.fn(async (value: string) => {
+    clipboardValue = value;
+  });
+  vi.stubGlobal("navigator", {
+    clipboard: { writeText, readText: async () => clipboardValue },
+  });
   installFetch([], [], undefined, projects, (url) =>
     url.pathname.endsWith("/concepts")
       ? Response.json({ total: 1, items: [retailOrders] })

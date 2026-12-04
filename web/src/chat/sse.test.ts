@@ -15,7 +15,9 @@ function installFallbackCopy(execCommandResult = true) {
     },
     getData: (type: string) => data.get(type) ?? "",
   };
+  let textareaReadOnly: boolean | undefined;
   const execCommand = vi.fn(() => {
+    textareaReadOnly = (document.activeElement as HTMLTextAreaElement).readOnly;
     const event = new Event("copy", { bubbles: true, cancelable: true });
     Object.defineProperty(event, "clipboardData", { value: clipboardData });
     document.dispatchEvent(event);
@@ -25,7 +27,7 @@ function installFallbackCopy(execCommandResult = true) {
     configurable: true,
     value: execCommand,
   });
-  return { clipboardData, execCommand };
+  return { clipboardData, execCommand, wasReadOnly: () => textareaReadOnly };
 }
 
 function setClipboard(value: unknown) {
@@ -50,24 +52,61 @@ afterEach(() => {
 });
 
 describe("copyText", () => {
-  test("uses the async clipboard API in a secure context", async () => {
-    const writeText = vi.fn(async () => undefined);
-    setClipboard({ writeText });
-    await copyText("secure value");
-    expect(writeText).toHaveBeenCalledWith("secure value");
+  test("verifies an async clipboard write by reading back matching text", async () => {
+    let clipboardValue = "";
+    setClipboard({
+      writeText: async (value: string) => {
+        clipboardValue = value;
+      },
+      readText: async () => clipboardValue,
+    });
+    await expect(copyText("secure value")).resolves.toEqual({ verified: true });
   });
 
-  test("uses a verified textarea fallback when the clipboard API is unavailable", async () => {
-    const { clipboardData, execCommand } = installFallbackCopy();
-    await copyText("fallback value");
+  test("returns an unverified result when async write has no read API", async () => {
+    setClipboard({ writeText: async () => undefined });
+    await expect(copyText("value")).resolves.toEqual({ verified: false });
+  });
+
+  test("rejects when an async clipboard write reads back different text", async () => {
+    setClipboard({
+      writeText: async () => undefined,
+      readText: async () => "different value",
+    });
+    await expect(copyText("expected value")).rejects.toThrow(
+      "Copy verification failed",
+    );
+  });
+
+  test("reports the textarea fallback as unverified when the clipboard API is unavailable", async () => {
+    const { clipboardData, execCommand, wasReadOnly } = installFallbackCopy();
+    await expect(copyText("fallback value")).resolves.toEqual({
+      verified: false,
+    });
     expect(execCommand).toHaveBeenCalledWith("copy");
     expect(clipboardData.getData("text/plain")).toBe("fallback value");
+    expect(wasReadOnly()).toBe(false);
   });
 
   test("rejects when the copy command reports failure", async () => {
     const { execCommand } = installFallbackCopy(false);
     await expect(copyText("value")).rejects.toThrow("Copy failed");
     expect(execCommand).toHaveBeenCalledWith("copy");
+  });
+
+  test("rejects without executing the fallback when the document lacks focus", async () => {
+    const { execCommand } = installFallbackCopy();
+    vi.spyOn(document, "hasFocus").mockReturnValue(false);
+    await expect(copyText("value")).rejects.toThrow("Copy failed");
+    expect(execCommand).not.toHaveBeenCalled();
+  });
+
+  test("reports a matching readback after the textarea fallback as verified", async () => {
+    const { clipboardData } = installFallbackCopy();
+    setClipboard({ readText: async () => clipboardData.getData("text/plain") });
+    await expect(copyText("fallback value")).resolves.toEqual({
+      verified: true,
+    });
   });
 
   test("rejects when the copy command does not produce a copy event", async () => {
@@ -92,7 +131,7 @@ describe("copyText", () => {
     expect(readText).toHaveBeenCalled();
   });
 
-  test("accepts a successful copy even when reading the clipboard is denied", async () => {
+  test("reports an unverified result when reading the clipboard is denied", async () => {
     const writeText = vi.fn(async () => {
       throw new Error("denied");
     });
@@ -101,6 +140,8 @@ describe("copyText", () => {
     });
     setClipboard({ writeText, readText });
     installFallbackCopy();
-    await expect(copyText("expected value")).resolves.toBeUndefined();
+    await expect(copyText("expected value")).resolves.toEqual({
+      verified: false,
+    });
   });
 });

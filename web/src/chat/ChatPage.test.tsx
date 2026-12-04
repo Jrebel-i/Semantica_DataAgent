@@ -1630,7 +1630,7 @@ test("对话标题栏展示可复制的会话 ID 与分享按钮，并同步路�
     await screen.findByRole("button", { name: messages.createShareLink }),
   );
   expect(
-    await screen.findByText(/\/share\/share-token-abcdef123456/),
+    await screen.findByDisplayValue(/\/share\/share-token-abcdef123456/),
   ).toBeTruthy();
 
   await waitFor(() =>

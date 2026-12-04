@@ -1379,7 +1379,10 @@ export function KnowledgePage({
                             {messages.proposeCorrectionShort}
                           </Button>
                         </div>
-                        <Markdown text={linkedDocument.content} />
+                        <Markdown
+                          text={linkedDocument.content}
+                          messages={messages}
+                        />
                       </div>
                     )}
                   </section>
@@ -1460,7 +1463,7 @@ export function KnowledgePage({
                       .join("\n")}
                   </pre>
                 ) : (
-                  <Markdown text={readingDoc.content} />
+                  <Markdown text={readingDoc.content} messages={messages} />
                 )}
               </div>
             </>

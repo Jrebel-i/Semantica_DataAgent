@@ -169,8 +169,8 @@ function ConceptExpression({
   async function copy() {
     setNotice("");
     try {
-      await copyText(expression);
-      setNotice(t.conceptExpressionCopied);
+      const { verified } = await copyText(expression);
+      setNotice(verified ? t.conceptExpressionCopied : t.copyUnverified);
     } catch {
       setNotice(t.copyError);
     }

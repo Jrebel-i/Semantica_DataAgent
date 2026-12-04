@@ -64,7 +64,9 @@ test("ShareModal 支持复制会话 ID、生成链接、复制链接、打开预
   );
 
   expect(await screen.findByText(messages.sharePublicNotice)).toBeTruthy();
-  expect(screen.getByText("conv-share-1")).toBeTruthy();
+  expect(
+    screen.getByRole("textbox", { name: messages.conversationId }),
+  ).toBeTruthy();
 
   fireEvent.click(
     screen.getByRole("button", { name: messages.copyConversationId }),
@@ -78,7 +80,7 @@ test("ShareModal 支持复制会话 ID、生成链接、复制链接、打开预
     screen.getByRole("button", { name: messages.createShareLink }),
   );
   const expectedUrl = `${window.location.origin}/share/tok-1234567890abcdef`;
-  expect(await screen.findByText(expectedUrl)).toBeTruthy();
+  expect(await screen.findByDisplayValue(expectedUrl)).toBeTruthy();
   expect(onShareChanged).toHaveBeenCalledTimes(1);
 
   const previewLink = screen.getByRole("link", {
@@ -106,6 +108,101 @@ test("ShareModal 支持复制会话 ID、生成链接、复制链接、打开预
   expect(requests.every((req) => req.auth === "Bearer secret-token")).toBe(
     true,
   );
+});
+
+test("ShareModal 对未验证的复制显示手动复制提示，并选中相应字段", async () => {
+  const messages = getMessages("zh");
+  vi.spyOn(navigator.clipboard, "readText").mockRejectedValue(
+    new DOMException("Read denied", "NotAllowedError"),
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      json({
+        shared: true,
+        share_id: "tok-1234567890abcdef",
+        share_path: "/share/tok-1234567890abcdef",
+      }),
+    ),
+  );
+
+  render(
+    <ShareModal
+      open
+      conversationId="conv-share-1"
+      token="test-token"
+      messages={messages}
+      onClose={vi.fn()}
+    />,
+  );
+
+  const linkInput = (await screen.findByDisplayValue(
+    `${window.location.origin}/share/tok-1234567890abcdef`,
+  )) as HTMLInputElement;
+  fireEvent.click(screen.getByRole("button", { name: messages.copyShareLink }));
+  expect(await screen.findByText("未能确认复制，请手动复制")).toBeTruthy();
+  expect(screen.queryByText(messages.shareLinkCopied)).toBeNull();
+  expect(document.activeElement).toBe(linkInput);
+  expect(linkInput.selectionStart).toBe(0);
+  expect(linkInput.selectionEnd).toBe(linkInput.value.length);
+
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.copyConversationId }),
+  );
+  const idInput = screen.getByRole("textbox", {
+    name: messages.conversationId,
+  }) as HTMLInputElement;
+  await waitFor(() => expect(document.activeElement).toBe(idInput));
+  expect(idInput.selectionStart).toBe(0);
+  expect(idInput.selectionEnd).toBe(idInput.value.length);
+  expect(screen.getByText("未能确认复制，请手动复制")).toBeTruthy();
+  expect(screen.queryByText(messages.conversationIdCopied)).toBeNull();
+});
+
+test("ShareModal 打开时全选会话 ID，分享链接加载后全选链接", async () => {
+  const messages = getMessages("zh");
+  let resolveShareStatus!: (response: Response) => void;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveShareStatus = resolve;
+        }),
+    ),
+  );
+
+  render(
+    <ShareModal
+      open
+      conversationId="conv-share-1"
+      token="test-token"
+      messages={messages}
+      onClose={vi.fn()}
+    />,
+  );
+
+  const idInput = (await screen.findByRole("textbox", {
+    name: messages.conversationId,
+  })) as HTMLInputElement;
+  await waitFor(() => expect(document.activeElement).toBe(idInput));
+  expect(idInput.selectionStart).toBe(0);
+  expect(idInput.selectionEnd).toBe(idInput.value.length);
+  expect(idInput.value).toBe("conv-share-1");
+
+  resolveShareStatus(
+    json({
+      shared: true,
+      share_id: "tok-1234567890abcdef",
+      share_path: "/share/tok-1234567890abcdef",
+    }),
+  );
+  const linkInput = (await screen.findByDisplayValue(
+    `${window.location.origin}/share/tok-1234567890abcdef`,
+  )) as HTMLInputElement;
+  expect(document.activeElement).toBe(linkInput);
+  expect(linkInput.selectionStart).toBe(0);
+  expect(linkInput.selectionEnd).toBe(linkInput.value.length);
 });
 
 test("ShareModal 处理 409 归档项目错误", async () => {

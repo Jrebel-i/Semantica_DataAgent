@@ -204,10 +204,14 @@ export function setupChatTestEnv() {
         disconnect() {}
       },
     );
-    const writeText = vi.fn(async () => undefined);
+    let clipboardValue = "";
+    const writeText = vi.fn(async (value: string) => {
+      clipboardValue = value;
+    });
+    const readText = vi.fn(async () => clipboardValue);
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
-      value: { writeText },
+      value: { writeText, readText },
     });
   });
 

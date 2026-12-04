@@ -195,8 +195,9 @@ export function UsersPage({
     setIssuedCopyNotice("");
     setIssuedCopyError("");
     try {
-      await copyText(issuedToken);
-      setIssuedCopyNotice(t.agentProfileCopied);
+      const { verified } = await copyText(issuedToken);
+      if (verified) setIssuedCopyNotice(t.agentProfileCopied);
+      else setIssuedCopyError(t.copyUnverified);
     } catch {
       setIssuedCopyError(t.copyError);
     }
@@ -595,7 +596,12 @@ export function UsersPage({
               </Typography.Text>
             )}
             {issuedCopyError && (
-              <Typography.Text type="danger" role="status">
+              <Typography.Text
+                type={
+                  issuedCopyError === t.copyUnverified ? "warning" : "danger"
+                }
+                role="status"
+              >
                 {issuedCopyError}
               </Typography.Text>
             )}

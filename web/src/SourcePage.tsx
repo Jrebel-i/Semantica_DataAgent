@@ -811,7 +811,7 @@ function ProjectSourcePage({
                   {viewMode === "read" ? (
                     isMarkdownPath(path) ? (
                       <div className="markdown source-doc-read">
-                        <Markdown text={content} />
+                        <Markdown text={content} messages={t} />
                       </div>
                     ) : (
                       <pre className="source-preview">{content}</pre>

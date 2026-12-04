@@ -460,9 +460,14 @@ export function ProviderSettings({
   const [copyError, setCopyError] = useState("");
 
   async function copyTextValue(key: string, value: string) {
+    setCopyError("");
+    setCopiedId("");
     try {
-      await copyText(value);
-      setCopyError("");
+      const { verified } = await copyText(value);
+      if (!verified) {
+        setCopyError(t.copyUnverified);
+        return;
+      }
       setCopiedId(key);
       window.setTimeout(() => {
         setCopiedId((curr) => (curr === key ? "" : curr));
@@ -533,7 +538,12 @@ export function ProviderSettings({
 
       {providerError && <Alert type="error" title={providerError} />}
       {providerNotice && <Alert type="success" title={providerNotice} />}
-      {copyError && <Alert type="error" title={copyError} />}
+      {copyError && (
+        <Alert
+          type={copyError === t.copyUnverified ? "warning" : "error"}
+          title={copyError}
+        />
+      )}
 
       <section className="card section-card">
         <div className="card-title-row">

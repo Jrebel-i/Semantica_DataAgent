@@ -165,7 +165,7 @@ test("creates a user and shows one-time plaintext token with copy", async () => 
   );
 });
 
-test("copies a one-time token through the verified fallback without a clipboard API", async () => {
+test("prompts manual copying when a one-time token write cannot be verified", async () => {
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: undefined,
@@ -173,7 +173,8 @@ test("copies a one-time token through the verified fallback without a clipboard 
   const execCommand = installCopyEventFallback();
   const messages = await createUserAndShowToken();
   fireEvent.click(screen.getByRole("button", { name: messages.copy }));
-  expect(await screen.findByText(messages.agentProfileCopied)).toBeTruthy();
+  expect(await screen.findByText("未能确认复制，请手动复制")).toBeTruthy();
+  expect(screen.queryByText(messages.agentProfileCopied)).toBeNull();
   expect(execCommand).toHaveBeenCalledWith("copy");
 });
 

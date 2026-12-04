@@ -93,9 +93,12 @@ export function SharedConversationPage({
   }, [shareId, t.operationFailed]);
 
   async function copySql(sql: string) {
+    setError("");
+    setCopied("");
     try {
-      await copyText(sql);
-      setCopied(sql);
+      const { verified } = await copyText(sql);
+      if (verified) setCopied(sql);
+      else setError(t.copyUnverified);
     } catch {
       setError(t.copyError);
     }
@@ -103,9 +106,11 @@ export function SharedConversationPage({
 
   async function handleCopyConversationId(id: string) {
     setError("");
+    setNotice("");
     try {
-      await copyText(id);
-      setNotice(t.conversationIdCopied);
+      const { verified } = await copyText(id);
+      if (verified) setNotice(t.conversationIdCopied);
+      else setError(t.copyUnverified);
     } catch {
       setError(t.copyError);
     }
@@ -179,7 +184,12 @@ export function SharedConversationPage({
       </header>
       <div className="shared-page-body">
         {loading && <p className="muted">{t.loadingConversation}</p>}
-        {!loading && error && <Alert type="error" title={error} />}
+        {!loading && error && (
+          <Alert
+            type={error === t.copyUnverified ? "warning" : "error"}
+            title={error}
+          />
+        )}
         {!loading && notFound && (
           <section className="shared-page-empty" aria-live="polite">
             <h2>{t.sharedNotFoundTitle}</h2>
