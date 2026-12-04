@@ -10,6 +10,7 @@ import {
 import { modelProtocol } from "./agentProfiles";
 import type { Messages } from "./i18n";
 import { notifyAssistantCatalogChanged } from "./chat/useProviders";
+import { copyText } from "./chat/sse";
 import type {
   AgentProfileCreate,
   AgentProfileUpdate,
@@ -128,6 +129,7 @@ export function AgentProfilesPage({
   const [pickedOnly, setPickedOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [copiedModelKey, setCopiedModelKey] = useState("");
+  const [copyError, setCopyError] = useState("");
 
   const loadAll = useCallback(async () => {
     setLoading(true);
@@ -424,13 +426,14 @@ export function AgentProfilesPage({
   async function copyModelId(row: CatalogRow) {
     const key = `${row.providerId}:${row.modelId}`;
     try {
-      await navigator.clipboard?.writeText(row.modelId);
+      await copyText(row.modelId);
+      setCopyError("");
       setCopiedModelKey(key);
       window.setTimeout(() => {
         setCopiedModelKey((curr) => (curr === key ? "" : curr));
       }, 1500);
     } catch {
-      /* Clipboard unavailable */
+      setCopyError(t.copyError);
     }
   }
 
@@ -616,6 +619,7 @@ export function AgentProfilesPage({
       {loadError && <Alert type="error" title={loadError} />}
       {notice && <Alert type="success" title={notice} />}
       {errorMsg && !conflict && <Alert type="error" title={errorMsg} />}
+      {copyError && <Alert type="error" title={copyError} />}
 
       {conflict?.kind === "version" && (
         <Alert

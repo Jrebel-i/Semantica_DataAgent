@@ -13,6 +13,25 @@ import { getMessages } from "./i18n";
 
 const originalCreateObjectURL = URL.createObjectURL;
 const originalRevokeObjectURL = URL.revokeObjectURL;
+const originalExecCommand = Object.getOwnPropertyDescriptor(
+  document,
+  "execCommand",
+);
+
+function copyEventExecCommand(result = true) {
+  return vi.fn(() => {
+    const data = new Map<string, string>();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        setData: (type: string, value: string) => data.set(type, value),
+        getData: (type: string) => data.get(type) ?? "",
+      },
+    });
+    document.dispatchEvent(event);
+    return result;
+  });
+}
 
 beforeEach(() => {
   history.replaceState(null, "", "/mcp-access");
@@ -26,6 +45,11 @@ afterEach(() => {
   else delete (URL as Partial<typeof URL>).createObjectURL;
   if (originalRevokeObjectURL) URL.revokeObjectURL = originalRevokeObjectURL;
   else delete (URL as Partial<typeof URL>).revokeObjectURL;
+  if (originalExecCommand) {
+    Object.defineProperty(document, "execCommand", originalExecCommand);
+  } else {
+    delete (document as unknown as Record<string, unknown>).execCommand;
+  }
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: undefined,
@@ -88,7 +112,7 @@ test("renders masked token, copies secrets, and updates both client examples", a
 });
 
 test("falls back to a textarea when the clipboard API is unavailable", async () => {
-  const execCommand = vi.fn(() => true);
+  const execCommand = copyEventExecCommand();
   Object.defineProperty(document, "execCommand", {
     configurable: true,
     value: execCommand,
@@ -97,6 +121,20 @@ test("falls back to a textarea when the clipboard API is unavailable", async () 
   fireEvent.click(screen.getByRole("button", { name: "Copy token" }));
   await waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
   expect(await screen.findByText("Token copied")).toBeTruthy();
+});
+
+test("shows a copy failure in the textarea fallback", async () => {
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: vi.fn(() => false),
+  });
+  render(
+    <McpAccessPage token="{{SECRET_f4nnwj1o}}" messages={getMessages("en")} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Copy token" }));
+  expect(
+    await screen.findByText("Copy failed; select the text manually"),
+  ).toBeTruthy();
 });
 
 test("downloads the authenticated skill using the attachment filename", async () => {

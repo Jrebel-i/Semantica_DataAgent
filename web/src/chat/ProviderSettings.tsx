@@ -8,6 +8,7 @@ import type { EffortLevel, Provider, ProviderProbeResult } from "./types";
 import type { Messages } from "../i18n";
 import { readErrorDetail } from "../httpErrors";
 import { notifyAssistantCatalogChanged } from "./useProviders";
+import { copyText } from "./sse";
 
 export type ProviderModelCapabilityForm = {
   description: string;
@@ -456,16 +457,18 @@ export function ProviderSettings({
   onApplyProbe: (model: string) => void;
 }) {
   const [copiedId, setCopiedId] = useState("");
+  const [copyError, setCopyError] = useState("");
 
   async function copyTextValue(key: string, value: string) {
     try {
-      await navigator.clipboard?.writeText(value);
+      await copyText(value);
+      setCopyError("");
       setCopiedId(key);
       window.setTimeout(() => {
         setCopiedId((curr) => (curr === key ? "" : curr));
       }, 1500);
     } catch {
-      /* Clipboard unavailable */
+      setCopyError(t.copyError);
     }
   }
 
@@ -530,6 +533,7 @@ export function ProviderSettings({
 
       {providerError && <Alert type="error" title={providerError} />}
       {providerNotice && <Alert type="success" title={providerNotice} />}
+      {copyError && <Alert type="error" title={copyError} />}
 
       <section className="card section-card">
         <div className="card-title-row">

@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Alert, Button, Input, Space } from "antd";
 import type { Messages } from "./i18n";
+import { copyText } from "./chat/sse";
 
 const SERVER_NAME = "semantica-dataagent";
 const MASK = "••••••••";
@@ -10,28 +11,6 @@ export function defaultMcpUrl(location = window.location) {
     ? location.pathname
     : location.pathname.slice(0, location.pathname.lastIndexOf("/") + 1);
   return new URL(`${directory}mcp/`, location.origin).toString();
-}
-
-async function copyText(value: string) {
-  if (navigator.clipboard?.writeText) {
-    try {
-      await navigator.clipboard.writeText(value);
-      return;
-    } catch {
-      // Plain HTTP deployments may expose the API but deny it; use the textarea fallback.
-    }
-  }
-  const area = document.createElement("textarea");
-  area.value = value;
-  area.style.position = "fixed";
-  area.style.opacity = "0";
-  document.body.appendChild(area);
-  area.select();
-  try {
-    if (!document.execCommand("copy")) throw new Error("Copy failed");
-  } finally {
-    area.remove();
-  }
 }
 
 export function McpAccessPage({

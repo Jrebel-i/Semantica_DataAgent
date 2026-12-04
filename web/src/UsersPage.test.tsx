@@ -11,6 +11,58 @@ import { UsersPage } from "./UsersPage";
 import { getMessages } from "./i18n";
 
 const ts = "2026-12-02T10:00:00Z";
+const originalExecCommand = Object.getOwnPropertyDescriptor(
+  document,
+  "execCommand",
+);
+
+function installCopyEventFallback(result = true) {
+  const execCommand = vi.fn(() => {
+    const data = new Map<string, string>();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        setData: (type: string, value: string) => data.set(type, value),
+        getData: (type: string) => data.get(type) ?? "",
+      },
+    });
+    document.dispatchEvent(event);
+    return result;
+  });
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: execCommand,
+  });
+  return execCommand;
+}
+
+async function createUserAndShowToken() {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, options?: RequestInit) => {
+      if (url === "/api/v1/admin/users" && options?.method === "POST") {
+        return Response.json(
+          { ...userRow({ id: "u-2", name: "Bob" }), token: "issued-token" },
+          { status: 201 },
+        );
+      }
+      if (url === "/api/v1/admin/users") return Response.json([userRow()]);
+      if (url === "/api/v1/admin/roles") return Response.json({ roles: [] });
+      return Response.json([]);
+    }),
+  );
+  const messages = getMessages("zh");
+  render(<UsersPage token="admin" messages={messages} />);
+  fireEvent.click(
+    await screen.findByRole("button", { name: messages.createUser }),
+  );
+  fireEvent.change(await screen.findByLabelText("名称"), {
+    target: { value: "Bob" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: messages.create }));
+  expect(await screen.findByText("issued-token")).toBeTruthy();
+  return messages;
+}
 
 function userRow(overrides: Record<string, unknown> = {}) {
   return {
@@ -56,6 +108,15 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+  if (originalExecCommand) {
+    Object.defineProperty(document, "execCommand", originalExecCommand);
+  } else {
+    delete (document as unknown as Record<string, unknown>).execCommand;
+  }
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: undefined,
+  });
 });
 
 test("creates a user and shows one-time plaintext token with copy", async () => {
@@ -102,6 +163,29 @@ test("creates a user and shows one-time plaintext token with copy", async () => 
   await waitFor(() =>
     expect(screen.queryByText("one-time-user-token")).toBeNull(),
   );
+});
+
+test("copies a one-time token through the verified fallback without a clipboard API", async () => {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: undefined,
+  });
+  const execCommand = installCopyEventFallback();
+  const messages = await createUserAndShowToken();
+  fireEvent.click(screen.getByRole("button", { name: messages.copy }));
+  expect(await screen.findByText(messages.agentProfileCopied)).toBeTruthy();
+  expect(execCommand).toHaveBeenCalledWith("copy");
+});
+
+test("shows a copy failure when the fallback cannot confirm the write", async () => {
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: undefined,
+  });
+  installCopyEventFallback(false);
+  const messages = await createUserAndShowToken();
+  fireEvent.click(screen.getByRole("button", { name: messages.copy }));
+  expect(await screen.findByText(messages.copyError)).toBeTruthy();
 });
 
 test("handles 409 version conflict on reset-token, refreshes version, and retries", async () => {
