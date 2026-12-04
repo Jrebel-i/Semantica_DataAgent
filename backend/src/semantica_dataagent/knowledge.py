@@ -2368,11 +2368,7 @@ def _item_in_scopes(item, scopes):
 
 
 def _merge_concept_matches(matches):
-    """Merge mappings for one physical target deterministically.
-
-    A field may be mapped by several Concepts. Prefer the primary mapping and
-    then the Concept ref, so fusion order cannot change the answer.
-    """
+    """Keep one complete mapping per Concept, preferring primary edges."""
     normalized = [
         {
             "name": match.get("name"),
@@ -2386,24 +2382,16 @@ def _merge_concept_matches(matches):
     ]
     normalized.sort(
         key=lambda match: (
+            not match["is_primary"],
             match["concept_ref"],
             str(match.get("description") or ""),
             str(match.get("condition") or ""),
-            not match["is_primary"],
         )
     )
     unique = {}
     for match in normalized:
         unique.setdefault(match["concept_ref"], match)
-    return sorted(
-        unique.values(),
-        key=lambda match: (
-            not match["is_primary"],
-            match["concept_ref"],
-            str(match.get("description") or ""),
-            str(match.get("condition") or ""),
-        ),
-    )
+    return list(unique.values())
 
 
 def _mapping_relevance(item, matches, query):
@@ -2573,10 +2561,13 @@ def _search_with_meta(
         "all": ["tables", "fields", "tasks", "docs", "concepts"],
         "fields": ["fields", "concepts"],
     }.get(scope, [scope])
-    # A field comment can be the only clue for its owning table. Retrieve
-    # fields as seeds in table scope, then expand them to the parent table.
-    search_scopes = ["tables", "fields", "docs"] if scope == "tables" else scopes
+    # Fields, documents and Concepts can all seed graph recall of a table.
+    search_scopes = (
+        ["tables", "fields", "docs", "concepts"] if scope == "tables" else scopes
+    )
     alias_term = query.strip().lower()
+    mapping_terms = [alias_term] if alias_term else []
+    mapping_terms.extend(token for token in alias_term.split() if len(token) >= 2)
     params = {
         "generation": generation,
         "query": query,
@@ -2689,7 +2680,7 @@ def _search_with_meta(
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
-                'structural' AS row_kind,
+                null AS mapping_target, 'structural' AS row_kind,
                 (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)) AS visible
               UNION
               WITH seed
@@ -2697,7 +2688,7 @@ def _search_with_meta(
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
-                'structural' AS row_kind,
+                null AS mapping_target, 'structural' AS row_kind,
                 (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)) AS visible
               UNION
               WITH seed
@@ -2705,17 +2696,19 @@ def _search_with_meta(
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
-                'structural' AS row_kind,
+                null AS mapping_target, 'structural' AS row_kind,
                 (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)) AS visible
               UNION
               WITH seed
               MATCH (seed:SDAConcept {generation:$generation})-[m:MAPS_TO]->(n:SDAEntity {generation:$generation})
               WHERE n:SDAField OR n:SDATable
               OPTIONAL MATCH (n)<-[:HAS_FIELD]-(t:SDATable {generation:$generation})
-              RETURN n AS item, seed.ref AS concept_ref, seed.name AS concept_name,
+              RETURN CASE WHEN $scopes = ['tables'] THEN coalesce(t, n) ELSE n END AS item,
+                seed.ref AS concept_ref, seed.name AS concept_name,
                 m.description AS mapping_description, m.condition AS mapping_condition,
                 m.is_primary AS mapping_is_primary, n.ref AS target_ref,
-                coalesce(t.ref, n.ref) AS table_ref, 'mapping' AS row_kind, true AS visible
+                coalesce(t.ref, n.ref) AS table_ref, n AS mapping_target,
+                'mapping' AS row_kind, true AS visible
               UNION
               WITH seed
               MATCH (concept:SDAConcept {generation:$generation})-[m:MAPS_TO]->(seed:SDAEntity {generation:$generation})
@@ -2724,38 +2717,53 @@ def _search_with_meta(
               RETURN concept AS item, concept.ref AS concept_ref, concept.name AS concept_name,
                 m.description AS mapping_description, m.condition AS mapping_condition,
                 m.is_primary AS mapping_is_primary, seed.ref AS target_ref,
-                coalesce(t.ref, seed.ref) AS table_ref, 'mapping' AS row_kind, true AS visible
+                coalesce(t.ref, seed.ref) AS table_ref, seed AS mapping_target,
+                'mapping' AS row_kind, true AS visible
               UNION
               WITH seed
               MATCH (seed:SDATable {generation:$generation})-[:HAS_FIELD]->(field:SDAField {generation:$generation})<-[m:MAPS_TO]-(concept:SDAConcept {generation:$generation})
               RETURN concept AS item, concept.ref AS concept_ref, concept.name AS concept_name,
                 m.description AS mapping_description, m.condition AS mapping_condition,
                 m.is_primary AS mapping_is_primary, field.ref AS target_ref,
-                seed.ref AS table_ref, 'mapping' AS row_kind, true AS visible
+                seed.ref AS table_ref, field AS mapping_target,
+                'mapping' AS row_kind, true AS visible
               UNION
               WITH seed
               RETURN null AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
-                'none' AS row_kind, true AS visible
+                null AS mapping_target, 'none' AS row_kind, true AS visible
             }
             WITH seed, has_maps_to, {
               item:item, concept_ref:concept_ref, concept_name:concept_name,
               mapping_description:mapping_description, mapping_condition:mapping_condition,
               mapping_is_primary:mapping_is_primary, target_ref:target_ref,
               table_ref:table_ref, row_kind:row_kind, visible:visible
-            } AS row
+            } AS row, mapping_target
             WHERE row.row_kind = 'none' OR row.visible
+            // Prioritize matching physical targets before slicing each mapping list.
+            WITH seed, has_maps_to, row,
+              CASE WHEN row.row_kind = 'mapping' AND any(term IN $mapping_terms WHERE
+                toLower(coalesce(mapping_target.name, '') + ' ' +
+                        coalesce(mapping_target.comment, '') + ' ' +
+                        coalesce(mapping_target.description, '') + ' ' +
+                        coalesce(row.mapping_description, '') + ' ' +
+                        coalesce(row.mapping_condition, '')) CONTAINS term)
+              THEN 0 ELSE 1 END AS mapping_relevance
             WITH seed, has_maps_to, row
             ORDER BY seed.ref,
               CASE row.row_kind WHEN 'structural' THEN 0 WHEN 'mapping' THEN 1 ELSE 2 END,
-              coalesce(row.item.ref, ''), coalesce(row.concept_ref, ''), coalesce(row.target_ref, '')
+              mapping_relevance,
+              CASE WHEN row.mapping_is_primary THEN 0 ELSE 1 END,
+              coalesce(row.item.ref, ''), coalesce(row.concept_ref, ''), coalesce(row.target_ref, ''),
+              coalesce(row.mapping_description, ''), coalesce(row.mapping_condition, '')
             WITH seed, has_maps_to, collect(row) AS all_rows
             WITH seed, has_maps_to,
               [r IN all_rows WHERE r.row_kind = 'structural'][..$limit] AS structural,
               [r IN all_rows WHERE r.row_kind = 'mapping'][..$mapping_limit] AS mapped
             WITH seed, has_maps_to, structural + mapped AS selected
-            UNWIND selected AS row
+            // Carry the generation's mapping flag even when this seed has no hits.
+            UNWIND CASE WHEN size(selected) = 0 THEN [null] ELSE selected END AS row
             RETURN seed.ref AS seed_ref,
               CASE WHEN row.item IS NULL THEN null ELSE properties(row.item) END AS item,
               row.concept_ref AS concept_ref, row.concept_name AS concept_name,
@@ -2768,6 +2776,7 @@ def _search_with_meta(
                 **params,
                 "limit": graph_limit,
                 "mapping_limit": MAPPING_EXPANSION_LIMIT,
+                "mapping_terms": mapping_terms,
                 "scopes": scopes,
                 "seeds": seeds,
             },
@@ -2786,11 +2795,13 @@ def _search_with_meta(
                     "condition": row.get("mapping_condition"),
                     "is_primary": bool(row.get("mapping_is_primary", False)),
                 }
-                graph_matches.setdefault(item["ref"], []).append(match)
                 target_ref = row.get("target_ref")
+                table_ref = row.get("table_ref")
+                for ref in {concept_ref, target_ref, table_ref}:
+                    if ref:
+                        graph_matches.setdefault(ref, []).append(match)
                 if target_ref:
                     mapped_targets.setdefault(target_ref, set()).add(concept_ref)
-                table_ref = row.get("table_ref")
                 if table_ref:
                     mapped_tables.setdefault(table_ref, set()).add(concept_ref)
         for ref, matches in graph_matches.items():
@@ -2816,7 +2827,7 @@ def _search_with_meta(
             for _, item in sorted(candidates.values(), key=lambda pair: pair[0])
         ]
     if scope == "tables":
-        for source in ("exact", "fulltext", "vector"):
+        for source in ("exact", "alias", "fulltext", "vector"):
             sources[source] = [
                 item for item in sources[source] if item["ref"].startswith("table:")
             ]
@@ -2871,9 +2882,7 @@ def _search_with_meta(
             )
         )
     for item in results:
-        item["concept_matches"] = _merge_concept_matches(
-            graph_matches.get(item["ref"], [])
-        )
+        item["concept_matches"] = graph_matches.get(item["ref"], [])
     pre_rerank_candidates: tuple[dict, ...] = ()
     if capture_pre_rerank_limit is not None:
         captured = mark_ambiguity([dict(item) for item in results], query)[
