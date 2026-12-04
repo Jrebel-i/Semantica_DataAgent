@@ -515,6 +515,7 @@ export function ChatPage({
     onConversationCreated: (id) => {
       deepLinkLoaded.current = id;
       onNavigateChat?.(id, true);
+      void refreshConversations();
     },
   });
 

@@ -590,10 +590,14 @@ export function useAsk({
         if (sequence !== askSequence.current) return;
         if (name === "conversation") {
           if (typeof data.conversation_id === "string") {
-            conversationId = data.conversation_id;
-            setCurrentConversationId(data.conversation_id);
-            if (data.conversation_id) {
-              onConversationCreated?.(data.conversation_id);
+            const nextConversationId = data.conversation_id;
+            const isNewConversation =
+              Boolean(nextConversationId) &&
+              nextConversationId !== conversationId;
+            conversationId = nextConversationId;
+            setCurrentConversationId(nextConversationId);
+            if (isNewConversation) {
+              onConversationCreated?.(nextConversationId);
             }
           }
           if (typeof data.turn_id === "number") {

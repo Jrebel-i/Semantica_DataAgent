@@ -31,6 +31,28 @@ import {
 
 setupChatTestEnv();
 
+function gatedSse(beforeGate: string, afterGate: string) {
+  const encoder = new TextEncoder();
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    release: () => release(),
+    response: new Response(
+      new ReadableStream<Uint8Array>({
+        async start(controller) {
+          controller.enqueue(encoder.encode(beforeGate));
+          await gate;
+          controller.enqueue(encoder.encode(afterGate));
+          controller.close();
+        },
+      }),
+      { headers: { "Content-Type": "text/event-stream" } },
+    ),
+  };
+}
+
 test("新对话的消息区不显示占位查询计划", async () => {
   vi.stubGlobal(
     "fetch",
@@ -96,17 +118,17 @@ test("点击侧栏历史会话才请求详情并打开", async () => {
   );
 });
 
-test("提问后新会话出现在列表顶部并选中", async () => {
+test("新会话创建时左侧列表立即出现，回答结束后不重复", async () => {
   const messages = getMessages("zh");
   const previous = conversationRow("conv-old", "旧会话");
   const created = {
     ...conversationRow("conv-new", "新问题"),
     turn_count: 1,
   };
-  const stream = [
-    'event: conversation\ndata: {"conversation_id":"conv-new","turn_id":1}',
-    'event: done\ndata: {"text":"新回答","sql":[],"citations":[]}',
-  ].join("\n\n");
+  const stream = gatedSse(
+    'event: conversation\ndata: {"conversation_id":"conv-new","turn_id":1}\n\n',
+    'event: done\ndata: {"text":"新回答","sql":[],"citations":[]}\n\n',
+  );
   let asked = false;
   const fetcher = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -116,11 +138,10 @@ test("提问后新会话出现在列表顶部并选中", async () => {
       if (url === "/api/v1/providers") return json([provider]);
       if (url === "/api/v1/conversations")
         return json(asked ? [created, previous] : [previous]);
+      if (url === "/api/v1/conversations?archived=true") return json([]);
       if (url === "/api/v1/conversations/ask" && init?.method === "POST") {
         asked = true;
-        return new Response(stream, {
-          headers: { "Content-Type": "text/event-stream" },
-        });
+        return stream.response;
       }
       if (url === "/api/v1/conversations/conv-new")
         return json({
@@ -157,13 +178,19 @@ test("提问后新会话出现在列表顶部并选中", async () => {
   });
   fireEvent.click(screen.getByRole("button", { name: /提\s*问/ }));
 
+  try {
+    await screen.findByRole("button", { name: "新问题" });
+    expect(container.querySelector(".chat-header strong")?.textContent).toBe(
+      "新问题",
+    );
+    expect(screen.queryByText("新回答")).toBeNull();
+    expect(screen.getAllByRole("button", { name: "新问题" })).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "旧会话" })).toBeTruthy();
+  } finally {
+    stream.release();
+  }
   expect(await screen.findByText("新回答")).toBeTruthy();
-  await waitFor(() => {
-    const items = container.querySelectorAll(".session-item");
-    expect(items).toHaveLength(2);
-    expect(items[0].textContent).toContain("新问题");
-    expect(items[0].classList.contains("active")).toBe(true);
-  });
+  expect(screen.getAllByRole("button", { name: "新问题" })).toHaveLength(1);
   expect(container.querySelector(".chat-header strong")?.textContent).toBe(
     "新问题",
   );
@@ -278,8 +305,15 @@ test("restores conversation history and renders its SQL and citations", async ()
   ).toBe("Clarification needed");
 });
 
-test("keeps the previous answer when a second question is sent", async () => {
+test("追问已有会话时保留上一轮回答，且流中不跳到新会话", async () => {
   const asks: string[] = [];
+  const stream = gatedSse(
+    [
+      'event: conversation\ndata: {"conversation_id":"conv-1","turn_id":2}\n\n',
+      'event: text_delta\ndata: {"text":"第二问处理中"}\n\n',
+    ].join(""),
+    'event: done\ndata: {"text":"第二轮回答","sql":[],"citations":[]}\n\n',
+  );
   const historyTurn = (sequence: number, question: string, answer: string) => ({
     id: sequence,
     sequence,
@@ -336,6 +370,9 @@ test("keeps the previous answer when a second question is sent", async () => {
       }
       if (url === "/api/v1/conversations/ask") {
         asks.push(String(init?.body));
+        if (asks.length > 1) {
+          return stream.response;
+        }
         return new Response(
           answer(asks.length === 1 ? "第一轮回答" : "第二轮回答"),
           { status: 200, headers: { "Content-Type": "text/event-stream" } },
@@ -345,7 +382,15 @@ test("keeps the previous answer when a second question is sent", async () => {
     },
   );
   vi.stubGlobal("fetch", fetcher);
-  render(<ChatPage token="token" role="user" messages={getMessages("zh")} />);
+  const onNavigateChat = vi.fn();
+  const { container } = render(
+    <ChatPage
+      token="token"
+      role="user"
+      messages={getMessages("zh")}
+      onNavigateChat={onNavigateChat}
+    />,
+  );
   await waitFor(() =>
     expect(composerSelectText("模型")).toBe(provider.models[0]),
   );
@@ -360,12 +405,23 @@ test("keeps the previous answer when a second question is sent", async () => {
       expect.anything(),
     ),
   );
+  onNavigateChat.mockClear();
   fireEvent.change(screen.getByLabelText("问题"), {
     target: { value: "第二问" },
   });
   fireEvent.click(screen.getByRole("button", { name: /提\s*问/ }));
+  try {
+    expect(await screen.findByText("第二问处理中")).toBeTruthy();
+    expect(container.querySelector(".chat-header strong")?.textContent).toBe(
+      "第一问",
+    );
+    expect(onNavigateChat).not.toHaveBeenCalled();
+  } finally {
+    stream.release();
+  }
   expect(await screen.findByText("第二轮回答")).toBeTruthy();
   expect(screen.getByText("第一轮回答")).toBeTruthy();
+  expect(onNavigateChat).not.toHaveBeenCalled();
 });
 
 test("新对话空白态显示项目类型引导、知识库入口，并随项目类型切换示例问题", async () => {
