@@ -110,7 +110,22 @@ Dev 的冷启动发现、演化与 D2 验收步骤见 [Dev 验收手册](dev-acc
 
 应用清单位于 `deploy/k8s/app/`，前端和本地 MCP 共用 `http://172.16.242.124:31630`，MCP 地址为 `/mcp/`。集群内应用 Service 是 `dataagent:8000`。应用单副本使用 `dataagent-data` PVC 保存 SQLite、源目录和会话文件；默认 `local-path` 是节点本地 RWO 卷。每轮将该对话的工作目录和会话文件复制到会话 Pod 的临时卷，并在结束时复制回来。轮次结束时删除 Pod，重启应用时按会话标签清理遗留 Pod；应用节点不可用时本地卷不会自动迁移。应用的 ServiceAccount 只在独立会话命名空间操作 Pod、日志和 exec。会话启动失败只持久化和上报固定的 `create` / `wait` / `upload` 阶段、`nonzero_exit` / `timeout` / `startup_error` 类别及本 Pod 的 `phase` / `reason` / `container_reason`；状态值必须命中固定允许列表，否则降级为 `unknown`。诊断读取使用独立短超时，失败、超时或 cleanup 失败都不覆盖首个启动失败；不记录 kubectl 输出、命令参数、stdin 或 Pod message。
 
-应用和 runner 分别使用 `172.16.242.124:31640/dataagent-app:<master 短 sha>`（当前 `8a7aaed`） 和 `172.16.242.124:31640/dataagent-agent-runner:1.2.2`。仓库是集群内 HTTP registry，无认证；节点 containerd 的信任配置由维护者管理。从 WSL 构建时运行 `docker build -f deploy/k8s/app/Dockerfile -t semantica-dataagent-app:<master 短 sha> .` 和 `docker build -t semantica-dataagent-agent-runner:1.2.2 deploy/agent-runner`，分别 `docker save` 到磁盘 tar，再用固定版本 crane 的 `push --insecure` 推送；不要修改 Docker Desktop 配置。crane v0.20.3 的 Linux x86_64 发布包 SHA-256 为 `36c67a932f489b3f2724b64af90b599a8ef2aa7b004872597373c0ad694dc059`（这是整包 `go-containerregistry_Linux_x86_64.tar.gz` 的校验值；解包后 `crane` 本身的 SHA-256 是 `675f3b2f1696c1f6bc55b1ef535163364119776999f3d1471e4558ed35bab548`，两者不要混淆）。镜像基础层按 digest 固定；发布前对镜像进行真实集群拉取验证。
+应用和 runner 分别使用 `172.16.242.124:31640/dataagent-app:<master 短 sha>`（当前 `66975a3`） 和 `172.16.242.124:31640/dataagent-agent-runner:1.2.2`。仓库是集群内 HTTP registry，无认证；节点 containerd 的信任配置由维护者管理。
+
+应用镜像用 `deploy/k8s/app/release.sh` 发布：脚本从 HEAD 用 `git archive` 打干净快照，送到 worker 节点（默认 `ec2-user@172.16.242.152`）用节点上的 docker 构建并推送，然后更新 `deploy/k8s/app/application.yaml` 的镜像行、同步清单到 `baize@172.16.242.124:~/sda-deploy/` 并 `kubectl apply -k`，最后等 rollout 并检查 `/healthz` 与首页。不带参数时 tag 取 HEAD 短 sha；`--no-deploy` 只构建推送；`BUILD_HOST` / `DEPLOY_HOST` / `IMAGE` / `NODE_PORT` 可用环境变量覆盖。
+
+节点侧只需要装好 docker 并把 registry 配进 `insecure-registries`（`/etc/docker/daemon.json`，只需配一次）：
+
+```sh
+sudo yum install -y docker git
+sudo systemctl enable --now docker
+echo '{"insecure-registries":["172.16.242.124:31640"]}' | sudo tee /etc/docker/daemon.json
+sudo systemctl restart docker
+```
+
+runner 镜像仍在有 Docker 的机器上 `docker build -t semantica-dataagent-agent-runner:1.2.2 deploy/agent-runner` 后推送。其余镜像基础层按 digest 固定；发布后用 `kubectl get pod -o jsonpath='{.status.containerStatuses[0].imageID}'` 确认节点实际拉取的 digest 与推送结果一致。
+
+此前从 WSL 用 Docker Desktop 构建的方式需要 `docker save` 到磁盘 tar 再 `crane push --insecure`，因为 Docker Desktop 常不可用且需要额外搬运，已不再作为常规路径；如需沿用，crane v0.20.3 的 Linux x86_64 发布包 SHA-256 为 `36c67a932f489b3f2724b64af90b599a8ef2aa7b004872597373c0ad694dc059`（整包 tar.gz 的校验值；解包后 `crane` 本身是 `675f3b2f1696c1f6bc55b1ef535163364119776999f3d1471e4558ed35bab548`）。
 
 从旧版升级时，先在会话命名空间部署新的 Role 和 RoleBinding，然后删除旧应用命名空间的同名权限：`kubectl -n semantica-dataagent delete rolebinding dataagent-sessions --ignore-not-found` 和 `kubectl -n semantica-dataagent delete role dataagent-sessions --ignore-not-found`。使用 `kubectl -n semantica-dataagent auth can-i create pods/exec --as=system:serviceaccount:semantica-dataagent:dataagent` 确认返回 `no`，并在会话命名空间确认返回 `yes`。仅 `kubectl apply -k` 不会删除旧权限。
 
