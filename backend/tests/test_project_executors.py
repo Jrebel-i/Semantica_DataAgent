@@ -821,7 +821,11 @@ def test_discovery_runner_and_fk_probing_use_target_project_executor(env, monkey
         mine_query_history=True,
         probe_relationships=False,
     )
-    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: [])
+    monkeypatch.setattr(
+        knowledge,
+        "describe",
+        lambda **kwargs: [{"database": "shop", "name": "orders", "fields": []}],
+    )
     asyncio.run(discovery_runner._execute_discovery_run_async(run_a["id"], owner.id))
     assert [call["op"] for call in calls] == ["submit", "wait"]
     assert all(
