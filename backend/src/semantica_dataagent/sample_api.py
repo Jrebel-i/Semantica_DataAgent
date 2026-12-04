@@ -327,6 +327,7 @@ async def _latest_partitions(metadata, fields, runtime, project_id=None):
     if not any(field.get("partition") is True for field in fields):
         return [], None
     reason = None
+    dtb_failure = None
     if runtime is not None:
         plugin, config, token = runtime
         sql = _metadata_partition_sql(metadata["database"], metadata["name"])
@@ -344,6 +345,7 @@ async def _latest_partitions(metadata, fields, runtime, project_id=None):
         except ToolInvalidInput:
             raise
         except ToolUnavailable as exc:
+            dtb_failure = exc
             reason = str(exc)
         else:
             partitions, malformed = _partitions_from_metadata(fields, columns, rows)
@@ -358,8 +360,10 @@ async def _latest_partitions(metadata, fields, runtime, project_id=None):
     details = reason or knowledge_reason
     if reason and knowledge_reason:
         details = f"{reason}；知识库：{knowledge_reason}"
-    return None, (
-        f"无法从 DTB 分区元数据或知识库确定表 {_qualified(metadata)} 的最新分区: {details}"
+    return None, ToolUnavailable(
+        f"无法从 DTB 分区元数据或知识库确定表 {_qualified(metadata)} 的最新分区: {details}",
+        next_action=dtb_failure.next_action if dtb_failure else None,
+        **(dtb_failure.details if dtb_failure else {}),
     )
 
 
@@ -473,7 +477,9 @@ async def _run_sql(
             stage = "poll"
             key, result = await wait_for_query_result(executor, key, sql, limit)
     except ExecutorAuthenticationError as exc:
-        raise ToolInvalidInput("DTB / AI Gov Dev Key 无效，请在个人设置中更新") from exc
+        raise ToolInvalidInput(
+            "DTB / AI Gov 认证或授权失败，请在个人设置中检查 Dev Key 及托管 SK"
+        ) from exc
     except TimeoutError:
         raise _sample_failure(
             timeout_message, {"category": "timeout", "stage": stage}
@@ -556,7 +562,7 @@ async def sample_table_data(
     if partitions is None:
         if isinstance(runtime_error, ToolInvalidInput):
             raise runtime_error
-        raise ToolUnavailable(partition_error)
+        raise partition_error
     sql = _build_sql(metadata, selected, partitions, limit)
     try:
         tree = _validate_sql(sql)

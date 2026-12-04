@@ -797,7 +797,17 @@ def test_sample_rejects_injection_in_knowledge_table_metadata(client, monkeypatc
         fake.close()
 
 
-def test_query_fallback_download_link_uses_presto_key(client, table_metadata, caplog):
+def test_query_fallback_download_link_uses_presto_key(
+    client, table_metadata, caplog, monkeypatch
+):
+    from semantica_dataagent import telemetry
+
+    telemetry_events = []
+
+    def record(kind, event, *_args, **_kwargs):
+        telemetry_events.append((kind, telemetry._filtered(event, kind=kind)))
+
+    monkeypatch.setattr(telemetry, "submit", record)
     fake = FakeDtb(engine_errors={"doris_ai": MISSING_TABLE}).start()
     try:
         configure_executor(client, fake.url)
@@ -830,6 +840,15 @@ def test_query_fallback_download_link_uses_presto_key(client, table_metadata, ca
         assert second == {**first, "dataSource": "presto"}
         assert caplog.messages.count("dtb_engine_fallback doris_ai -> presto") == 1
         assert MISSING_TABLE not in caplog.text
+        fallback_events = [
+            (kind, body)
+            for kind, body in telemetry_events
+            if body.get("name") == "dtb-engine-fallback"
+        ]
+        assert len(fallback_events) == 1
+        kind, payload = fallback_events[0]
+        assert kind == "trace-create"
+        assert set(payload) == {"id", "name"}
     finally:
         fake.close()
 
@@ -929,5 +948,29 @@ def test_sample_reports_and_audits_final_poll_failure(
             audit = db.query(QueryAudit).filter_by(kind="sample").one()
             assert audit.status == "failed"
             assert audit.execution_failure == {"stage": "poll", "category": category}
+    finally:
+        fake.close()
+
+
+def test_sample_preserves_partition_diagnostics_without_knowledge_fallback(
+    client, fact_metadata
+):
+    fake = FakeDtb(
+        engine_errors={"doris_ai": SELECT_DENIED}, fail_metadata=True
+    ).start()
+    try:
+        configure_executor(client, fake.url)
+        set_token(client, "caller-token")
+        result = call(client, "sample_table_data", {"table": "dm.sales_fact"})
+        assert result.isError
+        assert result.structuredContent["code"] == "unavailable"
+        assert result.structuredContent["next_action"] == "请联系管理员检查取数权限"
+        assert result.structuredContent["execution_failure"] == {
+            "stage": "poll",
+            "category": "permission_denied",
+        }
+        assert SELECT_DENIED not in json.dumps(result.model_dump())
+        assert len(fake.calls) == 1
+        assert "metadata_table" in fake.calls[0][1]["sql"]
     finally:
         fake.close()

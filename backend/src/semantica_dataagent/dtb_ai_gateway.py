@@ -17,6 +17,7 @@ import sqlglot
 from jsonschema import Draft202012Validator, ValidationError
 from sqlglot import exp
 
+from . import telemetry
 from .dtb_ossie import DTB_PULLER_PARAMETERS_SCHEMA, DtbPluginPuller
 from .dtb_snapshot import DtbSnapshotReader
 from .failure_diagnostics import safe_dtb_category, safe_dtb_stage
@@ -434,6 +435,7 @@ class DtbAiGatewayExecutor:
             }
 
         logger.warning("dtb_engine_fallback doris_ai -> presto")
+        telemetry.record_dtb_engine_fallback()
         key = await self._submit(sql, limit, "presto")
         result = await self.wait(key)
         return key, {**result, "data_source": "presto", "fallback_occurred": True}

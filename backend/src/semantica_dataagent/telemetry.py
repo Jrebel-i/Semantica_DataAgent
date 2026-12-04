@@ -22,8 +22,9 @@ logger = logging.getLogger(__name__)
 _SQL_DIALECTS = ("doris", "hive", "spark", "presto", "")
 UNKNOWN_TOOL_NAME = "unknown_tool"
 EVALUATION_METADATA_KEY = "is_evaluation"
+_DTB_ENGINE_FALLBACK = "dtb-engine-fallback"
 _FIXED_OBSERVATION_NAMES = frozenset(
-    {"online-conversation", "local-mcp", UNKNOWN_TOOL_NAME}
+    {"online-conversation", "local-mcp", _DTB_ENGINE_FALLBACK, UNKNOWN_TOOL_NAME}
 )
 # Replaced as one atomic snapshot at startup; readers never mutate it.
 _trusted_tool_names = frozenset()
@@ -473,3 +474,8 @@ def submit(kind, event, secrets=(), *, evaluation=False):
         _queue.put_nowait((config, kind, payload))
     except Exception:  # noqa: BLE001 - telemetry must not affect application requests
         logger.warning("Langfuse event could not be queued")
+
+
+def record_dtb_engine_fallback():
+    """Count fallback attempts without attaching query or conversation data."""
+    submit("trace-create", {"id": uuid4().hex, "name": _DTB_ENGINE_FALLBACK})
