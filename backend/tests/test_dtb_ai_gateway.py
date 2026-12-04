@@ -16,6 +16,7 @@ from semantica_dataagent.dtb_ai_gateway import (
     DtbAuthenticationError,
     DtbError,
     DtbPullAuthenticationError,
+    wait_for_query_result,
 )
 from semantica_dataagent.plugins import PullContext, discover
 
@@ -76,8 +77,10 @@ def test_gateway_executor_protocol_headers_envelopes_and_download():
             )
             key = await executor.submit("SELECT 42", 500)
             assert key == "gw-q1"
-            result = await executor.wait(key)
+            key, result = await wait_for_query_result(executor, key, "SELECT 42", 500)
             assert result["data"] == [[42]]
+            assert result["data_source"] == "presto"
+            assert result["fallback_occurred"] is False
             content, content_type = await executor.download(key, "csv")
             assert content == b"c\n42\n"
             assert content_type == "text/csv"
@@ -93,6 +96,7 @@ def test_gateway_executor_protocol_headers_envelopes_and_download():
         "sql": "SELECT 42",
         "defaultLimit": 500,
     }
+    assert [call.method for call in calls] == ["POST", "GET", "GET"]
     for call in calls:
         assert call.headers["X-Agent-Key"] == "dev-key-123"
         assert "token" not in call.headers
@@ -192,13 +196,27 @@ def test_gateway_executor_rejects_auth_errors_bad_downloads_and_missing_table():
             "permission_denied",
         ),
         ("SELECT command denied to user 'gw-user'", "unknown"),
+        ("Table [foo_bar] does not exist in database [dm]", "table_or_catalog"),
+        (
+            "errCode=2 , detailMessage= Table [foo_bar]  does not exist in database[dm]",
+            "table_or_catalog",
+        ),
+        (
+            "errCode=20, detailMessage=Table[foo] does not exist in database[dm]",
+            "unknown",
+        ),
+        (
+            "errCode=2, detailMessage=Table[foo] does not exist in database[dm] extra",
+            "unknown",
+        ),
+        ("Table[foo bar] does not exist in database[dm]", "unknown"),
         (
             "SELECT command denied to user 'gw-user' for table 'orders'" + " " * 513,
             "unknown",
         ),
     ],
 )
-def test_gateway_poll_permission_shape_is_bounded(message, category):
+def test_gateway_poll_error_shapes_are_bounded(message, category):
     async def run():
         async with httpx.AsyncClient(
             transport=httpx.MockTransport(
@@ -224,6 +242,49 @@ def test_gateway_poll_permission_shape_is_bounded(message, category):
     assert error.failure_stage == "poll"
     assert error.failure_category == category
     assert message.strip() not in str(error)
+
+
+def test_gateway_does_not_resubmit_when_presto_reports_missing_table(caplog):
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if request.method == "POST":
+            return httpx.Response(200, json={"data": {"queryKey": "gw-q1"}})
+        return httpx.Response(
+            200,
+            json={
+                "data": {
+                    "status": "200",
+                    "data": {
+                        "progress": 1,
+                        "errorMessage": "Table[foo_bar] does not exist in database[dm]",
+                    },
+                }
+            },
+        )
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            executor = DtbAiGatewayExecutor(
+                "https://gateway.test",
+                "dev-key",
+                data_source="presto",
+                client=client,
+                retry_delays=(),
+            )
+            key = await executor.submit("SELECT 1 FROM dm.foo_bar", 10)
+            with pytest.raises(DtbError) as exc:
+                await wait_for_query_result(
+                    executor, key, "SELECT 1 FROM dm.foo_bar", 10
+                )
+            assert exc.value.failure_category == "table_or_catalog"
+            assert exc.value.failure_stage == "poll"
+
+    asyncio.run(run())
+    assert [request.method for request in calls] == ["POST", "GET"]
+    assert json.loads(calls[0].content)["dataSource"] == "presto"
+    assert "dtb_engine_fallback" not in caplog.text
 
 
 def test_gateway_puller_fetcher_and_plugin_pull(tmp_path, monkeypatch):

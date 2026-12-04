@@ -4,6 +4,7 @@ import asyncio
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Thread
+from urllib.parse import urlsplit
 
 import pytest
 from cryptography.fernet import Fernet
@@ -38,6 +39,10 @@ FIELDS = [
 ]
 
 PARTITION_METADATA_COLUMNS = [{"name": "partition_name", "type": "char"}]
+MISSING_TABLE = (
+    "errCode = 2, detailMessage = Table [orders] does not exist in database [shop]."
+)
+SELECT_DENIED = "SELECT command denied to user 'fake-user' for table 'orders'"
 
 
 @pytest.fixture
@@ -80,7 +85,9 @@ def table_metadata(monkeypatch):
 
 
 class FakeDtb:
-    def __init__(self, status=200, metadata=None):
+    def __init__(
+        self, status=200, metadata=None, *, engine_errors=None, fail_metadata=False
+    ):
         self.calls = []
         self.status = status
         self.metadata = (
@@ -92,6 +99,9 @@ class FakeDtb:
             }
         )
         self.queries = {}
+        self.engine_errors = engine_errors or {}
+        self.fail_metadata = fail_metadata
+        self.download_keys = []
 
     def start(self):
         fake = self
@@ -104,7 +114,7 @@ class FakeDtb:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 fake.calls.append((self.headers.get("X-Agent-Key"), body))
                 key = f"sample-{len(fake.calls)}"
-                fake.queries[key] = body.get("sql", "")
+                fake.queries[key] = body
                 if fake.status == 401:
                     self.send_response(401)
                     self.end_headers()
@@ -115,9 +125,28 @@ class FakeDtb:
                 self.wfile.write(payload)
 
             def do_GET(self):
-                key = self.path.rstrip("/").rsplit("/", 1)[-1]
-                sql = fake.queries.get(key, "")
-                if "metadata_table" in sql:
+                path = urlsplit(self.path).path
+                key = path.rstrip("/").rsplit("/", 1)[-1]
+                query = fake.queries[key]
+                engine_error = fake.engine_errors.get(query["dataSource"])
+                if path.startswith("/download/"):
+                    fake.download_keys.append(key)
+                    if engine_error:
+                        self.send_response(404)
+                        self.end_headers()
+                        return
+                    self.send_response(200)
+                    self.send_header(
+                        "Content-Disposition", 'attachment; filename="result.csv"'
+                    )
+                    self.send_header("Content-Type", "text/csv")
+                    self.end_headers()
+                    self.wfile.write(b"id,dt\n1,2025-01-03\n2,2025-01-03\n")
+                    return
+                is_metadata = "metadata_table" in query["sql"]
+                if engine_error and (fake.fail_metadata or not is_metadata):
+                    data = {"progress": 1, "errorMessage": engine_error}
+                elif is_metadata:
                     data = {"progress": 1, **fake.metadata}
                 else:
                     data = {
@@ -219,6 +248,8 @@ def test_sample_uses_requested_columns_latest_partition_and_limit(
         data = result.structuredContent
         assert data["rows"] == [[1, "2025-01-03"], [2, "2025-01-03"]]
         assert data["row_count"] == 2
+        assert data["data_source"] == "doris_ai"
+        assert data["fallback_occurred"] is False
         assert data["partition"] == [{"field": "dt", "value": "2025-01-03"}]
         assert fake.calls[-1][0] == "caller-token"
         request = fake.calls[-1][1]
@@ -762,5 +793,184 @@ def test_sample_rejects_injection_in_knowledge_table_metadata(client, monkeypatc
         assert result.structuredContent["code"] == "invalid_input"
         assert "不合法" in result.structuredContent["message"]
         assert not fake.calls
+    finally:
+        fake.close()
+
+
+def test_query_fallback_download_link_uses_presto_key(
+    client, table_metadata, caplog, monkeypatch
+):
+    from semantica_dataagent import telemetry
+
+    telemetry_events = []
+
+    def record(kind, event, *_args, **_kwargs):
+        telemetry_events.append((kind, telemetry._filtered(event, kind=kind)))
+
+    monkeypatch.setattr(telemetry, "submit", record)
+    fake = FakeDtb(engine_errors={"doris_ai": MISSING_TABLE}).start()
+    try:
+        configure_executor(client, fake.url)
+        set_token(client, "caller-token")
+        c, headers, _ = client
+        plan = c.post(
+            "/api/v1/queries/plan",
+            headers=headers,
+            json={"sql": "SELECT id, dt FROM shop.orders WHERE dt = '2025-01-03'"},
+        )
+        assert plan.status_code == 200, plan.text
+        path = f"/api/v1/queries/{plan.json()['id']}"
+        response = c.post(path + "/execute", headers=headers, json={})
+        assert response.status_code == 200, response.text
+        assert response.json()["rows"] == [[1, "2025-01-03"], [2, "2025-01-03"]]
+        assert response.json()["data_source"] == "presto"
+        assert response.json()["fallback_occurred"] is True
+        saved_result = c.get(path, headers=headers)
+        assert saved_result.status_code == 200, saved_result.text
+        assert saved_result.json()["data_source"] == "presto"
+        assert saved_result.json()["fallback_occurred"] is True
+        links = c.post(path + "/download-links", headers=headers)
+        assert links.status_code == 200, links.text
+        downloaded = c.get(links.json()["csv"])
+        assert downloaded.status_code == 200, downloaded.text
+        assert downloaded.content == b"id,dt\n1,2025-01-03\n2,2025-01-03\n"
+        assert fake.download_keys == ["sample-2"]
+        first, second = [body for _, body in fake.calls]
+        assert first["dataSource"] == "doris_ai"
+        assert second == {**first, "dataSource": "presto"}
+        assert caplog.messages.count("dtb_engine_fallback doris_ai -> presto") == 1
+        assert MISSING_TABLE not in caplog.text
+        fallback_events = [
+            (kind, body)
+            for kind, body in telemetry_events
+            if body.get("name") == "dtb-engine-fallback"
+        ]
+        assert len(fallback_events) == 1
+        kind, payload = fallback_events[0]
+        assert kind == "trace-create"
+        assert set(payload) == {"id", "name"}
+    finally:
+        fake.close()
+
+
+def test_sample_and_partition_lookup_use_presto_results(client, table_metadata):
+    fake = FakeDtb(
+        engine_errors={"doris_ai": MISSING_TABLE},
+        fail_metadata=True,
+        metadata={"columns": PARTITION_METADATA_COLUMNS, "data": [["dt=2025-01-04"]]},
+    ).start()
+    try:
+        configure_executor(client, fake.url)
+        set_token(client, "caller-token")
+        result = call(
+            client,
+            "sample_table_data",
+            {"table": "shop.orders", "columns": ["id", "dt"]},
+        )
+        assert not result.isError, result.model_dump()
+        data = result.structuredContent
+        assert data["data_source"] == "presto"
+        assert data["fallback_occurred"] is True
+        assert data["partition"] == [{"field": "dt", "value": "2025-01-04"}]
+        assert data["rows"] == [[1, "2025-01-03"], [2, "2025-01-03"]]
+        metadata_doris, metadata_presto, sample_doris, sample_presto = [
+            body for _, body in fake.calls
+        ]
+        assert metadata_doris["dataSource"] == sample_doris["dataSource"] == "doris_ai"
+        assert metadata_presto == {**metadata_doris, "dataSource": "presto"}
+        assert sample_presto == {**sample_doris, "dataSource": "presto"}
+        assert "2025-01-04" in sample_presto["sql"]
+        from semantica_dataagent.db import QueryAudit, sessions
+
+        with sessions()() as db:
+            audit = db.get(QueryAudit, data["audit_id"])
+            assert audit.status == "succeeded"
+            assert audit.execution_failure is None
+    finally:
+        fake.close()
+
+
+@pytest.mark.parametrize(
+    ("errors", "category", "next_action", "sample_engines"),
+    [
+        (
+            {"doris_ai": MISSING_TABLE, "presto": MISSING_TABLE},
+            "table_or_catalog",
+            "请先调用 describe_tables 核对表或分区是否存在",
+            ["doris_ai", "presto"],
+        ),
+        (
+            {"doris_ai": MISSING_TABLE, "presto": SELECT_DENIED},
+            "permission_denied",
+            "请联系管理员检查取数权限",
+            ["doris_ai", "presto"],
+        ),
+        (
+            {"doris_ai": SELECT_DENIED},
+            "permission_denied",
+            "请联系管理员检查取数权限",
+            ["doris_ai"],
+        ),
+        (
+            {"doris_ai": MISSING_TABLE.replace("errCode = 2", "errCode = 3")},
+            "unknown",
+            "Retry the call, reusing conversation_id when present",
+            ["doris_ai"],
+        ),
+    ],
+)
+def test_sample_reports_and_audits_final_poll_failure(
+    client, table_metadata, errors, category, next_action, sample_engines
+):
+    from semantica_dataagent.db import QueryAudit, sessions
+
+    fake = FakeDtb(engine_errors=errors).start()
+    try:
+        configure_executor(client, fake.url)
+        set_token(client, "caller-token")
+        result = call(
+            client,
+            "sample_table_data",
+            {"table": "shop.orders", "columns": ["id", "dt"]},
+        )
+        assert result.isError
+        assert (
+            result.structuredContent["message"]
+            == f"DTB 取样失败(类别={category}, 阶段=poll)"
+        )
+        assert result.structuredContent["code"] == "unavailable"
+        assert result.structuredContent["next_action"] == next_action
+        assert all(
+            raw not in json.dumps(result.model_dump()) for raw in errors.values()
+        )
+        assert [body["dataSource"] for _, body in fake.calls[1:]] == sample_engines
+        with sessions()() as db:
+            audit = db.query(QueryAudit).filter_by(kind="sample").one()
+            assert audit.status == "failed"
+            assert audit.execution_failure == {"stage": "poll", "category": category}
+    finally:
+        fake.close()
+
+
+def test_sample_preserves_partition_diagnostics_without_knowledge_fallback(
+    client, fact_metadata
+):
+    fake = FakeDtb(
+        engine_errors={"doris_ai": SELECT_DENIED}, fail_metadata=True
+    ).start()
+    try:
+        configure_executor(client, fake.url)
+        set_token(client, "caller-token")
+        result = call(client, "sample_table_data", {"table": "dm.sales_fact"})
+        assert result.isError
+        assert result.structuredContent["code"] == "unavailable"
+        assert result.structuredContent["next_action"] == "请联系管理员检查取数权限"
+        assert result.structuredContent["execution_failure"] == {
+            "stage": "poll",
+            "category": "permission_denied",
+        }
+        assert SELECT_DENIED not in json.dumps(result.model_dump())
+        assert len(fake.calls) == 1
+        assert "metadata_table" in fake.calls[0][1]["sql"]
     finally:
         fake.close()

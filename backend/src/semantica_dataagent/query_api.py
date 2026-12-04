@@ -40,7 +40,7 @@ from .db import (
     digest,
     sessions,
 )
-from .dtb_ai_gateway import column_names
+from .dtb_ai_gateway import column_names, query_engine_details, wait_for_query_result
 from .failure_diagnostics import safe_dtb_category, safe_query_stage
 from .permissions import effective_permissions, evaluate
 from .plugins import ExecutorAuthenticationError, ExecutorError, configured
@@ -862,7 +862,7 @@ async def _execute(
             stage = "submit"
             key = await executor.submit(bounded, cap)
             stage = "wait"
-            result = await executor.wait(key)
+            key, result = await wait_for_query_result(executor, key, bounded, cap)
         stage = "result"
         columns, rows = result.get("columns"), result.get("data")
         names = column_names(columns)
@@ -881,6 +881,7 @@ async def _execute(
             "rows": rows[:limit],
             "row_count": len(rows),
             "possibly_truncated": len(rows) >= min(limit, cap),
+            **query_engine_details(result),
         }
     except ExecutorAuthenticationError as exc:
         category = "authentication"
@@ -1274,6 +1275,7 @@ def get_result(query_id: str, user: Annotated[Requester, Depends(current_request
             "elapsed_ms": row.elapsed_ms,
             "columns": result.get("columns") if result else None,
             "rows": result["data"][:row_limit] if result else None,
+            **query_engine_details(result),
         }
 
 

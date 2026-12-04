@@ -4,6 +4,7 @@ import asyncio
 import csv
 import io
 import json
+import logging
 import re
 import tempfile
 import time
@@ -16,6 +17,7 @@ import sqlglot
 from jsonschema import Draft202012Validator, ValidationError
 from sqlglot import exp
 
+from . import telemetry
 from .dtb_ossie import DTB_PULLER_PARAMETERS_SCHEMA, DtbPluginPuller
 from .dtb_snapshot import DtbSnapshotReader
 from .failure_diagnostics import safe_dtb_category, safe_dtb_stage
@@ -24,10 +26,13 @@ from .plugins import (
     ExecutorError,
     PullArtifact,
     PullContext,
+    QueryExecutor,
 )
 
 DEFAULT_AI_GOV_DTB_URL = "https://ai-gov.pkfare.io/api/v1/gateway/call/ai-dtb"
 AUTH_BUSINESS_STATUSES = frozenset({"401", "403", "503"})
+
+logger = logging.getLogger(__name__)
 
 
 TASK_SQL = "select version_id,\nversion_code,message,committer,task_id,task_name,\n(case when task_type_id=1 then 'shell'\nwhen task_type_id=2 then 'merge onself'\nwhen task_type_id=3 then 'spark sql'\nelse '' end) as task_type\n,task_conf,task_src,project_name,upstream_tasks,output_table_name,a.create_time,a.modify_time\n from(\n    select *,rank() over(partition by task_id order by modify_time desc) rk  from mysql.data_tool_box_emr.task_version\n    where status!=1 and task_type_id!=4\n) a\nleft join  mysql.data_tool_box_emr.project b\non a.project_id=b.project_id\nwhere rk=1 and status=2"
@@ -91,8 +96,9 @@ def _exception_category(exc):
 
 
 _MISSING_TABLE = re.compile(
-    r"Table\[([A-Za-z0-9_.@#$\-]{1,128})\]"
-    r"\s*does not exist\s*in\s*database\[([A-Za-z0-9_.@#$\-]{1,128})\]"
+    r"(?:errCode\s*=\s*2\s*,\s*detailMessage\s*=\s*)?"
+    r"Table\s*\[[A-Za-z0-9_.@#$-]{1,128}\]"
+    r"\s*does\s+not\s+exist\s*in\s*database\s*\[[A-Za-z0-9_.@#$-]{1,128}\]\.?"
 )
 
 
@@ -383,12 +389,15 @@ class DtbAiGatewayExecutor:
         raise AssertionError("unreachable")
 
     async def submit(self, sql: str, limit: int) -> str:
+        return await self._submit(sql, limit, self.data_source)
+
+    async def _submit(self, sql: str, limit: int, data_source: str) -> str:
         payload = await self._request(
             "POST",
             "/async-execute",
             json={
                 "env": self.env,
-                "dataSource": self.data_source,
+                "dataSource": data_source,
                 "sql": sql,
                 "defaultLimit": limit,
             },
@@ -406,6 +415,31 @@ class DtbAiGatewayExecutor:
                 return data
             await asyncio.sleep(self.poll_interval)
 
+    async def wait_with_fallback(
+        self, key: str, sql: str, limit: int
+    ) -> tuple[str, dict]:
+        try:
+            result = await self.wait(key)
+        except DtbError as exc:
+            if (
+                self.data_source != "doris_ai"
+                or exc.failure_stage != "poll"
+                or exc.failure_category != "table_or_catalog"
+            ):
+                raise
+        else:
+            return key, {
+                **result,
+                "data_source": self.data_source,
+                "fallback_occurred": False,
+            }
+
+        logger.warning("dtb_engine_fallback doris_ai -> presto")
+        telemetry.record_dtb_engine_fallback()
+        key = await self._submit(sql, limit, "presto")
+        result = await self.wait(key)
+        return key, {**result, "data_source": "presto", "fallback_occurred": True}
+
     async def download(self, key: str, format: str) -> tuple[bytes, str | None]:
         return await self._request(
             "GET",
@@ -416,6 +450,25 @@ class DtbAiGatewayExecutor:
 
     async def estimate(self, sql: str) -> dict:
         return {"partitions": None, "rows": None}
+
+
+async def wait_for_query_result(
+    executor: QueryExecutor, key: str, sql: str, limit: int
+) -> tuple[str, dict]:
+    """Return the result together with the key that produced it."""
+    if isinstance(executor, DtbAiGatewayExecutor):
+        return await executor.wait_with_fallback(key, sql, limit)
+    return key, await executor.wait(key)
+
+
+def query_engine_details(result: dict | None) -> dict:
+    if result is None:
+        return {}
+    data_source = result.get("data_source")
+    fallback_occurred = result.get("fallback_occurred")
+    if data_source in ("doris_ai", "presto") and isinstance(fallback_occurred, bool):
+        return {"data_source": data_source, "fallback_occurred": fallback_occurred}
+    return {}
 
 
 def _partition_stats_sql(names=None):
