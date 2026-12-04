@@ -2,10 +2,15 @@
 
 import asyncio
 import json
+import logging
 import os
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
+from anyio import CancelScope
+from anyio.lowlevel import checkpoint_if_cancelled
 from sqlalchemy import func, text
 
 from .agent_runner import DONE, ERROR, AgentEvent, AgentTurnRequest
@@ -26,6 +31,8 @@ from .db import Conversation, Provider, Setting, Turn, sessions
 from .mcp_context import current_requester
 from .mcp_contract import ToolInvalidInput, ToolUnavailable
 from .provider_api import provider_config
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS = 300.0
 SETTING_KEYS = {
@@ -194,6 +201,32 @@ def _start_turn(
         }
 
 
+@asynccontextmanager
+async def _runner_events(
+    context: dict, request: AgentTurnRequest
+) -> AsyncIterator[AsyncIterator[AgentEvent]]:
+    events = context["runner"].run(request)
+    try:
+        yield events
+    finally:
+        try:
+            # The plugin protocol also accepts iterators without a close method.
+            close = getattr(events, "aclose", None)
+            if callable(close):
+                # Keep cleanup in the runner's task and shield it from MCP cancellation.
+                with CancelScope(shield=True):
+                    await close()
+        except Exception as exc:  # noqa: BLE001 - preserve the turn outcome
+            logger.warning(
+                "ask_dataagent runner cleanup failed conversation_id=%s "
+                "turn_id=%s exception_type=%s",
+                request.conversation_id,
+                request.turn_id,
+                type(exc).__name__,
+            )
+    await checkpoint_if_cancelled()
+
+
 async def _run_turn(context: dict, question: str, timeout: float) -> dict:
     request = AgentTurnRequest(
         conversation_id=context["conversation_id"],
@@ -214,8 +247,9 @@ async def _run_turn(context: dict, question: str, timeout: float) -> dict:
     seq = 0
     terminal = False
     try:
-        async with asyncio.timeout(timeout):
-            async for event in context["runner"].run(request):
+        # Exit the answer deadline before closing the iterator, even on timeout.
+        async with _runner_events(context, request) as events, asyncio.timeout(timeout):
+            async for event in events:
                 _record_event(context["turn_id"], seq, event)
                 seq += 1
                 if event.type == DONE:
@@ -248,6 +282,10 @@ async def _run_turn(context: dict, question: str, timeout: float) -> dict:
             conversation_id=context["conversation_id"],
             turn_id=context["turn_id"],
         ) from None
+    except asyncio.CancelledError:
+        if not terminal:
+            _finish_turn(context["turn_id"], "failed", None, "Client disconnected")
+        raise
     except Exception as exc:
         if not terminal:
             _finish_turn(
