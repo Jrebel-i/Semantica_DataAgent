@@ -10,14 +10,19 @@ from typing import Annotated
 
 from fastapi import HTTPException
 from pydantic import Field
-from sqlglot import exp
+from sqlglot import Dialect, exp
 
 from . import knowledge
 from . import query_api as _query_api
 from .auth import Requester
 from .crypto import decrypt
 from .db import PersonalDtbToken, QueryAudit, sessions
-from .dtb_ai_gateway import column_names, query_engine_details, wait_for_query_result
+from .dtb_ai_gateway import (
+    DtbAiGatewayExecutor,
+    column_names,
+    query_engine_details,
+    wait_for_query_result,
+)
 from .failure_diagnostics import safe_dtb_category, safe_dtb_stage
 from .mcp_context import current_requester
 from .mcp_contract import ToolInvalidInput, ToolUnavailable
@@ -46,6 +51,31 @@ _METADATA_TABLES = frozenset(
     }
 )
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+# Include Doris and Athena SELECT reserved words absent from sqlglot's generators.
+_SAMPLE_RESERVED_WORDS = (
+    Dialect.get_or_raise("doris").generator_class.RESERVED_KEYWORDS
+    | Dialect.get_or_raise("presto").generator_class.RESERVED_KEYWORDS
+    | {
+        "constraint_light_change_process",
+        "current_path",
+        "current_schema",
+        "dump",
+        "json_array",
+        "json_exists",
+        "json_object",
+        "json_query",
+        "json_table",
+        "json_value",
+        "listagg",
+        "normalize",
+        "play",
+        "recursive",
+        "skip",
+        "sql",
+        "uescape",
+        "unnest",
+    }
+)
 
 
 def _partition_sort_key(value):
@@ -367,24 +397,30 @@ async def _latest_partitions(metadata, fields, runtime, project_id=None):
     )
 
 
+def _sample_identifier(name: str) -> exp.Identifier:
+    return exp.Identifier(
+        this=name,
+        quoted=_IDENTIFIER.fullmatch(name) is None
+        or name.lower() in _SAMPLE_RESERVED_WORDS,
+    )
+
+
 def _build_sql(metadata, selected, partitions, limit):
     catalog = metadata.get("catalog")
     table = exp.Table(
-        this=exp.Identifier(this=metadata["name"], quoted=True),
-        db=exp.Identifier(this=metadata["database"], quoted=True),
-        catalog=(
-            exp.Identifier(this=catalog, quoted=True)
-            if isinstance(catalog, str) and catalog
-            else None
-        ),
+        this=_sample_identifier(metadata["name"]),
+        db=_sample_identifier(metadata["database"]),
+        catalog=_sample_identifier(catalog)
+        if isinstance(catalog, str) and catalog
+        else None,
     )
     query = exp.select(
-        *[exp.column(exp.Identifier(this=column, quoted=True)) for column in selected]
+        *(exp.column(_sample_identifier(column)) for column in selected)
     ).from_(table)
     for partition in partitions:
         query = query.where(
             exp.EQ(
-                this=exp.column(exp.Identifier(this=partition["field"], quoted=True)),
+                this=exp.column(_sample_identifier(partition["field"])),
                 expression=exp.Literal.string(partition["value"]),
             )
         )
@@ -468,6 +504,7 @@ async def _run_sql(
     *,
     timeout_message,
     failure_message,
+    presto_sql=None,
 ):
     executor = plugin.bind(config, token)
     stage = "submit"
@@ -475,7 +512,10 @@ async def _run_sql(
         async with asyncio.timeout(float(config.get("timeout_seconds", 300))):
             key = await executor.submit(sql, limit)
             stage = "poll"
-            key, result = await wait_for_query_result(executor, key, sql, limit)
+            # The wait helper only uses the statement when it resubmits to Presto.
+            key, result = await wait_for_query_result(
+                executor, key, presto_sql if presto_sql is not None else sql, limit
+            )
     except ExecutorAuthenticationError as exc:
         raise ToolInvalidInput(
             "DTB / AI Gov 认证或授权失败，请在个人设置中检查 Dev Key 及托管 SK"
@@ -570,6 +610,14 @@ async def sample_table_data(
     except HTTPException as exc:
         raise ToolUnavailable(f"取样 SQL 未通过平台安全检查: {exc.detail}") from exc
 
+    presto_sql = None
+    if runtime is not None and isinstance(runtime[0], DtbAiGatewayExecutor):
+        # Render the validated sample tree for Athena. Its identifiers use
+        # double quotes, and its string literals use different backslash escaping.
+        presto_sql = tree.sql(dialect="presto")
+        if runtime[1].get("data_source") == "presto":
+            sql = presto_sql
+
     started = time.monotonic()
     audit_id = _start_audit(user, sql)
     status, row_count, execution_failure = "failed", None, None
@@ -585,6 +633,7 @@ async def sample_table_data(
             limit,
             timeout_message="DTB 取样超时",
             failure_message="DTB 取样失败",
+            presto_sql=presto_sql,
         )
         status, row_count = "succeeded", len(rows)
         return {
