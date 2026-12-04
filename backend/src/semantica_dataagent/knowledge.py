@@ -2359,8 +2359,11 @@ def mark_ambiguity(results, query):
 
 def _scope_for_item(item):
     """Return the search scope a graph item belongs to."""
-    kind = item.get("ref", "").split(":", 1)[0]
-    return "docs" if kind == "chunk" else kind + "s"
+    ref = item.get("ref", "")
+    kind = ref.split(":", 1)[0]
+    if kind == "chunk" or (kind == "document" and "#chunk-" in ref):
+        return "docs"
+    return kind + "s"
 
 
 def _item_in_scopes(item, scopes):
@@ -2666,11 +2669,14 @@ def _search_with_meta(
     mapped_targets = {}
     mapped_tables = {}
     has_maps_to = False
-    if seeds:
+    # docs scope has no graph-visible branch: structural rows require a
+    # non-docs neighbour and mapping rows target physical entities. Skipping
+    # the query keeps the docs path within the ADR-0002 round-trip budget.
+    if seeds and scope != "docs":
         rows = execute(
             read_graph(values),
             """CALL {
-              MATCH (c:SDAConcept {generation:$generation})-[m:MAPS_TO]->()
+              MATCH (c:SDAConcept {generation:$generation})-[m:MAPS_TO]->(:SDAEntity {generation:$generation})
               RETURN count(m) > 0 AS has_maps_to
             }
             MATCH (seed:SDAEntity {generation:$generation}) WHERE seed.ref IN $seeds

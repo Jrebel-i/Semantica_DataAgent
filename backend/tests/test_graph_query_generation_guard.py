@@ -99,9 +99,12 @@ WHITELIST = (
             "WITH seed RETURN null AS item, null AS concept_ref, null AS concept_name, "
             "null AS mapping_description, null AS mapping_condition, "
             "null AS mapping_is_primary, null AS target_ref, null AS table_ref, "
-            "'none' AS row_kind, true AS visible"
+            "null AS mapping_target, 'none' AS row_kind, true AS visible"
         ),
-        reason="搜索图扩展的空占位分支只投影常量，seed 已在外层 MATCH 按代限定。",
+        reason=(
+            "搜索图扩展的空占位分支只投影常量（#582 起含 mapping_target 空列），"
+            "seed 已在外层 MATCH 按代限定。"
+        ),
         projection_only=True,
     ),
     Exemption(
