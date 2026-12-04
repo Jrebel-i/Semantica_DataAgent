@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import { ChatPage } from "../ChatPage";
 import { getMessages } from "../i18n";
+import { TurnBlock } from "./TurnBlock";
 import {
   conversationFetcher,
   conversationRow,
@@ -19,7 +20,6 @@ import {
   openHistory,
   provider,
   setupChatTestEnv,
-  sse,
   table,
   toolStream,
   toolTurnEvents,
@@ -27,7 +27,166 @@ import {
 
 setupChatTestEnv();
 
-test("确认执行返回 410 后按钮禁用并显示已过期", async () => {
+test("执行失败后重载会话仍能重试，成功后重载显示已执行", async () => {
+  const conversation = {
+    ...conversationRow("conv-retry", "销售额"),
+    turn_count: 1,
+  };
+  const plan = {
+    id: "query-retry",
+    sql: "SELECT sales FROM shop.orders",
+    data_source: "doris_ai",
+    tables: ["shop.orders"],
+    estimated_partitions: null,
+    estimated_rows: null,
+    row_limit: 100,
+  };
+  const result = {
+    id: plan.id,
+    columns: ["sales"],
+    rows: [[42]],
+    row_count: 1,
+  };
+  const detailPath = `/api/v1/conversations/${conversation.id}`;
+  let executionStatus = "planned";
+  const fallback = conversationFetcher([conversation], () => new Response());
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === `${detailPath}/turns/1/queries/${plan.id}/execute`) {
+        if (executionStatus === "planned") {
+          executionStatus = "failed";
+          return new Response(JSON.stringify({ detail: "查询执行失败" }), {
+            status: 502,
+          });
+        }
+        if (executionStatus === "failed") {
+          executionStatus = "succeeded";
+          return new Response(
+            `event: query_result\ndata: ${JSON.stringify(result)}\n\n` +
+              'event: done\ndata: {"text":"查询结论"}\n\n',
+            { headers: { "Content-Type": "text/event-stream" } },
+          );
+        }
+        return new Response("", { status: 409 });
+      }
+      if (url === detailPath) {
+        const succeeded = executionStatus === "succeeded";
+        return json({
+          ...conversation,
+          turns: [
+            {
+              id: 1,
+              sequence: 1,
+              question: "查销售额",
+              status: succeeded
+                ? "completed"
+                : executionStatus === "failed"
+                  ? "failed"
+                  : "awaiting_confirmation",
+              answer: succeeded ? "查询结论" : "",
+              sql: [],
+              citations: [],
+              error: null,
+              started_at: conversation.created_at,
+              finished_at: null,
+              events: [
+                {
+                  seq: 0,
+                  type: "query_plan",
+                  data: { ...plan, execution_status: executionStatus },
+                },
+                ...(succeeded
+                  ? [{ seq: 1, type: "query_result", data: result }]
+                  : []),
+              ],
+            },
+          ],
+        });
+      }
+      return fallback(input, init);
+    }),
+  );
+  const page = () => (
+    <ChatPage token="token" role="user" messages={getMessages("zh")} />
+  );
+  const initial = render(page());
+  await openHistory(conversation.title);
+  fireEvent.click(
+    await screen.findByRole("button", { name: /确\s*认\s*执\s*行/ }),
+  );
+  await screen.findAllByText("查询执行失败");
+  expect(
+    await screen.findByRole<HTMLButtonElement>("button", {
+      name: /重\s*新\s*执\s*行/,
+    }),
+  ).toHaveProperty("disabled", false);
+
+  initial.unmount();
+  const reloaded = render(page());
+  await openHistory(conversation.title);
+  const retry = await screen.findByRole<HTMLButtonElement>("button", {
+    name: /重\s*新\s*执\s*行/,
+  });
+  expect(retry.disabled).toBe(false);
+  fireEvent.click(retry);
+  expect(await screen.findByText("42")).toBeTruthy();
+  expect(await screen.findByText("查询结论")).toBeTruthy();
+
+  reloaded.unmount();
+  render(page());
+  await openHistory(conversation.title);
+  const executed = await screen.findByRole<HTMLButtonElement>("button", {
+    name: /已\s*执\s*行/,
+  });
+  expect(executed.disabled).toBe(true);
+  expect(screen.getByText("42")).toBeTruthy();
+});
+
+test("已被认领的计划显示执行中且不可点击", () => {
+  const onExecute = vi.fn();
+  render(
+    <TurnBlock
+      turn={{
+        id: 1,
+        sequence: 1,
+        question: "查销售额",
+        status: "running",
+        answer: "",
+        sql: [],
+        citations: [],
+        error: null,
+        events: [
+          {
+            seq: 0,
+            type: "query_plan",
+            data: {
+              id: "query-running",
+              sql: "SELECT sales FROM shop.orders",
+              execution_status: "running",
+            },
+          },
+        ],
+      }}
+      messages={getMessages("zh")}
+      copied=""
+      onCopy={vi.fn()}
+      onExecute={onExecute}
+    />,
+  );
+  const running = screen.getByRole<HTMLButtonElement>("button", {
+    name: "执行中…",
+  });
+  expect(running.disabled).toBe(true);
+  fireEvent.click(running);
+  expect(onExecute).not.toHaveBeenCalled();
+});
+
+test.each([
+  [undefined, /确\s*认\s*执\s*行/],
+  ["failed", /重\s*新\s*执\s*行/],
+])("计划状态为 %s 时执行返回 410 并显示已过期", async (status, label) => {
   const plan = {
     id: "query-expired",
     sql: "SELECT sales FROM shop.orders",
@@ -64,14 +223,20 @@ test("确认执行返回 410 后按钮禁用并显示已过期", async () => {
               id: 1,
               sequence: 1,
               question: "过期",
-              status: "awaiting_confirmation",
+              status: status === "failed" ? "failed" : "awaiting_confirmation",
               answer: "",
               sql: [],
               citations: [],
               error: null,
               started_at: conversation.created_at,
               finished_at: null,
-              events: [{ seq: 0, type: "query_plan", data: plan }],
+              events: [
+                {
+                  seq: 0,
+                  type: "query_plan",
+                  data: { ...plan, execution_status: status },
+                },
+              ],
             },
           ],
         });
@@ -89,7 +254,7 @@ test("确认执行返回 410 后按钮禁用并显示已过期", async () => {
   render(<ChatPage token="token" role="user" messages={getMessages("zh")} />);
   await openHistory("过期");
   expect(await screen.findByText("确认执行这条 SQL？")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: /确\s*认\s*执\s*行/ }));
+  fireEvent.click(screen.getByRole("button", { name: label }));
   expect((await screen.findAllByText("查询确认已过期")).length).toBeGreaterThan(
     0,
   );

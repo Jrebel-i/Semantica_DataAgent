@@ -836,7 +836,7 @@ async def _execute(
             update(QueryExecution)
             .where(
                 QueryExecution.id == query_id,
-                QueryExecution.status == "planned",
+                QueryExecution.status.in_(("planned", "failed")),
                 QueryExecution.created_at > cutoff,
             )
             .values(status="running")

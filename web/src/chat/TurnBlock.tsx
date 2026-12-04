@@ -92,8 +92,10 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
 }) {
   const plan = queryEvent<QueryPlan>(turn.events ?? [], "query_plan");
   const result = queryEvent<QueryResult>(turn.events ?? [], "query_result");
-  const awaitingPlan =
-    plan !== undefined && turn.status === "awaiting_confirmation";
+  const planStatus =
+    plan?.execution_status ??
+    (turn.status === "awaiting_confirmation" ? "planned" : undefined);
+  const canExecutePlan = planStatus === "planned" || planStatus === "failed";
   const planSqlText = plan?.sql?.trim() ? plan.sql : "";
   const planSql = planSqlText ? normalizeSql(planSqlText) : "";
   const strippedAnswer = stripCitationRefs(turn.answer ?? "");
@@ -117,6 +119,15 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
     ? rawSql.filter((block) => normalizeSql(block.sql) !== planSql)
     : rawSql;
   const planExpired = plan ? expiredPlans.includes(plan.id) : false;
+  const executeLabel = planExpired
+    ? messages.confirmExpired
+    : planStatus === "succeeded"
+      ? messages.confirmExecuted
+      : executing || planStatus === "running"
+        ? messages.confirmExecuting
+        : planStatus === "failed"
+          ? messages.confirmRetry
+          : messages.confirmExecute;
   return (
     <article
       className="turn"
@@ -150,7 +161,7 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
             messages={messages}
             failed={turnFailed(turn)}
           />
-          {!readOnly && awaitingPlan && plan ? (
+          {!readOnly && plan && planStatus ? (
             <section className="card query-confirmation">
               <SqlList
                 blocks={[{ sql: plan.sql, dialect: matchingPlanSql?.dialect }]}
@@ -158,19 +169,17 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
                 copied={copied}
                 onCopy={onCopy}
               />
-              <p className="query-confirmation-hint">
-                {messages.confirmExecuteHint}
-              </p>
+              {canExecutePlan && (
+                <p className="query-confirmation-hint">
+                  {messages.confirmExecuteHint}
+                </p>
+              )}
               <Button
                 type="primary"
-                disabled={executing || planExpired}
+                disabled={executing || planExpired || !canExecutePlan}
                 onClick={() => onExecute?.(turn, plan)}
               >
-                {planExpired
-                  ? messages.confirmExpired
-                  : executing
-                    ? messages.confirmExecuting
-                    : messages.confirmExecute}
+                {executeLabel}
               </Button>
             </section>
           ) : (
