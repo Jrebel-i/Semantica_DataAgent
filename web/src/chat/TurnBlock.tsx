@@ -163,12 +163,16 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
           />
           {!readOnly && plan && planStatus ? (
             <section className="card query-confirmation">
-              <SqlList
-                blocks={[{ sql: plan.sql, dialect: matchingPlanSql?.dialect }]}
-                messages={messages}
-                copied={copied}
-                onCopy={onCopy}
-              />
+              {planSqlText && (
+                <SqlList
+                  blocks={[
+                    { sql: planSqlText, dialect: matchingPlanSql?.dialect },
+                  ]}
+                  messages={messages}
+                  copied={copied}
+                  onCopy={onCopy}
+                />
+              )}
               {canExecutePlan && (
                 <p className="query-confirmation-hint">
                   {messages.confirmExecuteHint}

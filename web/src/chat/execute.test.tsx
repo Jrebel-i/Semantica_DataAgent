@@ -49,6 +49,10 @@ test("执行失败后重载会话仍能重试，成功后重载显示已执行",
   };
   const detailPath = `/api/v1/conversations/${conversation.id}`;
   let executionStatus = "planned";
+  let releaseFailedDetail = () => {};
+  const failedDetail = new Promise<void>((resolve) => {
+    releaseFailedDetail = resolve;
+  });
   const fallback = conversationFetcher([conversation], () => new Response());
   vi.stubGlobal(
     "fetch",
@@ -72,6 +76,7 @@ test("执行失败后重载会话仍能重试，成功后重载显示已执行",
         return new Response("", { status: 409 });
       }
       if (url === detailPath) {
+        if (executionStatus === "failed") await failedDetail;
         const succeeded = executionStatus === "succeeded";
         return json({
           ...conversation,
@@ -116,7 +121,11 @@ test("执行失败后重载会话仍能重试，成功后重载显示已执行",
   fireEvent.click(
     await screen.findByRole("button", { name: /确\s*认\s*执\s*行/ }),
   );
-  await screen.findAllByText("查询执行失败");
+  try {
+    await screen.findAllByText("查询执行失败");
+  } finally {
+    releaseFailedDetail();
+  }
   expect(
     await screen.findByRole<HTMLButtonElement>("button", {
       name: /重\s*新\s*执\s*行/,
@@ -144,7 +153,10 @@ test("执行失败后重载会话仍能重试，成功后重载显示已执行",
   expect(screen.getByText("42")).toBeTruthy();
 });
 
-test("已被认领的计划显示执行中且不可点击", () => {
+test.each([
+  ["有 SQL", "SELECT sales FROM shop.orders"],
+  ["缺少 SQL", undefined],
+])("已被认领的计划（%s）显示执行中且不可点击", (_label, sql) => {
   const onExecute = vi.fn();
   render(
     <TurnBlock
@@ -163,7 +175,7 @@ test("已被认领的计划显示执行中且不可点击", () => {
             type: "query_plan",
             data: {
               id: "query-running",
-              sql: "SELECT sales FROM shop.orders",
+              sql,
               execution_status: "running",
             },
           },

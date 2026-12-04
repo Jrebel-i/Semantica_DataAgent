@@ -366,7 +366,12 @@ export function useAsk({
     } catch (caught) {
       if (sequence !== askSequence.current || controller.signal.aborted) return;
       const message = caught instanceof Error ? caught.message : t.askError;
-      let updatedTurn: Turn | undefined;
+      setError(message);
+      setTurns((current) =>
+        current.map((item) =>
+          item.id === turn.id ? { ...item, error: message } : item,
+        ),
+      );
       if (refreshPlan) {
         try {
           const response = await fetch(conversationUrl, {
@@ -378,21 +383,23 @@ export function useAsk({
           });
           if (response.ok) {
             const detail = (await response.json()) as ConversationDetail;
-            updatedTurn = detail.turns.find((item) => item.id === turn.id);
+            const updatedTurn = detail.turns.find(
+              (item) => item.id === turn.id,
+            );
+            if (updatedTurn && sequence === askSequence.current) {
+              setTurns((current) =>
+                current.map((item) =>
+                  item.id === turn.id
+                    ? { ...updatedTurn, error: message }
+                    : item,
+                ),
+              );
+            }
           }
         } catch {
           // Keep the existing plan state if the detail is unavailable.
         }
       }
-      if (sequence !== askSequence.current || controller.signal.aborted) return;
-      setError(message);
-      setTurns((current) =>
-        current.map((item) =>
-          item.id === turn.id
-            ? { ...(updatedTurn ?? item), error: message }
-            : item,
-        ),
-      );
     } finally {
       if (askAbort.current === controller) {
         askAbort.current = null;

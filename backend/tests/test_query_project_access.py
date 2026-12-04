@@ -790,6 +790,39 @@ def test_standalone_query_cannot_reclaim_running_or_succeeded_plan(
     assert executor == []
 
 
+def test_conversation_query_failure_preserves_project_read_mask(
+    client, executor, conversation_runner, monkeypatch
+):
+    from semantica_dataagent import query_api
+    from semantica_dataagent.plugins import ExecutorError
+
+    c, admin = client
+    state = prepare(c, admin, "active", executor, conversation_runner)
+    member = state["member"]
+    plugin, config = query_api._config()
+
+    async def wait(key):
+        raise ExecutorError("test execution failure")
+
+    monkeypatch.setattr(plugin, "wait", wait)
+    monkeypatch.setattr(query_api, "_config", lambda: (plugin, config))
+    auth = headers(member["token"])
+    path = (
+        f"/api/v1/conversations/{state['conversation_id']}/turns/{state['turn_id']}"
+        "/queries"
+    )
+    query_id = state["conversation_plan"]
+    failure = c.post(f"{path}/{query_id}/execute", headers=auth)
+    assert failure.status_code == 502, failure.text
+
+    remove_member(c, admin, state["project_id"], member["id"])
+    for candidate in [query_id, "missing-plan"]:
+        denied = c.post(f"{path}/{candidate}/execute", headers=auth)
+        assert denied.status_code == 404, denied.text
+        assert denied.json() == {"detail": "Conversation not found"}
+    assert len(executor) == 1
+
+
 def test_system_admin_keeps_access_without_membership(client, executor):
     c, boot_admin = client
     project = create_project(c, boot_admin)

@@ -1528,11 +1528,11 @@ async def confirm_query(
         with sessions().begin() as db:
             turn = db.get(Turn, turn_id)
             saved = db.get(QueryExecution, query_id)
-            turn.status = (
-                "awaiting_confirmation"
-                if saved and saved.status in ("planned", "failed")
-                else "failed"
-            )
+            if saved and saved.status == "planned":
+                turn.status = "awaiting_confirmation"
+            else:
+                turn.status = "failed"
+                turn.finished_at = datetime.now(UTC)
         raise
     run_request = AgentTurnRequest(
         conversation_id=conversation_id,
