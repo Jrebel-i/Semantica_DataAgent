@@ -86,7 +86,7 @@ def check_online_query_confirmation(ctx):
     thread.start()
     try:
         response = ctx.rest.put(
-            "/api/v1/plugins/executor/dtb",
+            "/api/v1/plugins/executor/dtb_ai_gateway",
             json={
                 "enabled": True,
                 "parameters": {
