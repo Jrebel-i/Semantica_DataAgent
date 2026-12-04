@@ -1,4 +1,5 @@
 import { Fragment, useState, type ReactNode } from "react";
+import { copyText } from "./chat/sse";
 
 const SQL_KEYWORDS = new Set(
   (
@@ -140,22 +141,28 @@ export function HighlightedSql({ sql }: { sql: string }) {
 }
 
 function CodeBlock({ code, language }: { code: string; language: string }) {
-  const [copied, setCopied] = useState(false);
+  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
+    "idle",
+  );
   async function copy() {
     try {
-      await navigator.clipboard.writeText(code);
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
+      await copyText(code);
+      setCopyState("copied");
     } catch {
-      /* Clipboard access may be denied on plain HTTP. */
+      setCopyState("failed");
     }
+    window.setTimeout(() => setCopyState("idle"), 1600);
   }
   return (
     <div className="code-block">
       <div className="code-head">
         <span>{language || "code"}</span>
-        <button type="button" onClick={() => void copy()}>
-          {copied ? "已复制" : "复制"}
+        <button type="button" aria-live="polite" onClick={() => void copy()}>
+          {copyState === "copied"
+            ? "已复制"
+            : copyState === "failed"
+              ? "复制失败"
+              : "复制"}
         </button>
       </div>
       <pre>

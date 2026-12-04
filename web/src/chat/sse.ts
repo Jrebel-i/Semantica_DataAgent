@@ -11,12 +11,35 @@ export async function copyText(value: string) {
   area.value = value;
   area.style.position = "fixed";
   area.style.opacity = "0";
+  area.setAttribute("readonly", "");
   document.body.appendChild(area);
-  area.select();
+  let confirmed = false;
+  const confirmCopy = (event: ClipboardEvent) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/plain", value);
+    confirmed = true;
+  };
+  document.addEventListener("copy", confirmCopy, true);
   try {
-    if (!document.execCommand("copy")) throw new Error("Copy failed");
+    area.focus();
+    area.select();
+    area.setSelectionRange(0, value.length);
+    if (!document.execCommand("copy") || !confirmed) {
+      throw new Error("Copy failed");
+    }
   } finally {
+    document.removeEventListener("copy", confirmCopy, true);
     area.remove();
+  }
+  const readText = navigator.clipboard?.readText?.bind(navigator.clipboard);
+  if (readText) {
+    let read: string;
+    try {
+      read = await readText();
+    } catch {
+      return;
+    }
+    if (read !== value) throw new Error("Copy verification failed");
   }
 }
 

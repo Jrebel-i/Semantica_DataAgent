@@ -13,6 +13,7 @@ import {
 import type { components } from "./api";
 import type { Messages } from "./i18n";
 import { TableScroll } from "./TableScroll";
+import { copyText } from "./chat/sse";
 
 type UserRow = components["schemas"]["AdminUserView"];
 type UserIssued = components["schemas"]["AdminUserIssued"];
@@ -71,6 +72,8 @@ export function UsersPage({
   // One-time plaintext display modal (shared by create, reset, restore)
   const [issuedToken, setIssuedToken] = useState("");
   const [issuedTitle, setIssuedTitle] = useState("");
+  const [issuedCopyNotice, setIssuedCopyNotice] = useState("");
+  const [issuedCopyError, setIssuedCopyError] = useState("");
 
   // Disable modal
   const [disableTarget, setDisableTarget] = useState<UserRow | null>(null);
@@ -92,6 +95,11 @@ export function UsersPage({
   const [rolesError, setRolesError] = useState("");
 
   const authHeaders = { Authorization: `Bearer ${token}` };
+
+  useEffect(() => {
+    setIssuedCopyNotice("");
+    setIssuedCopyError("");
+  }, [issuedToken]);
 
   const refresh = useCallback(async () => {
     try {
@@ -180,6 +188,17 @@ export function UsersPage({
       void refresh();
     } catch {
       setError(t.userError);
+    }
+  }
+
+  async function handleCopyIssuedToken() {
+    setIssuedCopyNotice("");
+    setIssuedCopyError("");
+    try {
+      await copyText(issuedToken);
+      setIssuedCopyNotice(t.agentProfileCopied);
+    } catch {
+      setIssuedCopyError(t.copyError);
     }
   }
 
@@ -570,10 +589,20 @@ export function UsersPage({
           <Space orientation="vertical">
             <Typography.Text>{t.once}</Typography.Text>
             <Typography.Text code>{issuedToken}</Typography.Text>
+            {issuedCopyNotice && (
+              <Typography.Text type="success" role="status">
+                {issuedCopyNotice}
+              </Typography.Text>
+            )}
+            {issuedCopyError && (
+              <Typography.Text type="danger" role="status">
+                {issuedCopyError}
+              </Typography.Text>
+            )}
             <Space>
               <Button
                 autoInsertSpace={false}
-                onClick={() => void navigator.clipboard.writeText(issuedToken)}
+                onClick={() => void handleCopyIssuedToken()}
               >
                 {t.copy}
               </Button>
