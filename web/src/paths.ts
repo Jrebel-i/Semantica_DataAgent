@@ -29,22 +29,33 @@ export function decodeQuestionEvidence(text: string): string {
     return text;
   }
 
-  return text
-    .split(/(?<=\n)/)
-    .map((line, index, lines) => {
-      // The generated evidence is the final line of each choice.
-      const nextLine = lines[index + 1];
-      if (
-        nextLine !== undefined &&
-        !(multiple && /^问题 \d+：/.test(nextLine))
-      ) {
-        return line;
-      }
-      return line.replace(
-        /^(证据：[ \t]*(?:category|concept|dimension_value|document|field|lineage|metric|table|task):)([^#\s]+)(#[^\s]*)?(?=[ \t]*(?:\r?\n)?$)/i,
-        (_line, prefix: string, path: string, fragment = "") =>
-          `${prefix}${safeDecodePath(path)}${fragment}`,
-      );
-    })
-    .join("");
+  const lines = text.split(/(?<=\n)/);
+  if (!lines[1]?.startsWith(multiple ? "问题 1：" : "问题：")) return text;
+
+  let hasOption = false;
+  let nextQuestion = 2;
+  for (let index = 2; index < lines.length; index++) {
+    const line = lines[index];
+    hasOption ||= line.startsWith("选项：");
+    if (!hasOption) continue;
+
+    // Evidence ends a choice and is followed by the next question or end of text.
+    const nextLine = lines[index + 1];
+    if (
+      nextLine !== undefined &&
+      !(multiple && nextLine.startsWith(`问题 ${nextQuestion}：`))
+    ) {
+      continue;
+    }
+    lines[index] = line.replace(
+      /^(证据：[ \t]*(?:category|concept|dimension_value|document|field|lineage|metric|table|task):)([^#\s]+)(#[^\s]*)?(?=[ \t]*(?:\r?\n)?$)/i,
+      (_line, prefix: string, path: string, fragment = "") =>
+        `${prefix}${safeDecodePath(path)}${fragment}`,
+    );
+    if (line.startsWith("证据：")) {
+      hasOption = false;
+      nextQuestion++;
+    }
+  }
+  return lines.join("");
 }
