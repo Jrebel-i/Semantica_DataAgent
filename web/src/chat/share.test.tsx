@@ -165,7 +165,13 @@ test("SharedConversationPage 无鉴权头渲染附件、SQL、结果表与只读
             {
               id: 10,
               sequence: 1,
-              question: "查看昨日订单总额",
+              question: [
+                "澄清选择：请只针对当前问题按所选口径继续回答，不要把它作为全局规则。",
+                "问题：查看昨日订单总额",
+                "选项 id：opt1",
+                "选项：支付时间",
+                "证据：document:business-scenarios/air/operating-analysis/profitability/%E8%BE%85%E8%90%A5%E6%80%BB%E5%88%A9%E6%B6%A6.md#chunk-8",
+              ].join("\n"),
               skill_name: null,
               attachments: [
                 {
@@ -247,6 +253,11 @@ test("SharedConversationPage 无鉴权头渲染附件、SQL、结果表与只读
   );
 
   expect(await screen.findByText("昨日订单总额为 100 万元。")).toBeTruthy();
+  expect(
+    screen.getByText(
+      /证据：document:business-scenarios\/air\/operating-analysis\/profitability\/辅营总利润\.md#chunk-8/,
+    ),
+  ).toBeTruthy();
   expect(screen.getByText("公开只读分析")).toBeTruthy();
   expect(screen.getByText("核心数仓")).toBeTruthy();
   expect(screen.getByText("claude-sonnet-4")).toBeTruthy();

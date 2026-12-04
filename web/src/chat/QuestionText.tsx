@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { Messages } from "../i18n";
+import { decodeQuestionEvidence } from "../paths";
 
 export function QuestionText({
   text,
@@ -30,7 +31,7 @@ export function QuestionText({
   return (
     <>
       <p ref={textRef} className={`question-text${expanded ? "" : " clamped"}`}>
-        {text}
+        {decodeQuestionEvidence(text)}
       </p>
       {(overflowing || expanded) && (
         <button

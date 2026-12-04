@@ -94,7 +94,7 @@ test("a clarification option continues the same conversation with its evidence",
   expect(followUp.question).toContain("不要把它作为全局规则");
 });
 
-test("含中文编码 ref 的澄清选项显示友好名称并提交原 ref", async () => {
+test("含中文编码 ref 的澄清选项和实时气泡显示可读路径并提交原 ref", async () => {
   const encodedRef =
     "document:%E6%8C%87%E6%A0%87/%E8%AE%A2%E5%8D%95/variant_001.md#chunk-1";
   const tableRef = "table:shop.orders";
@@ -162,7 +162,12 @@ test("含中文编码 ref 的澄清选项显示友好名称并提交原 ref", as
 
   await waitFor(() => expect(askBodies).toHaveLength(2));
   const followUp = JSON.parse(askBodies[1]) as { question: string };
-  expect(followUp.question).toContain(encodedRef);
+  expect(followUp.question.split("\n")).toContain(`证据：${encodedRef}`);
+  expect(
+    await screen.findByText(
+      /证据：document:指标\/订单\/variant_001\.md#chunk-1/,
+    ),
+  ).toBeTruthy();
 });
 
 test("长澄清选项换行、来源另起一行，超过三行可展开且提交原 id", async () => {
