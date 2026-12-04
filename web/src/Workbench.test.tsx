@@ -181,7 +181,7 @@ test("工作台三栏壳层提供独立的问答、知识、构建与数据、�
   expect(screen.getByRole("link", { name: "平台设置" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "插件配置" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "Skill 管理" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "令牌管理" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "令牌管理" })).toBeNull();
   expect(screen.getByRole("link", { name: "个人设置" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "MCP 接入" })).toBeTruthy();
 });

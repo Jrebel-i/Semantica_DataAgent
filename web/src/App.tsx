@@ -25,7 +25,6 @@ import { PluginsPage } from "./PluginsPage";
 import { SourcePage } from "./SourcePage";
 import { Login } from "./Login";
 import { StatusPage, type Health } from "./StatusPage";
-import { TokensPage } from "./TokensPage";
 import { UsersPage } from "./UsersPage";
 import { ProjectsPage } from "./ProjectsPage";
 import { PersonalSettingsPage } from "./PersonalSettingsPage";
@@ -659,10 +658,7 @@ export function App() {
           ? [{ path: "/users", label: t.usersManagement }]
           : []),
         ...(canManagePlatform
-          ? [
-              { path: "/tokens", label: t.tokens },
-              { path: "/status", label: t.statusPage },
-            ]
+          ? [{ path: "/status", label: t.statusPage }]
           : []),
       ];
       return [
@@ -868,12 +864,6 @@ export function App() {
     ) : path === "/users" ? (
       canManageUsers ? (
         <UsersPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/tokens" ? (
-      canManagePlatform ? (
-        <TokensPage token={token} messages={t} />
       ) : (
         <Alert title={t.forbidden} type="warning" />
       )
