@@ -770,6 +770,41 @@ def test_legacy_failed_turn_retries_only_with_project_read(
     assert detail.json()["turns"][0]["error"] is None
 
 
+@pytest.mark.parametrize(
+    ("age_minutes", "expected_status"),
+    [(5, 200), (60, 410)],
+    ids=["within-ttl", "expired"],
+)
+def test_failed_conversation_plan_retry_respects_confirmation_ttl(
+    client, executor, conversation_runner, age_minutes, expected_status
+):
+    from datetime import UTC, datetime, timedelta
+
+    from semantica_dataagent.db import QueryExecution, Turn, sessions
+
+    c, admin = client
+    state = prepare(c, admin, "active", executor, conversation_runner)
+    query_id = state["conversation_plan"]
+    with sessions().begin() as db:
+        db.get(Turn, state["turn_id"]).status = "failed"
+        plan = db.get(QueryExecution, query_id)
+        plan.status = "failed"
+        plan.created_at = datetime.now(UTC) - timedelta(minutes=age_minutes)
+
+    response = c.post(
+        f"/api/v1/conversations/{state['conversation_id']}/turns/{state['turn_id']}"
+        f"/queries/{query_id}/execute",
+        headers=headers(state["member"]["token"]),
+    )
+    assert response.status_code == expected_status, response.text
+    if expected_status == 410:
+        assert response.json() == {"detail": "查询确认已过期"}
+        assert executor == []
+    else:
+        assert "event: query_result" in response.text
+        assert len(executor) == 1
+
+
 @pytest.mark.parametrize("status", ["running", "succeeded"])
 def test_standalone_query_cannot_reclaim_running_or_succeeded_plan(
     client, executor, status
