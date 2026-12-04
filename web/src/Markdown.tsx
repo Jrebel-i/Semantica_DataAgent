@@ -1,5 +1,6 @@
 import { Fragment, useState, type ReactNode } from "react";
 import { copyText } from "./chat/sse";
+import type { Messages } from "./i18n";
 
 const SQL_KEYWORDS = new Set(
   (
@@ -140,29 +141,31 @@ export function HighlightedSql({ sql }: { sql: string }) {
   return <>{parts}</>;
 }
 
-function CodeBlock({ code, language }: { code: string; language: string }) {
-  const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">(
-    "idle",
-  );
+function CodeBlock({
+  code,
+  language,
+  messages,
+}: {
+  code: string;
+  language: string;
+  messages: Messages;
+}) {
+  const [copyFeedback, setCopyFeedback] = useState("");
   async function copy() {
     try {
-      await copyText(code);
-      setCopyState("copied");
+      const { verified } = await copyText(code);
+      setCopyFeedback(verified ? messages.codeCopied : messages.copyUnverified);
     } catch {
-      setCopyState("failed");
+      setCopyFeedback(messages.codeCopyFailed);
     }
-    window.setTimeout(() => setCopyState("idle"), 1600);
+    window.setTimeout(() => setCopyFeedback(""), 1600);
   }
   return (
     <div className="code-block">
       <div className="code-head">
         <span>{language || "code"}</span>
         <button type="button" aria-live="polite" onClick={() => void copy()}>
-          {copyState === "copied"
-            ? "已复制"
-            : copyState === "failed"
-              ? "复制失败"
-              : "复制"}
+          {copyFeedback || messages.copy}
         </button>
       </div>
       <pre>
@@ -312,13 +315,18 @@ function blocks(text: string): Block[] {
   return result;
 }
 
-function renderBlock(block: Block, index: number): ReactNode {
+function renderBlock(
+  block: Block,
+  index: number,
+  messages: Messages,
+): ReactNode {
   if (block.kind === "code")
     return (
       <CodeBlock
         key={index}
         code={block.lines.join("\n")}
         language={block.language}
+        messages={messages}
       />
     );
   if (block.kind === "heading") {
@@ -397,10 +405,18 @@ function renderBlock(block: Block, index: number): ReactNode {
   );
 }
 
-export function Markdown({ text }: { text: string }) {
+export function Markdown({
+  text,
+  messages,
+}: {
+  text: string;
+  messages: Messages;
+}) {
   return (
     <div className="markdown">
-      {blocks(text || "").map((block, index) => renderBlock(block, index))}
+      {blocks(text || "").map((block, index) =>
+        renderBlock(block, index, messages),
+      )}
     </div>
   );
 }

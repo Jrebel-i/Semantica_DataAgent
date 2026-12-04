@@ -361,7 +361,7 @@ export function HistoricalTicketsPage({
               )}
               {viewMode === "rendered" ? (
                 <div className="source-doc">
-                  <Markdown text={selected.content} />
+                  <Markdown text={selected.content} messages={t} />
                 </div>
               ) : (
                 <pre className="source-raw mono">{selected.content}</pre>

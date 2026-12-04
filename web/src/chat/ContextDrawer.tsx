@@ -150,7 +150,10 @@ export function ContextDrawer({
               {safeDecodePath(citationDetail.document.path)
                 .toLowerCase()
                 .endsWith(".md") ? (
-                <Markdown text={citationDetail.document.content} />
+                <Markdown
+                  text={citationDetail.document.content}
+                  messages={messages}
+                />
               ) : (
                 <pre>{citationDetail.document.content}</pre>
               )}

@@ -57,10 +57,13 @@ afterEach(() => {
 });
 
 test("renders masked token, copies secrets, and updates both client examples", async () => {
-  const writeText = vi.fn(async () => undefined);
+  let clipboardValue = "";
+  const writeText = vi.fn(async (value: string) => {
+    clipboardValue = value;
+  });
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
-    value: { writeText },
+    value: { writeText, readText: async () => clipboardValue },
   });
   const token = "personal-token-value";
   render(<McpAccessPage token={token} messages={getMessages("zh")} />);
@@ -111,7 +114,7 @@ test("renders masked token, copies secrets, and updates both client examples", a
   );
 });
 
-test("falls back to a textarea when the clipboard API is unavailable", async () => {
+test("prompts manual copying when a token write cannot be verified", async () => {
   const execCommand = copyEventExecCommand();
   Object.defineProperty(document, "execCommand", {
     configurable: true,
@@ -120,7 +123,10 @@ test("falls back to a textarea when the clipboard API is unavailable", async () 
   render(<McpAccessPage token="fallback-token" messages={getMessages("en")} />);
   fireEvent.click(screen.getByRole("button", { name: "Copy token" }));
   await waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
-  expect(await screen.findByText("Token copied")).toBeTruthy();
+  expect(
+    await screen.findByText("Could not verify copying. Please copy manually."),
+  ).toBeTruthy();
+  expect(screen.queryByText("Token copied")).toBeNull();
 });
 
 test("shows a copy failure in the textarea fallback", async () => {

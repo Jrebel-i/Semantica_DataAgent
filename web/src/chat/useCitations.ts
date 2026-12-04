@@ -92,9 +92,12 @@ export function useCitations({
   }
 
   async function copySql(sql: string) {
+    setError("");
+    setCopied("");
     try {
-      await copyText(sql);
-      setCopied(sql);
+      const { verified } = await copyText(sql);
+      if (verified) setCopied(sql);
+      else setError(t.copyUnverified);
     } catch {
       setError(t.copyError);
     }

@@ -246,7 +246,7 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
           )}
           {answer && <div className="answered-badge">已回答</div>}
           <div className="answer">
-            <Markdown text={answer} />
+            <Markdown text={answer} messages={messages} />
           </div>
           {turn.error && <Alert type="error" title={turn.error} />}
           <SqlList

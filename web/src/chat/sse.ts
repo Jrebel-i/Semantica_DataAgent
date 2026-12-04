@@ -1,17 +1,37 @@
-export async function copyText(value: string) {
-  if (navigator.clipboard?.writeText) {
+/**
+ * Copies text and reports whether clipboard readback matched the requested value.
+ * An unavailable or denied read returns unverified. A failed write or a
+ * mismatched readback rejects the promise.
+ */
+export async function copyText(value: string): Promise<{ verified: boolean }> {
+  const clipboard = navigator.clipboard;
+  let written = false;
+  if (clipboard?.writeText) {
     try {
-      await navigator.clipboard.writeText(value);
-      return;
+      await clipboard.writeText(value);
+      written = true;
     } catch {
-      // Plain HTTP deployments may deny the async clipboard API.
+      // Try the textarea fallback when the async write is denied.
     }
   }
+  if (!written) copyWithTextarea(value);
+
+  if (!clipboard?.readText) return { verified: false };
+  let read: string;
+  try {
+    read = await clipboard.readText();
+  } catch {
+    return { verified: false };
+  }
+  if (read !== value) throw new Error("Copy verification failed");
+  return { verified: true };
+}
+
+function copyWithTextarea(value: string) {
   const area = document.createElement("textarea");
   area.value = value;
   area.style.position = "fixed";
   area.style.opacity = "0";
-  area.setAttribute("readonly", "");
   document.body.appendChild(area);
   let confirmed = false;
   const confirmCopy = (event: ClipboardEvent) => {
@@ -24,22 +44,12 @@ export async function copyText(value: string) {
     area.focus();
     area.select();
     area.setSelectionRange(0, value.length);
-    if (!document.execCommand("copy") || !confirmed) {
+    if (!document.hasFocus() || !document.execCommand("copy") || !confirmed) {
       throw new Error("Copy failed");
     }
   } finally {
     document.removeEventListener("copy", confirmCopy, true);
     area.remove();
-  }
-  const readText = navigator.clipboard?.readText?.bind(navigator.clipboard);
-  if (readText) {
-    let read: string;
-    try {
-      read = await readText();
-    } catch {
-      return;
-    }
-    if (read !== value) throw new Error("Copy verification failed");
   }
 }
 

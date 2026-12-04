@@ -31,10 +31,12 @@ export function McpAccessPage({
     revealed || !token ? value : value.split(token).join(MASK);
 
   async function copy(value: string, message: string) {
+    setNotice("");
+    setError("");
     try {
-      await copyText(value);
-      setNotice(message);
-      setError("");
+      const { verified } = await copyText(value);
+      if (verified) setNotice(message);
+      else setError(t.copyUnverified);
     } catch {
       setError(t.copyError);
     }
@@ -72,7 +74,12 @@ export function McpAccessPage({
         </div>
       </div>
       {notice && <Alert type="success" title={notice} />}
-      {error && <Alert type="error" title={error} />}
+      {error && (
+        <Alert
+          type={error === t.copyUnverified ? "warning" : "error"}
+          title={error}
+        />
+      )}
       <div className="mcp-grid">
         <section className="card section-card">
           <div className="field">
