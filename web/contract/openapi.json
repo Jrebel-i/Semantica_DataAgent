@@ -1067,6 +1067,16 @@
             ],
             "title": "Agent Profile Id"
           },
+          "concept_selection": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ConceptSelection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "conversation_id": {
             "anyOf": [
               {
@@ -1361,6 +1371,21 @@
               }
             ],
             "title": "Attachments"
+          },
+          "concept_selection": {
+            "anyOf": [
+              {
+                "contentMediaType": "application/json",
+                "contentSchema": {
+                  "$ref": "#/components/schemas/ConceptSelection"
+                },
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Concept Selection"
           },
           "conversation_id": {
             "anyOf": [
@@ -1672,6 +1697,46 @@
         "title": "CategoryView",
         "type": "object"
       },
+      "ClarificationAnswerChoice": {
+        "properties": {
+          "option_id": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Option Id",
+            "type": "string"
+          },
+          "question_id": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Question Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question_id",
+          "option_id"
+        ],
+        "title": "ClarificationAnswerChoice",
+        "type": "object"
+      },
+      "ClarificationAnswerRequest": {
+        "properties": {
+          "choices": {
+            "items": {
+              "$ref": "#/components/schemas/ClarificationAnswerChoice"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Choices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "choices"
+        ],
+        "title": "ClarificationAnswerRequest",
+        "type": "object"
+      },
       "ConceptDetail": {
         "properties": {
           "description": {
@@ -1924,6 +1989,42 @@
           "dialect"
         ],
         "title": "ConceptMetric",
+        "type": "object"
+      },
+      "ConceptSelection": {
+        "properties": {
+          "id": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Label",
+            "type": "string"
+          },
+          "question": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Question",
+            "type": "string"
+          },
+          "ref": {
+            "maxLength": 20000,
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "ref",
+          "question"
+        ],
+        "title": "ConceptSelection",
         "type": "object"
       },
       "ConceptSummary": {
@@ -12168,6 +12269,62 @@
           }
         ],
         "summary": "Create Conversation Share"
+      }
+    },
+    "/api/v1/conversations/{conversation_id}/turns/{turn_id}/clarifications/answer": {
+      "post": {
+        "operationId": "answer_clarification_api_v1_conversations__conversation_id__turns__turn_id__clarifications_answer_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "turn_id",
+            "required": true,
+            "schema": {
+              "title": "Turn Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ClarificationAnswerRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Answer Clarification"
       }
     },
     "/api/v1/conversations/{conversation_id}/turns/{turn_id}/feedback": {

@@ -492,6 +492,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/conversations/{conversation_id}/turns/{turn_id}/clarifications/answer": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Answer Clarification */
+        post: operations["answer_clarification_api_v1_conversations__conversation_id__turns__turn_id__clarifications_answer_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/conversations/{conversation_id}/turns/{turn_id}/feedback": {
         parameters: {
             query?: never;
@@ -2444,6 +2461,7 @@ export interface components {
             agent?: string | null;
             /** Agent Profile Id */
             agent_profile_id?: string | null;
+            concept_selection?: components["schemas"]["ConceptSelection"] | null;
             /** Conversation Id */
             conversation_id?: string | null;
             /** Effort */
@@ -2529,6 +2547,8 @@ export interface components {
             agent_profile_id?: string | null;
             /** Attachments */
             attachments?: string[] | null;
+            /** Concept Selection */
+            concept_selection?: string | null;
             /** Conversation Id */
             conversation_id?: string | null;
             /** Effort */
@@ -2627,6 +2647,18 @@ export interface components {
             /** Ref */
             ref: string;
         };
+        /** ClarificationAnswerChoice */
+        ClarificationAnswerChoice: {
+            /** Option Id */
+            option_id: string;
+            /** Question Id */
+            question_id: string;
+        };
+        /** ClarificationAnswerRequest */
+        ClarificationAnswerRequest: {
+            /** Choices */
+            choices: components["schemas"]["ClarificationAnswerChoice"][];
+        };
         /** ConceptDetail */
         ConceptDetail: {
             /** Description */
@@ -2699,6 +2731,17 @@ export interface components {
             grain?: string | null;
             /** Name */
             name: string;
+            /** Ref */
+            ref: string;
+        };
+        /** ConceptSelection */
+        ConceptSelection: {
+            /** Id */
+            id: string;
+            /** Label */
+            label: string;
+            /** Question */
+            question: string;
             /** Ref */
             ref: string;
         };
@@ -6803,6 +6846,40 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    answer_clarification_api_v1_conversations__conversation_id__turns__turn_id__clarifications_answer_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                conversation_id: string;
+                turn_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ClarificationAnswerRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             204: {
