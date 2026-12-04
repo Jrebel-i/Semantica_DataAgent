@@ -7,10 +7,13 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from anyio import CancelScope
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from mcp.types import CallToolRequest, CallToolRequestParams
-from semantica_dataagent.agent_runner import DONE, TEXT_DELTA, AgentEvent
+from semantica_dataagent.agent_plugin import SandboxTurn
+from semantica_dataagent.agent_runner import DONE, ERROR, TEXT_DELTA, AgentEvent
+from semantica_dataagent.agent_sandbox import ACTIVE
 from semantica_dataagent.auth import Requester
 from semantica_dataagent.db import (
     Clarification,
@@ -63,10 +66,10 @@ def bound(requester: Requester, conversation_id: str | None = None):
         yield
 
 
-def call(
+async def _call(
     server, name: str, arguments: dict, requester: Requester, conversation_id=None
 ):
-    async def run():
+    with bound(requester, conversation_id):
         server.get_context = lambda: None
         handler = server._mcp_server.request_handlers[CallToolRequest]
         return (
@@ -78,8 +81,11 @@ def call(
             )
         ).root
 
-    with bound(requester, conversation_id):
-        return asyncio.run(run())
+
+def call(
+    server, name: str, arguments: dict, requester: Requester, conversation_id=None
+):
+    return asyncio.run(_call(server, name, arguments, requester, conversation_id))
 
 
 @pytest.fixture
@@ -513,17 +519,32 @@ class FakeRunner:
         )
 
 
-def test_ask_dataagent_returns_answer_sql_citations_and_reuses_conversation(
-    client, monkeypatch
-):
-    from semantica_dataagent import agent_runner
-    from semantica_dataagent.app import create_mcp
+class RegisteredRunner(FakeRunner):
+    def __init__(self):
+        super().__init__()
+        self.streams = []
 
+    def run(self, request):
+        stream = self._run_registered(request)
+        # Retain the stream so GC cannot run its finalizer before the follow-up.
+        self.streams.append(stream)
+        return stream
+
+    async def _run_registered(self, request):
+        runtime = SimpleNamespace(
+            model_url=request.provider.base_url,
+            mcp_url=request.mcp_url,
+            start=lambda: None,
+            close=lambda: None,
+        )
+        async with SandboxTurn(request, sandbox_class=lambda *_: runtime):
+            async for event in super().run(request):
+                yield event
+
+
+@pytest.fixture
+def delegated_requester(client):
     c, admin_token = client
-    runner = FakeRunner()
-    monkeypatch.setitem(agent_runner.RUNNERS, "pi", runner)
-    requester = _requester(token="local-user-token")
-    headers = {"Authorization": f"Bearer {requester.token}"}
     provider = c.post(
         "/api/v1/providers",
         headers={"Authorization": f"Bearer {admin_token}"},
@@ -534,15 +555,62 @@ def test_ask_dataagent_returns_answer_sql_citations_and_reuses_conversation(
         },
     )
     assert provider.status_code == 201, provider.text
+    return _requester(token="delegated-user-token")
 
-    first = call(
-        create_mcp(),
-        "ask_dataagent",
-        {"question": "上个月销售额是多少？"},
-        requester,
-    )
 
-    assert not first.isError, first.structuredContent
+def test_ask_dataagent_releases_registration_before_reply(
+    monkeypatch, delegated_requester
+):
+    from semantica_dataagent import agent_runner
+    from semantica_dataagent.app import create_mcp
+
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", RegisteredRunner())
+
+    async def ask():
+        result = await _call(
+            create_mcp(),
+            "ask_dataagent",
+            {"question": "统计销售额"},
+            delegated_requester,
+        )
+        assert not result.isError, result.structuredContent
+        assert result.structuredContent["conversation_id"] not in ACTIVE
+
+    asyncio.run(ask())
+
+
+def test_ask_dataagent_returns_answer_sql_citations_and_reuses_conversation(
+    client, monkeypatch, delegated_requester
+):
+    from semantica_dataagent import agent_runner
+    from semantica_dataagent.app import create_mcp
+
+    c, _ = client
+    runner = RegisteredRunner()
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", runner)
+    requester = delegated_requester
+    headers = {"Authorization": f"Bearer {requester.token}"}
+
+    async def ask_and_continue():
+        server = create_mcp()
+        first = await _call(
+            server, "ask_dataagent", {"question": "上个月销售额是多少？"}, requester
+        )
+        assert not first.isError, first.structuredContent
+        conversation_id = first.structuredContent["conversation_id"]
+        first_released = conversation_id not in ACTIVE
+        second = await _call(
+            server,
+            "ask_dataagent",
+            {"question": "再按月份拆分", "conversation_id": conversation_id},
+            requester,
+        )
+        assert not second.isError, second.structuredContent
+        assert first_released
+        assert conversation_id not in ACTIVE
+        return first, second
+
+    first, second = asyncio.run(ask_and_continue())
     body = first.structuredContent
     assert body["status"] == "completed"
     assert body["conversation_id"]
@@ -560,24 +628,21 @@ def test_ask_dataagent_returns_answer_sql_citations_and_reuses_conversation(
     with sessions()() as db:
         conversation = db.get(Conversation, conversation_id)
         assert conversation.owner_id == requester.id
-        assert db.query(Turn).filter_by(conversation_id=conversation_id).count() == 1
     assert runner.requests[0].session_id == conversation_id
     assert runner.requests[0].mcp_token
     assert runner.requests[0].mcp_token != requester.token
 
-    second = call(
-        create_mcp(),
-        "ask_dataagent",
-        {"question": "再按月份拆分", "conversation_id": conversation_id},
-        requester,
-    )
-    assert not second.isError, second.structuredContent
     assert second.structuredContent["conversation_id"] == conversation_id
+    assert second.structuredContent["status"] == "completed"
     assert runner.requests[1].session_id == conversation_id
     assert runner.requests[1].prompt == "再按月份拆分"
     assert runner.requests[1].mcp_token != runner.requests[0].mcp_token
     with sessions()() as db:
-        assert db.query(Turn).filter_by(conversation_id=conversation_id).count() == 2
+        turns = db.query(Turn).filter_by(conversation_id=conversation_id)
+        assert [turn.status for turn in turns.order_by(Turn.sequence)] == [
+            "completed",
+            "completed",
+        ]
 
     history = c.get(
         f"/api/v1/conversations/{conversation_id}",
@@ -591,10 +656,28 @@ def test_ask_dataagent_returns_answer_sql_citations_and_reuses_conversation(
 
 
 class SlowRunner(FakeRunner):
-    async def run(self, request):
+    def __init__(self):
+        super().__init__()
+        self.waiting = asyncio.Event()
+        self.closed = False
+        self.sent_text = False
+
+    def run(self, request):
         self.requests.append(request)
-        yield AgentEvent(TEXT_DELTA, {"text": "正在检索…"})
-        await asyncio.sleep(10)
+        return self
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self.sent_text:
+            self.sent_text = True
+            return AgentEvent(TEXT_DELTA, {"text": "正在检索…"})
+        self.waiting.set()
+        await asyncio.Event().wait()
+
+    async def aclose(self):
+        self.closed = True
 
 
 def test_ask_dataagent_timeout_returns_unavailable_and_a_resumable_conversation(
@@ -605,7 +688,8 @@ def test_ask_dataagent_timeout_returns_unavailable_and_a_resumable_conversation(
 
     c, admin_token = client
     monkeypatch.setenv("DATAAGENT_ASK_TIMEOUT_SECONDS", "0.1")
-    monkeypatch.setitem(agent_runner.RUNNERS, "pi", SlowRunner())
+    runner = SlowRunner()
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", runner)
     requester = _requester(token="timeout-user-token")
     c.post(
         "/api/v1/providers",
@@ -628,9 +712,167 @@ def test_ask_dataagent_timeout_returns_unavailable_and_a_resumable_conversation(
     assert body["code"] == "unavailable"
     assert body["retryable"] is True
     assert body["conversation_id"]
+    assert runner.closed
     with sessions()() as db:
         conversation = db.get(Conversation, body["conversation_id"])
         assert conversation is not None and conversation.owner_id == requester.id
+        turn = db.get(Turn, body["turn_id"])
+        assert turn.conversation_id == conversation.id
+        assert turn.status == "failed"
+
+
+@pytest.mark.parametrize("terminal", [DONE, ERROR])
+def test_ask_dataagent_close_failure_preserves_terminal_outcome(
+    delegated_requester, monkeypatch, caplog, terminal
+):
+    from semantica_dataagent import agent_runner, ask_api
+
+    class CloseFailureRunner(FakeRunner):
+        async def run(self, request):
+            self.requests.append(request)
+            try:
+                yield AgentEvent(
+                    terminal, {"text": "answer", "message": "agent failed"}
+                )
+            finally:
+                raise OSError("private cleanup detail")
+
+    runner = CloseFailureRunner()
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", runner)
+    with bound(delegated_requester):
+        if terminal == DONE:
+            result = asyncio.run(ask_api.ask_dataagent("统计销售额"))
+            assert result["status"] == "completed"
+            assert result["answer"] == "answer"
+        else:
+            with pytest.raises(RuntimeError, match="^agent failed$"):
+                asyncio.run(ask_api.ask_dataagent("统计销售额"))
+
+    with sessions()() as db:
+        turn = db.get(Turn, runner.requests[0].turn_id)
+        assert turn.status == ("completed" if terminal == DONE else "failed")
+        assert turn.error == ("agent failed" if terminal == ERROR else None)
+    assert "OSError" in caplog.text
+    assert "private cleanup detail" not in caplog.text
+
+
+def test_ask_dataagent_close_can_await_after_answer_deadline(
+    delegated_requester, monkeypatch
+):
+    from semantica_dataagent import agent_runner, ask_api
+
+    closed = False
+
+    class CloseCheckpointRunner(FakeRunner):
+        async def run(self, request):
+            nonlocal closed
+            try:
+                yield AgentEvent(DONE, {"text": "answer"})
+            finally:
+                checkpoint = asyncio.Event()
+                asyncio.get_running_loop().call_soon(checkpoint.set)
+                await checkpoint.wait()
+                closed = True
+
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", CloseCheckpointRunner())
+    monkeypatch.setattr(ask_api, "_timeout", lambda: 0)
+
+    async def ask():
+        with bound(delegated_requester):
+            result = await ask_api.ask_dataagent("统计销售额")
+        assert result["status"] == "completed"
+        assert closed
+
+    asyncio.run(ask())
+
+
+def test_ask_dataagent_accepts_async_iterator_without_close(
+    delegated_requester, monkeypatch
+):
+    from semantica_dataagent import agent_runner
+    from semantica_dataagent.app import create_mcp
+
+    class LegacyEvents:
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return AgentEvent(DONE, {"text": "answer"})
+
+    class LegacyRunner(FakeRunner):
+        def run(self, request):
+            return LegacyEvents()
+
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", LegacyRunner())
+    result = call(
+        create_mcp(), "ask_dataagent", {"question": "统计销售额"}, delegated_requester
+    )
+    assert not result.isError, result.structuredContent
+    assert result.structuredContent["status"] == "completed"
+
+
+def test_ask_dataagent_cancel_before_terminal_closes_iterator(
+    delegated_requester, monkeypatch
+):
+    from semantica_dataagent import agent_runner, ask_api
+
+    async def ask_and_cancel():
+        runner = SlowRunner()
+        monkeypatch.setitem(agent_runner.RUNNERS, "pi", runner)
+        async with asyncio.timeout(2):
+            with bound(delegated_requester):
+                task = asyncio.create_task(ask_api.ask_dataagent("统计销售额"))
+            await runner.waiting.wait()
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert runner.closed
+        with sessions()() as db:
+            turn = db.get(Turn, runner.requests[0].turn_id)
+            assert (turn.status, turn.error) == ("failed", "Client disconnected")
+
+    asyncio.run(ask_and_cancel())
+
+
+def test_ask_dataagent_mcp_cancel_during_close_waits_for_cleanup(
+    delegated_requester, monkeypatch
+):
+    from semantica_dataagent import agent_runner, ask_api
+
+    async def ask_and_cancel():
+        close_started = asyncio.Event()
+        release_close = asyncio.Event()
+        close_finished = asyncio.Event()
+        returned = False
+
+        class CloseCheckpointRunner(FakeRunner):
+            async def run(self, request):
+                try:
+                    yield AgentEvent(DONE, {"text": "answer"})
+                finally:
+                    close_started.set()
+                    await release_close.wait()
+                    close_finished.set()
+
+        monkeypatch.setitem(agent_runner.RUNNERS, "pi", CloseCheckpointRunner())
+
+        async def ask():
+            nonlocal returned
+            with bound(delegated_requester), scope:
+                await ask_api.ask_dataagent("统计销售额")
+                returned = True
+
+        scope = CancelScope()
+        task = asyncio.create_task(ask())
+        async with asyncio.timeout(2):
+            await close_started.wait()
+            scope.cancel()
+            release_close.set()
+            await task
+        assert close_finished.is_set()
+        assert not returned
+
+    asyncio.run(ask_and_cancel())
 
 
 def test_ask_dataagent_uses_configured_default_agent_provider_and_model(
