@@ -572,7 +572,9 @@ def test_partition_safety_and_execution(client, monkeypatch):
             headers=headers,
             json={"limit": 1},
         )
-        assert response.status_code == 401 and "token" in response.text
+        assert response.status_code == 401
+        detail = response.json()["detail"]
+        assert "认证" in detail and "授权失败" in detail
         assert any(
             item["status"] == "rejected_401"
             for item in c.get("/api/v1/query-audit", headers=headers).json()
