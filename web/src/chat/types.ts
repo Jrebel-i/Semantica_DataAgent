@@ -95,6 +95,7 @@ export type QueryPlan = {
   estimated_rows: number | null;
   row_limit: number;
   execution_limit?: number;
+  execution_status?: "planned" | "running" | "succeeded" | "failed";
 };
 export type QueryResult = {
   id: string;

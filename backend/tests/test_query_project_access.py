@@ -281,8 +281,8 @@ def add_conversation(
             question="query",
             status="awaiting_confirmation",
             answer="",
-            sql="",
-            citations="",
+            sql="[]",
+            citations="[]",
         )
         db.add(turn)
         db.flush()
@@ -653,6 +653,209 @@ def test_active_member_keeps_all_entrances_working(
     assert ("mcp", "succeeded") in audit_rows()
     assert ("download_link_created", "succeeded") in audit_rows()
     assert ("download_link_used", "succeeded") in audit_rows()
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_conversation_query_retries_after_execution_failure(
+    client, executor, conversation_runner, monkeypatch, failures
+):
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from semantica_dataagent import query_api
+    from semantica_dataagent.plugins import ExecutorError
+
+    c, admin = client
+    state = prepare(c, admin, "active", executor, conversation_runner)
+    member = state["member"]
+    auth = headers(member["token"])
+    detail_path = f"/api/v1/conversations/{state['conversation_id']}"
+    query_id = state["conversation_plan"]
+    execute_path = f"{detail_path}/turns/{state['turn_id']}/queries/{query_id}/execute"
+    plugin, config = query_api._config()
+    running, finish = Event(), Event()
+
+    async def wait(key):
+        if len(executor) <= failures:
+            raise ExecutorError("test execution failure")
+        running.set()
+        assert await asyncio.to_thread(finish.wait, 10)
+        return {"columns": ["v"], "data": [[1]]}
+
+    monkeypatch.setattr(plugin, "wait", wait)
+    monkeypatch.setattr(query_api, "_config", lambda: (plugin, config))
+
+    def plan_status():
+        response = c.get(detail_path, headers=auth)
+        assert response.status_code == 200, response.text
+        return next(
+            event["data"].get("execution_status")
+            for event in response.json()["turns"][0]["events"]
+            if event["type"] == "query_plan" and event["data"]["id"] == query_id
+        )
+
+    statuses = [plan_status()]
+    for _ in range(failures):
+        response = c.post(execute_path, headers=auth)
+        assert response.status_code == 502, response.text
+        statuses.append(plan_status())
+
+    other = c.post(
+        "/api/v1/tokens",
+        headers=headers(admin),
+        json={"name": "other-retry-user", "role": "user"},
+    ).json()
+    denied = c.post(execute_path, headers=headers(other["token"]))
+    assert denied.status_code == 404
+    assert denied.json() == {"detail": "Conversation not found"}
+    direct = c.post(f"/api/v1/queries/{query_id}/execute", headers=auth, json={})
+    assert direct.status_code == 403
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        retry = pool.submit(c.post, execute_path, headers=auth)
+        try:
+            assert running.wait(5), retry.result().text
+            duplicate = c.post(execute_path, headers=auth)
+            assert duplicate.status_code == 409, duplicate.text
+            statuses.append(plan_status())
+        finally:
+            finish.set()
+        response = retry.result()
+
+    assert response.status_code == 200, response.text
+    assert '"rows": [[1]]' in response.text
+    assert "event: done" in response.text
+    assert c.post(execute_path, headers=auth).status_code == 409
+    statuses.append(plan_status())
+    assert statuses == ["planned", *["failed"] * failures, "running", "succeeded"]
+    assert len(executor) == failures + 1
+
+
+@pytest.mark.parametrize(
+    ("plan_status", "project_read"),
+    [("failed", True), ("failed", False), ("planned", True)],
+)
+def test_legacy_failed_turn_retries_only_with_project_read(
+    client, executor, conversation_runner, plan_status, project_read
+):
+    from semantica_dataagent.db import QueryExecution, Turn, sessions
+
+    c, admin = client
+    state = prepare(c, admin, "active", executor, conversation_runner)
+    member = state["member"]
+    path = (
+        f"/api/v1/conversations/{state['conversation_id']}/turns/{state['turn_id']}"
+        f"/queries/{state['conversation_plan']}/execute"
+    )
+    # Startup recovery may run before or after the execution claim.
+    with sessions().begin() as db:
+        turn = db.get(Turn, state["turn_id"])
+        turn.status = "failed"
+        turn.error = "Application restarted"
+        db.get(QueryExecution, state["conversation_plan"]).status = plan_status
+
+    auth = headers(member["token"])
+    if not project_read:
+        remove_member(c, admin, state["project_id"], member["id"])
+        denied = c.post(path, headers=auth)
+        assert denied.status_code == 404
+        assert denied.json() == {"detail": "Conversation not found"}
+        assert executor == []
+        return
+
+    result = c.post(path, headers=auth)
+    assert result.status_code == 200, result.text
+    detail = c.get(f"/api/v1/conversations/{state['conversation_id']}", headers=auth)
+    assert detail.json()["turns"][0]["error"] is None
+
+
+@pytest.mark.parametrize(
+    ("age_minutes", "expected_status"),
+    [(5, 200), (60, 410)],
+    ids=["within-ttl", "expired"],
+)
+def test_failed_conversation_plan_retry_respects_confirmation_ttl(
+    client, executor, conversation_runner, age_minutes, expected_status
+):
+    from datetime import UTC, datetime, timedelta
+
+    from semantica_dataagent.db import QueryExecution, Turn, sessions
+
+    c, admin = client
+    state = prepare(c, admin, "active", executor, conversation_runner)
+    query_id = state["conversation_plan"]
+    with sessions().begin() as db:
+        db.get(Turn, state["turn_id"]).status = "failed"
+        plan = db.get(QueryExecution, query_id)
+        plan.status = "failed"
+        plan.created_at = datetime.now(UTC) - timedelta(minutes=age_minutes)
+
+    response = c.post(
+        f"/api/v1/conversations/{state['conversation_id']}/turns/{state['turn_id']}"
+        f"/queries/{query_id}/execute",
+        headers=headers(state["member"]["token"]),
+    )
+    assert response.status_code == expected_status, response.text
+    if expected_status == 410:
+        assert response.json() == {"detail": "查询确认已过期"}
+        assert executor == []
+    else:
+        assert "event: query_result" in response.text
+        assert len(executor) == 1
+
+
+@pytest.mark.parametrize("status", ["running", "succeeded"])
+def test_standalone_query_cannot_reclaim_running_or_succeeded_plan(
+    client, executor, status
+):
+    c, boot_admin = client
+    user = create_admin(c, boot_admin)
+    auth = headers(user["token"])
+    assert (
+        c.put(
+            "/api/v1/me/dtb-token", headers=auth, json={"token": "fixture-key"}
+        ).status_code
+        == 200
+    )
+    query_id = add_query(user["id"], DEFAULT_PROJECT_ID, status=status)
+    response = c.post(f"/api/v1/queries/{query_id}/execute", headers=auth, json={})
+    assert response.status_code == 409, response.text
+    assert query_status(query_id) == status
+    assert executor == []
+
+
+def test_conversation_query_failure_preserves_project_read_mask(
+    client, executor, conversation_runner, monkeypatch
+):
+    from semantica_dataagent import query_api
+    from semantica_dataagent.plugins import ExecutorError
+
+    c, admin = client
+    state = prepare(c, admin, "active", executor, conversation_runner)
+    member = state["member"]
+    plugin, config = query_api._config()
+
+    async def wait(key):
+        raise ExecutorError("test execution failure")
+
+    monkeypatch.setattr(plugin, "wait", wait)
+    monkeypatch.setattr(query_api, "_config", lambda: (plugin, config))
+    auth = headers(member["token"])
+    path = (
+        f"/api/v1/conversations/{state['conversation_id']}/turns/{state['turn_id']}"
+        "/queries"
+    )
+    query_id = state["conversation_plan"]
+    failure = c.post(f"{path}/{query_id}/execute", headers=auth)
+    assert failure.status_code == 502, failure.text
+
+    remove_member(c, admin, state["project_id"], member["id"])
+    for candidate in [query_id, "missing-plan"]:
+        denied = c.post(f"{path}/{candidate}/execute", headers=auth)
+        assert denied.status_code == 404, denied.text
+        assert denied.json() == {"detail": "Conversation not found"}
+    assert len(executor) == 1
 
 
 def test_system_admin_keeps_access_without_membership(client, executor):

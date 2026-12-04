@@ -8,6 +8,7 @@ import type {
   ClarificationChoice,
   ConceptQuestionDraft,
   Conversation,
+  ConversationDetail,
   EffortLevel,
   LiveAttachment,
   LiveTurn,
@@ -282,6 +283,8 @@ export function useAsk({
     const controller = new AbortController();
     askAbort.current = controller;
     const sequence = ++askSequence.current;
+    const conversationUrl = `/api/v1/conversations/${encodeURIComponent(currentConversationId)}`;
+    let refreshPlan = Boolean(plan.execution_status);
     setSending(true);
     setError("");
     setTurns((current) =>
@@ -291,7 +294,7 @@ export function useAsk({
     );
     try {
       const response = await fetch(
-        `/api/v1/conversations/${encodeURIComponent(currentConversationId)}/turns/${turn.id}/queries/${encodeURIComponent(plan.id)}/execute`,
+        `${conversationUrl}/turns/${turn.id}/queries/${encodeURIComponent(plan.id)}/execute`,
         {
           method: "POST",
           headers: { Authorization: `Bearer ${token}` },
@@ -303,7 +306,9 @@ export function useAsk({
         const body = (await response.json().catch(() => null)) as {
           detail?: string;
         } | null;
+        if (sequence !== askSequence.current) return;
         if (response.status === 410) {
+          refreshPlan = false;
           setExpiredPlans((current) =>
             current.includes(plan.id) ? current : [...current, plan.id],
           );
@@ -316,7 +321,16 @@ export function useAsk({
           setTurns((current) =>
             current.map((item) => {
               if (item.id !== turn.id) return item;
-              const events = item.events ?? [];
+              const events = (item.events ?? []).map((event) =>
+                event.type === "query_plan" &&
+                event.data.id === data.id &&
+                event.data.execution_status !== undefined
+                  ? {
+                      ...event,
+                      data: { ...event.data, execution_status: "succeeded" },
+                    }
+                  : event,
+              );
               return {
                 ...item,
                 status: "running",
@@ -358,6 +372,34 @@ export function useAsk({
           item.id === turn.id ? { ...item, error: message } : item,
         ),
       );
+      if (refreshPlan) {
+        try {
+          const response = await fetch(conversationUrl, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: AbortSignal.any([
+              controller.signal,
+              AbortSignal.timeout(30_000),
+            ]),
+          });
+          if (response.ok) {
+            const detail = (await response.json()) as ConversationDetail;
+            const updatedTurn = detail.turns.find(
+              (item) => item.id === turn.id,
+            );
+            if (updatedTurn && sequence === askSequence.current) {
+              setTurns((current) =>
+                current.map((item) =>
+                  item.id === turn.id
+                    ? { ...updatedTurn, error: message }
+                    : item,
+                ),
+              );
+            }
+          }
+        } catch {
+          // Keep the existing plan state if the detail is unavailable.
+        }
+      }
     } finally {
       if (askAbort.current === controller) {
         askAbort.current = null;

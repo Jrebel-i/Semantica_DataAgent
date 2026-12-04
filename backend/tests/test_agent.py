@@ -305,6 +305,7 @@ def test_query_plan_stream_waits_for_confirmation_and_persists(client, monkeypat
     detail = c.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()
     assert detail["turns"][0]["status"] == "awaiting_confirmation"
     assert detail["turns"][0]["events"][0]["data"]["id"] == "plan-1"
+    assert "execution_status" not in detail["turns"][0]["events"][0]["data"]
 
 
 def test_agent_mcp_credential_is_bound_to_running_turn(client, monkeypatch):

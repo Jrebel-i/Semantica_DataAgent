@@ -476,6 +476,36 @@ def _shared_turn(row: Turn, events: list[TurnEvent]) -> SharedTurnView:
     )
 
 
+def _attach_query_plan_statuses(
+    db, conversation: Conversation, turns: list[TurnView]
+) -> None:
+    plans = [
+        (turn.id, event, event.data["id"])
+        for turn in turns
+        for event in turn.events
+        if event.type == "query_plan" and isinstance(event.data.get("id"), str)
+    ]
+    if not plans:
+        return
+
+    rows = (
+        db.query(QueryExecution.turn_id, QueryExecution.id, QueryExecution.status)
+        .filter(
+            QueryExecution.owner_id == conversation.owner_id,
+            QueryExecution.conversation_id == conversation.id,
+            QueryExecution.id.in_({query_id for _, _, query_id in plans}),
+        )
+        .all()
+    )
+    statuses = {(turn_id, query_id): status for turn_id, query_id, status in rows}
+    for turn_id, event, query_id in plans:
+        status = statuses.get((turn_id, query_id))
+        if status is not None:
+            event.data["execution_status"] = status
+        else:
+            event.data.pop("execution_status", None)
+
+
 def _load_turns_and_events(
     db, conversation_id: str
 ) -> tuple[list[Turn], dict[int, list[TurnEvent]]]:
@@ -819,6 +849,17 @@ def conversation_detail(
         feedback_by_turn = list_feedback_proposals_by_turn(
             row.project_id, conversation_id
         )
+        turn_views = [
+            _turn(
+                turn,
+                by_turn[turn.id],
+                row.provider_id,
+                row.model,
+                feedback_entry=feedback_by_turn.get(turn.id),
+            )
+            for turn in turns
+        ]
+        _attach_query_plan_statuses(db, row, turn_views)
         return ConversationDetail(
             **_view(
                 row,
@@ -826,16 +867,7 @@ def conversation_detail(
                 project.name,
                 shared=_is_conversation_shared(db, row.id),
             ).model_dump(),
-            turns=[
-                _turn(
-                    turn,
-                    by_turn[turn.id],
-                    row.provider_id,
-                    row.model,
-                    feedback_entry=feedback_by_turn.get(turn.id),
-                )
-                for turn in turns
-            ],
+            turns=turn_views,
         )
 
 
@@ -1433,7 +1465,21 @@ async def confirm_query(
                 db, requester.id, db.get(Project, conversation.project_id)
             ):
                 raise HTTPException(404, "Conversation not found")
-            raise HTTPException(409, "查询不在等待确认状态")
+            if turn.status not in ("failed", "completed"):
+                raise HTTPException(409, "查询不在等待确认状态")
+            # Startup recovery can mark the turn failed before SQL was claimed.
+            retryable = (
+                ("planned", "failed") if turn.status == "failed" else ("failed",)
+            )
+            saved = db.get(QueryExecution, query_id)
+            if (
+                saved is None
+                or saved.owner_id != requester.id
+                or saved.conversation_id != conversation_id
+                or saved.turn_id != turn_id
+                or saved.status not in retryable
+            ):
+                raise HTTPException(409, "查询不在等待确认状态")
         plans = db.query(TurnEvent).filter_by(turn_id=turn_id, type="query_plan").all()
         if not any(json.loads(event.data).get("id") == query_id for event in plans):
             raise HTTPException(404, "查询计划不存在")
@@ -1459,6 +1505,7 @@ async def confirm_query(
         ) + 1
         turn.status = "running"
         turn.finished_at = None
+        turn.error = None
     try:
         result = await execute_for_turn(query_id, requester, conversation_id, turn_id)
         _, config = _call_config(conversation_project_id)
@@ -1477,15 +1524,15 @@ async def confirm_query(
         )
         event = AgentEvent("query_result", result)
         _record_event(turn_id, seq, event)
-    except Exception:
+    except (Exception, asyncio.CancelledError):
         with sessions().begin() as db:
             turn = db.get(Turn, turn_id)
             saved = db.get(QueryExecution, query_id)
-            turn.status = (
-                "awaiting_confirmation"
-                if saved and saved.status == "planned"
-                else "failed"
-            )
+            if saved and saved.status == "planned":
+                turn.status = "awaiting_confirmation"
+            else:
+                turn.status = "failed"
+                turn.finished_at = datetime.now(UTC)
         raise
     run_request = AgentTurnRequest(
         conversation_id=conversation_id,
