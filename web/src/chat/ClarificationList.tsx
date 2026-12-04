@@ -3,7 +3,11 @@ import { Button } from "antd";
 import type { Messages } from "../i18n";
 import { citationDisplayName, citationLabel } from "./citations";
 import { clarificationOptionIsUsable } from "./turnEvents";
-import type { Clarification, ClarificationChoice } from "./types";
+import type {
+  Clarification,
+  ClarificationAnswers,
+  ClarificationChoice,
+} from "./types";
 
 function ClarificationOption({
   option,
@@ -81,16 +85,18 @@ function ClarificationOption({
 /** Renders single- or multi-question clarification cards and dispatches chosen options. */
 export function ClarificationList({
   groups,
+  answered,
   messages,
   disabled,
   onSelect,
 }: {
   groups: Clarification[][];
+  answered?: ClarificationAnswers;
   messages: Messages;
   disabled: boolean;
   onSelect: (choices: ClarificationChoice[]) => void;
 }) {
-  const [selected, setSelected] = useState<Record<string, number>>({});
+  const [selected, setSelected] = useState<Record<string, string>>({});
   const rows = useMemo(
     () =>
       groups.map((questions, groupIndex) =>
@@ -98,7 +104,9 @@ export function ClarificationList({
           const options = question.options ?? [];
           const usable = options.filter(clarificationOptionIsUsable);
           return {
-            key: `${groupIndex}-${questionIndex}`,
+            key:
+              question.id ??
+              JSON.stringify([groupIndex, questionIndex, question.question]),
             question,
             usable,
             lost: options.length > 0 && usable.length < options.length,
@@ -107,31 +115,40 @@ export function ClarificationList({
       ),
     [groups],
   );
-  const actionable = useMemo(
-    () => rows.flat().filter((item) => item.usable.length > 0),
-    [rows],
+  const questionSet = JSON.stringify(
+    rows
+      .flat()
+      .map(({ key }) => key)
+      .sort(),
   );
+  const actionable = rows
+    .flat()
+    .filter(
+      ({ question, usable }) =>
+        usable.length > 0 && !(question.id && answered?.has(question.id)),
+    );
+  function optionKey(option: ClarificationChoice["option"]) {
+    return option.id ?? JSON.stringify([option.label, option.ref]);
+  }
 
   useEffect(() => {
     setSelected({});
-  }, [groups]);
+  }, [questionSet]);
 
   if (groups.length === 0) return null;
 
   const isMulti = actionable.length > 1;
-  const selectedCount = actionable.filter(
-    (item) =>
-      selected[item.key] !== undefined &&
-      item.usable[selected[item.key]] !== undefined,
+  const selectedCount = actionable.filter((item) =>
+    item.usable.some((option) => optionKey(option) === selected[item.key]),
   ).length;
 
   function handleSubmit() {
     if (disabled) return;
     const choices: ClarificationChoice[] = [];
     for (const item of actionable) {
-      const optionIndex = selected[item.key];
-      const option =
-        optionIndex !== undefined ? item.usable[optionIndex] : undefined;
+      const option = item.usable.find(
+        (option) => optionKey(option) === selected[item.key],
+      );
       if (!option) return;
       choices.push({ question: item.question, option });
     }
@@ -148,46 +165,51 @@ export function ClarificationList({
       </p>
       {rows.map((questions, groupIndex) => (
         <div key={groupIndex}>
-          {questions.map(({ key, question, usable, lost }, questionIndex) => (
-            <article key={question.id ?? questionIndex}>
-              <p>{question.question}</p>
-              {usable.length > 0 && (
-                <div
-                  className="clarification-options"
-                  role="radiogroup"
-                  aria-label={question.question}
-                >
-                  {usable.map((option, optionIndex) => (
-                    <ClarificationOption
-                      key={
-                        option.id ??
-                        `${option.label}-${option.ref}-${optionIndex}`
-                      }
-                      option={option}
-                      messages={messages}
-                      disabled={disabled}
-                      selected={selected[key] === optionIndex}
-                      onSelect={() => {
-                        if (disabled) return;
-                        setSelected((current) => ({
-                          ...current,
-                          [key]: optionIndex,
-                        }));
-                        if (!isMulti) {
-                          onSelect([{ question, option }]);
+          {questions.map(({ key, question, usable, lost }) => {
+            const answer = question.id ? answered?.get(question.id) : undefined;
+            return (
+              <article key={key}>
+                <p>{question.question}</p>
+                {usable.length > 0 && (
+                  <div
+                    className="clarification-options"
+                    role="radiogroup"
+                    aria-label={question.question}
+                  >
+                    {usable.map((option, optionIndex) => (
+                      <ClarificationOption
+                        key={
+                          option.id ??
+                          `${option.label}-${option.ref}-${optionIndex}`
                         }
-                      }}
-                    />
-                  ))}
-                </div>
-              )}
-              {lost && (
-                <p className="muted clarification-options-lost">
-                  {messages.clarificationOptionsLost}
-                </p>
-              )}
-            </article>
-          ))}
+                        option={option}
+                        messages={messages}
+                        disabled={disabled || answer !== undefined}
+                        selected={
+                          (answer ?? selected[key]) === optionKey(option)
+                        }
+                        onSelect={() => {
+                          if (disabled || answer !== undefined) return;
+                          setSelected((current) => ({
+                            ...current,
+                            [key]: optionKey(option),
+                          }));
+                          if (!isMulti) {
+                            onSelect([{ question, option }]);
+                          }
+                        }}
+                      />
+                    ))}
+                  </div>
+                )}
+                {lost && (
+                  <p className="muted clarification-options-lost">
+                    {messages.clarificationOptionsLost}
+                  </p>
+                )}
+              </article>
+            );
+          })}
         </div>
       ))}
       {isMulti && (

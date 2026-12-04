@@ -1,5 +1,10 @@
 import type { Messages } from "../i18n";
-import type { Clarification, EventView, ToolCall } from "./types";
+import type {
+  Clarification,
+  ClarificationAnswers,
+  EventView,
+  ToolCall,
+} from "./types";
 
 export function clarificationsOf(value: unknown): Clarification[] {
   if (!Array.isArray(value)) return [];
@@ -79,6 +84,44 @@ export function clarificationsOfTurn(events: EventView[]): Clarification[][] {
     if (questions.length > 0) groups.push(questions);
   }
   return groups;
+}
+
+export function clarificationAnswersOf(
+  events: EventView[],
+  local?: ClarificationAnswers,
+): ClarificationAnswers {
+  const legacyIds = new Set<unknown>();
+  const answers = new Map(local);
+  for (const { type, data } of events) {
+    if (type === "clarification" && Array.isArray(data.follow_up_option_ids)) {
+      for (const id of data.follow_up_option_ids) legacyIds.add(id);
+    }
+    if (type !== "clarification_answered" || !Array.isArray(data.choices))
+      continue;
+    for (const choice of data.choices) {
+      if (
+        typeof choice?.question_id === "string" &&
+        typeof choice.option_id === "string"
+      ) {
+        answers.set(choice.question_id, choice.option_id);
+      }
+    }
+  }
+  const selected = new Map<string, string>();
+  for (const question of clarificationsOfTurn(events).flat()) {
+    if (!question.id) continue;
+    const answer = answers.get(question.id);
+    for (const option of question.options ?? []) {
+      if (!option.id || !clarificationOptionIsUsable(option)) continue;
+      if (
+        answer !== undefined ? option.id === answer : legacyIds.has(option.id)
+      ) {
+        selected.set(question.id, option.id);
+        break;
+      }
+    }
+  }
+  return selected;
 }
 
 export function queryEvent<T>(
