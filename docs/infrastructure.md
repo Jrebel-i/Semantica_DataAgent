@@ -110,7 +110,7 @@ Dev 的冷启动发现、演化与 D2 验收步骤见 [Dev 验收手册](dev-acc
 
 应用清单位于 `deploy/k8s/app/`，前端和本地 MCP 共用 `http://172.16.242.124:31630`，MCP 地址为 `/mcp/`。集群内应用 Service 是 `dataagent:8000`。应用单副本使用 `dataagent-data` PVC 保存 SQLite、源目录和会话文件；默认 `local-path` 是节点本地 RWO 卷。每轮将该对话的工作目录和会话文件复制到会话 Pod 的临时卷，并在结束时复制回来。轮次结束时删除 Pod，重启应用时按会话标签清理遗留 Pod；应用节点不可用时本地卷不会自动迁移。应用的 ServiceAccount 只在独立会话命名空间操作 Pod、日志和 exec。会话启动失败只持久化和上报固定的 `create` / `wait` / `upload` 阶段、`nonzero_exit` / `timeout` / `startup_error` 类别及本 Pod 的 `phase` / `reason` / `container_reason`；状态值必须命中固定允许列表，否则降级为 `unknown`。诊断读取使用独立短超时，失败、超时或 cleanup 失败都不覆盖首个启动失败；不记录 kubectl 输出、命令参数、stdin 或 Pod message。
 
-应用和 runner 分别使用 `172.16.242.124:31640/dataagent-app:<master 短 sha>`（当前 `184002d`） 和 `172.16.242.124:31640/dataagent-agent-runner:1.2.2`。仓库是集群内 HTTP registry，无认证；节点 containerd 的信任配置由维护者管理。
+应用和 runner 分别使用 `172.16.242.124:31640/dataagent-app:<master 短 sha>`（当前 `11847b2`） 和 `172.16.242.124:31640/dataagent-agent-runner:1.2.2`。仓库是集群内 HTTP registry，无认证；节点 containerd 的信任配置由维护者管理。
 
 应用镜像用 `deploy/k8s/app/release.sh` 发布：脚本从 HEAD 用 `git archive` 打干净快照，送到 worker 节点（默认 `ec2-user@172.16.242.152`）用节点上的 docker 构建并推送，然后更新 `deploy/k8s/app/application.yaml` 的镜像行、同步清单到 `baize@172.16.242.124:~/sda-deploy/` 并 `kubectl apply -k`，最后等 rollout 并检查 `/healthz` 与首页。不带参数时 tag 取 HEAD 短 sha；`--no-deploy` 只构建推送；`BUILD_HOST` / `DEPLOY_HOST` / `IMAGE` / `NODE_PORT` 可用环境变量覆盖。
 
