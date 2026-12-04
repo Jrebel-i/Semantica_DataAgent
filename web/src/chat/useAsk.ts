@@ -454,6 +454,8 @@ export function useAsk({
     const sequence = ++askSequence.current;
     let conversationId = currentConversationId;
     let requestAccepted = false;
+    let clarificationSaved = false;
+    let optimisticAnswers: ClarificationAnswers | undefined;
     resetCitation();
     setSending(true);
     setError("");
@@ -488,14 +490,14 @@ export function useAsk({
             : [],
         );
         if (choices.length > 0) {
-          setLocalClarificationAnswers((current) => {
-            const next = new Map(current);
-            const answers = new Map(current.get(turnId));
-            for (const { question_id, option_id } of choices)
-              answers.set(question_id, option_id);
-            next.set(turnId, answers);
-            return next;
-          });
+          const nextAnswers = new Map(localClarificationAnswers.get(turnId));
+          for (const { question_id, option_id } of choices) {
+            nextAnswers.set(question_id, option_id);
+          }
+          optimisticAnswers = nextAnswers;
+          setLocalClarificationAnswers((current) =>
+            new Map(current).set(turnId, nextAnswers),
+          );
           try {
             const response = await fetch(
               `/api/v1/conversations/${encodeURIComponent(conversationId)}/turns/${turnId}/clarifications/answer`,
@@ -506,9 +508,13 @@ export function useAsk({
                   "Content-Type": "application/json",
                 },
                 body: JSON.stringify({ choices }),
-                signal: controller.signal,
+                signal: AbortSignal.any([
+                  controller.signal,
+                  AbortSignal.timeout(5000),
+                ]),
               },
             );
+            clarificationSaved = response.ok;
             if (!response.ok) console.warn("澄清应答保存失败", response.status);
           } catch (error) {
             if (!controller.signal.aborted)
@@ -665,6 +671,22 @@ export function useAsk({
       }));
       return requestAccepted;
     } finally {
+      if (
+        clarification &&
+        optimisticAnswers &&
+        !clarificationSaved &&
+        !requestAccepted
+      ) {
+        const { turnId } = clarification;
+        setLocalClarificationAnswers((current) => {
+          if (current.get(turnId) !== optimisticAnswers) return current;
+          const next = new Map(current);
+          const previous = localClarificationAnswers.get(turnId);
+          if (previous) next.set(turnId, previous);
+          else next.delete(turnId);
+          return next;
+        });
+      }
       if (askAbort.current === controller) {
         askAbort.current = null;
       }

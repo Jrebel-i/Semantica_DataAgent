@@ -26,6 +26,7 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, Json, ValidationError, field_validator
 from sqlalchemy import func, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from .agent_plugin import build_attachment_prompt
 from .agent_runner import DONE, ERROR, AgentEvent, AgentTurnRequest
@@ -1380,11 +1381,17 @@ async def _start_turn(
             provider_settings = provider_config(provider)
             initial_events: list[EventView] = []
             if body.concept_selection is not None and source == "online":
-                for event in record_concept_selection(
-                    db, conversation, turn_id, body.concept_selection
-                ):
-                    db.add(event)
-                    initial_events.append(_event(event))
+                try:
+                    with db.begin_nested():
+                        events = record_concept_selection(
+                            db, conversation, turn_id, body.concept_selection
+                        )
+                        db.add_all(events)
+                    initial_events = [_event(event) for event in events]
+                except SQLAlchemyError:
+                    logger.warning(
+                        "Could not save concept selection for turn %s", turn_id
+                    )
 
         workspace = agent_root() / conversation_id
         prompt = body.question.strip()
@@ -1518,9 +1525,7 @@ def answer_clarification(
     not_found = HTTPException(404, "Conversation not found")
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        _require_owned_conversation(
-            db, conversation_id, requester, allow_archived=False
-        )
+        _, project = _require_owned_conversation(db, conversation_id, requester)
         turn = db.get(Turn, turn_id)
         if turn is None or turn.conversation_id != conversation_id:
             raise not_found
@@ -1556,9 +1561,6 @@ def answer_clarification(
         remaining = choices.keys() - answered.keys()
         if not remaining:
             return
-        if turn.status == "running":
-            raise HTTPException(409, "澄清所在轮次仍在运行")
-
         seq = rows[-1].seq + 1
         for clarification in db.query(Clarification).filter_by(
             conversation_id=conversation_id, owner_id=requester.id
@@ -1578,6 +1580,10 @@ def answer_clarification(
             db.add(clarification_answered_event(turn_id, seq, clarification.id, group))
             remaining.difference_update(choice.question_id for choice in group)
             if not remaining:
+                if project.status in FROZEN_STATUSES:
+                    raise HTTPException(409, ARCHIVED_DETAIL)
+                if turn.status == "running":
+                    raise HTTPException(409, "澄清所在轮次仍在运行")
                 return
             seq += 1
         raise not_found

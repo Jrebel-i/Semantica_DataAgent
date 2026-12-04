@@ -15,6 +15,7 @@ from semantica_dataagent.auth import Requester
 from semantica_dataagent.db import (
     Clarification,
     Conversation,
+    Project,
     Turn,
     User,
     digest,
@@ -881,6 +882,41 @@ def test_answer_clarification_records_multiple_choices_once(client, monkeypatch)
     )
     assert missing_turn.status_code == 404
     assert missing_turn.json() == forbidden.json()
+    assert (
+        c.post(
+            url, headers=headers, json={"choices": [choices[0], choices[0]]}
+        ).status_code
+        == 422
+    )
+    with sessions().begin() as db:
+        db.get(Project, "default").status = "archived"
+    assert (
+        c.post(
+            url.replace(f"/turns/{turn_id}/", "/turns/0/"),
+            headers=headers,
+            json={"choices": choices},
+        ).status_code
+        == 404
+    )
+    assert c.post(url, headers=headers, json={"choices": choices}).status_code == 409
+    with sessions().begin() as db:
+        db.get(Project, "default").status = "active"
+        db.get(Turn, turn_id).status = "running"
+    assert c.post(url, headers=headers, json={"choices": choices}).status_code == 409
+    with sessions().begin() as db:
+        db.get(Turn, turn_id).status = "completed"
+        row = db.get(Clarification, payload["clarification_id"])
+        recorded_questions = row.questions
+        row.questions = json.dumps(payload["questions"][:1])
+    assert c.post(url, headers=headers, json={"choices": choices}).status_code == 404
+    assert [
+        event["type"]
+        for event in _stored_turn(c, owner.token, conversation_id)["events"]
+    ] == ["clarification"]
+    with sessions().begin() as db:
+        row = db.get(Clarification, payload["clarification_id"])
+        assert row.status == "pending"
+        row.questions = recorded_questions
     invalid = [{**choices[0], "option_id": choices[1]["option_id"]}, choices[1]]
     assert c.post(url, headers=headers, json={"choices": invalid}).status_code == 404
     assert c.post(url, headers=headers, json={"choices": choices}).status_code == 204
@@ -985,11 +1021,22 @@ def test_legacy_clarification_exact_follow_up_ids_reach_private_and_shared_views
     assert public.json()["turns"][0]["events"] == private["events"]
 
 
-@pytest.mark.parametrize("with_attachment", [False, True])
+@pytest.mark.parametrize(
+    "with_attachment,save_fails", [(False, False), (True, False), (False, True)]
+)
 def test_concept_selection_is_saved_on_the_first_turn(
-    client, monkeypatch, with_attachment
+    client, monkeypatch, with_attachment, save_fails
 ):
     from semantica_dataagent import agent_runner
+
+    if save_fails:
+        from semantica_dataagent import conversation_api
+        from sqlalchemy.exc import SQLAlchemyError
+
+        def fail_to_save(*args):
+            raise SQLAlchemyError("simulated concept write failure")
+
+        monkeypatch.setattr(conversation_api, "record_concept_selection", fail_to_save)
 
     c, admin = client
     runner = FakeRunner()
@@ -1037,6 +1084,12 @@ def test_concept_selection_is_saved_on_the_first_turn(
         )
     assert response.status_code == 200, response.text
     chunks = response.text.split("\n\n")
+    if save_fails:
+        assert "event: done" in response.text
+        assert "event: clarification" not in response.text
+        with sessions()() as db:
+            assert db.query(Clarification).count() == 0
+        return
     assert [chunk.split("\n")[0] for chunk in chunks[:3]] == [
         "event: conversation",
         "event: clarification",
