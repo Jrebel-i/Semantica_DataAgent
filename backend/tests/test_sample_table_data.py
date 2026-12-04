@@ -10,6 +10,8 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from mcp.types import CallToolRequest, CallToolRequestParams
+from sqlglot import Dialect, parse_one
+from sqlglot.tokens import TokenType
 
 FIELDS = [
     {
@@ -43,6 +45,11 @@ MISSING_TABLE = (
     "errCode = 2, detailMessage = Table [orders] does not exist in database [shop]."
 )
 SELECT_DENIED = "SELECT command denied to user 'fake-user' for table 'orders'"
+BACKQUOTED_IDENTIFIER = (
+    "line 2:8: backquoted identifiers are not supported; "
+    "use double quotes to quote identifiers"
+)
+PRESTO = Dialect.get_or_raise("presto")
 
 
 @pytest.fixture
@@ -144,7 +151,12 @@ class FakeDtb:
                     self.wfile.write(b"id,dt\n1,2025-01-03\n2,2025-01-03\n")
                     return
                 is_metadata = "metadata_table" in query["sql"]
-                if engine_error and (fake.fail_metadata or not is_metadata):
+                if query["dataSource"] == "presto" and any(
+                    token.token_type == TokenType.UNKNOWN and token.text == "`"
+                    for token in PRESTO.tokenize(query["sql"])
+                ):
+                    data = {"progress": 1, "errorMessage": BACKQUOTED_IDENTIFIER}
+                elif engine_error and (fake.fail_metadata or not is_metadata):
                     data = {"progress": 1, "errorMessage": engine_error}
                 elif is_metadata:
                     data = {"progress": 1, **fake.metadata}
@@ -177,7 +189,7 @@ class FakeDtb:
         return f"http://127.0.0.1:{self.server.server_port}"
 
 
-def configure_executor(client, url):
+def configure_executor(client, url, *, data_source="doris_ai"):
     c, headers, _ = client
     response = c.put(
         "/api/v1/plugins/executor/dtb_ai_gateway",
@@ -186,6 +198,7 @@ def configure_executor(client, url):
             "enabled": True,
             "parameters": {
                 "base_url": url,
+                "data_source": data_source,
                 "row_limit": 100,
                 "download_limit": 100,
                 "timeout_seconds": 2,
@@ -232,6 +245,97 @@ def call(client, name, arguments):
     return asyncio.run(run())
 
 
+def test_build_sql_plain_identifiers_keep_doris_query_semantics():
+    import sqlglot
+    from semantica_dataagent.sample_api import _build_sql
+    from sqlglot import exp
+
+    sql = _build_sql(
+        {"catalog": "hive", "database": "shop", "name": "Orders"},
+        ["order_id", "dt"],
+        [{"field": "dt", "value": "2025-01-03"}],
+        1,
+    )
+    expected = (
+        "SELECT order_id, dt FROM hive.shop.Orders WHERE dt = '2025-01-03' LIMIT 1"
+    )
+    assert sql == expected
+    legacy = sqlglot.parse_one(
+        "SELECT `order_id`, `dt` FROM `hive`.`shop`.`Orders` WHERE `dt` = '2025-01-03' LIMIT 1",
+        read="doris",
+    )
+    for identifier in legacy.find_all(exp.Identifier):
+        identifier.set("quoted", False)
+    assert sqlglot.parse_one(sql, read="doris") == legacy
+
+
+@pytest.mark.parametrize(
+    ("source", "missing", "engines", "last_sql"),
+    [
+        (
+            "doris_ai",
+            False,
+            ["doris_ai"],
+            'SELECT id, `order`, `json_value`, `item-price`, `a"b` FROM shop.orders LIMIT 1',
+        ),
+        (
+            "doris_ai",
+            True,
+            ["doris_ai", "presto"],
+            'SELECT id, "order", "json_value", "item-price", "a""b" FROM shop.orders LIMIT 1',
+        ),
+        (
+            "presto",
+            False,
+            ["presto"],
+            'SELECT id, "order", "json_value", "item-price", "a""b" FROM shop.orders LIMIT 1',
+        ),
+    ],
+    ids=["doris", "fallback", "presto"],
+)
+def test_sample_quotes_identifiers_for_the_executing_engine(
+    client, monkeypatch, source, missing, engines, last_sql
+):
+    import sqlglot
+    from semantica_dataagent import knowledge
+    from sqlglot import exp
+
+    columns = ["id", "order", "json_value", "item-price", 'a"b']
+    monkeypatch.setattr(
+        knowledge,
+        "describe",
+        lambda **kwargs: [
+            {
+                "database": "shop",
+                "name": "orders",
+                "fields": [{**FIELDS[0], "name": name} for name in columns],
+            }
+        ],
+    )
+    fake = FakeDtb(engine_errors={"doris_ai": MISSING_TABLE} if missing else {}).start()
+    try:
+        configure_executor(client, fake.url, data_source=source)
+        set_token(client, "caller-token")
+        result = call(
+            client,
+            "sample_table_data",
+            {"table": "shop.orders", "columns": columns, "limit": 1},
+        )
+        assert not result.isError, result.model_dump()
+        assert result.structuredContent["data_source"] == engines[-1]
+        assert result.structuredContent["fallback_occurred"] is missing
+        assert [body["dataSource"] for _, body in fake.calls] == engines
+        assert fake.calls[-1][1]["sql"] == last_sql
+        assert result.structuredContent["sql"] == fake.calls[0][1]["sql"]
+        for _, body in fake.calls:
+            dialect = "doris" if body["dataSource"] == "doris_ai" else "presto"
+            tree = sqlglot.parse_one(body["sql"], read=dialect)
+            assert all(isinstance(node, exp.Column) for node in tree.expressions)
+            assert [node.name for node in tree.expressions] == columns
+    finally:
+        fake.close()
+
+
 def test_sample_uses_requested_columns_latest_partition_and_limit(
     client, table_metadata
 ):
@@ -256,11 +360,11 @@ def test_sample_uses_requested_columns_latest_partition_and_limit(
         assert request["dataSource"] == "doris_ai"
         assert request["defaultLimit"] == 2
         sql = " ".join(request["sql"].split())
-        assert "`id`" in sql and "`dt`" in sql
-        assert "amount" not in sql
-        assert "`dt` = '2025-01-03'" in sql
-        assert "2025-01-01" not in sql and "2025-01-02" not in sql
-        assert sql.endswith("LIMIT 2")
+        assert sql == "SELECT id, dt FROM shop.orders WHERE dt = '2025-01-03' LIMIT 2"
+        assert [body["dataSource"] for _, body in fake.calls] == [
+            "doris_ai",
+            "doris_ai",
+        ]
         c, headers, _ = client
         audit = c.get("/api/v1/query-audit", headers=headers).json()
         sample = [row for row in audit if row["kind"] == "sample"]
@@ -327,7 +431,7 @@ def test_sample_select_list_does_not_include_partition_predicate_columns(
         sql = fake.calls[-1][1]["sql"]
         tree = sqlglot.parse_one(sql, read="doris")
         assert [expression.name for expression in tree.expressions] == ["id"]
-        assert "`dt` = '2025-01-03'" in sql
+        assert "dt = '2025-01-03'" in sql
     finally:
         fake.close()
 
@@ -497,7 +601,7 @@ def test_sample_uses_dtb_partition_metadata_for_fact_table(client, fact_metadata
         assert data["partition"] == [{"field": "dt", "value": "2026-08-31"}]
         assert data["row_count"] == 2
         assert data["sql"].endswith("LIMIT 2")
-        assert "`dt` = '2026-08-31'" in " ".join(data["sql"].split())
+        assert "dt = '2026-08-31'" in " ".join(data["sql"].split())
 
         metadata_calls = [
             (token, body)
@@ -571,7 +675,7 @@ def test_metadata_latest_partition_wins_over_knowledge(client, table_metadata):
             {"field": "dt", "value": "2026-08-31"}
         ]
         sample_sql = " ".join(result.structuredContent["sql"].split())
-        assert "`dt` = '2026-08-31'" in sample_sql
+        assert "dt = '2026-08-31'" in sample_sql
         assert "2025-01-03" not in sample_sql
     finally:
         fake.close()
@@ -890,6 +994,35 @@ def test_sample_and_partition_lookup_use_presto_results(client, table_metadata):
         fake.close()
 
 
+def test_sample_fallback_preserves_the_partition_literal(client, table_metadata):
+    value = "A`B'C\\D"
+    fake = FakeDtb(
+        engine_errors={"doris_ai": MISSING_TABLE},
+        metadata={"columns": PARTITION_METADATA_COLUMNS, "data": [[f"dt={value}"]]},
+    ).start()
+    try:
+        configure_executor(client, fake.url)
+        set_token(client, "caller-token")
+        result = call(
+            client,
+            "sample_table_data",
+            {"table": "shop.orders", "columns": ["id", "dt"], "limit": 1},
+        )
+        assert not result.isError, result.model_dump()
+        assert result.structuredContent["partition"] == [
+            {"field": "dt", "value": value}
+        ]
+        _, (_, doris), (_, presto) = fake.calls
+        assert [doris["dataSource"], presto["dataSource"]] == ["doris_ai", "presto"]
+        assert doris["sql"] != presto["sql"]
+        for request, dialect in ((doris, "doris"), (presto, "presto")):
+            condition = parse_one(request["sql"], read=dialect).args["where"].this
+            assert condition.this.name == "dt"
+            assert condition.expression.this == value
+    finally:
+        fake.close()
+
+
 @pytest.mark.parametrize(
     ("errors", "category", "next_action", "sample_engines"),
     [
@@ -903,6 +1036,12 @@ def test_sample_and_partition_lookup_use_presto_results(client, table_metadata):
             {"doris_ai": MISSING_TABLE, "presto": SELECT_DENIED},
             "permission_denied",
             "请联系管理员检查取数权限",
+            ["doris_ai", "presto"],
+        ),
+        (
+            {"doris_ai": MISSING_TABLE, "presto": BACKQUOTED_IDENTIFIER},
+            "unknown",
+            "Retry the call, reusing conversation_id when present",
             ["doris_ai", "presto"],
         ),
         (
