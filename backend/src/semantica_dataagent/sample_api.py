@@ -17,7 +17,8 @@ from . import query_api as _query_api
 from .auth import Requester
 from .crypto import decrypt
 from .db import PersonalDtbToken, QueryAudit, sessions
-from .dtb_ai_gateway import column_names
+from .dtb_ai_gateway import column_names, query_engine_details, wait_for_query_result
+from .failure_diagnostics import safe_dtb_category, safe_dtb_stage
 from .mcp_context import current_requester
 from .mcp_contract import ToolInvalidInput, ToolUnavailable
 from .plugins import ExecutorAuthenticationError, ExecutorError
@@ -32,6 +33,11 @@ MAX_COLUMNS = 30
 MAX_LIMIT = 20
 DEFAULT_LIMIT = 20
 PARTITION_METADATA_LIMIT = 5
+
+_DTB_FAILURE_ACTIONS = {
+    "table_or_catalog": "请先调用 describe_tables 核对表或分区是否存在",
+    "permission_denied": "请联系管理员检查取数权限",
+}
 
 _METADATA_TABLES = frozenset(
     {
@@ -326,7 +332,7 @@ async def _latest_partitions(metadata, fields, runtime, project_id=None):
         sql = _metadata_partition_sql(metadata["database"], metadata["name"])
         _validate_metadata_sql(sql, metadata["database"], metadata["name"])
         try:
-            columns, rows, _total, _key = await _run_sql(
+            columns, rows, _key, _engine = await _run_sql(
                 plugin,
                 config,
                 token,
@@ -398,13 +404,14 @@ def _start_audit(user, sql):
     return audit_id
 
 
-def _finish_audit(audit_id, status, row_count, elapsed_ms):
+def _finish_audit(audit_id, status, row_count, elapsed_ms, execution_failure):
     with sessions().begin() as db:
         record = db.get(QueryAudit, audit_id)
         if record is not None:
             record.status = status
             record.row_count = row_count
             record.elapsed_ms = elapsed_ms
+            record.execution_failure = execution_failure
 
 
 def _resolve_executor_config(project_id: str | None = None):
@@ -432,6 +439,22 @@ def _runtime(user: Requester, project_id: str | None = None):
     return plugin, config, decrypt(secret.encrypted_token)
 
 
+def _execution_failure(exc: ExecutorError) -> dict[str, str]:
+    return {
+        "stage": safe_dtb_stage(getattr(exc, "failure_stage", None)),
+        "category": safe_dtb_category(getattr(exc, "failure_category", None)),
+    }
+
+
+def _sample_failure(message: str, failure: dict[str, str]) -> ToolUnavailable:
+    category, stage = failure["category"], failure["stage"]
+    return ToolUnavailable(
+        f"{message}(类别={category}, 阶段={stage})",
+        next_action=_DTB_FAILURE_ACTIONS.get(category),
+        execution_failure=failure,
+    )
+
+
 async def _run_sql(
     plugin,
     config,
@@ -443,18 +466,20 @@ async def _run_sql(
     failure_message,
 ):
     executor = plugin.bind(config, token)
+    stage = "submit"
     try:
         async with asyncio.timeout(float(config.get("timeout_seconds", 300))):
             key = await executor.submit(sql, limit)
-            result = await executor.wait(key)
+            stage = "poll"
+            key, result = await wait_for_query_result(executor, key, sql, limit)
     except ExecutorAuthenticationError as exc:
-        raise ToolInvalidInput(
-            str(exc) or "DTB / AI Gov Dev Key 无效，请在个人设置中更新"
-        ) from exc
-    except TimeoutError as exc:
-        raise ToolUnavailable(timeout_message) from exc
+        raise ToolInvalidInput("DTB / AI Gov Dev Key 无效，请在个人设置中更新") from exc
+    except TimeoutError:
+        raise _sample_failure(
+            timeout_message, {"category": "timeout", "stage": stage}
+        ) from None
     except ExecutorError as exc:
-        raise ToolUnavailable(failure_message) from exc
+        raise _sample_failure(failure_message, _execution_failure(exc)) from None
     columns, rows = result.get("columns"), result.get("data")
     names = column_names(columns)
     cap = int(config.get("download_limit", 100000))
@@ -466,7 +491,7 @@ async def _run_sql(
         or not all(isinstance(row, list) and len(row) == len(names) for row in rows)
     ):
         raise ToolUnavailable("执行器返回无效结果或超过下载上限")
-    return names, rows[:limit], len(rows), key
+    return names, rows[:limit], key, query_engine_details(result)
 
 
 def _require_sample_permission(user: Requester, project_id: str) -> None:
@@ -541,12 +566,12 @@ async def sample_table_data(
 
     started = time.monotonic()
     audit_id = _start_audit(user, sql)
-    status, row_count = "failed", None
+    status, row_count, execution_failure = "failed", None, None
     try:
         if runtime is None:
             raise runtime_error
         plugin, config, token = runtime
-        result_columns, rows, _total, _ = await _run_sql(
+        result_columns, rows, _key, engine = await _run_sql(
             plugin,
             config,
             token,
@@ -566,14 +591,22 @@ async def sample_table_data(
             "partition": partitions,
             "columns_truncated": truncated,
             "audit_id": audit_id,
+            **engine,
         }
-    except ToolInvalidInput:
+    except ToolInvalidInput as exc:
         status = "rejected"
+        if isinstance(exc.__cause__, ExecutorAuthenticationError):
+            execution_failure = _execution_failure(exc.__cause__)
+            execution_failure["category"] = "authentication"
         raise
-    except ToolUnavailable:
-        status = "failed"
+    except ToolUnavailable as exc:
+        execution_failure = exc.details.get("execution_failure")
         raise
     finally:
         _finish_audit(
-            audit_id, status, row_count, int((time.monotonic() - started) * 1000)
+            audit_id,
+            status,
+            row_count,
+            int((time.monotonic() - started) * 1000),
+            execution_failure,
         )

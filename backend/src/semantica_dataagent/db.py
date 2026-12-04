@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from threading import Lock
 
-from sqlalchemy import Index, LargeBinary, create_engine, event, text
+from sqlalchemy import JSON, Index, LargeBinary, create_engine, event, text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
 
 
@@ -567,6 +567,9 @@ class QueryAudit(Base):
     project_id: Mapped[str | None]
     run_id: Mapped[str | None]
     trigger_type: Mapped[str | None]
+    execution_failure: Mapped[dict[str, str] | None] = mapped_column(
+        JSON(none_as_null=True)
+    )
     row_count: Mapped[int | None]
     elapsed_ms: Mapped[int]
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))

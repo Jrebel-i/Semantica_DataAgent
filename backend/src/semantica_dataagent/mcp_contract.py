@@ -173,8 +173,9 @@ def _audit_bound_project_rejection() -> None:
 class ToolUnavailable(Exception):
     """A retryable tool failure that carries resumable state for the caller."""
 
-    def __init__(self, message: str, **details):
+    def __init__(self, message: str, *, next_action: str | None = None, **details):
         super().__init__(message)
+        self.next_action = next_action
         self.details = details
 
 
@@ -209,7 +210,7 @@ def classify_error(exc):
             "unavailable",
             str(exc),
             True,
-            "Retry the call, reusing conversation_id when present",
+            exc.next_action or "Retry the call, reusing conversation_id when present",
             **exc.details,
         )
     if isinstance(exc, ToolInvalidInput):
@@ -509,12 +510,21 @@ def install_contract(server):
                         _CURSOR_NEXT_ACTION,
                     )
                 offset_value = data["offset"]
+                cursor_fingerprint = data["fingerprint"]
                 if (
-                    data["fingerprint"] != fingerprint
+                    not isinstance(cursor_fingerprint, str)
+                    or re.fullmatch(r"[0-9a-f]{64}", cursor_fingerprint) is None
                     or isinstance(offset_value, bool)
                     or not isinstance(offset_value, int)
                     or offset_value < 0
                 ):
+                    raise ValueError("Invalid cursor")
+                if cursor_fingerprint != fingerprint:
+                    if name == "describe_tables":
+                        message = "cursor 与当前参数不一致，请去掉 cursor 重新调用"
+                        return error(
+                            "invalid_input", message, False, "请去掉 cursor 重新调用"
+                        )
                     raise ValueError("Invalid cursor")
                 offset = offset_value
         except (

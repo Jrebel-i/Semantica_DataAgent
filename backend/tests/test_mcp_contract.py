@@ -762,3 +762,31 @@ def test_sync_tools_offload_to_worker_thread_without_blocking_event_loop(monkeyp
         assert finish_order == ["concurrent", "tool"]
 
     asyncio.run(run())
+
+
+def test_describe_tables_cursor_explains_parameter_mismatch():
+    server = FastMCP("test")
+
+    @server.tool()
+    def describe_tables(names: list[str]) -> list[str]:
+        return [f"{names[0]}_{index}" for index in range(30)]
+
+    install_contract(server)
+    args = {"names": ["orders"]}
+    first = call_registered(server, "describe_tables", args)
+    cursor = first.structuredContent["next_cursor"]
+    second = call_registered(server, "describe_tables", {**args, "cursor": cursor})
+    assert second.structuredContent["result"] == [f"orders_{i}" for i in range(25, 30)]
+
+    changed = {"names": ["customers"]}
+    error = call_registered(server, "describe_tables", {**changed, "cursor": cursor})
+    assert error.isError
+    assert error.structuredContent["code"] == "invalid_input"
+    assert (
+        error.structuredContent["message"]
+        == "cursor 与当前参数不一致，请去掉 cursor 重新调用"
+    )
+    assert error.structuredContent["retryable"] is False
+    assert not call_registered(server, "describe_tables", changed).isError
+    invalid = call_registered(server, "describe_tables", {**args, "cursor": "invalid"})
+    assert invalid.structuredContent["message"] == "Invalid tool arguments or cursor"
