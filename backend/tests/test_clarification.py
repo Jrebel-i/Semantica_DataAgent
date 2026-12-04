@@ -835,3 +835,223 @@ def test_clarification_summary_still_caps_strings_and_list_length(client):
     assert len(options[0]["label"]) == 4000
     assert options[0]["label"].endswith("…")
     assert options[0]["id"] == "o0"
+
+
+def test_answer_clarification_records_multiple_choices_once(client, monkeypatch):
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.agent_plugin import clarification_event
+    from semantica_dataagent.app import create_mcp
+    from semantica_dataagent.conversation_api import _record_event
+
+    c, _ = client
+    monkeypatch.setattr(knowledge, "existing_refs", lambda refs: set(refs))
+    owner = _requester(token="clarification-answer-owner")
+    other = _requester(token="clarification-answer-other")
+    conversation_id = "conversation-clarification-answer"
+    turn_id = _conversation_with_turn(owner, conversation_id)
+    result = call(
+        create_mcp(),
+        "request_clarification",
+        {"questions": SYNTHETIC_QUESTIONS + FIELD_QUESTIONS},
+        owner,
+        conversation_id,
+    )
+    assert not result.isError
+    payload = result.structuredContent
+    _record_event(turn_id, 0, clarification_event("request_clarification", payload))
+    choices = [
+        {"question_id": q["id"], "option_id": q["options"][1]["id"]}
+        for q in payload["questions"]
+    ]
+    url = (
+        f"/api/v1/conversations/{conversation_id}/turns/{turn_id}/clarifications/answer"
+    )
+    headers = {"Authorization": f"Bearer {owner.token}"}
+    forbidden = c.post(
+        url,
+        headers={"Authorization": f"Bearer {other.token}"},
+        json={"choices": choices},
+    )
+    assert forbidden.status_code == 404
+    assert forbidden.json() == {"detail": "Conversation not found"}
+    missing_turn = c.post(
+        url.replace(f"/turns/{turn_id}/", "/turns/0/"),
+        headers=headers,
+        json={"choices": choices},
+    )
+    assert missing_turn.status_code == 404
+    assert missing_turn.json() == forbidden.json()
+    invalid = [{**choices[0], "option_id": choices[1]["option_id"]}, choices[1]]
+    assert c.post(url, headers=headers, json={"choices": invalid}).status_code == 404
+    assert c.post(url, headers=headers, json={"choices": choices}).status_code == 204
+    assert (
+        c.post(url, headers=headers, json={"choices": choices[::-1]}).status_code == 204
+    )
+    conflicting = [
+        {**choices[0], "option_id": payload["questions"][0]["options"][0]["id"]},
+        choices[1],
+    ]
+    assert (
+        c.post(url, headers=headers, json={"choices": conflicting}).status_code == 409
+    )
+
+    with sessions()() as db:
+        assert db.get(Clarification, payload["clarification_id"]).status == "answered"
+    turn = _stored_turn(c, owner.token, conversation_id)
+    assert turn["events"][1:] == [
+        {
+            "seq": 1,
+            "type": "clarification_answered",
+            "data": {
+                "clarification_id": payload["clarification_id"],
+                "choices": choices,
+            },
+        }
+    ]
+    share = c.post(f"/api/v1/conversations/{conversation_id}/share", headers=headers)
+    assert share.status_code in (200, 201)
+    shared = c.get(f"/api/v1/shared/{share.json()['share_id']}")
+    assert shared.status_code == 200
+    assert shared.json()["turns"][0]["events"] == turn["events"]
+
+
+def test_legacy_clarification_exact_follow_up_ids_reach_private_and_shared_views(
+    client,
+):
+    from semantica_dataagent.agent_runner import CLARIFICATION
+    from semantica_dataagent.conversation_api import _record_event
+
+    c, _ = client
+    owner = _requester(token="clarification-legacy-owner")
+    conversation_id = "conversation-clarification-legacy"
+    turn_id = _conversation_with_turn(owner, conversation_id)
+    _record_event(
+        turn_id,
+        0,
+        AgentEvent(
+            CLARIFICATION,
+            {
+                "questions": [
+                    {
+                        "id": "q1",
+                        "question": "时间口径？",
+                        "options": [
+                            {
+                                "id": "paid",
+                                "label": "支付时间",
+                                "ref": "field:shop.orders.paid_at",
+                            },
+                            {
+                                "id": "shipped",
+                                "label": "发货时间",
+                                "ref": "field:shop.orders.shipped_at",
+                            },
+                        ],
+                    }
+                ]
+            },
+        ),
+    )
+    with sessions().begin() as db:
+        for sequence, question in enumerate(
+            [
+                "普通问题\n选项 id：paid",
+                (
+                    "澄清选择：请只针对当前问题按所选口径继续回答，不要把它作为全局规则。\n"
+                    "问题：时间口径？\n选项 id：paid-extra\n选项 id：shipped\n"
+                    "选项：发货时间\n证据：field:shop.orders.shipped_at"
+                ),
+            ],
+            start=2,
+        ):
+            db.add(
+                Turn(
+                    conversation_id=conversation_id,
+                    sequence=sequence,
+                    question=question,
+                    status="completed",
+                    answer="",
+                    sql="[]",
+                    citations="[]",
+                )
+            )
+    private = _stored_turn(c, owner.token, conversation_id)
+    assert private["events"][0]["data"]["follow_up_option_ids"] == ["shipped"]
+    headers = {"Authorization": f"Bearer {owner.token}"}
+    share = c.post(f"/api/v1/conversations/{conversation_id}/share", headers=headers)
+    assert share.status_code in (200, 201)
+    public = c.get(f"/api/v1/shared/{share.json()['share_id']}")
+    assert public.status_code == 200
+    assert public.json()["turns"][0]["events"] == private["events"]
+
+
+@pytest.mark.parametrize("with_attachment", [False, True])
+def test_concept_selection_is_saved_on_the_first_turn(
+    client, monkeypatch, with_attachment
+):
+    from semantica_dataagent import agent_runner
+
+    c, admin = client
+    runner = FakeRunner()
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", runner)
+    headers = {"Authorization": f"Bearer {admin}"}
+    provider = c.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={
+            "name": "Concept provider",
+            "base_url": "http://127.0.0.1:3425",
+            "models": ["default-model"],
+        },
+    )
+    assert provider.status_code == 201
+    selection = {
+        "id": "concept:sales",
+        "question": "上个月销售额是多少？",
+        "label": "销售额 · field:shop.payments.amount",
+        "ref": "field:shop.payments.amount",
+    }
+    prompt = (
+        "澄清选择：请只针对当前问题按所选口径继续回答，不要把它作为全局规则。\n"
+        "问题：上个月销售额是多少？\n选项 id：concept:sales\n"
+        "选项：销售额 · field:shop.payments.amount\n证据：field:shop.payments.amount"
+    )
+    fields = {
+        "question": prompt,
+        "agent": "pi",
+        "provider_id": provider.json()["id"],
+        "model": "default-model",
+    }
+    if with_attachment:
+        response = c.post(
+            "/api/v1/conversations/ask-with-attachments",
+            headers=headers,
+            data={**fields, "concept_selection": json.dumps(selection)},
+            files={"attachments": ("note.txt", b"test attachment", "text/plain")},
+        )
+    else:
+        response = c.post(
+            "/api/v1/conversations/ask",
+            headers=headers,
+            json={**fields, "concept_selection": selection},
+        )
+    assert response.status_code == 200, response.text
+    chunks = response.text.split("\n\n")
+    assert [chunk.split("\n")[0] for chunk in chunks[:3]] == [
+        "event: conversation",
+        "event: clarification",
+        "event: clarification_answered",
+    ]
+    conversation_id = json.loads(chunks[0].split("data: ", 1)[1])["conversation_id"]
+    turn = _stored_turn(c, admin, conversation_id)
+    assert turn["question"] == prompt
+    clarification, answered = turn["events"][:2]
+    question = clarification["data"]["questions"][0]
+    assert question["question"] == selection["question"]
+    assert answered["data"]["choices"] == [
+        {"question_id": question["id"], "option_id": selection["id"]}
+    ]
+    with sessions()() as db:
+        record = db.get(Clarification, answered["data"]["clarification_id"])
+        assert record.status == "answered"
+        assert record.conversation_id == conversation_id

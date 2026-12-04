@@ -31,6 +31,10 @@ import { ClarificationList } from "./chat/ClarificationList";
 import { QuestionText } from "./chat/QuestionText";
 import { ShareModal } from "./chat/ShareModal";
 import { TurnAttachments } from "./chat/TurnAttachments";
+import {
+  clarificationAnswersOf,
+  clarificationsOfTurn,
+} from "./chat/turnEvents";
 import { TurnBlock } from "./chat/TurnBlock";
 import { ConversationSidebar } from "./chat/ConversationSidebar";
 import { Composer } from "./chat/Composer";
@@ -461,6 +465,7 @@ export function ChatPage({
     setQuestion,
     ask,
     chooseClarification,
+    localClarificationAnswers,
     conceptSelection,
     setConceptQuestion,
     canAsk,
@@ -1013,7 +1018,10 @@ export function ChatPage({
                   copied={copied}
                   onCopy={(sql) => void copySql(sql)}
                   onOpen={(ref) => openTurnCitation(ref, turn.id)}
-                  onClarify={chooseClarification}
+                  onClarify={(choices) => chooseClarification(turn.id, choices)}
+                  localClarificationAnswers={localClarificationAnswers.get(
+                    turn.id,
+                  )}
                   onExecute={(turn, plan) => void executePlan(turn, plan)}
                   onDownload={(id, format) => void downloadQuery(id, format)}
                   onCopyLink={(id) => void copyDownloadLink(id)}
@@ -1079,10 +1087,18 @@ export function ChatPage({
                         onOpen={(ref) => openTurnCitation(ref, live.turnId)}
                       />
                       <ClarificationList
-                        groups={live.clarifications}
+                        groups={clarificationsOfTurn(live.clarificationEvents)}
+                        answered={clarificationAnswersOf(
+                          live.clarificationEvents,
+                          live.turnId === undefined
+                            ? undefined
+                            : localClarificationAnswers.get(live.turnId),
+                        )}
                         messages={t}
                         disabled={sending}
-                        onSelect={chooseClarification}
+                        onSelect={(choices) =>
+                          chooseClarification(live.turnId, choices)
+                        }
                       />
                       {live.error && <Alert type="error" title={live.error} />}
                     </div>

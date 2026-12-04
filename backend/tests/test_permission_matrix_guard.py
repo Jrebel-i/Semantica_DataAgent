@@ -266,6 +266,10 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
         "POST",
         "/api/v1/conversations/{conversation_id}/turns/{turn_id}/queries/{query_id}/execute",
     ): "project:sql.execute",
+    (
+        "POST",
+        "/api/v1/conversations/{conversation_id}/turns/{turn_id}/clarifications/answer",
+    ): "project:history.read_own",
     ("POST", "/api/v1/queries/plan"): "project:sql.execute",
     ("POST", "/api/v1/queries/{query_id}/execute"): "project:sql.execute",
     ("GET", "/api/v1/queries/{query_id}"): "project:history.read_own",

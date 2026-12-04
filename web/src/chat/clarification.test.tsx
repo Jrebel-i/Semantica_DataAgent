@@ -12,6 +12,8 @@ import { ChatPage } from "../ChatPage";
 import { getMessages } from "../i18n";
 import { ClarificationList } from "./ClarificationList";
 import { TurnBlock } from "./TurnBlock";
+import { clarificationAnswersOf } from "./turnEvents";
+import type { EventView } from "./types";
 import {
   composerSelectText,
   conversationFetcher,
@@ -658,6 +660,7 @@ test("历史回合的三道澄清问题可分步选择并在提交发送期间�
     },
   ];
   const askBodies: string[] = [];
+  const savedChoices: { question_id: string; option_id: string }[] = [];
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
   let followUpDone = false;
   vi.stubGlobal(
@@ -683,7 +686,21 @@ test("历史回合的三道澄清问题可分步选择并在提交发送期间�
               error: null,
               started_at: row.created_at,
               finished_at: row.updated_at,
-              events: [{ seq: 0, type: "clarification", data: { questions } }],
+              events: [
+                { seq: 0, type: "clarification", data: { questions } },
+                ...(savedChoices.length
+                  ? [
+                      {
+                        seq: 1,
+                        type: "clarification_answered",
+                        data: {
+                          clarification_id: "card-history",
+                          choices: savedChoices,
+                        },
+                      },
+                    ]
+                  : []),
+              ],
             },
             ...(followUpDone
               ? [
@@ -704,7 +721,16 @@ test("历史回合的三道澄清问题可分步选择并在提交发送期间�
               : []),
           ],
         });
+      if (url.endsWith("/turns/1/clarifications/answer")) {
+        savedChoices.push(...JSON.parse(String(init?.body)).choices);
+        return new Response(null, { status: 204 });
+      }
       if (url === "/api/v1/conversations/ask") {
+        expect(savedChoices).toEqual([
+          { question_id: "q1", option_id: "q1-b" },
+          { question_id: "q2", option_id: "q2-b" },
+          { question_id: "q3", option_id: "q3-a" },
+        ]);
         askBodies.push(String(init?.body));
         return new Response(
           new ReadableStream<Uint8Array>({
@@ -727,7 +753,10 @@ test("历史回合的三道澄清问题可分步选择并在提交发送期间�
     }),
   );
 
-  render(<ChatPage token="personal-token" role="user" messages={messages} />);
+  const page = (
+    <ChatPage token="personal-token" role="user" messages={messages} />
+  );
+  const { unmount } = render(page);
   await openHistory("三题澄清历史");
   const card = (await screen.findByText("已选 0 / 3 项")).closest(
     ".clarification-card",
@@ -754,11 +783,22 @@ test("历史回合的三道澄清问题可分步选择并在提交发送期间�
   expect(askBodies).toHaveLength(0);
 
   fireEvent.click(submitBtn);
+  const expectAnswered = () => {
+    const checked = screen.getAllByRole("radio", { checked: true });
+    expect(checked.map((radio) => radio.textContent)).toEqual([
+      expect.stringContaining("净销售额"),
+      expect.stringContaining("发货时间"),
+      expect.stringContaining("人民币 CNY"),
+    ]);
+    for (const radio of screen.getAllByRole<HTMLButtonElement>("radio")) {
+      expect(radio.disabled).toBe(true);
+    }
+    expect(
+      screen.queryByRole("button", { name: messages.clarificationSubmit }),
+    ).toBeNull();
+  };
+  expectAnswered();
   await waitFor(() => expect(askBodies).toHaveLength(1));
-  await waitFor(() => expect(submitBtn.disabled).toBe(true));
-  for (const radio of within(card).getAllByRole("radio")) {
-    expect((radio as HTMLButtonElement).disabled).toBe(true);
-  }
 
   followUpDone = true;
   streamController?.enqueue(
@@ -768,6 +808,11 @@ test("历史回合的三道澄清问题可分步选择并在提交发送期间�
   );
   streamController?.close();
   expect(await screen.findByText("已完成三题口径统计。")).toBeTruthy();
+  unmount();
+  render(page);
+  await openHistory("三题澄清历史");
+  await screen.findByText("已完成三题口径统计。");
+  expectAnswered();
 
   const followUp = JSON.parse(askBodies[0]) as { question: string };
   expect(followUp.question).toContain("问题 1：指标口径？");
@@ -784,7 +829,7 @@ test("历史回合的三道澄清问题可分步选择并在提交发送期间�
   expect(followUp.question).toContain("table:shop.fx_cny");
 });
 
-test("ClarificationList 在 groups 变化时重置已选项，TurnBlock readOnly 禁用全部交互入口", () => {
+test("ClarificationList 保留同一组问题的暂选，TurnBlock readOnly 禁用全部交互入口", () => {
   const messages = getMessages("zh");
   const groupsA = [
     [
@@ -837,6 +882,19 @@ test("ClarificationList 在 groups 变化时重置已选项，TurnBlock readOnly
   );
   fireEvent.click(screen.getByRole("radio", { name: /选项 A1-1/ }));
   expect(screen.getByText("已选 1 / 2 项")).toBeTruthy();
+  rerender(
+    <ClarificationList
+      groups={structuredClone(groupsA)}
+      messages={messages}
+      disabled={false}
+      onSelect={onSelect}
+    />,
+  );
+  expect(
+    screen
+      .getByRole("radio", { name: /选项 A1-1/ })
+      .getAttribute("aria-checked"),
+  ).toBe("true");
 
   rerender(
     <ClarificationList
@@ -936,4 +994,127 @@ test("ClarificationList 在 groups 变化时重置已选项，TurnBlock readOnly
   ).toBe(true);
   fireEvent.click(screen.getByRole("radio", { name: /选项 A1-1/ }));
   expect(onClarify).not.toHaveBeenCalled();
+});
+
+const derivationQuestions = [
+  {
+    id: "q1",
+    question: "时间口径？",
+    options: [
+      { id: "paid", label: "支付时间", ref: "field:shop.orders.paid_at" },
+      { id: "shipped", label: "发货时间", ref: "field:shop.orders.shipped_at" },
+    ],
+  },
+];
+
+test.each([
+  {
+    name: "结构化选择覆盖文本回退与本地暂存",
+    legacy: ["paid"],
+    answer: "shipped",
+    local: "paid",
+    expected: [["q1", "shipped"]],
+  },
+  {
+    name: "历史文本选项 ID 精确命中",
+    legacy: ["paid"],
+    expected: [["q1", "paid"]],
+  },
+  {
+    name: "前缀和后缀都不构成匹配",
+    legacy: ["pai", "shipped-extra"],
+    expected: [],
+  },
+  {
+    name: "结构化选择不跨问题借用",
+    legacy: [],
+    answer: "paid",
+    questionId: "other",
+    expected: [],
+  },
+  { name: "没有任何已答来源", legacy: [], expected: [] },
+])("$name", ({ legacy, answer, questionId, local, expected }) => {
+  const events: EventView[] = [
+    {
+      seq: 0,
+      type: "clarification",
+      data: { questions: derivationQuestions, follow_up_option_ids: legacy },
+    },
+    ...(answer
+      ? [
+          {
+            seq: 1,
+            type: "clarification_answered",
+            data: {
+              clarification_id: "card",
+              choices: [{ question_id: questionId ?? "q1", option_id: answer }],
+            },
+          },
+        ]
+      : []),
+  ];
+  expect([
+    ...clarificationAnswersOf(
+      events,
+      local ? new Map([["q1", local]]) : undefined,
+    ),
+  ]).toEqual(expected);
+});
+
+test("分享只读回合在重挂载后仍勾中已答选项", () => {
+  const turn = {
+    id: 11,
+    sequence: 1,
+    question: "查看订单",
+    status: "completed",
+    answer: "已完成",
+    sql: [],
+    citations: [],
+    error: null,
+    events: [
+      {
+        seq: 0,
+        type: "clarification",
+        data: { questions: derivationQuestions },
+      },
+      {
+        seq: 1,
+        type: "clarification_answered",
+        data: {
+          clarification_id: "card",
+          choices: [{ question_id: "q1", option_id: "shipped" }],
+        },
+      },
+    ],
+  };
+  const block = (
+    <TurnBlock
+      turn={turn}
+      messages={getMessages("zh")}
+      copied=""
+      onCopy={vi.fn()}
+      readOnly
+    />
+  );
+  const { unmount } = render(block);
+  expect(
+    screen.getByRole<HTMLButtonElement>("radio", {
+      name: /发货时间/,
+      checked: true,
+    }).disabled,
+  ).toBe(true);
+  unmount();
+  render(block);
+  expect(
+    screen.getByRole<HTMLButtonElement>("radio", {
+      name: /发货时间/,
+      checked: true,
+    }).disabled,
+  ).toBe(true);
+  expect(
+    screen.getByRole<HTMLButtonElement>("radio", {
+      name: /支付时间/,
+      checked: false,
+    }).disabled,
+  ).toBe(true);
 });

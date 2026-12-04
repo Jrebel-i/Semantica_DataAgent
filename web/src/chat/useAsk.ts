@@ -5,6 +5,7 @@ import type { Messages } from "../i18n";
 import { citationsOf, sqlBlocks } from "./citations";
 import type {
   AvailableSkill,
+  ClarificationAnswers,
   ClarificationChoice,
   ConceptQuestionDraft,
   Conversation,
@@ -22,7 +23,7 @@ import {
   type PendingAttachment,
 } from "./attachments";
 import { readSse } from "./sse";
-import { applyToolEnd, applyToolStart, clarificationsOf } from "./turnEvents";
+import { applyToolEnd, applyToolStart } from "./turnEvents";
 
 function clarificationPrompt(choices: ClarificationChoice[]): string {
   const valid = choices
@@ -186,6 +187,14 @@ export function useAsk({
   const [question, setQuestion] = useState("");
   const [conceptQuestion, setConceptQuestion] =
     useState<ConceptQuestionDraft | null>(null);
+  const [localClarificationAnswers, setLocalClarificationAnswers] = useState<
+    ReadonlyMap<number, ClarificationAnswers>
+  >(() => new Map());
+  useEffect(
+    () => setLocalClarificationAnswers(new Map()),
+    [currentConversationId],
+  );
+
   const conceptSelection =
     conceptQuestion?.project === projectId ? conceptQuestion : null;
   useEffect(() => {
@@ -421,6 +430,8 @@ export function useAsk({
   async function submitPrompt(
     prompt: string,
     files: PendingAttachment[] = [],
+    clarification?: { turnId: number; choices: ClarificationChoice[] },
+    concept?: ConceptQuestionDraft,
   ): Promise<boolean> {
     const trimmed = prompt.trim();
     if (
@@ -465,10 +476,52 @@ export function useAsk({
       tools: [],
       sql: [],
       citations: [],
-      clarifications: [],
+      clarificationEvents: [],
       status: "running",
     });
     try {
+      if (clarification && conversationId) {
+        const { turnId } = clarification;
+        const choices = clarification.choices.flatMap(({ question, option }) =>
+          question.id && option.id
+            ? [{ question_id: question.id, option_id: option.id }]
+            : [],
+        );
+        if (choices.length > 0) {
+          setLocalClarificationAnswers((current) => {
+            const next = new Map(current);
+            const answers = new Map(current.get(turnId));
+            for (const { question_id, option_id } of choices)
+              answers.set(question_id, option_id);
+            next.set(turnId, answers);
+            return next;
+          });
+          try {
+            const response = await fetch(
+              `/api/v1/conversations/${encodeURIComponent(conversationId)}/turns/${turnId}/clarifications/answer`,
+              {
+                method: "POST",
+                headers: {
+                  Authorization: `Bearer ${token}`,
+                  "Content-Type": "application/json",
+                },
+                body: JSON.stringify({ choices }),
+                signal: controller.signal,
+              },
+            );
+            if (!response.ok) console.warn("澄清应答保存失败", response.status);
+          } catch (error) {
+            if (!controller.signal.aborted)
+              console.warn("澄清应答保存失败", error);
+          }
+          if (sequence !== askSequence.current || controller.signal.aborted)
+            return false;
+        }
+      }
+      const conceptSelection = concept && {
+        ...concept.option,
+        question: concept.question,
+      };
       const fields: Record<string, string> = {
         question: prompt,
         agent: agentId,
@@ -488,6 +541,8 @@ export function useAsk({
         for (const [key, value] of Object.entries(fields)) {
           form.append(key, value);
         }
+        if (conceptSelection)
+          form.append("concept_selection", JSON.stringify(conceptSelection));
         for (const attachment of files) {
           form.append("attachments", attachment.file, attachment.file.name);
         }
@@ -504,7 +559,10 @@ export function useAsk({
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
           },
-          body: JSON.stringify(fields),
+          body: JSON.stringify({
+            ...fields,
+            concept_selection: conceptSelection,
+          }),
           signal: controller.signal,
         });
       }
@@ -560,14 +618,17 @@ export function useAsk({
           updateLive((current) => {
             return { ...current, tools: applyToolEnd(current.tools, data) };
           });
-        } else if (name === "clarification") {
-          const questions = clarificationsOf(data.questions);
-          if (questions.length > 0) {
-            updateLive((current) => ({
-              ...current,
-              clarifications: [...current.clarifications, questions],
-            }));
-          }
+        } else if (
+          name === "clarification" ||
+          name === "clarification_answered"
+        ) {
+          updateLive((current) => ({
+            ...current,
+            clarificationEvents: [
+              ...current.clarificationEvents,
+              { seq: current.clarificationEvents.length, type: name, data },
+            ],
+          }));
         } else if (name === "done") {
           updateLive((current) => ({
             ...current,
@@ -627,7 +688,12 @@ export function useAsk({
     const files = attachments;
     setQuestion("");
     setAttachmentError("");
-    void submitPrompt(prompt, files).then((accepted) => {
+    void submitPrompt(
+      prompt,
+      files,
+      undefined,
+      choice ? { ...choice, question: trimmedQuestion } : undefined,
+    ).then((accepted) => {
       if (accepted && choice) {
         setConceptQuestion((current) => (current === choice ? null : current));
       }
@@ -637,10 +703,17 @@ export function useAsk({
     });
   }
 
-  function chooseClarification(choices: ClarificationChoice[]) {
+  function chooseClarification(
+    turnId: number | undefined,
+    choices: ClarificationChoice[],
+  ) {
     const prompt = clarificationPrompt(choices);
     if (!prompt) return;
-    void submitPrompt(prompt);
+    void submitPrompt(
+      prompt,
+      [],
+      turnId === undefined ? undefined : { turnId, choices },
+    );
   }
 
   const canAsk = Boolean(
@@ -662,6 +735,7 @@ export function useAsk({
     submitPrompt,
     ask,
     chooseClarification,
+    localClarificationAnswers,
     conceptSelection,
     setConceptQuestion,
     canAsk,

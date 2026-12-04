@@ -64,6 +64,7 @@ export type ClarificationChoice = {
   question: Clarification;
   option: NonNullable<Clarification["options"]>[number];
 };
+export type ClarificationAnswers = ReadonlyMap<string, string>;
 export type ConceptQuestionDraft = {
   project: string;
   question: string;
@@ -111,7 +112,7 @@ export type LiveTurn = {
   tools: ToolCall[];
   sql: SqlBlock[];
   citations: Citation[];
-  clarifications: Clarification[][];
+  clarificationEvents: EventView[];
   status: "running" | "completed" | "failed";
   error?: string;
 };

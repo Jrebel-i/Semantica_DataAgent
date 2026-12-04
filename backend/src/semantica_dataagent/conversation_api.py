@@ -24,7 +24,7 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, ValidationError, field_validator
+from pydantic import BaseModel, Field, Json, ValidationError, field_validator
 from sqlalchemy import func, text
 
 from .agent_plugin import build_attachment_prompt
@@ -44,8 +44,16 @@ from .attachments import (
     store_uploads,
 )
 from .auth import Requester, current_requester, issue_agent_credential
+from .clarification import (
+    ClarificationAnswerChoice,
+    ConceptSelection,
+    clarification_answered_event,
+    clarification_option_ids,
+    record_concept_selection,
+)
 from .db import (
     AgentCredential,
+    Clarification,
     Conversation,
     ConversationShare,
     Project,
@@ -81,6 +89,7 @@ class AskRequest(BaseModel):
     conversation_id: str | None = None
     project: str | None = None
     skill_name: str | None = None
+    concept_selection: ConceptSelection | None = None
 
     @field_validator("skill_name", mode="before")
     @classmethod
@@ -95,6 +104,10 @@ class AskRequest(BaseModel):
         if SKILL_NAME_RE.fullmatch(cleaned) is None:
             raise ValueError("Skill 名称格式不合法")
         return cleaned
+
+
+class ClarificationAnswerRequest(BaseModel):
+    choices: list[ClarificationAnswerChoice] = Field(min_length=1, max_length=100)
 
 
 class EventView(BaseModel):
@@ -506,6 +519,47 @@ def _attach_query_plan_statuses(
             event.data.pop("execution_status", None)
 
 
+_CLARIFICATION_PROMPT_HEADERS = {
+    "澄清选择：请只针对当前问题按所选口径继续回答，不要把它作为全局规则。",
+    "澄清选择：请只针对当前问题按以下所选口径继续回答，不要把它们作为全局规则。",
+}
+
+
+def _attach_clarification_follow_ups(
+    turns: list[TurnView] | list[SharedTurnView],
+) -> None:
+    """Supply legacy option IDs from later question text to the shared turn renderer."""
+    follow_up_ids: dict[str, int] = {}
+    prefix = "选项 id："
+    for turn in reversed(turns):
+        if follow_up_ids:
+            for event in turn.events:
+                if event.type != "clarification":
+                    continue
+                matches = []
+                for options in clarification_option_ids(
+                    event.data.get("questions")
+                ).values():
+                    matching_options = options & follow_up_ids.keys()
+                    if matching_options:
+                        matches.append(
+                            max(
+                                matching_options,
+                                key=lambda option_id: (
+                                    follow_up_ids[option_id],
+                                    option_id,
+                                ),
+                            )
+                        )
+                if matches:
+                    event.data["follow_up_option_ids"] = matches
+        header, _, rest = turn.question.partition("\n")
+        if header in _CLARIFICATION_PROMPT_HEADERS:
+            for line in rest.splitlines():
+                if line.startswith(prefix):
+                    follow_up_ids.setdefault(line.removeprefix(prefix), turn.sequence)
+
+
 def _load_turns_and_events(
     db, conversation_id: str
 ) -> tuple[list[Turn], dict[int, list[TurnEvent]]]:
@@ -860,6 +914,7 @@ def conversation_detail(
             for turn in turns
         ]
         _attach_query_plan_statuses(db, row, turn_views)
+        _attach_clarification_follow_ups(turn_views)
         return ConversationDetail(
             **_view(
                 row,
@@ -1069,6 +1124,8 @@ def shared_conversation_detail(share_id: str, response: Response):
         ):
             raise _share_not_found()
         turns, by_turn = _load_turns_and_events(db, conv.id)
+        turn_views = [_shared_turn(turn, by_turn[turn.id]) for turn in turns]
+        _attach_clarification_follow_ups(turn_views)
         response.headers.update(_SHARED_RESPONSE_HEADERS)
         return SharedConversationDetail(
             share_id=share.id,
@@ -1079,7 +1136,7 @@ def shared_conversation_detail(share_id: str, response: Response):
             created_at=conv.created_at,
             updated_at=conv.updated_at,
             shared_at=share.created_at,
-            turns=[_shared_turn(turn, by_turn[turn.id]) for turn in turns],
+            turns=turn_views,
         )
 
 
@@ -1321,6 +1378,13 @@ async def _start_turn(
             turn_id = turn.id
             conversation_id = conversation.id
             provider_settings = provider_config(provider)
+            initial_events: list[EventView] = []
+            if body.concept_selection is not None and source == "online":
+                for event in record_concept_selection(
+                    db, conversation, turn_id, body.concept_selection
+                ):
+                    db.add(event)
+                    initial_events.append(_event(event))
 
         workspace = agent_root() / conversation_id
         prompt = body.question.strip()
@@ -1374,6 +1438,8 @@ async def _start_turn(
                 turn_id,
                 conversation_id,
                 request,
+                start_seq=len(initial_events),
+                initial_events=initial_events,
                 project_id=project_id,
                 cleanup_stack=secret_stack,
             ),
@@ -1412,6 +1478,7 @@ async def ask_with_attachments(
     conversation_id: Annotated[str | None, Form()] = None,
     project: Annotated[str | None, Form()] = None,
     skill_name: Annotated[str | None, Form()] = None,
+    concept_selection: Annotated[Json[ConceptSelection] | None, Form()] = None,
 ):
     try:
         body = AskRequest(
@@ -1424,6 +1491,7 @@ async def ask_with_attachments(
             conversation_id=conversation_id,
             project=project,
             skill_name=skill_name,
+            concept_selection=concept_selection,
         )
     except ValueError:
         raise HTTPException(422, "请求参数不合法") from None
@@ -1435,6 +1503,84 @@ async def ask_with_attachments(
         return await _start_turn(body, staged.items, request, requester)
     finally:
         staged.close()
+
+
+@router.post(
+    "/api/v1/conversations/{conversation_id}/turns/{turn_id}/clarifications/answer",
+    status_code=204,
+)
+def answer_clarification(
+    conversation_id: str,
+    turn_id: int,
+    body: ClarificationAnswerRequest,
+    requester: Annotated[Requester, Depends(current_requester)],
+) -> None:
+    not_found = HTTPException(404, "Conversation not found")
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        _require_owned_conversation(
+            db, conversation_id, requester, allow_archived=False
+        )
+        turn = db.get(Turn, turn_id)
+        if turn is None or turn.conversation_id != conversation_id:
+            raise not_found
+        rows = (
+            db.query(TurnEvent).filter_by(turn_id=turn_id).order_by(TurnEvent.seq).all()
+        )
+        offered: dict[str, set[str]] = {}
+        answered: dict[str, str] = {}
+        for row in rows:
+            if row.type == "clarification":
+                offered.update(
+                    clarification_option_ids(json.loads(row.data).get("questions"))
+                )
+            elif row.type == "clarification_answered":
+                answered.update(
+                    (choice["question_id"], choice["option_id"])
+                    for choice in json.loads(row.data)["choices"]
+                )
+
+        choices = {choice.question_id: choice for choice in body.choices}
+        if len(choices) != len(body.choices):
+            raise HTTPException(422, "每个澄清问题只能选一个选项")
+        if any(
+            choice.option_id not in offered.get(question_id, ())
+            for question_id, choice in choices.items()
+        ):
+            raise not_found
+        if any(
+            choices[qid].option_id != answered[qid]
+            for qid in choices.keys() & answered.keys()
+        ):
+            raise HTTPException(409, "澄清问题已应答")
+        remaining = choices.keys() - answered.keys()
+        if not remaining:
+            return
+        if turn.status == "running":
+            raise HTTPException(409, "澄清所在轮次仍在运行")
+
+        seq = rows[-1].seq + 1
+        for clarification in db.query(Clarification).filter_by(
+            conversation_id=conversation_id, owner_id=requester.id
+        ):
+            options_by_question = clarification_option_ids(
+                json.loads(clarification.questions)
+            )
+            group = [
+                choices[question_id]
+                for question_id, options in options_by_question.items()
+                if question_id in remaining
+                and choices[question_id].option_id in options
+            ]
+            if not group:
+                continue
+            clarification.status = "answered"
+            db.add(clarification_answered_event(turn_id, seq, clarification.id, group))
+            remaining.difference_update(choice.question_id for choice in group)
+            if not remaining:
+                return
+            seq += 1
+        raise not_found
 
 
 @router.post(
@@ -1591,6 +1737,7 @@ async def _stream(
     include_conversation: bool = True,
     project_id: str | None = None,
     cleanup_stack: contextlib.ExitStack | None = None,
+    initial_events: Iterable[EventView] = (),
 ) -> AsyncIterator[str]:
     if include_conversation:
         yield _sse(
@@ -1601,6 +1748,8 @@ async def _stream(
                 "attachments": _attachment_metadata(run_request.attachments),
             },
         )
+    for event in initial_events:
+        yield _sse(event.type, event.data)
     from .project_context import DEFAULT_PROJECT_ID
     from .telemetry import submit, trace_id
 

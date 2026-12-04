@@ -18,6 +18,7 @@ import { SqlList } from "./SqlList";
 import { ToolList } from "./ToolList";
 import { TurnAttachments } from "./TurnAttachments";
 import {
+  clarificationAnswersOf,
   clarificationsOfTurn,
   queryEvent,
   resultCountText,
@@ -25,6 +26,7 @@ import {
   turnFailed,
 } from "./turnEvents";
 import type {
+  ClarificationAnswers,
   ClarificationChoice,
   QueryPlan,
   QueryResult,
@@ -61,6 +63,7 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
   onCopy,
   onOpen,
   onClarify,
+  localClarificationAnswers,
   onExecute,
   onDownload,
   onCopyLink,
@@ -79,6 +82,7 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
   onCopy: (sql: string) => void;
   onOpen?: (ref: string) => void;
   onClarify?: (choices: ClarificationChoice[]) => void;
+  localClarificationAnswers?: ClarificationAnswers;
   onExecute?: (turn: T, plan: QueryPlan) => void;
   onDownload?: (id: string, format: string) => void;
   onCopyLink?: (id: string) => void;
@@ -258,6 +262,10 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
           />
           <ClarificationList
             groups={clarifications}
+            answered={clarificationAnswersOf(
+              turn.events ?? [],
+              localClarificationAnswers,
+            )}
             messages={messages}
             disabled={readOnly || executing || actionsDisabled}
             onSelect={readOnly ? () => {} : (onClarify ?? (() => {}))}
