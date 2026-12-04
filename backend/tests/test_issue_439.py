@@ -1,7 +1,6 @@
 """MAPS_TO graph expansion, concept_matches and field-to-table recall (#439)."""
 
 import pytest
-
 from semantica_dataagent import knowledge
 
 
@@ -235,7 +234,10 @@ class Stores:
                         mapped.append(
                             mapping_row(
                                 seed,
-                                target,
+                                self.node(table_ref)
+                                if scopes == ["tables"]
+                                and "THEN coalesce(t, n) ELSE n END AS item" in query
+                                else target,
                                 self.concepts[seed],
                                 row,
                                 row["target_ref"],
@@ -302,9 +304,32 @@ class Stores:
                             )
 
         structural.sort(key=lambda row: (row["seed_ref"], row["item"]["ref"]))
+
+        def mapping_priority(row):
+            if "AS mapping_relevance" not in query:
+                return ()
+            target = self.node(row["target_ref"])
+            text = " ".join(
+                str(value)
+                for value in (
+                    target.get("name"),
+                    target.get("comment"),
+                    target.get("description"),
+                    row["mapping_description"],
+                    row["mapping_condition"],
+                )
+                if value
+            ).lower()
+            return (
+                not any(term in text for term in params["mapping_terms"]),
+                not row["mapping_is_primary"],
+            )
+
         mapped.sort(
             key=lambda row: (
                 row["seed_ref"],
+                *mapping_priority(row),
+                row["item"]["ref"],
                 row["concept_ref"] or "",
                 row["target_ref"],
             )
@@ -327,7 +352,8 @@ class Stores:
             mapped = limited
         self.mapping_row_counts.append(len(mapped))
         rows = structural + mapped
-        if "'none' AS row_kind" in query:
+        if "WHEN size(selected) = 0" in query:
+            expanded_seeds = {row["seed_ref"] for row in rows}
             rows.extend(
                 {
                     "seed_ref": seed,
@@ -335,6 +361,7 @@ class Stores:
                     "row_kind": "none",
                 }
                 for seed in seeds
+                if seed not in expanded_seeds
             )
         for row in rows:
             row["has_maps_to"] = has_maps_to
@@ -414,7 +441,11 @@ def test_concept_seed_expands_maps_to_with_condition_and_generation(stores):
     after = knowledge.round_trip_counts()
     found = _by_ref(hits)
 
-    assert found[carrier["ref"]]["concept_matches"] == []
+    assert found[carrier["ref"]]["sources"] == ["alias"]
+    assert (
+        found[carrier["ref"]]["concept_matches"]
+        == found["field:flt.flight.sales"]["concept_matches"]
+    )
     assert "field:flt.flight.sales" in found, found.keys()
     assert "field:flt.flight.ops" in found, found.keys()
     assert found["field:flt.flight.sales"]["concept_matches"] == [
@@ -460,6 +491,7 @@ def test_physical_seed_expands_back_to_mapping_concept(stores):
 
     hits = _by_ref(knowledge.search("销售承运人编号", "fields", 10))
 
+    assert hits["concept:carrier"]["sources"] == ["graph"]
     assert hits["concept:carrier"]["concept_matches"] == [
         {
             "name": "承运人",
@@ -469,6 +501,10 @@ def test_physical_seed_expands_back_to_mapping_concept(stores):
             "is_primary": True,
         }
     ]
+    assert (
+        hits[field["ref"]]["concept_matches"]
+        == hits["concept:carrier"]["concept_matches"]
+    )
 
 
 def test_physical_field_seed_reverse_mapping_respects_generation(stores):
@@ -641,14 +677,14 @@ def test_merge_concept_matches_deduplicates_same_concept_ref():
         {
             "name": "承运人",
             "concept_ref": "concept:carrier",
-            "description": "旧说明",
+            "description": "a 非主说明",
             "condition": "old = 1",
             "is_primary": False,
         },
         {
             "name": "承运人",
             "concept_ref": "concept:carrier",
-            "description": "新说明",
+            "description": "z 主说明",
             "condition": "new = 1",
             "is_primary": True,
         },
@@ -672,7 +708,7 @@ def test_merge_concept_matches_deduplicates_same_concept_ref():
         match for match in forward if match["concept_ref"] == "concept:carrier"
     ]
     # The surviving row is a complete, unchanged input row, not a mixture.
-    assert carrier in duplicated
+    assert carrier == duplicated[1]
 
 
 def test_table_seed_multiple_fields_same_concept_dedups_deterministically(stores):
@@ -688,7 +724,7 @@ def test_table_seed_multiple_fields_same_concept_dedups_deterministically(stores
         {
             "concept_ref": "concept:carrier",
             "target_ref": sales["ref"],
-            "description": "甲字段说明",
+            "description": "a 非主说明",
             "condition": "sales_flag = 1",
             "is_primary": False,
             "generation": "g",
@@ -696,7 +732,7 @@ def test_table_seed_multiple_fields_same_concept_dedups_deterministically(stores
         {
             "concept_ref": "concept:carrier",
             "target_ref": ops["ref"],
-            "description": "乙字段说明",
+            "description": "z 主说明",
             "condition": "ops_flag = 1",
             "is_primary": True,
             "generation": "g",
@@ -705,13 +741,24 @@ def test_table_seed_multiple_fields_same_concept_dedups_deterministically(stores
     stores.maps = maps
     stores.fulltext = [table]
 
-    first = _by_ref(knowledge.search("承运人", "all", 10))["concept:carrier"]
+    first = _by_ref(knowledge.search("flight", "all", 10))
     stores.maps = list(reversed(maps))
-    second = _by_ref(knowledge.search("承运人", "all", 10))["concept:carrier"]
+    second = _by_ref(knowledge.search("flight", "all", 10))
 
-    assert first["concept_matches"] == second["concept_matches"]
-    assert len(first["concept_matches"]) == 1
-    assert first["concept_matches"][0]["concept_ref"] == "concept:carrier"
+    for ref in ("concept:carrier", table["ref"]):
+        assert (
+            first[ref]["concept_matches"]
+            == second[ref]["concept_matches"]
+            == [
+                {
+                    "name": "承运人",
+                    "concept_ref": "concept:carrier",
+                    "description": "z 主说明",
+                    "condition": "ops_flag = 1",
+                    "is_primary": True,
+                }
+            ]
+        )
 
 
 def test_concept_seed_is_not_reverse_expanded(stores):
@@ -766,7 +813,7 @@ def test_wide_mapping_relevant_late_ref_field_enters_top_five(stores):
     assert sum(after[kind] - count for kind, count in before.items()) <= 5
 
 
-def test_wide_mapping_expansion_is_bounded(stores):
+def test_wide_mapping_expansion_keeps_relevant_row_before_limit(stores):
     stores.add_node("concept:wide", name="宽表目标")
     stores.add_node("table:wide.ds.t_wide", name="t_wide")
     stores.maps = []
@@ -778,16 +825,18 @@ def test_wide_mapping_expansion_is_bounded(stores):
                 "concept_ref": "concept:wide",
                 "target_ref": ref,
                 "description": f"字段 {index}",
-                "condition": None,
+                "condition": "宽表目标 = 1" if index == 250 else None,
                 "is_primary": False,
                 "generation": "g",
             }
         )
 
-    knowledge.search("宽表目标", "fields", 1)
+    hits = _by_ref(knowledge.search("宽表目标", "fields", 5))
 
-    assert stores.mapping_row_counts
-    assert max(stores.mapping_row_counts) <= knowledge.MAPPING_EXPANSION_LIMIT
+    assert stores.mapping_row_counts == [knowledge.MAPPING_EXPANSION_LIMIT]
+    assert hits["field:wide.ds.t_wide.c250"]["concept_matches"][0]["condition"] == (
+        "宽表目标 = 1"
+    )
 
 
 def test_tables_scope_uses_field_comment_and_keeps_exact_table_first(stores):
@@ -823,7 +872,42 @@ def test_results_without_concept_mapping_have_empty_concept_matches(stores):
     assert hit["concept_matches"] == []
 
 
-def test_shared_alias_cap_only_narrows_to_mapped_tables(stores):
+@pytest.mark.parametrize("target_kind", ["table", "field"])
+@pytest.mark.parametrize("query", ["承运人", "航司"])
+def test_tables_scope_recalls_concept_alias_via_mapping(stores, target_kind, query):
+    concept = stores.add_node("concept:carrier", name="承运人", synonyms=["航司"])
+    table = stores.add_node("table:flt.flight")
+    field = stores.add_node("field:flt.flight.carrier")
+    stores.structural = [("HAS_FIELD", table["ref"], field["ref"])]
+    target = table if target_kind == "table" else field
+    stores.maps = [
+        {
+            "concept_ref": concept["ref"],
+            "target_ref": target["ref"],
+            "description": "主承运映射",
+            "condition": "is_active = 1",
+            "is_primary": True,
+        }
+    ]
+
+    expected = [
+        {
+            "name": "承运人",
+            "concept_ref": concept["ref"],
+            "description": "主承运映射",
+            "condition": "is_active = 1",
+            "is_primary": True,
+        }
+    ]
+    for top_k in (1, 10):
+        [hit] = knowledge.search(query, "tables", top_k)
+        assert hit["ref"] == table["ref"]
+        assert hit["sources"] == ["graph"]
+        assert hit["concept_matches"] == expected
+
+
+@pytest.mark.parametrize("scope", ["all", "tables"])
+def test_shared_alias_cap_only_narrows_to_mapped_tables(stores, scope):
     stores.add_node("concept:orders_a", name="订单甲", synonyms=["订单"])
     stores.add_node("concept:orders_b", name="订单乙", synonyms=["订单"])
     mapped = stores.add_node("table:shop.orders", name="orders")
@@ -842,10 +926,29 @@ def test_shared_alias_cap_only_narrows_to_mapped_tables(stores):
     ]
     stores.fulltext = stores.vectors = [mapped, unrelated]
 
-    hits = _by_ref(knowledge.search("订单", "all", 10))
+    hits = _by_ref(knowledge.search("订单", scope, 10))
 
     assert hits[mapped["ref"]]["confidence"] == "medium"
     assert hits[unrelated["ref"]]["confidence"] == "high"
+
+
+@pytest.mark.parametrize("has_mappings", [False, True])
+def test_shared_alias_cap_when_no_seed_has_expansion(stores, has_mappings):
+    for ref in ("concept:a", "concept:b"):
+        stores.add_node(ref, synonyms=["共享别名"])
+    table = stores.add_node("table:shop.orders")
+    stores.fulltext = stores.vectors = [table]
+    if has_mappings:
+        other = stores.add_node("table:shop.other")
+        stores.add_node("concept:elsewhere")
+        stores.maps = [{"concept_ref": "concept:elsewhere", "target_ref": other["ref"]}]
+
+    [hit] = knowledge.search("共享别名", "tables", 10)
+
+    assert hit["ref"] == table["ref"]
+    assert hit["sources"] == ["fulltext", "vector"]
+    assert hit["concept_matches"] == []
+    assert hit["confidence"] == ("high" if has_mappings else "medium")
 
 
 def test_unmapped_neighbors_keep_legacy_relevance():

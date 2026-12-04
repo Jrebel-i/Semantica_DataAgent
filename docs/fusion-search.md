@@ -6,7 +6,9 @@
 
 `scope=all` 与 `scope=fields` 包含 Concept，REST 也支持单独查询 `scope=concepts`。Concept 的 `name` 或任一 `synonyms` 与查询按 `trim`、大小写不敏感整词相等时记 `alias` 来源；子串不命中。同一别名命中多个 Concept 时，在 `top_k` 截断前计数，相关命中封顶为中置信度；有 `MAPS_TO` 时，只有与这些共享别名 Concept 有映射关系的 table/字段会因全文与向量双命中降级，没有 `MAPS_TO` 的旧知识代仍按全文与向量双命中的 table 降级；含 `exact` 来源的命中不降级。封顶只下调高置信度，不提高低置信度。尚未重建、仍只有旧全文索引的知识代不会通过全文命中 Concept，但别名与向量通道仍可用。
 
-命中 Concept 时，图展开沿 `MAPS_TO` 返回其映射的物理表/字段；命中物理表/字段时反向返回映射它的 Concept。同一物理目标被多个 Concept 命中时，`concept_matches` 按 `is_primary` 优先、再按 `concept_ref` 字典序排序并去重，元素含概念名、`concept_ref`、`description`、`condition`、`is_primary`；无映射时为空列表。`scope=tables` 也会用字段注释作为找表线索，但结果仍只返回表，精确表名优先。REST/OpenAPI 将 `concept_matches` 声明为可选字段。
+命中 Concept 时，图展开沿 `MAPS_TO` 找到映射的表或字段；命中物理表或字段时可以反向找到 Concept。展开中的映射同时挂到 Concept、映射目标和所属表的 `concept_matches`。同一命中里的同一 Concept 只展示一条完整映射，主映射优先，同等主次时按说明和条件字典序选择。不同 Concept 按主映射优先、再按 `concept_ref` 排序。元素包含概念名、`concept_ref`、`description`、`condition` 和 `is_primary`，未展开到映射时为空列表。REST/OpenAPI 将 `concept_matches` 声明为可选字段。
+
+`scope=tables` 只返回表，精确表名优先。字段注释、文档和 Concept 都可作为找表线索。Concept 直接映射的表和映射字段的所属表记为 `graph` 来源。共享别名命中的映射表沿用置信度封顶规则，有精确命中的表保持高置信度。`scope=fields` 仍可返回 Concept 候选。
 
 当至少两个不同文档的候选段落都包含查询词时，标记为**可能歧义**并列出段落引用。该保守规则提示调用方核对原文，并不证明口径确有冲突；它只检查已召回的段落和字面查询词。
 
