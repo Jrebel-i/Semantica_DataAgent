@@ -15,6 +15,9 @@ export function sqlBlocks(values: unknown[] | undefined): SqlBlock[] {
       blocks.push({
         sql: value.sql,
         dialect: typeof dialect === "string" ? dialect : undefined,
+        ...("executed" in value && value.executed === true
+          ? { executed: true }
+          : {}),
       });
     }
   }

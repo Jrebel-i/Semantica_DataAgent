@@ -50,7 +50,12 @@ from .db import (
     digest,
     sessions,
 )
-from .dtb_ai_gateway import column_names, query_engine_details, wait_for_query_result
+from .dtb_ai_gateway import (
+    DtbAiGatewayExecutor,
+    column_names,
+    query_engine_details,
+    wait_for_query_result,
+)
 from .failure_diagnostics import safe_dtb_category, safe_query_stage
 from .permissions import QUERY_PROVENANCE_PERMISSION, effective_permissions, evaluate
 from .plan_gate import (
@@ -941,6 +946,7 @@ async def _execute(
             raise HTTPException(400, "请先在个人设置中保存 DTB / AI Gov Dev Key")
         token = decrypt(secret.encrypted_token)
         sql = row.sql
+        is_conversation_query = row.conversation_id is not None
         claimed = db.execute(
             update(QueryExecution)
             .where(
@@ -967,13 +973,30 @@ async def _execute(
             config.get("download_limit", 100000),
             saved_plan.get("execution_limit", config.get("download_limit", 100000)),
         )
-        bounded = f"SELECT * FROM ({tree.sql(dialect='doris')}) AS _dataagent_query LIMIT {cap}"
+
+        def bounded_sql(dialect: str) -> str:
+            statement = tree.sql(
+                dialect=dialect,
+                unsupported_level=(
+                    sqlglot.ErrorLevel.RAISE
+                    if dialect == "presto"
+                    else sqlglot.ErrorLevel.WARN
+                ),
+            )
+            return f"SELECT * FROM ({statement}) AS _dataagent_query LIMIT {cap}"
+
         executor = plugin.bind(config, token)
+        gateway = isinstance(executor, DtbAiGatewayExecutor)
+        bounded = bounded_sql(
+            "presto" if gateway and executor.data_source == "presto" else "doris"
+        )
         async with asyncio.timeout(config.get("timeout_seconds", 300)):
             stage = "submit"
             key = await executor.submit(bounded, cap)
             stage = "wait"
-            key, result = await wait_for_query_result(executor, key, bounded, cap)
+            key, result = await wait_for_query_result(
+                executor, key, bounded, cap, fallback_sql=lambda: bounded_sql("presto")
+            )
         stage = "result"
         columns, rows = result.get("columns"), result.get("data")
         names = column_names(columns)
@@ -996,6 +1019,12 @@ async def _execute(
             "possibly_truncated": len(rows) >= min(limit, cap),
             **query_engine_details(result),
         }
+        if gateway and is_conversation_query:
+            payload["executed_sql"] = {
+                "sql": result["executed_sql"],
+                "executed": True,
+                "dialect": "hive" if result["data_source"] == "presto" else "doris",
+            }
         warnings = stale_query_warnings(project_id, tables, sql)
         if warnings:
             payload["warnings"] = warnings

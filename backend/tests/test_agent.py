@@ -5,6 +5,7 @@ import os
 from dataclasses import replace
 from pathlib import Path
 
+import httpx
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
@@ -640,9 +641,12 @@ def test_agent_mcp_credential_is_bound_to_running_turn(client, monkeypatch):
     assert seen
 
 
-@pytest.mark.parametrize("interpret", [True, False])
+@pytest.mark.parametrize(
+    ("interpret", "missing_table"),
+    [(True, None), (False, None), (True, False), (True, True)],
+)
 def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
-    client, monkeypatch, interpret
+    client, monkeypatch, request, interpret, missing_table
 ):
     from semantica_dataagent import (
         agent_runner,
@@ -657,7 +661,9 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
     executions = []
     traces = []
     monkeypatch.setattr(
-        telemetry, "submit", lambda kind, payload, secrets, **_: traces.append(payload)
+        telemetry,
+        "submit",
+        lambda kind, payload, secrets=(), **_: traces.append(payload),
     )
 
     class Executor:
@@ -677,12 +683,53 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
                 "data": [[f"private-value-{index}"] for index in range(60)],
             }
 
+    submitted = {}
+    sql = SEMANTIC_ORDERS_SQL
+    executor = Executor()
+    if missing_table is not None:
+        from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayExecutor
+
+        sql = sql.replace("total", "`total`")
+
+        def gateway(request):
+            if request.method == "POST":
+                body = json.loads(request.content)
+                engine = body["dataSource"]
+                executions.append(engine)
+                submitted[engine] = body["sql"]
+                return httpx.Response(200, json={"data": {"queryKey": engine}})
+            data = {
+                "progress": 1,
+                "columns": ["sales"],
+                "data": [[f"private-value-{index}"] for index in range(60)],
+            }
+            if request.url.path.endswith("/doris_ai") and missing_table:
+                data = {
+                    "progress": 1,
+                    "errorMessage": "Table[orders] does not exist in database[shop]",
+                }
+            return httpx.Response(200, json={"data": {"status": "200", "data": data}})
+
+        gateway_client = httpx.AsyncClient(transport=httpx.MockTransport(gateway))
+        request.addfinalizer(lambda: asyncio.run(gateway_client.aclose()))
+
+        class GatewayPlugin(Executor):
+            def bind(self, config, token):
+                return DtbAiGatewayExecutor(
+                    "http://gateway.test",
+                    token,
+                    retry_delays=(),
+                    client=gateway_client,
+                )
+
+        executor = GatewayPlugin()
+
     _publish_orders(monkeypatch)
     monkeypatch.setattr(
         sql_validation, "validate_sql", lambda *a, **kw: {"status": "pass"}
     )
     monkeypatch.setattr(
-        query_api, "_config", lambda: (Executor(), {"interpret_results": interpret})
+        query_api, "_config", lambda: (executor, {"interpret_results": interpret})
     )
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
@@ -707,10 +754,17 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
                 with bind_mcp_context(
                     requester, request.conversation_id, str(request.turn_id)
                 ):
-                    plan = await query_api.propose_query(SEMANTIC_ORDERS_SQL)
+                    plan = await query_api.propose_query(sql)
                 yield AgentEvent("query_plan", plan)
             else:
-                yield AgentEvent(DONE, {"text": "结论", "sql": [], "citations": []})
+                if missing_table is None:
+                    yield AgentEvent(DONE, {"text": "结论", "sql": [], "citations": []})
+                else:
+                    from semantica_dataagent.agent_plugin import done_event
+
+                    draft = "结论\n\n## SQL（Doris）\n```sql\nSELECT 1\n```\n\n## SQL（Hive）\n```hive\nSELECT 2\n```"
+                    yield AgentEvent(TEXT_DELTA, {"text": draft})
+                    yield done_event(draft)
 
     runner = Runner()
     monkeypatch.setitem(agent_runner.RUNNERS, "pi", runner)
@@ -768,7 +822,26 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
     assert len(events[0][1]["rows"]) == 60
     assert events[0][1]["rows"][0] == ["private-value-0"]
     assert events[-1][0] == "done"
-    assert len(executions) == 1
+    if missing_table is None:
+        assert len(executions) == 1
+    else:
+        engine, dialect = ("presto", "hive") if missing_table else ("doris_ai", "doris")
+        assert executions == (["doris_ai", "presto"] if missing_table else ["doris_ai"])
+        assert events[0][1]["data_source"] == engine
+        assert events[0][1]["fallback_occurred"] is missing_table
+        quoted_field = '"total"' if missing_table else "`total`"
+        assert quoted_field in submitted[engine]
+        assert not any(name == TEXT_DELTA for name, _ in events)
+        expected_block = {
+            "sql": submitted[engine],
+            "dialect": dialect,
+            "executed": True,
+        }
+        assert events[0][1]["executed_sql"] == expected_block
+        assert events[-1][1]["sql"] == [expected_block]
+        assert events[-1][1]["text"] == (
+            "结论\n\n该表不在 Doris，已改查 Hive。" if missing_table else "结论"
+        )
     assert "sales" in runner.requests[1].prompt
     if interpret:
         assert "private-value-49" in runner.requests[1].prompt
@@ -790,11 +863,21 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
         == 404
     )
     detail = c.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()
-    assert detail["turns"][0]["answer"] == "结论"
+    assert detail["turns"][0]["answer"] == events[-1][1]["text"]
     assert detail["turns"][0]["effort"] == "high"
-    assert detail["turns"][0]["sql"] == [
-        {"sql": SEMANTIC_ORDERS_SQL, "dialect": "doris"}
-    ]
+    if missing_table is None:
+        assert detail["turns"][0]["sql"] == [{"sql": sql, "dialect": "doris"}]
+    else:
+        assert detail["turns"][0]["sql"] == [expected_block]
+        share = c.post(
+            f"/api/v1/conversations/{conversation_id}/share", headers=headers
+        )
+        assert share.status_code in {200, 201}, share.text
+        shared = c.get(f"/api/v1/shared/{share.json()['share_id']}")
+        assert shared.status_code == 200, shared.text
+        shared_turn = shared.json()["turns"][0]
+        assert shared_turn["answer"] == events[-1][1]["text"]
+        assert shared_turn["sql"] == [expected_block]
     assert detail["turns"][0]["has_validated_sql"] is True
     assert any(
         event["type"] == "query_result" for event in detail["turns"][0]["events"]

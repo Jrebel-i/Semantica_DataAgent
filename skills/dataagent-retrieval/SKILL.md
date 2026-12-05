@@ -43,10 +43,10 @@ Use this skill when a question needs warehouse knowledge or SQL. Retrieve before
    report the knowledge gap without SQL.
 7. Subject to step 6, when a relevant table exists, write one SQL statement in the requested
    dialect even if some fields or definitions are missing. Hive and Spark are syntax-check
-   dialects only: `validate_sql` returns a `dialect_notice` for them, and delivery and
-   execution use Doris. When the questioner requests Hive or Spark, say explicitly that only
-   the Doris version can be delivered and give the equivalent Doris SQL; do not silently
-   switch dialects. Use only fields confirmed by
+   dialects for `validate_sql`, which returns a `dialect_notice` for them.
+   Query plans use validated Doris SQL. The query service can fall back to Hive when Doris reports a
+   missing table. For a requested Hive or Spark variant, explain the Doris-first execution
+   policy. Use only fields confirmed by
    `describe_tables` or returned table metadata, never a column name inferred from
    convention or the metric name (for example, do not invent an `amount` column). State
    the assumptions and explain how the result differs from the requested metric. Then call
@@ -76,7 +76,8 @@ Use this skill when a question needs warehouse knowledge or SQL. Retrieve before
      user which condition cannot be applied and why, or call `request_clarification`.
      Good: keep `WHERE country = 'HK '` and repair the join. Bad: remove the airline
      filter and submit total sales.
-9. When the question asks for a computed answer, call `propose_query` with the Doris SQL and `metric_refs` after validation passes. Pass the exact published metric refs selected from retrieval for all calculations represented by the SQL. If planning returns `binding_ambiguous`, explain the candidate definitions and call `request_clarification` with the retrieved refs. Wait for the user’s selection, then update the SQL and resubmit with the selected refs. If the questioner requested Hive or Spark, state that only the Doris version can be delivered and show that Doris SQL before proposing it; the Hive or Spark text was syntax-checked only. The tool only creates a plan. Stop and wait for the questioner's confirmation; do not claim the query has run. Otherwise answer with the SQL and citations. Attach the exact `ref` values returned by the tools to each material claim. End the final answer with a short `引用：` line listing every ref used; an answer built from tool results must not omit references. Do not invent, shorten, or rewrite reference ids.
+9. When the question asks for a computed answer, call `propose_query` with the Doris SQL and `metric_refs` after validation passes. Pass the exact published metric refs selected from retrieval for all calculations represented by the SQL. If planning returns `binding_ambiguous`, explain the candidate definitions and call `request_clarification` with the retrieved refs. Wait for the user’s selection, then update the SQL and resubmit with the selected refs. The tool only creates a plan. Stop and wait for the questioner's confirmation; do not claim the query has run. Otherwise answer with the SQL and citations. Attach the exact `ref` values returned by the tools to each material claim. End the final answer with a short `引用：` line listing every ref used; an answer built from tool results must not omit references. Do not invent, shorten, or rewrite reference ids.
+   - After confirmed execution, explain the results. The application displays the actual SQL, its dialect, and any Doris-to-Hive fallback notice. Leave SQL text and SQL headings out of the interpretation.
    - For `binding_unresolved`, ask which published metric captures the user's intent and clarify the scope before resubmitting with the exact metric refs. If the user needs row-level detail or exploratory SQL, recommend the authenticated REST `POST /api/v1/queries/plan` with `semantic_mode: "manual"`. The requester needs a user credential with SQL permission and still confirms execution after planning.
    - For `cardinality_unknown`, explain which JOIN needs a confirmed relationship. Share the exact refs in `confirmable_relationships` with a knowledge administrator. They can inspect the review queue with `GET /api/v1/relationships/cardinality` and confirm a batch through `POST /api/v1/relationships/cardinality` with `{"declarations":[{"ref":"<relationship ref>","cardinality":"many_to_one"}]}`. Use the stored from-to direction and the failed plan’s project. Treat probed values as suggestions. A conflicting declaration for a confirmed relationship returns 409. If the list is empty, check the JOIN keys and published metric dependencies or clarify a question answerable by a published metric. For row-level exploration, suggest the same REST manual path. Retry semantic planning after confirmation or a change in question scope.
 
@@ -267,11 +268,10 @@ Keep the answer focused:
 
 1. State the chosen definition and scope, with document/table references.
 2. Name the exact tables and fields, with references.
-3. If validation passed, give the SQL in a fenced code block and state its dialect. The
-   final answer must literally contain the block, and the block must be the statement
-   that last passed `validate_sql`; saying that SQL was written or validated is not a
-   substitute for pasting it. If no relevant table exists or no statement passed
-   validation, explain why and do not present final SQL.
+3. For an answer that delivers SQL without running it, give the statement that last passed
+   `validate_sql` in a fenced code block and state its dialect. If no relevant table exists
+   or no statement passed validation, explain why and do not present final SQL. After
+   confirmed execution, explain the result and let the application display the executed SQL.
 4. Summarize `validate_sql` results. Mention any weak/unsupported join and ambiguity.
 5. Cite each conclusion with the returned reference ids and end with a `引用：` line that
    lists every ref used. If the knowledge base does not support the question, say so and
@@ -279,4 +279,4 @@ Keep the answer focused:
 
 ## Corrections and knowledge gaps
 
-When knowledge is incomplete but a relevant table exists, subject to step 6, attempt the best SQL that can be written using known fields, validate it, and include the complete SQL in a fenced code block in the final answer only when it passes validation (not only a summary); explicitly label the assumptions as such (in Chinese answers use “假设”), explain missing fields or definitions, and how the result differs from the requested metric. For example, a payment record count can be a clearly labelled partial result when the payment amount field is missing; do not pretend the count is an amount or invent a field that cannot pass validation. Then call `report_knowledge_gap` for the missing knowledge and, when reliable evidence shows a document or metadata comment is wrong, call `propose_correction` with its existing reference, replacement content or comment, and reason. A proposal awaits admin approval; do not treat it as already applied. If no relevant table exists or no statement using confirmed fields can pass validation, explain why and report the knowledge gap without presenting final SQL. Conflicting metric definitions still require clarification before choosing a definition or writing SQL.
+When knowledge is incomplete but a relevant table exists, subject to step 6, attempt the best SQL that can be written using known fields, and validate it. When delivering SQL without running it, include the complete validated SQL in a fenced code block. In either case, explicitly label the assumptions as such (in Chinese answers use “假设”), explain missing fields or definitions, and how the result differs from the requested metric. For example, a payment record count can be a clearly labelled partial result when the payment amount field is missing; do not pretend the count is an amount or invent a field that cannot pass validation. Then call `report_knowledge_gap` for the missing knowledge and, when reliable evidence shows a document or metadata comment is wrong, call `propose_correction` with its existing reference, replacement content or comment, and reason. A proposal awaits admin approval; do not treat it as already applied. If no relevant table exists or no statement using confirmed fields can pass validation, explain why and report the knowledge gap without presenting final SQL. Conflicting metric definitions still require clarification before choosing a definition or writing SQL.

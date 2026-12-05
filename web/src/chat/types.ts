@@ -32,7 +32,7 @@ export type SkillAuditView = components["schemas"]["SkillAuditView"];
 export type DocumentView =
   paths["/api/v1/document"]["get"]["responses"][200]["content"]["application/json"];
 
-export type SqlBlock = { sql: string; dialect?: string };
+export type SqlBlock = { sql: string; dialect?: string; executed?: boolean };
 export type Citation = { ref: string; type: string };
 export type CitationLabel = {
   kind: "table" | "document" | "lineage" | "concept" | "other";
@@ -103,6 +103,7 @@ export type QueryResult = {
   columns: string[];
   rows: unknown[][];
   row_count: number;
+  executed_sql?: SqlBlock;
 };
 export type LiveTurn = {
   turnId?: number;
