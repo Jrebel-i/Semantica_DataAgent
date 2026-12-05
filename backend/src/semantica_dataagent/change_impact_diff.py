@@ -215,10 +215,28 @@ def _schema_changes(old: Snapshot, new: Snapshot) -> list[Change]:
     return changes
 
 
+# Keep tokenization under the same deadline as AST comparison.
+_SQL_FINGERPRINT_WORKER = """
+import json
+import sys
+
+from sqlglot import tokenize
+
+from semantica_dataagent.change_impact_sql import fingerprint
+
+task = json.load(sys.stdin)
+result = fingerprint(task)
+if "ast" in result:
+    tokens = tokenize(task["sql"], read=result["dialect"])
+    result["comments"] = [comment for token in tokens for comment in token.comments]
+print(json.dumps(result))
+"""
+
+
 def _fingerprint(task: dict) -> dict:
     try:
         output = subprocess.run(
-            [sys.executable, "-m", "semantica_dataagent.change_impact_sql"],
+            [sys.executable, "-c", _SQL_FINGERPRINT_WORKER],
             input=json.dumps(task),
             text=True,
             capture_output=True,
@@ -310,4 +328,11 @@ def diff_snapshots(old: Snapshot, new: Snapshot) -> list[Change]:
                     outputs=outputs,
                 )
             )
+        elif before["sql"] != after["sql"]:
+            kind = (
+                "comment_only"
+                if prior.get("comments") != current.get("comments")
+                else "formatting_only"
+            )
+            changes.append(Change(kind, ref))
     return changes

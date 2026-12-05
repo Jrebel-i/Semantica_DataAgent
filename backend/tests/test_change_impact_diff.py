@@ -121,7 +121,9 @@ def test_unsupported_statement_falls_back_to_unconfirmed_sql():
 @pytest.mark.parametrize(
     ("old", "new", "kind"),
     [
-        ("SELECT a FROM t", "select  a\nfrom t ;", None),
+        ("SELECT a FROM t", "select  a\nfrom t ;", "formatting_only"),
+        ("SELECT a FROM t", "SELECT a /* currency */ FROM t", "comment_only"),
+        ("SELECT '--' FROM t", "select  '--' from t", "formatting_only"),
         ("SELECT a FROM t", "SELECT a/100 FROM t", "task_logic_changed"),
         ("SELECT a FROM t", "SELECT ( FROM", "task_sql_unconfirmed"),
     ],
@@ -221,6 +223,7 @@ def committed_pulls(request, env, monkeypatch):
     client, _, state, _ = env
     project, _, _ = request.getfixturevalue("pull_fixture")
     monkeypatch.delenv("DATAAGENT_IMPACT_LINEAGE_MAX_DEPTH", raising=False)
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
 
     def pull(field, sql):
         state["artifact"] = _artifact(field, sql)
@@ -393,9 +396,131 @@ def test_analysis_db_failure_rolls_back_and_concurrent_replay_writes_once(
 
 def test_lineage_depth_defaults_and_honors_configuration(monkeypatch):
     monkeypatch.delenv("DATAAGENT_IMPACT_LINEAGE_MAX_DEPTH", raising=False)
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
     assert project_context.impact_lineage_max_depth({}) == 2
     monkeypatch.setenv("DATAAGENT_IMPACT_LINEAGE_MAX_DEPTH", "1")
     assert project_context.impact_lineage_max_depth({}) == 1
     assert (
         project_context.impact_lineage_max_depth({"impact_lineage_max_depth": "4"}) == 4
     )
+
+
+def test_pruned_generation_suppresses_deletions_and_keeps_known_base(
+    committed_pulls, monkeypatch
+):
+    project, pull = committed_pulls
+    baseline = pull("total", "SELECT 1")
+    pull("amount", "SELECT 1")
+    with sessions()() as db:
+        run = db.query(ChangeImpactRun).filter_by(status="pending").one()
+        assert run.pre_change_snapshot_ref and run.pre_change_dependencies
+        run_id = run.id
+    with monkeypatch.context() as pruned:
+        pruned.setattr(project_context, "generation_is_readable", lambda *_: False)
+        assert impact.analyze_run(run_id)
+    with sessions()() as db:
+        result = db.get(ChangeImpactRun, run_id).analysis_result
+        assert result["snapshot_unavailable"]
+        assert not any(c["kind"].endswith("_deleted") for c in result["changes"])
+        assert (
+            db.get(EntityHealthStatus, (project, METRIC)).stale_reason
+            == "snapshot_unavailable"
+        )
+
+    pull("amount", "SELECT 2")
+    with sessions()() as db:
+        run = db.query(ChangeImpactRun).filter_by(status="pending").one()
+        assert run.base_commit == baseline
+        run_id = run.id
+    assert impact.analyze_run(run_id)
+    with sessions()() as db:
+        result = db.get(ChangeImpactRun, run_id).analysis_result
+        assert result["effective_base_commit"] == baseline
+        assert any(c["kind"] == "field_deleted" for c in result["changes"])
+
+
+def test_extended_snapshot_sets_barriers_and_drives_saved_lineage(
+    committed_pulls, monkeypatch
+):
+    from semantica_dataagent import knowledge
+
+    direct_metric = "metric:direct"
+    output_metric = "metric:consumer"
+    output_table = "table:lake.sales.output"
+    rows = [
+        {
+            "concept_ref": None,
+            "target_refs": [FIELD],
+            "metric_refs": [],
+            "metric_dependencies": [{"metric_ref": direct_metric, "role": "filter"}],
+        },
+        {
+            "concept_ref": None,
+            "target_refs": [output_table],
+            "metric_refs": [],
+            "metric_dependencies": [
+                {"metric_ref": output_metric, "role": "expression"}
+            ],
+            "task_ref": TASK,
+            "output_ref": output_table,
+        },
+    ]
+
+    class Graph:
+        def execute_query(self, query, params):
+            return {
+                "success": True,
+                "records": rows if "ossie_prefix" in params else [],
+            }
+
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: Graph())
+    project, pull = committed_pulls
+    pull("total", "SELECT 1")
+    pull("amount", "SELECT 2")
+    with sessions()() as db:
+        run = db.query(ChangeImpactRun).filter_by(status="pending").one()
+        run_id = run.id
+        assert run.pre_change_dependencies == rows
+        refs = {
+            row.entity_ref
+            for row in db.query(EntityHealthStatus).filter_by(
+                project_id=project, status="pending_analysis", impact_run_id=run_id
+            )
+        }
+        assert refs == {FIELD, direct_metric, TASK, output_table, output_metric}
+
+    assert impact.analyze_run(run_id)
+    with sessions()() as db:
+        result = db.get(ChangeImpactRun, run_id).analysis_result
+        assert {(i["entity_ref"], i["reason_type"]) for i in result["impacts"]} >= {
+            (direct_metric, "field_deleted"),
+            (output_metric, "task_logic_changed"),
+        }
+
+
+def test_graph_failure_during_pinned_lookup_suppresses_deletions(
+    committed_pulls, monkeypatch
+):
+    from semantica_dataagent import knowledge
+
+    project, pull = committed_pulls
+    pull("total", "SELECT 1")
+    pull("amount", "SELECT 1")
+    with sessions()() as db:
+        run_id = db.query(ChangeImpactRun.id).filter_by(status="pending").scalar()
+
+    class UnavailableGraph:
+        def execute_query(self, *_):
+            return {"success": False}
+
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: UnavailableGraph())
+    assert impact.analyze_run(run_id)
+    with sessions()() as db:
+        result = db.get(ChangeImpactRun, run_id).analysis_result
+        assert result["snapshot_unavailable"]
+        assert "pinned_lineage_unavailable" in result["warnings"]
+        assert not any(c["kind"].endswith("_deleted") for c in result["changes"])
+        assert (
+            db.get(EntityHealthStatus, (project, METRIC)).stale_reason
+            == "snapshot_unavailable"
+        )
