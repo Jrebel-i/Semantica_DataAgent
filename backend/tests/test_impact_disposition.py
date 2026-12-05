@@ -11,7 +11,6 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-
 from semantica_dataagent import (
     change_impact_service as impact,
 )
@@ -703,7 +702,7 @@ def test_query_plan_and_execution_attach_stale_warning(env, monkeypatch):
     plan = client.post(
         "/api/v1/queries/plan",
         params={"project": project},
-        json={"sql": "SELECT * FROM sales.orders"},
+        json={"semantic_mode": "manual", "sql": "SELECT * FROM sales.orders"},
     )
     assert plan.status_code == 200, plan.text
     assert plan.json()["warnings"] == [
@@ -735,9 +734,9 @@ def test_0067_grants_acknowledge_on_empty_upgrade_to_single_head(tmp_path):
 
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0067",)
+            ("0068",)
         ]
-    assert ScriptDirectory.from_config(config).get_heads() == ["0067"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["0068"]
     roles = _role_permissions(db_path)
     for role_id in ACKNOWLEDGE_ROLES[:-1]:
         assert roles[role_id].count(IMPACT_ACKNOWLEDGE) == 1
@@ -776,7 +775,7 @@ def test_0067_downgrade_removes_acknowledge_and_reupgrade_is_idempotent(tmp_path
     for role_id in ACKNOWLEDGE_ROLES:
         assert _role_permissions(db_path)[role_id].count(IMPACT_ACKNOWLEDGE) == 1
 
-    command.downgrade(config, "-1")
+    command.downgrade(config, "0066")
 
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [

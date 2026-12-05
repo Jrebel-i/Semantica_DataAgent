@@ -26,6 +26,7 @@ from semantica_dataagent.claude_runner import ClaudeRunner
 from semantica_dataagent.codex_runner import CodexRunner
 from semantica_dataagent.pi_runner import PiEventParser, PiRunner
 from semantica_dataagent.skill import read_skill
+from test_query_execution import SEMANTIC_ORDERS_SQL, _publish_orders
 
 FIXTURES = Path(__file__).parent / "fixtures"
 PNG = bytes.fromhex(
@@ -194,7 +195,7 @@ def test_pi_event_parser_emits_query_plan_from_tool_result():
 def test_online_query_plan_uses_persisted_tool_result_when_runner_summary_is_opaque(
     client, monkeypatch
 ):
-    from semantica_dataagent import agent_runner, knowledge, query_api, sql_validation
+    from semantica_dataagent import agent_runner, query_api, sql_validation
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
@@ -206,7 +207,7 @@ def test_online_query_plan_uses_persisted_tool_result_when_runner_summary_is_opa
         async def estimate(self, sql):
             return {"partitions": 3, "rows": 42}
 
-    monkeypatch.setattr(knowledge, "describe", lambda **_: [])
+    _publish_orders(monkeypatch)
     monkeypatch.setattr(
         sql_validation, "validate_sql", lambda *a, **kw: {"status": "pass"}
     )
@@ -226,7 +227,7 @@ def test_online_query_plan_uses_persisted_tool_result_when_runner_summary_is_opa
             with bind_mcp_context(
                 requester, request.conversation_id, str(request.turn_id)
             ):
-                await query_api.propose_query("SELECT 1")
+                await query_api.propose_query(SEMANTIC_ORDERS_SQL)
             yield AgentEvent(
                 TOOL_END,
                 {
@@ -261,7 +262,7 @@ def test_online_query_plan_uses_persisted_tool_result_when_runner_summary_is_opa
     emitted = _sse(response.text)
     assert [name for name, _ in emitted] == ["conversation", "tool_end", "query_plan"]
     assert emitted[-1][1]["estimated_rows"] == 42
-    assert emitted[-1][1]["sql"] == "SELECT 1"
+    assert emitted[-1][1]["sql"] == SEMANTIC_ORDERS_SQL
 
 
 def test_query_plan_stream_waits_for_confirmation_and_persists(client, monkeypatch):
@@ -368,7 +369,6 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
 ):
     from semantica_dataagent import (
         agent_runner,
-        knowledge,
         query_api,
         sql_validation,
         telemetry,
@@ -400,7 +400,7 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
                 "data": [[f"private-value-{index}"] for index in range(60)],
             }
 
-    monkeypatch.setattr(knowledge, "describe", lambda **_: [])
+    _publish_orders(monkeypatch)
     monkeypatch.setattr(
         sql_validation, "validate_sql", lambda *a, **kw: {"status": "pass"}
     )
@@ -430,7 +430,7 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
                 with bind_mcp_context(
                     requester, request.conversation_id, str(request.turn_id)
                 ):
-                    plan = await query_api.propose_query("SELECT 1")
+                    plan = await query_api.propose_query(SEMANTIC_ORDERS_SQL)
                 yield AgentEvent("query_plan", plan)
             else:
                 yield AgentEvent(DONE, {"text": "结论", "sql": [], "citations": []})
@@ -515,7 +515,9 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
     detail = c.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()
     assert detail["turns"][0]["answer"] == "结论"
     assert detail["turns"][0]["effort"] == "high"
-    assert detail["turns"][0]["sql"] == [{"sql": "SELECT 1", "dialect": "doris"}]
+    assert detail["turns"][0]["sql"] == [
+        {"sql": SEMANTIC_ORDERS_SQL, "dialect": "doris"}
+    ]
     assert detail["turns"][0]["has_validated_sql"] is True
     assert any(
         event["type"] == "query_result" for event in detail["turns"][0]["events"]
@@ -523,7 +525,7 @@ def test_confirmed_query_resumes_agent_and_respects_interpretation_setting(
 
 
 def test_deleting_conversation_removes_its_query_results(client, monkeypatch):
-    from semantica_dataagent import agent_runner, knowledge, query_api, sql_validation
+    from semantica_dataagent import agent_runner, query_api, sql_validation
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import Conversation, Turn, User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
@@ -541,7 +543,7 @@ def test_deleting_conversation_removes_its_query_results(client, monkeypatch):
         async def wait(self, key):
             return {"columns": ["value"], "data": [[123]]}
 
-    monkeypatch.setattr(knowledge, "describe", lambda **_: [])
+    _publish_orders(monkeypatch)
     monkeypatch.setattr(
         sql_validation, "validate_sql", lambda *a, **kw: {"status": "pass"}
     )
@@ -577,7 +579,7 @@ def test_deleting_conversation_removes_its_query_results(client, monkeypatch):
         db.flush()
         turn_id = turn.id
     with bind_mcp_context(requester, "conv-delete", str(turn_id)):
-        plan = asyncio.run(query_api.propose_query("SELECT 1"))
+        plan = asyncio.run(query_api.propose_query(SEMANTIC_ORDERS_SQL))
     assert (
         c.post(
             f"/api/v1/queries/{plan['id']}/execute", headers=headers, json={}
@@ -618,7 +620,7 @@ def test_deleting_conversation_removes_its_query_results(client, monkeypatch):
 def test_expired_online_confirmation_cannot_execute(client, monkeypatch):
     from datetime import UTC, datetime, timedelta
 
-    from semantica_dataagent import agent_runner, knowledge, query_api, sql_validation
+    from semantica_dataagent import agent_runner, query_api, sql_validation
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import QueryExecution, User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
@@ -639,7 +641,7 @@ def test_expired_online_confirmation_cannot_execute(client, monkeypatch):
         async def wait(self, key):
             return {"columns": ["value"], "data": [[123]]}
 
-    monkeypatch.setattr(knowledge, "describe", lambda **_: [])
+    _publish_orders(monkeypatch)
     monkeypatch.setattr(
         sql_validation, "validate_sql", lambda *a, **kw: {"status": "pass"}
     )
@@ -665,7 +667,7 @@ def test_expired_online_confirmation_cannot_execute(client, monkeypatch):
             with bind_mcp_context(
                 requester, request.conversation_id, str(request.turn_id)
             ):
-                plan = await query_api.propose_query("SELECT 1")
+                plan = await query_api.propose_query(SEMANTIC_ORDERS_SQL)
             yield AgentEvent("query_plan", plan)
 
     monkeypatch.setitem(agent_runner.RUNNERS, "pi", Runner())
@@ -709,7 +711,7 @@ def test_expired_online_confirmation_cannot_execute(client, monkeypatch):
 def test_query_plan_sql_survives_post_execution_disconnect_and_historical_rows(
     client, monkeypatch
 ):
-    from semantica_dataagent import agent_runner, knowledge, query_api, sql_validation
+    from semantica_dataagent import agent_runner, query_api, sql_validation
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import Conversation, Turn, TurnEvent, User, sessions
     from semantica_dataagent.mcp_context import bind_mcp_context
@@ -727,7 +729,7 @@ def test_query_plan_sql_survives_post_execution_disconnect_and_historical_rows(
         async def wait(self, key):
             return {"columns": ["value"], "data": [[99]]}
 
-    monkeypatch.setattr(knowledge, "describe", lambda **_: [])
+    _publish_orders(monkeypatch)
     monkeypatch.setattr(
         sql_validation, "validate_sql", lambda *a, **kw: {"status": "pass"}
     )
@@ -754,7 +756,7 @@ def test_query_plan_sql_survives_post_execution_disconnect_and_historical_rows(
                 with bind_mcp_context(
                     requester, request.conversation_id, str(request.turn_id)
                 ):
-                    plan = await query_api.propose_query("SELECT 7 AS answer")
+                    plan = await query_api.propose_query(SEMANTIC_ORDERS_SQL)
                 yield AgentEvent(
                     TOOL_END,
                     {
@@ -803,7 +805,7 @@ def test_query_plan_sql_survives_post_execution_disconnect_and_historical_rows(
     detail = c.get(f"/api/v1/conversations/{conv_id}", headers=headers).json()
     turn = detail["turns"][0]
     assert turn["status"] == "failed"
-    assert turn["sql"] == [{"sql": "SELECT 7 AS answer", "dialect": "doris"}]
+    assert turn["sql"] == [{"sql": SEMANTIC_ORDERS_SQL, "dialect": "doris"}]
     assert turn["has_validated_sql"] is True
     assert any(ev["type"] == "query_result" for ev in turn["events"])
 

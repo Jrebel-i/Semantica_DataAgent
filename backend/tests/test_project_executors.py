@@ -245,7 +245,7 @@ def test_project_scoped_plan_execute_poll_download_and_degradation(env, monkeypa
     plan_resp = c.post(
         f"/api/v1/queries/plan?project={proj_a}",
         headers=_headers(admin),
-        json={"sql": "SELECT id FROM shop.orders"},
+        json={"sql": "SELECT id FROM shop.orders", "semantic_mode": "manual"},
     )
     assert plan_resp.status_code == 200, plan_resp.text
     plan_data = plan_resp.json()
@@ -487,7 +487,7 @@ def test_strict_credential_separation_never_borrows_pull_instance_secret(
     plan_resp = c.post(
         f"/api/v1/queries/plan?project={proj_a}",
         headers=_headers(admin),
-        json={"sql": "SELECT 1"},
+        json={"sql": "SELECT 1", "semantic_mode": "manual"},
     )
     assert plan_resp.status_code == 200, plan_resp.text
     query_id = plan_resp.json()["id"]

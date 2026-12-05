@@ -74,7 +74,11 @@ def _configure(client, monkeypatch, plugin, tables=None):
 
 
 def _plan(c, headers, sql):
-    response = c.post("/api/v1/queries/plan", headers=headers, json={"sql": sql})
+    response = c.post(
+        "/api/v1/queries/plan",
+        headers=headers,
+        json={"sql": sql, "semantic_mode": "manual"},
+    )
     assert response.status_code == 200, response.text
     return response.json()["id"]
 

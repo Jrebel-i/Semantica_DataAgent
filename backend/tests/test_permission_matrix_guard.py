@@ -500,6 +500,15 @@ def test_four_preset_roles_and_legacy_compat_paths_matrix(tmp_path: Path, monkey
 
         _assert_mcp_role_matrix(c, tokens_by_role, pid, monkeypatch)
 
+        # A manual request must still satisfy the plan route's project permission.
+        rejected = c.post(
+            "/api/v1/queries/plan",
+            params={"project": pid},
+            headers=_h(km["token"]),
+            json={"sql": "SELECT 1", "semantic_mode": "manual", "source": "rest"},
+        )
+        assert rejected.status_code in {403, 404}
+
         # /api/v1/me accessible to all 4 roles
         for rname, tok in tokens_by_role.items():
             me = c.get("/api/v1/me", headers=_h(tok))

@@ -80,7 +80,10 @@ def check_query_executor(ctx):
             response = require(
                 ctx.rest.post(
                     "/api/v1/queries/plan",
-                    json={"sql": "SELECT * FROM shop.orders WHERE dt = '2025-01-01'"},
+                    json={
+                        "sql": "SELECT * FROM shop.orders WHERE dt = '2025-01-01'",
+                        "semantic_mode": "manual",
+                    },
                 ),
                 200,
             )
@@ -138,7 +141,10 @@ def check_query_executor(ctx):
             ctx.rest.post(
                 "/api/v1/queries/plan",
                 headers=user_headers,
-                json={"sql": "SELECT * FROM shop.orders WHERE dt = '2025-01-01'"},
+                json={
+                    "sql": "SELECT * FROM shop.orders WHERE dt = '2025-01-01'",
+                    "semantic_mode": "manual",
+                },
             ),
             200,
         )

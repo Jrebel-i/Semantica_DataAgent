@@ -20,7 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
@@ -34,6 +34,7 @@ from .db import (
     Project,
     QueryAudit,
     QueryExecution,
+    QueryPlanBinding,
     RevokedCredentialDigest,
     Turn,
     User,
@@ -43,6 +44,12 @@ from .db import (
 from .dtb_ai_gateway import column_names, query_engine_details, wait_for_query_result
 from .failure_diagnostics import safe_dtb_category, safe_query_stage
 from .permissions import effective_permissions, evaluate
+from .plan_gate import (
+    PlanSource,
+    evaluate_plan_gate,
+    project_revision,
+    resolve_plan_bindings,
+)
 from .plugins import ExecutorAuthenticationError, ExecutorError, configured
 from .project_api import require_query_project_access
 from .project_context import DEFAULT_PROJECT_ID, ProjectNotFound, project_is_frozen
@@ -60,6 +67,10 @@ logger = logging.getLogger(__name__)
 
 class PlanInput(BaseModel):
     sql: str = Field(min_length=1, max_length=100000)
+    metric_refs: list[Annotated[str, Field(min_length=1, max_length=2048)]] | None = (
+        Field(default=None, min_length=1, max_length=100)
+    )
+    semantic_mode: Literal["semantic", "manual"] = "semantic"
 
 
 class ExecuteInput(BaseModel):
@@ -616,28 +627,51 @@ async def plan(
     project = request.query_params.get("project")
     with sessions()() as db:
         resolved_project_id = _resolve_plan_project_id(db, project, user)
-    return await _create_plan(body, user, project_id=resolved_project_id)
+    return await _create_plan(body, user, source="rest", project_id=resolved_project_id)
 
 
 async def _create_plan(
-    body, user, conversation_id=None, turn_id=None, source=None, project_id=None
+    body: PlanInput,
+    user: Requester,
+    conversation_id=None,
+    turn_id=None,
+    *,
+    source: PlanSource,
+    project_id=None,
 ):
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
     _require_sql_execute_permission(
         user, resolved_project_id, not_found_detail="Project not found"
     )
     tree = _validate_sql(body.sql)
+    with sessions()() as db:
+        db.connection().exec_driver_sql("BEGIN")
+        revision = project_revision(db, resolved_project_id)
     try:
         tables, latest_partition = _partition_analysis(tree, project_id=project_id)
     except HTTPException:
         _call_config(resolved_project_id)
         raise
     plugin, config = _call_config(resolved_project_id)
+    bindings, gate_warnings = resolve_plan_bindings(
+        tree,
+        resolved_project_id,
+        revision,
+        source=source,
+        allow_manual=user.credential_type == "user",
+        requested_mode=body.semantic_mode,
+        metric_refs=body.metric_refs,
+    )
+    with sessions().begin() as db:
+        db.connection().exec_driver_sql("BEGIN")
+        evaluate_plan_gate(db, resolved_project_id, bindings, revision.token())
     estimate = await plugin.bind(config, "").estimate(body.sql)
     query_id = uuid.uuid4().hex
     from .change_impact_service import stale_query_warnings
 
-    warnings = stale_query_warnings(resolved_project_id, tables, body.sql)
+    warnings = gate_warnings + stale_query_warnings(
+        resolved_project_id, tables, body.sql
+    )
     plan_data = {
         "id": query_id,
         "sql": body.sql,
@@ -653,9 +687,14 @@ async def _create_plan(
         plan_data["warnings"] = warnings
     if latest_partition:
         plan_data["partition_selection"] = "latest_at_runtime"
-    if source:
+    if source == "mcp":
         plan_data["source"] = source
     with sessions().begin() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        evaluate_plan_gate(db, resolved_project_id, bindings, revision.token())
+        require_query_project_access(
+            db, resolved_project_id, user, permission="sql.execute"
+        )
         if conversation_id is not None:
             conversation = db.get(Conversation, conversation_id)
             turn = db.get(Turn, turn_id) if turn_id else None
@@ -675,13 +714,29 @@ async def _create_plan(
                 status="planned",
                 conversation_id=conversation_id,
                 turn_id=turn_id,
-                plan_data=json.dumps(plan_data, ensure_ascii=False),
+                plan_data=json.dumps(
+                    {**plan_data, "project_revision": revision.token()},
+                    ensure_ascii=False,
+                ),
             )
         )
+        if bindings:
+            db.flush()
+            db.add_all(
+                QueryPlanBinding(
+                    query_id=query_id,
+                    metric_ref=binding.metric_ref,
+                    version=binding.version,
+                    binding_source=binding.binding_source,
+                )
+                for binding in bindings
+            )
     return plan_data
 
 
-async def propose_query(sql: str, project_id: str | None = None) -> dict:
+async def propose_query(
+    sql: str, project_id: str | None = None, metric_refs: list[str] | None = None
+) -> dict:
     """Propose a validated Doris SQL query for the questioner to confirm.
 
     This creates a plan only; it does not execute the query. After proposing,
@@ -726,10 +781,11 @@ async def propose_query(sql: str, project_id: str | None = None) -> dict:
         raise ToolInvalidInput("Active conversation turn not found")
     try:
         return await _create_plan(
-            PlanInput(sql=sql),
+            PlanInput(sql=sql, metric_refs=metric_refs),
             user,
             conversation_id,
             int(supplied_turn) if supplied_turn else None,
+            source="conversation_mcp" if conversation_id else "mcp",
             project_id=project_id,
         )
     except HTTPException as exc:
@@ -744,6 +800,7 @@ async def execute_query(
     sql: str | None = None,
     confirmation_id: str | None = None,
     project_id: str | None = None,
+    metric_refs: list[str] | None = None,
 ) -> dict:
     """Plan SQL, then execute only after the user explicitly confirms the plan.
 
@@ -755,7 +812,9 @@ async def execute_query(
     from .mcp_context import current_conversation_id, current_requester
     from .mcp_contract import ToolInvalidInput, ToolUnavailable
 
-    if bool(sql) == bool(confirmation_id):
+    if bool(sql) == bool(confirmation_id) or (
+        confirmation_id and metric_refs is not None
+    ):
         raise ToolInvalidInput("请只提供 SQL 或确认 id")
     if current_conversation_id():
         raise ToolInvalidInput("在线查询须在会话中确认")
@@ -764,7 +823,10 @@ async def execute_query(
     try:
         if sql:
             return await _create_plan(
-                PlanInput(sql=sql), user, source="mcp", project_id=project_id
+                PlanInput(sql=sql, metric_refs=metric_refs),
+                user,
+                source="mcp",
+                project_id=project_id,
             )
         _cleanup_expired_conversation_results(confirmation_id, user)
         with sessions()() as db:
@@ -807,6 +869,17 @@ async def execute_query(
         raise ToolInvalidInput(str(exc.detail)) from exc
 
 
+def _claim_context(db, query_id, user, expected_project_id):
+    row = db.get(QueryExecution, query_id)
+    if row is None or row.owner_id != user.id:
+        raise HTTPException(404, "查询不存在")
+    saved_plan, project_id = _resolved_plan_project(db, row)
+    if expected_project_id is not None and project_id != expected_project_id:
+        raise HTTPException(404, "查询不存在")
+    require_query_project_access(db, project_id, user, permission="sql.execute")
+    return row, saved_plan, project_id
+
+
 async def _execute(
     query_id: str,
     body: ExecuteInput,
@@ -815,15 +888,17 @@ async def _execute(
     *,
     expected_project_id: str | None = None,
 ):
+    # Resolve executor plugins before acquiring SQLite's writer lock.
+    with sessions()() as db:
+        _, _, configured_project = _claim_context(
+            db, query_id, user, expected_project_id
+        )
+    plugin, config = _call_config(configured_project)
     with sessions().begin() as db:
-        row = db.get(QueryExecution, query_id)
-        if row is None or row.owner_id != user.id:
-            raise HTTPException(404, "查询不存在")
-        saved_plan, project_id = _resolved_plan_project(db, row)
-        if expected_project_id is not None and project_id != expected_project_id:
-            raise HTTPException(404, "查询不存在")
-        require_query_project_access(db, project_id, user, permission="sql.execute")
-        plugin, config = _call_config(project_id)
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        row, saved_plan, project_id = _claim_context(
+            db, query_id, user, configured_project
+        )
         limit = body.limit if body.limit is not None else config.get("row_limit", 1000)
         if limit > config.get("row_limit", 1000):
             raise HTTPException(422, "超过返回行数上限")
@@ -832,6 +907,18 @@ async def _execute(
         )
         if row.created_at.replace(tzinfo=UTC) <= cutoff:
             raise HTTPException(410, "查询确认已过期")
+        if row.status == "failed":
+            raise HTTPException(
+                409, {"code": "replan_required", "message": "执行失败，请重新规划"}
+            )
+        if row.status != "planned":
+            raise HTTPException(
+                409, {"code": "plan_already_claimed", "message": "查询已执行"}
+            )
+        bindings = db.scalars(
+            select(QueryPlanBinding).where(QueryPlanBinding.query_id == query_id)
+        ).all()
+        evaluate_plan_gate(db, project_id, bindings, saved_plan.get("project_revision"))
         secret = db.get(PersonalDtbToken, user.id)
         if secret is None:
             raise HTTPException(400, "请先在个人设置中保存 DTB / AI Gov Dev Key")
@@ -841,14 +928,16 @@ async def _execute(
             update(QueryExecution)
             .where(
                 QueryExecution.id == query_id,
-                QueryExecution.status.in_(("planned", "failed")),
+                QueryExecution.status == "planned",
                 QueryExecution.created_at > cutoff,
             )
             .values(status="running")
             .execution_options(synchronize_session=False)
         ).rowcount
         if not claimed:
-            raise HTTPException(409, "查询已执行")
+            raise HTTPException(
+                409, {"code": "plan_claim_conflict", "message": "无法认领查询计划"}
+            )
     started = time.monotonic()
     status, result, key = "failed", None, None
     stage, category = "unknown", "unknown"

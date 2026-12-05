@@ -62,7 +62,9 @@ def check_latest_partition_query(ctx):
             "WHERE o.dt = (SELECT MAX(dt) FROM shop.orders) "
             "AND o.dt >= '2025-01-01'"
         )
-        response = ctx.rest.post("/api/v1/queries/plan", json={"sql": sql})
+        response = ctx.rest.post(
+            "/api/v1/queries/plan", json={"sql": sql, "semantic_mode": "manual"}
+        )
         ctx.require(response.status_code == 200, response.text)
         plan = response.json()
         ctx.require(
