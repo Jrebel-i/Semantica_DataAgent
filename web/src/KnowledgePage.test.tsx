@@ -2357,3 +2357,34 @@ test("术语树待审批角标按项目和目标计数，分组包含尚未展�
     "/api/v1/corrections?project=retail",
   ]);
 });
+
+test.each([
+  [
+    {
+      entity_keys: ["field:orders.id"],
+      time: { unit: "day", timezone: "Asia/Shanghai" },
+    },
+    "field:orders.id · day (Asia/Shanghai)",
+  ],
+  ["order", "order"],
+  [{ description: "按订单", legacy_unstructured: true }, "按订单"],
+  [{ entity_keys: [], time: null }, "全局标量"],
+  ["{malformed grain JSON", "{malformed grain JSON"],
+  [{ entity_keys: [{ invalid: true }], time: { unit: {} } }, "粒度未知"],
+])("概念详情可安全展示粒度 %j", async (grain, expected) => {
+  localStorage.setItem(PROJECT_STORAGE_KEY, "retail");
+  installFetch([], [], undefined, [project("retail", "Retail")], (url) =>
+    url.pathname.endsWith("/concepts")
+      ? Response.json({ total: 1, items: [retailOrders] })
+      : Response.json({
+          ...retailDetail,
+          metrics: [{ ...retailDetail.metrics[0], grain }],
+        }),
+  );
+  render(<KnowledgePage token="token" messages={getMessages("zh")} />);
+  await expandKnowledgeGroup("业务术语 (1)");
+  fireEvent.click(await screen.findByRole("button", { name: /零售订单/ }));
+  expect(
+    await within(screen.getByRole("main")).findByText(expected),
+  ).toBeTruthy();
+});

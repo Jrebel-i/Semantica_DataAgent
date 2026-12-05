@@ -12,10 +12,14 @@ import os
 import time
 import uuid
 from datetime import UTC, datetime, timedelta
+from functools import cache
+from itertools import pairwise
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
 import sqlglot
+import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
@@ -24,12 +28,17 @@ from sqlalchemy import select, update
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
 
-from . import knowledge
+from . import knowledge, project_context
+from .api_time import UtcDatetime
 from .auth import Requester, _authenticated, admin, bearer, current_requester
 from .crypto import decrypt
 from .db import (
     AgentCredential,
+    Build,
     Conversation,
+    CorrectionProposal,
+    DocumentExtractionJob,
+    DocumentExtractionWatermark,
     PersonalDtbToken,
     Project,
     QueryAudit,
@@ -43,7 +52,7 @@ from .db import (
 )
 from .dtb_ai_gateway import column_names, query_engine_details, wait_for_query_result
 from .failure_diagnostics import safe_dtb_category, safe_query_stage
-from .permissions import effective_permissions, evaluate
+from .permissions import QUERY_PROVENANCE_PERMISSION, effective_permissions, evaluate
 from .plan_gate import (
     PlanSource,
     evaluate_plan_gate,
@@ -54,6 +63,9 @@ from .plugins import ExecutorAuthenticationError, ExecutorError, configured
 from .project_api import require_query_project_access
 from .project_context import DEFAULT_PROJECT_ID, ProjectNotFound, project_is_frozen
 from .project_context import project_type as _project_type
+from .proposal_suppression import trigger_evidence
+from .semantic_overrides import OVERRIDE_RELATIVE_PATH, normalize_override_document
+from .source_directory import git, relative
 from .table_catalog import (
     executable_name,
     match_table,
@@ -1340,26 +1352,29 @@ def audit(_: Annotated[str, Depends(admin)]):
         ]
 
 
+def _owned_query_history(db, query_id, user, *, permission):
+    row = db.get(QueryExecution, query_id)
+    if row is None or row.owner_id != user.id:
+        raise HTTPException(404, "查询不存在")
+    saved_plan, project_id = _resolved_plan_project(db, row)
+    try:
+        require_query_project_access(
+            db, project_id, user, permission=permission, allow_archived=True
+        )
+    except HTTPException as exc:
+        if exc.status_code == 403:
+            raise HTTPException(404, "查询不存在") from None
+        raise
+    return row, saved_plan, project_id
+
+
 @router.get("/api/v1/queries/{query_id}")
 def get_result(query_id: str, user: Annotated[Requester, Depends(current_requester)]):
     _cleanup_expired_conversation_results(query_id, user)
     with sessions()() as db:
-        row = db.get(QueryExecution, query_id)
-        if row is None or row.owner_id != user.id:
-            raise HTTPException(404, "查询不存在")
-        saved_plan, project_id = _resolved_plan_project(db, row)
-        try:
-            require_query_project_access(
-                db,
-                project_id,
-                user,
-                permission="history.read_own",
-                allow_archived=True,
-            )
-        except HTTPException as exc:
-            if exc.status_code == 403:
-                raise HTTPException(404, "查询不存在") from None
-            raise
+        row, saved_plan, project_id = _owned_query_history(
+            db, query_id, user, permission="history.read_own"
+        )
         result = json.loads(row.rows) if row.rows else None
         row_limit = saved_plan.get("row_limit", 1000)
         try:
@@ -1680,3 +1695,360 @@ async def download(
         media_type=content_type or "application/octet-stream",
         headers={"Content-Disposition": f'attachment; filename="query.{format}"'},
     )
+
+
+class ProvenanceQuery(BaseModel):
+    id: str
+    project_id: str
+    status: str
+    created_at: UtcDatetime
+
+
+class ProvenanceMarkdownSection(BaseModel):
+    doc_path: str
+    chunk_ref: str
+    section: str
+    chunk_sha256: str
+    content_version: str
+    upload_commit: str
+
+
+class ProvenanceGitCommit(BaseModel):
+    sha: str
+    paths: list[str]
+    source_change_sha: str | None
+    md_section: ProvenanceMarkdownSection | None
+
+
+class ProvenanceBuild(BaseModel):
+    id: int
+    generation: str
+    git_commit: ProvenanceGitCommit | None
+
+
+class ProvenanceApproval(BaseModel):
+    origin: str | None
+    tier: str
+    reviewed_at: UtcDatetime | None
+    commit_sha: str
+    revert_commit_sha: str | None
+    reverted_at: UtcDatetime | None
+    build: ProvenanceBuild
+
+
+class ProvenanceProposal(BaseModel):
+    id: str
+    source: str
+    status: str
+    approval: ProvenanceApproval
+
+
+class MetricVersionSnapshot(BaseModel):
+    version: str
+    source_type: Literal["ossie", "override", "canonical", "unknown"]
+    paths: list[str]
+    origin_proposal: ProvenanceProposal | None
+    origin_note: Literal["无提案来源", "提案来源无法核实"] | None
+    build: ProvenanceBuild | None
+
+
+class ProvenanceBinding(BaseModel):
+    metric_ref: str
+    binding_source: Literal["explicit", "inferred"]
+    metric_version_snapshot: MetricVersionSnapshot
+
+
+class QueryProvenance(BaseModel):
+    query: ProvenanceQuery
+    plan_bindings: list[ProvenanceBinding]
+
+
+def _metric_sources(project_id, generation, bindings):
+    """Read source metadata only for the exact generation and bound version."""
+    if not isinstance(generation, str) or not bindings:
+        return {}
+    versions = {binding.metric_ref: binding.version for binding in bindings}
+    try:
+        values = project_context.with_generation(
+            project_context.current_project(project_id).values, generation
+        )
+        rows = knowledge.execute(
+            knowledge.read_graph(values),
+            """
+            MATCH (m:SDAMetricDefinition {generation:$generation})
+            WHERE m.ref IN $refs
+            RETURN m.ref AS ref, m.definition_version AS version,
+                   m.source AS source, m.source_file AS source_file,
+                   m.source_files AS source_files
+            """,
+            {"generation": generation, "refs": list(versions)},
+        )
+    except (knowledge.StorageUnavailable, RuntimeError, ValueError, OSError):
+        logger.warning(
+            "Metric provenance source snapshot unavailable for %s", project_id
+        )
+        return {}
+
+    sources = {}
+    for row in rows:
+        if row["ref"] not in versions or versions[row["ref"]] != row["version"]:
+            continue
+        paths = []
+        for path in [row["source_file"], *(row["source_files"] or [])]:
+            if not isinstance(path, str):
+                continue
+            try:
+                paths.append(str(relative(path)))
+            except ValueError:
+                continue
+        sources[row["ref"]] = {
+            "version": row["version"],
+            "source": row["source"],
+            "paths": sorted(set(paths)),
+        }
+    return sources
+
+
+def _markdown_section(db, proposal):
+    evidence = trigger_evidence(proposal.gate_report)
+    run = evidence.get("discovery_run_id")
+    if not isinstance(run, str) or not run.startswith("upload:"):
+        return None
+    try:
+        job = db.get(DocumentExtractionJob, int(run.removeprefix("upload:")))
+    except (ValueError, OverflowError):
+        return None
+    if job is None or job.project_id != proposal.project_id:
+        return None
+    generation = evidence.get("upload_generation")
+    chunk_ref = evidence.get("chunk_ref")
+    if not isinstance(generation, str) or not isinstance(chunk_ref, str):
+        return None
+    mark = db.get(
+        DocumentExtractionWatermark,
+        (proposal.project_id, generation, job.doc_path, chunk_ref),
+    )
+    if (
+        mark is None
+        or mark.content_version != evidence.get("upload_content_version")
+        or mark.chunk_sha256 != evidence.get("chunk_sha256")
+        or mark.section != evidence.get("section")
+        or not any(
+            entry.get("proposal_id") == proposal.id for entry in mark.disposition
+        )
+    ):
+        return None
+    return ProvenanceMarkdownSection(
+        doc_path=mark.doc_path,
+        chunk_ref=mark.chunk_ref,
+        section=mark.section,
+        chunk_sha256=mark.chunk_sha256,
+        content_version=mark.content_version,
+        upload_commit=job.source_commit,
+    )
+
+
+def _provenance_bindings(db, project_id, saved_plan, bindings):
+    revision = saved_plan.get("project_revision")
+    if not isinstance(revision, list) or len(revision) != 4:
+        revision = [None] * 4
+    generation, build_id, _, _ = revision
+    build = (
+        db.scalar(
+            select(Build).filter_by(
+                id=build_id,
+                project_id=project_id,
+                generation=generation,
+                status="succeeded",
+            )
+        )
+        if type(build_id) is int and isinstance(generation, str)
+        else None
+    )
+    sources = _metric_sources(project_id, generation, bindings) if build else {}
+
+    directory = project_context.source_directory_value(project_id) if build else None
+    root = Path(directory).expanduser() if directory else None
+
+    @cache
+    def path_history(path):
+        return (
+            git(
+                root,
+                "log",
+                "--first-parent",
+                "--full-history",
+                "-101",
+                "--format=%H",
+                build.source_commit,
+                "--",
+                path,
+            )
+            .decode()
+            .splitlines()
+        )
+
+    try:
+        source_hashes = json.loads(build.source_hashes or "{}") if build else {}
+    except ValueError:
+        source_hashes = {}
+    if not isinstance(source_hashes, dict):
+        source_hashes = {}
+
+    @cache
+    def committed_source(path):
+        data = git(root, "show", f"{build.source_commit}:{path}")
+        return hashlib.sha256(data).hexdigest() == source_hashes.get(path)
+
+    @cache
+    def override_metrics(commit):
+        return normalize_override_document(
+            yaml.safe_load(git(root, "show", f"{commit}:{OVERRIDE_RELATIVE_PATH}"))
+        )["metrics"]
+
+    def source_change(binding, source_type, paths):
+        if not (build and build.source_commit and root and (root / ".git").is_dir()):
+            return None
+        try:
+            if source_type == "override":
+                if not committed_source(OVERRIDE_RELATIVE_PATH):
+                    return None
+                slug = binding.metric_ref.removeprefix("metric:")
+                entry = override_metrics(build.source_commit).get(slug)
+                if entry is None:
+                    return None
+                history = path_history(OVERRIDE_RELATIVE_PATH)
+                for newer, older in pairwise(history):
+                    if override_metrics(older).get(slug) != entry:
+                        return newer
+                if history and len(history) < 101:
+                    return history[-1]
+            elif len(paths) == 1 and committed_source(paths[0]):
+                history = path_history(paths[0])
+                return history[0] if history else None
+        except (OSError, ValueError, yaml.YAMLError):
+            return None
+        return None
+
+    result = []
+    for binding in bindings:
+        source = sources.get(binding.metric_ref)
+        if not isinstance(source, dict) or source.get("version") != binding.version:
+            source = {}
+        source_type = {
+            "ossie": "ossie",
+            "overrides": "override",
+            "canonical": "canonical",
+        }.get(source.get("source"), "canonical" if source else "unknown")
+        paths = source.get("paths", [])
+        if source_type == "override" and OVERRIDE_RELATIVE_PATH not in paths:
+            paths = sorted([*paths, OVERRIDE_RELATIVE_PATH])
+        change_sha = source_change(binding, source_type, paths)
+        proposal = _origin_proposal(
+            db, project_id, binding, source_type, paths, change_sha
+        )
+        build_view = None
+        if build is not None:
+            commit = None
+            if build.source_commit:
+                commit = ProvenanceGitCommit(
+                    sha=build.source_commit,
+                    paths=paths,
+                    source_change_sha=change_sha,
+                    md_section=_markdown_section(db, proposal) if proposal else None,
+                )
+            build_view = ProvenanceBuild(
+                id=build.id, generation=generation, git_commit=commit
+            )
+        origin = None
+        if proposal and build_view:
+            origin = ProvenanceProposal(
+                id=proposal.id,
+                source=proposal.source,
+                status=proposal.status,
+                approval=ProvenanceApproval(
+                    origin=proposal.approval_origin,
+                    tier=proposal.approval_tier,
+                    reviewed_at=proposal.reviewed_at,
+                    commit_sha=proposal.commit_sha,
+                    revert_commit_sha=proposal.revert_commit_sha,
+                    reverted_at=proposal.reverted_at,
+                    build=build_view,
+                ),
+            )
+        result.append(
+            ProvenanceBinding(
+                metric_ref=binding.metric_ref,
+                binding_source=binding.binding_source,
+                metric_version_snapshot=MetricVersionSnapshot(
+                    version=binding.version,
+                    source_type=source_type,
+                    paths=paths,
+                    origin_proposal=origin,
+                    origin_note=(
+                        None
+                        if origin
+                        else "无提案来源"
+                        if change_sha
+                        else "提案来源无法核实"
+                    ),
+                    build=build_view if origin is None else None,
+                ),
+            )
+        )
+    return result
+
+
+def _origin_proposal(db, project_id, binding, source_type, paths, change_sha):
+    if not change_sha:
+        return None
+    candidates = db.scalars(
+        select(CorrectionProposal).where(
+            CorrectionProposal.project_id == project_id,
+            CorrectionProposal.commit_sha == change_sha,
+            CorrectionProposal.status.in_(("approved", "auto_applied", "reverted")),
+        )
+    )
+    matches = []
+    for row in candidates:
+        if source_type == "override" and row.source_path == OVERRIDE_RELATIVE_PATH:
+            try:
+                metrics = normalize_override_document(
+                    json.loads(row.structured_patch or "{}")
+                )["metrics"]
+            except ValueError:
+                continue
+            if binding.metric_ref.removeprefix("metric:") in metrics:
+                matches.append(row)
+        elif (
+            source_type == "ossie"
+            and row.target_kind == "ossie"
+            and row.source_path in paths
+        ):
+            matches.append(row)
+    return matches[0] if len(matches) == 1 else None
+
+
+@router.get("/api/v1/queries/{query_id}/provenance", response_model=QueryProvenance)
+def get_provenance(
+    query_id: str, user: Annotated[Requester, Depends(current_requester)]
+):
+    with sessions()() as db:
+        db.connection().exec_driver_sql("BEGIN")
+        row, saved_plan, project_id = _owned_query_history(
+            db, query_id, user, permission=QUERY_PROVENANCE_PERMISSION
+        )
+        bindings = db.scalars(
+            select(QueryPlanBinding)
+            .filter_by(query_id=query_id)
+            .order_by(QueryPlanBinding.metric_ref)
+        ).all()
+        return QueryProvenance(
+            query=ProvenanceQuery(
+                id=row.id,
+                project_id=project_id,
+                status=row.status,
+                created_at=row.created_at,
+            ),
+            plan_bindings=_provenance_bindings(db, project_id, saved_plan, bindings),
+        )

@@ -1968,6 +1968,10 @@
                 "type": "string"
               },
               {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
                 "type": "null"
               }
             ],
@@ -6102,6 +6106,124 @@
         "title": "HistoricalTicketView",
         "type": "object"
       },
+      "ImpactAcknowledge": {
+        "additionalProperties": false,
+        "properties": {
+          "impact_run_id": {
+            "exclusiveMinimum": 0.0,
+            "title": "Impact Run Id",
+            "type": "integer"
+          },
+          "reason_type": {
+            "enum": [
+              "task_logic_changed",
+              "schema_drift"
+            ],
+            "title": "Reason Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "impact_run_id",
+          "reason_type"
+        ],
+        "title": "ImpactAcknowledge",
+        "type": "object"
+      },
+      "JobView": {
+        "properties": {
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Id"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "doc_path": {
+            "title": "Doc Path",
+            "type": "string"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "source_commit": {
+            "title": "Source Commit",
+            "type": "string"
+          },
+          "stage": {
+            "enum": [
+              "build",
+              "extraction"
+            ],
+            "readOnly": true,
+            "title": "Stage",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "skipped"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source_commit",
+          "doc_path",
+          "status",
+          "generation",
+          "batch_id",
+          "created_at",
+          "updated_at",
+          "message",
+          "stage"
+        ],
+        "title": "JobView",
+        "type": "object"
+      },
       "MeView": {
         "properties": {
           "name": {
@@ -6135,6 +6257,76 @@
           "permissions"
         ],
         "title": "MeView",
+        "type": "object"
+      },
+      "MetricVersionSnapshot": {
+        "properties": {
+          "build": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProvenanceBuild"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "origin_note": {
+            "anyOf": [
+              {
+                "enum": [
+                  "无提案来源",
+                  "提案来源无法核实"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin Note"
+          },
+          "origin_proposal": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProvenanceProposal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "source_type": {
+            "enum": [
+              "ossie",
+              "override",
+              "canonical",
+              "unknown"
+            ],
+            "title": "Source Type",
+            "type": "string"
+          },
+          "version": {
+            "title": "Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "version",
+          "source_type",
+          "paths",
+          "origin_proposal",
+          "origin_note",
+          "build"
+        ],
+        "title": "MetricVersionSnapshot",
         "type": "object"
       },
       "ModelCapability": {
@@ -6217,6 +6409,33 @@
       },
       "PlanInput": {
         "properties": {
+          "metric_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "maxLength": 2048,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                "maxItems": 100,
+                "minItems": 1,
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric Refs"
+          },
+          "semantic_mode": {
+            "default": "semantic",
+            "enum": [
+              "semantic",
+              "manual"
+            ],
+            "title": "Semantic Mode",
+            "type": "string"
+          },
           "sql": {
             "maxLength": 100000,
             "minLength": 1,
@@ -7275,6 +7494,46 @@
       },
       "ProposalView": {
         "properties": {
+          "approval_origin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "human",
+                  "auto_l1"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approval Origin"
+          },
+          "approval_tier": {
+            "default": "manual",
+            "enum": [
+              "auto",
+              "manual"
+            ],
+            "title": "Approval Tier",
+            "type": "string"
+          },
+          "auto_applied": {
+            "default": false,
+            "title": "Auto Applied",
+            "type": "boolean"
+          },
+          "batch_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Batch Id"
+          },
           "commit_sha": {
             "anyOf": [
               {
@@ -7476,6 +7735,271 @@
           "created_at"
         ],
         "title": "ProposalView",
+        "type": "object"
+      },
+      "ProvenanceApproval": {
+        "properties": {
+          "build": {
+            "$ref": "#/components/schemas/ProvenanceBuild"
+          },
+          "commit_sha": {
+            "title": "Commit Sha",
+            "type": "string"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
+          "revert_commit_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revert Commit Sha"
+          },
+          "reverted_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reverted At"
+          },
+          "reviewed_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed At"
+          },
+          "tier": {
+            "title": "Tier",
+            "type": "string"
+          }
+        },
+        "required": [
+          "origin",
+          "tier",
+          "reviewed_at",
+          "commit_sha",
+          "revert_commit_sha",
+          "reverted_at",
+          "build"
+        ],
+        "title": "ProvenanceApproval",
+        "type": "object"
+      },
+      "ProvenanceBinding": {
+        "properties": {
+          "binding_source": {
+            "enum": [
+              "explicit",
+              "inferred"
+            ],
+            "title": "Binding Source",
+            "type": "string"
+          },
+          "metric_ref": {
+            "title": "Metric Ref",
+            "type": "string"
+          },
+          "metric_version_snapshot": {
+            "$ref": "#/components/schemas/MetricVersionSnapshot"
+          }
+        },
+        "required": [
+          "metric_ref",
+          "binding_source",
+          "metric_version_snapshot"
+        ],
+        "title": "ProvenanceBinding",
+        "type": "object"
+      },
+      "ProvenanceBuild": {
+        "properties": {
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "git_commit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProvenanceGitCommit"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "generation",
+          "git_commit"
+        ],
+        "title": "ProvenanceBuild",
+        "type": "object"
+      },
+      "ProvenanceGitCommit": {
+        "properties": {
+          "md_section": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ProvenanceMarkdownSection"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "sha": {
+            "title": "Sha",
+            "type": "string"
+          },
+          "source_change_sha": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Change Sha"
+          }
+        },
+        "required": [
+          "sha",
+          "paths",
+          "source_change_sha",
+          "md_section"
+        ],
+        "title": "ProvenanceGitCommit",
+        "type": "object"
+      },
+      "ProvenanceMarkdownSection": {
+        "properties": {
+          "chunk_ref": {
+            "title": "Chunk Ref",
+            "type": "string"
+          },
+          "chunk_sha256": {
+            "title": "Chunk Sha256",
+            "type": "string"
+          },
+          "content_version": {
+            "title": "Content Version",
+            "type": "string"
+          },
+          "doc_path": {
+            "title": "Doc Path",
+            "type": "string"
+          },
+          "section": {
+            "title": "Section",
+            "type": "string"
+          },
+          "upload_commit": {
+            "title": "Upload Commit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "doc_path",
+          "chunk_ref",
+          "section",
+          "chunk_sha256",
+          "content_version",
+          "upload_commit"
+        ],
+        "title": "ProvenanceMarkdownSection",
+        "type": "object"
+      },
+      "ProvenanceProposal": {
+        "properties": {
+          "approval": {
+            "$ref": "#/components/schemas/ProvenanceApproval"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "source",
+          "status",
+          "approval"
+        ],
+        "title": "ProvenanceProposal",
+        "type": "object"
+      },
+      "ProvenanceQuery": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "status",
+          "created_at"
+        ],
+        "title": "ProvenanceQuery",
         "type": "object"
       },
       "ProviderCreate": {
@@ -8373,6 +8897,39 @@
           "secret_keys"
         ],
         "title": "PullerPluginView",
+        "type": "object"
+      },
+      "QueryProvenance": {
+        "properties": {
+          "plan_bindings": {
+            "items": {
+              "$ref": "#/components/schemas/ProvenanceBinding"
+            },
+            "title": "Plan Bindings",
+            "type": "array"
+          },
+          "query": {
+            "$ref": "#/components/schemas/ProvenanceQuery"
+          }
+        },
+        "required": [
+          "query",
+          "plan_bindings"
+        ],
+        "title": "QueryProvenance",
+        "type": "object"
+      },
+      "RecoveryResult": {
+        "properties": {
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "queued"
+        ],
+        "title": "RecoveryResult",
         "type": "object"
       },
       "RelationshipLink": {
@@ -13233,6 +13790,141 @@
         "summary": "Document Route"
       }
     },
+    "/api/v1/documents/extraction-jobs": {
+      "get": {
+        "operationId": "document_extraction_jobs_api_v1_documents_extraction_jobs_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "before",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "exclusiveMinimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Before"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/JobView"
+                  },
+                  "title": "Response Document Extraction Jobs Api V1 Documents Extraction Jobs Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Document Extraction Jobs"
+      }
+    },
+    "/api/v1/documents/extraction-jobs/recover": {
+      "post": {
+        "operationId": "recover_document_extraction_jobs_api_v1_documents_extraction_jobs_recover_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Recover Document Extraction Jobs"
+      }
+    },
     "/api/v1/eval-questions": {
       "get": {
         "operationId": "list_eval_questions_api_v1_eval_questions_get",
@@ -14041,6 +14733,74 @@
           }
         ],
         "summary": "Update Historical Ticket"
+      }
+    },
+    "/api/v1/impact/entities/{entity_ref}/acknowledge": {
+      "post": {
+        "operationId": "acknowledge_impact_api_v1_impact_entities__entity_ref__acknowledge_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "entity_ref",
+            "required": true,
+            "schema": {
+              "title": "Entity Ref",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ImpactAcknowledge"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Acknowledge Impact"
       }
     },
     "/api/v1/knowledge-gaps": {
@@ -17211,6 +17971,50 @@
           }
         ],
         "summary": "Execute"
+      }
+    },
+    "/api/v1/queries/{query_id}/provenance": {
+      "get": {
+        "operationId": "get_provenance_api_v1_queries__query_id__provenance_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "query_id",
+            "required": true,
+            "schema": {
+              "title": "Query Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryProvenance"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Provenance"
       }
     },
     "/api/v1/query-audit": {

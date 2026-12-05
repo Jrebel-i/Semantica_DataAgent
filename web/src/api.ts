@@ -699,6 +699,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/documents/extraction-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Document Extraction Jobs */
+        get: operations["document_extraction_jobs_api_v1_documents_extraction_jobs_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/documents/extraction-jobs/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Recover Document Extraction Jobs */
+        post: operations["recover_document_extraction_jobs_api_v1_documents_extraction_jobs_recover_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/eval-questions": {
         parameters: {
             query?: never;
@@ -855,6 +889,23 @@ export interface paths {
         head?: never;
         /** Update Historical Ticket */
         patch: operations["update_historical_ticket_api_v1_historical_tickets__slug__patch"];
+        trace?: never;
+    };
+    "/api/v1/impact/entities/{entity_ref}/acknowledge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge Impact */
+        post: operations["acknowledge_impact_api_v1_impact_entities__entity_ref__acknowledge_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/knowledge-gaps": {
@@ -1652,6 +1703,23 @@ export interface paths {
         put?: never;
         /** Execute */
         post: operations["execute_api_v1_queries__query_id__execute_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/queries/{query_id}/provenance": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Provenance */
+        get: operations["get_provenance_api_v1_queries__query_id__provenance_get"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -2728,7 +2796,9 @@ export interface components {
             /** Expression */
             expression: string;
             /** Grain */
-            grain?: string | null;
+            grain?: string | {
+                [key: string]: unknown;
+            } | null;
             /** Name */
             name: string;
             /** Ref */
@@ -4173,6 +4243,51 @@ export interface components {
              */
             updated_at: string;
         };
+        /** ImpactAcknowledge */
+        ImpactAcknowledge: {
+            /** Impact Run Id */
+            impact_run_id: number;
+            /**
+             * Reason Type
+             * @enum {string}
+             */
+            reason_type: "task_logic_changed" | "schema_drift";
+        };
+        /** JobView */
+        JobView: {
+            /** Batch Id */
+            batch_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Doc Path */
+            doc_path: string;
+            /** Generation */
+            generation: string | null;
+            /** Id */
+            id: number;
+            /** Message */
+            message: string | null;
+            /** Source Commit */
+            source_commit: string;
+            /**
+             * Stage
+             * @enum {string}
+             */
+            readonly stage: "build" | "extraction";
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "pending" | "queued" | "running" | "succeeded" | "failed" | "skipped";
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /** MeView */
         MeView: {
             /** Name */
@@ -4186,6 +4301,22 @@ export interface components {
             role: "user" | "admin";
             /** User Id */
             user_id: string;
+        };
+        /** MetricVersionSnapshot */
+        MetricVersionSnapshot: {
+            build: components["schemas"]["ProvenanceBuild"] | null;
+            /** Origin Note */
+            origin_note: ("无提案来源" | "提案来源无法核实") | null;
+            origin_proposal: components["schemas"]["ProvenanceProposal"] | null;
+            /** Paths */
+            paths: string[];
+            /**
+             * Source Type
+             * @enum {string}
+             */
+            source_type: "ossie" | "override" | "canonical" | "unknown";
+            /** Version */
+            version: string;
         };
         /** ModelCapability */
         ModelCapability: {
@@ -4220,6 +4351,14 @@ export interface components {
         };
         /** PlanInput */
         PlanInput: {
+            /** Metric Refs */
+            metric_refs?: string[] | null;
+            /**
+             * Semantic Mode
+             * @default semantic
+             * @enum {string}
+             */
+            semantic_mode: "semantic" | "manual";
             /** Sql */
             sql: string;
         };
@@ -4592,6 +4731,21 @@ export interface components {
         };
         /** ProposalView */
         ProposalView: {
+            /** Approval Origin */
+            approval_origin?: ("human" | "auto_l1") | null;
+            /**
+             * Approval Tier
+             * @default manual
+             * @enum {string}
+             */
+            approval_tier: "auto" | "manual";
+            /**
+             * Auto Applied
+             * @default false
+             */
+            auto_applied: boolean;
+            /** Batch Id */
+            batch_id?: string | null;
             /** Commit Sha */
             commit_sha: string | null;
             /** Conversation Id */
@@ -4662,6 +4816,90 @@ export interface components {
              * @default document
              */
             target_kind: string;
+        };
+        /** ProvenanceApproval */
+        ProvenanceApproval: {
+            build: components["schemas"]["ProvenanceBuild"];
+            /** Commit Sha */
+            commit_sha: string;
+            /** Origin */
+            origin: string | null;
+            /** Revert Commit Sha */
+            revert_commit_sha: string | null;
+            /** Reverted At */
+            reverted_at: string | null;
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Tier */
+            tier: string;
+        };
+        /** ProvenanceBinding */
+        ProvenanceBinding: {
+            /**
+             * Binding Source
+             * @enum {string}
+             */
+            binding_source: "explicit" | "inferred";
+            /** Metric Ref */
+            metric_ref: string;
+            metric_version_snapshot: components["schemas"]["MetricVersionSnapshot"];
+        };
+        /** ProvenanceBuild */
+        ProvenanceBuild: {
+            /** Generation */
+            generation: string;
+            git_commit: components["schemas"]["ProvenanceGitCommit"] | null;
+            /** Id */
+            id: number;
+        };
+        /** ProvenanceGitCommit */
+        ProvenanceGitCommit: {
+            md_section: components["schemas"]["ProvenanceMarkdownSection"] | null;
+            /** Paths */
+            paths: string[];
+            /** Sha */
+            sha: string;
+            /** Source Change Sha */
+            source_change_sha: string | null;
+        };
+        /** ProvenanceMarkdownSection */
+        ProvenanceMarkdownSection: {
+            /** Chunk Ref */
+            chunk_ref: string;
+            /** Chunk Sha256 */
+            chunk_sha256: string;
+            /** Content Version */
+            content_version: string;
+            /** Doc Path */
+            doc_path: string;
+            /** Section */
+            section: string;
+            /** Upload Commit */
+            upload_commit: string;
+        };
+        /** ProvenanceProposal */
+        ProvenanceProposal: {
+            approval: components["schemas"]["ProvenanceApproval"];
+            /** Id */
+            id: string;
+            /** Source */
+            source: string;
+            /** Status */
+            status: string;
+        };
+        /** ProvenanceQuery */
+        ProvenanceQuery: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Project Id */
+            project_id: string;
+            /** Status */
+            status: string;
         };
         /** ProviderCreate */
         ProviderCreate: {
@@ -4953,6 +5191,17 @@ export interface components {
             secret_keys: string[];
             /** Version */
             version: string;
+        };
+        /** QueryProvenance */
+        QueryProvenance: {
+            /** Plan Bindings */
+            plan_bindings: components["schemas"]["ProvenanceBinding"][];
+            query: components["schemas"]["ProvenanceQuery"];
+        };
+        /** RecoveryResult */
+        RecoveryResult: {
+            /** Queued */
+            queued: number;
         };
         /** RelationshipLink */
         RelationshipLink: {
@@ -7369,6 +7618,70 @@ export interface operations {
             };
         };
     };
+    document_extraction_jobs_api_v1_documents_extraction_jobs_get: {
+        parameters: {
+            query?: {
+                before?: number | null;
+                limit?: number;
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recover_document_extraction_jobs_api_v1_documents_extraction_jobs_recover_post: {
+        parameters: {
+            query?: {
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecoveryResult"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_eval_questions_api_v1_eval_questions_get: {
         parameters: {
             query?: {
@@ -7810,6 +8123,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HistoricalTicketView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    acknowledge_impact_api_v1_impact_entities__entity_ref__acknowledge_post: {
+        parameters: {
+            query?: {
+                project?: string | null;
+            };
+            header?: never;
+            path: {
+                entity_ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ImpactAcknowledge"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
                 };
             };
             /** @description Validation Error */
@@ -9935,6 +10285,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_provenance_api_v1_queries__query_id__provenance_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                query_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["QueryProvenance"];
                 };
             };
             /** @description Validation Error */

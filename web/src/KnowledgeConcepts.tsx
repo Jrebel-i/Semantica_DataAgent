@@ -8,6 +8,41 @@ import type { TableSummary } from "./tableDetail";
 type ConceptList = components["schemas"]["ConceptList"];
 type ConceptDetail = components["schemas"]["ConceptDetail"];
 
+function grainText(
+  grain: NonNullable<components["schemas"]["ConceptMetric"]["grain"]>,
+  t: Messages,
+) {
+  if (typeof grain === "string") return grain;
+  if (
+    grain.legacy_unstructured === true &&
+    typeof grain.description === "string"
+  )
+    return grain.description;
+
+  const keys = Array.isArray(grain.entity_keys)
+    ? grain.entity_keys.filter((key): key is string => typeof key === "string")
+    : [];
+  const time = grain.time;
+  const dimensions = [...keys];
+  if (
+    time &&
+    typeof time === "object" &&
+    "unit" in time &&
+    "timezone" in time &&
+    typeof time.unit === "string" &&
+    typeof time.timezone === "string"
+  )
+    dimensions.push(`${time.unit} (${time.timezone})`);
+  if (dimensions.length) return dimensions.join(" · ");
+  if (
+    Array.isArray(grain.entity_keys) &&
+    !grain.entity_keys.length &&
+    time === null
+  )
+    return t.conceptGrainScalar;
+  return t.conceptGrainUnknown;
+}
+
 const CONCEPT_PAGE_SIZE = 200;
 const SHOWN_SYNONYMS = 3;
 
@@ -348,7 +383,7 @@ export function KnowledgeConceptDetail({
                   {metric.grain && (
                     <>
                       <dt>{t.conceptGrain}</dt>
-                      <dd>{metric.grain}</dd>
+                      <dd>{grainText(metric.grain, t)}</dd>
                     </>
                   )}
                 </dl>

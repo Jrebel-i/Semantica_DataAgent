@@ -92,6 +92,7 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         ProjectPullInstance,
         Provider,
         PullRecord,
+        QueryExecution,
         SkillAudit,
         Turn,
         User,
@@ -152,6 +153,13 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
                     reviewed_at=datetime(2026, 1, 1),
                     reverted_at=datetime(2026, 1, 2),
                     revert_commit_sha="deadbeef",
+                    created_at=datetime(2026, 1, 1),
+                ),
+                QueryExecution(
+                    id="time-query",
+                    owner_id=owner.id,
+                    sql="SELECT 1",
+                    status="planned",
                     created_at=datetime(2026, 1, 1),
                 ),
                 KnowledgeGap(
@@ -496,7 +504,11 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         {"knowledge/time/reference.md": b"example"},
         upload_owner_id,
     )
+    provenance = c.get("/api/v1/queries/time-query/provenance", headers=headers)
+    assert provenance.status_code == 200, provenance.text
+    assert provenance.json()["query"]["created_at"] == "2026-01-01T00:00:00Z"
     payloads = {
+        "query_provenance": provenance.json(),
         "admin_roles": c.get("/api/v1/admin/roles", headers=headers).json(),
         "admin_role": c.get(
             "/api/v1/admin/roles/platform_admin", headers=headers
@@ -633,3 +645,19 @@ def test_source_history_time_has_utc_offset(client, tmp_path):
     )
     assert history.status_code == 200, history.text
     assert not utc_failures(history.json()), history.text
+
+
+def test_provenance_approval_times_use_utc():
+    from semantica_dataagent.query_api import ProvenanceApproval, ProvenanceBuild
+
+    payload = ProvenanceApproval(
+        origin="human",
+        tier="manual",
+        reviewed_at=datetime(2026, 1, 1),
+        commit_sha="a" * 40,
+        revert_commit_sha="b" * 40,
+        reverted_at=datetime.fromisoformat("2026-01-02T08:00:00+08:00"),
+        build=ProvenanceBuild(id=1, generation="published", git_commit=None),
+    ).model_dump(mode="json")
+    assert payload["reviewed_at"] == "2026-01-01T00:00:00Z"
+    assert payload["reverted_at"] == "2026-01-02T00:00:00Z"

@@ -227,6 +227,15 @@ test("folder upload fills the category, previews, then confirms", async () => {
       );
       return Response.json({ commit: "c".repeat(40) });
     }
+    if (url === "/api/v1/documents/extraction-jobs?project=default&limit=200")
+      return Response.json([
+        {
+          id: 1,
+          source_commit: "c".repeat(40),
+          doc_path: manyFiles[0],
+          status: "running",
+        },
+      ]);
     return Response.json([]);
   });
   vi.stubGlobal("fetch", fetcher);
@@ -259,6 +268,11 @@ test("folder upload fills the category, previews, then confirms", async () => {
 
   fireEvent.click(screen.getByRole("button", { name: "确认上传" }));
   await waitFor(() => expect(uploads).toHaveLength(1));
+  expect(
+    await screen.findByRole("progressbar", { name: "增量构建" }),
+  ).toBeTruthy();
+  expect(screen.getByRole("progressbar", { name: "智能抽取" })).toBeTruthy();
+  expect(await screen.findByText("抽取中")).toBeTruthy();
   expect(uploads[0]).toMatchObject({
     category: "架构文档",
     replace: false,
