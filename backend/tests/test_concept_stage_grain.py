@@ -258,3 +258,43 @@ def test_table_stage_runs_before_concept_dependency_edges():
 
     modules = [stage.__module__.rsplit(".", 1)[-1] for stage in STAGES]
     assert modules.index("table_stage") < modules.index("concept_stage")
+
+
+def test_build_reconcile_persists_relationship_cardinality(monkeypatch):
+    from semantica_dataagent import knowledge, relationships
+
+    monkeypatch.setattr(
+        relationships, "reconcile", lambda storage, records, generation: None
+    )
+    calls = []
+
+    class Storage:
+        def execute(self, query, params):
+            calls.append((query, params))
+            return []
+
+    relationship = {
+        "name": "shop",
+        "from_database": "dw",
+        "from_table": "orders",
+        "from_columns": ["shop_id"],
+        "to_database": "dw",
+        "to_table": "shop",
+        "to_columns": ["id"],
+        "cardinality": "many_to_one",
+        "cardinality_source": "ossie",
+    }
+    knowledge._reconcile_snapshot(
+        Storage(), [Record("relationship", relationship)], GENERATION
+    )
+
+    [row] = calls[0][1]["rows"]
+    assert calls[0][1]["generation"] == GENERATION
+    assert row == {
+        "ref": REL,
+        "database": "dw",
+        "table": "orders",
+        "catalog": "",
+        "cardinality": "many_to_one",
+        "cardinality_source": "ossie",
+    }
