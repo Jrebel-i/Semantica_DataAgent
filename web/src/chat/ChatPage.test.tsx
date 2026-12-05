@@ -18,7 +18,6 @@ import {
   conversationFetcher,
   conversationRow,
   cssDeclarations,
-  document,
   json,
   openHistory,
   provider,
@@ -1646,4 +1645,77 @@ test("对话标题栏展示可复制的会话 ID 与分享按钮，并同步路�
     screen.getByRole("button", { name: messages.newConversation }),
   );
   expect(onNavigateChat).toHaveBeenLastCalledWith();
+});
+
+test("主聊天页 HTTP 降级复制成功与失败时提示一致", async () => {
+  const messages = getMessages("zh");
+  const fullId = "conv-http-copy-1234567890";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/projects") return json([]);
+      if (url === "/api/v1/agents")
+        return json([{ id: "pi", name: "pi", available: true }]);
+      if (url === "/api/v1/providers") return json([provider]);
+      if (url === "/api/v1/conversations")
+        return json([conversationRow(fullId, "HTTP 复制测试")]);
+      if (url === "/api/v1/conversations?archived=true") return json([]);
+      if (url === `/api/v1/conversations/${fullId}`)
+        return json({ ...conversationRow(fullId, "HTTP 复制测试"), turns: [] });
+      return new Response("", { status: 404 });
+    }),
+  );
+
+  const originalExecCommand = Object.getOwnPropertyDescriptor(
+    document,
+    "execCommand",
+  );
+  let execCommandResult = true;
+  const execCommand = vi.fn(() => {
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        setData: () => undefined,
+        getData: () => "",
+      },
+    });
+    document.dispatchEvent(event);
+    return execCommandResult;
+  });
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: execCommand,
+  });
+
+  try {
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: undefined,
+    });
+    render(<ChatPage token="token" role="user" messages={messages} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "HTTP 复制测试" }),
+    );
+    const idBadge = await screen.findByRole("button", {
+      name: new RegExp(fullId),
+    });
+
+    fireEvent.click(idBadge);
+    await waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
+    expect(await screen.findByText(messages.conversationIdCopied)).toBeTruthy();
+    expect(screen.queryByText(messages.copyError)).toBeNull();
+
+    execCommandResult = false;
+    fireEvent.click(idBadge);
+    await waitFor(() => expect(execCommand).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(messages.copyError)).toBeTruthy();
+    expect(screen.queryByText(messages.conversationIdCopied)).toBeNull();
+  } finally {
+    if (originalExecCommand) {
+      Object.defineProperty(document, "execCommand", originalExecCommand);
+    } else {
+      delete (document as unknown as Record<string, unknown>).execCommand;
+    }
+  }
 });
