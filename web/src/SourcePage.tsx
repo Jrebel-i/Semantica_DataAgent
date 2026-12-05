@@ -6,7 +6,6 @@ import type { Messages } from "./i18n";
 import { Markdown } from "./Markdown";
 import { safeDecodePath } from "./paths";
 import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
-
 import { UploadProgress } from "./UploadProgress";
 
 type Version = components["schemas"]["SourceHistory"];
