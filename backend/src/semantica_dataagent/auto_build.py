@@ -159,6 +159,58 @@ def discard_pending_builds(project_id: str, db=None) -> None:
             row.upload_requested = False
 
 
+def _ready_correction_ids(db, row: ProjectPendingBuild) -> list[str] | None:
+    """Return None while a member still has an unfinished source mutation."""
+    if row.correction_batch_id is None:
+        return []
+    members = (
+        db.query(CorrectionProposal)
+        .filter_by(project_id=row.project_id, batch_id=row.correction_batch_id)
+        .order_by(CorrectionProposal.created_at, CorrectionProposal.id)
+        .all()
+    )
+    if any(member.status in {"pending", "applying", "reverting"} for member in members):
+        return None
+    return [member.id for member in members if member.auto_applied]
+
+
+def _attach_correction_batch(
+    db, row: ProjectPendingBuild, build_id: int, proposal_ids: list[str]
+) -> None:
+    build = db.get(Build, build_id)
+    if build.correction_proposal_id is None:
+        build.correction_proposal_id = proposal_ids[0]
+    db.merge(
+        CorrectionBatchBuild(
+            batch_id=row.correction_batch_id,
+            build_id=build_id,
+            proposal_ids=proposal_ids,
+        )
+    )
+
+
+def enqueue_manual_build(project_id: str, build_type: str, requested_by: str) -> int:
+    """Attach ready corrections to the explicit build in the queue transaction."""
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(ProjectPendingBuild, project_id)
+        proposal_ids = _ready_correction_ids(db, row) if row is not None else None
+        if (
+            proposal_ids
+            and build_type == "incremental"
+            and not has_successful_full_build(db, project_id)
+        ):
+            build_type = "full"
+        build_id = project_context.add_queued_build(
+            db, build_type, requested_by, project_id=project_id
+        )
+        if row is not None and proposal_ids:
+            _attach_correction_batch(db, row, build_id, proposal_ids)
+            _close_extraction_window(db, project_id, row.correction_batch_id)
+            db.delete(row)
+    return build_id
+
+
 def _retry_correction_builds(db) -> list[str]:
     # These are the existing queue's restart/archive reasons. Build execution
     # failures need operator review and must not loop in the scheduler.
@@ -213,25 +265,13 @@ def process_due_pending_builds(now: datetime | None = None) -> list[str]:
                     _close_extraction_window(db, project_id, None)
                     db.delete(row)
                 continue
-            proposal_ids: list[str] = []
-            if batch_id is not None:
-                members = (
-                    db.query(CorrectionProposal)
-                    .filter_by(project_id=project_id, batch_id=batch_id)
-                    .order_by(CorrectionProposal.created_at, CorrectionProposal.id)
-                    .all()
-                )
-                if any(
-                    member.status in {"pending", "applying", "reverting"}
-                    for member in members
-                ):
-                    continue
-                proposal_ids = [member.id for member in members if member.auto_applied]
+            enabled = auto_build_enabled(project_id, db)
+            proposal_ids = _ready_correction_ids(db, row)
+            if proposal_ids is None or (proposal_ids and not enabled):
+                continue
             _close_extraction_window(db, project_id, batch_id if proposal_ids else None)
             db.delete(row)
-            if not proposal_ids and not (
-                row.upload_requested and auto_build_enabled(project_id, db)
-            ):
+            if not proposal_ids and not (row.upload_requested and enabled):
                 continue
             queued = active_build(db, project_id, status="queued")
             if queued is None:
@@ -250,15 +290,8 @@ def process_due_pending_builds(now: datetime | None = None) -> list[str]:
                 processed.append(project_id)
             else:
                 build_id = queued.id
-                # Keep a correction-backed queued build eligible for restart recovery.
-                if proposal_ids and queued.correction_proposal_id is None:
-                    queued.correction_proposal_id = proposal_ids[0]
-            if batch_id is not None and proposal_ids:
-                db.merge(
-                    CorrectionBatchBuild(
-                        batch_id=batch_id, build_id=build_id, proposal_ids=proposal_ids
-                    )
-                )
+            if proposal_ids:
+                _attach_correction_batch(db, row, build_id, proposal_ids)
     if processed:
         project_context.wake_build_queue()
     return processed
@@ -300,12 +333,18 @@ def source_status(project_id: str) -> dict[str, object]:
         enabled = auto_build_enabled(project_id, db)
         if not enabled and pending is not None and pending.correction_batch_id is None:
             pending = None
-        remaining = _due_seconds(pending.due_at if pending else None, now)
+        # The persisted batch ID and project setting carry the hold across restarts.
+        waiting = pending is not None and not enabled
+        remaining = (
+            _due_seconds(pending.due_at, now) if pending and not waiting else None
+        )
         source_commit = latest_success.source_commit if latest_success else None
         error = None
         if latest is not None and latest.status == "failed" and latest.error:
             error = latest.error[:MAX_ERROR_CHARS]
 
+    if waiting:
+        error = "auto_build_disabled"
     head = _source_head(project_id)
     if running:
         state = "building"
@@ -329,7 +368,7 @@ def source_status(project_id: str) -> dict[str, object]:
         "last_build_id": latest.id if latest is not None else None,
         "source_commit": source_commit,
         "auto_build": enabled,
-        "error": error if state == "failed" else None,
+        "error": error if waiting or state == "failed" else None,
     }
 
 

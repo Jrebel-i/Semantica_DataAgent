@@ -43,7 +43,7 @@ Status: accepted
 
 - 全局设置 `ontology_auto_apply_batch_limit` 控制一次运行/批次可自动生效的概念条目数，默认 `50`。计数单位是概念条目，不是提案数或 YAML 行数。
 - 项目级开关 `ontology_auto_apply_enabled` 默认启用；显式关闭时全部路由到人工。
-- 超过配额不会丢弃提案，而是整体降级人工审批。配额按运行证据或当前防抖批次的预留成员累计，避免拆成多个提案绕过限制。
+- 超过配额不会丢弃提案，而是整体降级人工审批。有 discovery/evolution 运行 ID 的可信来源按该运行累计。缺少相应运行 ID 的提案使用项目 UTC 日配额，累计该日已自动生效的概念条目（含当天生效后撤回的条目），并预留尚在提交中的自动提案。历史记录缺少生效时间时以创建时间计算。批次入队或完成不会重置日配额。
 
 ### 4. 回滚与抑制
 
@@ -53,6 +53,12 @@ Status: accepted
 - 结构化回滚与既有 Git 回滚共用 `.git/dataagent-revert-<id>.json` journal 与 `recover_reverting()` 入口。journal 记录覆盖键、目标文件、提案前/后值快照和反向提交信息；反向提交成功但 SQLite 收尾前宕机时，恢复入口补完状态。重复恢复或同键已不存在按成功处理。
 - 无法结构化的提案类型（Markdown 文档、Ossie、无 `structured_patch` 的旧路径）继续使用既有 `git revert` 路径；分流判据是提案是否带可解析的 `structured_patch` 且属于语义覆盖类目标。
 - 回滚成功后在原提案的 `gate_report.proposal_suppression` 写入显式抑制标记，同时把提案置为 `reverted`、记录 `revert_commit_sha` 与 `reverted_at`，并把自动生效提案的 `auto_applied` 翻为 `false`。显式标记用于审计和说明抑制来源；实际冷却仍由 `proposal_suppression.duplicate_pool()` 依据 `reverted_at` 与项目冷却配置计算，二者共享同一行，不新增第二套判定逻辑。
+
+### 5. 自动构建关闭时挂起批次
+
+- 项目关闭 `auto_build` 后，符合自动生效条件的提案仍会写入 YAML、提交 Git 并记录为 `auto_applied`。待构建记录保留纠错批次 ID，调度器等待项目重新开启自动构建。管理员也可手动构建，将已完成生效的批次绑定到这次构建。
+- 等待原因由持久化批次和项目开关共同决定。源状态 API 在 `due_in_seconds` 为 `null` 时通过现有诊断字段 `error: "auto_build_disabled"` 标记该等待原因。重新开启后恢复原有防抖时限，已到期批次由调度器释放。
+- 「自动生效必须可见」首先要求源变更和提案可查。项目关闭自动构建时，查询继续读当前已发布知识代，直到一次构建发布这些变更。状态 API 显式标记等待原因，让管理员可以控制何时发布并看到发布尚未发生。
 
 ## 影响
 

@@ -9,6 +9,9 @@ import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
+from test_auto_build import configure
+from test_clarification import _requester, bound
+
 from semantica_dataagent import auto_build, corrections, knowledge, project_context
 from semantica_dataagent.build_queue import recover_interrupted_builds
 from semantica_dataagent.cli import _migration_config
@@ -25,8 +28,6 @@ from semantica_dataagent.db import (
 )
 from semantica_dataagent.semantic_overrides import load_overrides_file
 from semantica_dataagent.source_directory import git
-from test_auto_build import configure
-from test_clarification import _requester, bound
 
 
 @pytest.fixture
@@ -411,33 +412,66 @@ def test_rejected_proposal_with_new_markdown_evidence_can_be_retried(approval):
     assert_manual(propose(requester, evidence={**evidence, "chunk_sha256": "updated"}))
 
 
-def test_quota_survives_debounce_window_for_the_same_discovery_run(approval):
+@pytest.mark.parametrize(
+    ("source", "trust_source"),
+    [
+        ("discovery", corrections.trusted_discovery_source),
+        ("evolution", corrections.trusted_evolution_source),
+    ],
+)
+def test_quota_survives_debounce_window_for_the_same_run(
+    approval, source, trust_source
+):
     _, requester, _ = approval
     set_limit(1)
     now = datetime.now(UTC) + timedelta(minutes=2)
-    with corrections.trusted_discovery_source():
-        first = propose(
-            requester, source="discovery", evidence={"discovery_run_id": "run-1"}
-        )
+    run_key = f"{source}_run_id"
+    with trust_source():
+        first = propose(requester, source=source, evidence={run_key: "run-1"})
         assert first["status"] == "auto_applied"
         assert auto_build.process_due_pending_builds(now) == ["default"]
         assert_manual(
             propose(
                 requester,
                 "second",
-                source="discovery",
-                evidence={"discovery_run_id": "run-1"},
+                source=source,
+                evidence={run_key: "run-1"},
             )
         )
         assert (
             propose(
                 requester,
                 "third",
-                source="discovery",
-                evidence={"discovery_run_id": "run-2"},
+                source=source,
+                evidence={run_key: "run-2"},
             )["status"]
             == "auto_applied"
         )
+
+
+def test_daily_quota_survives_separate_build_windows_without_run_evidence(
+    approval, monkeypatch
+):
+    _, requester, _ = approval
+    apply_time = datetime.now(UTC).replace(hour=12)
+
+    class ApplyClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return apply_time.astimezone(tz)
+
+    monkeypatch.setattr(corrections, "datetime", ApplyClock)
+    set_limit(2)
+    for slug in ("first_refund", "second_refund"):
+        assert propose(requester, slug)["status"] == "auto_applied"
+        assert auto_build.process_due_pending_builds(
+            datetime.now(UTC) + timedelta(minutes=2)
+        ) == ["default"]
+        with sessions().begin() as db:
+            db.query(Build).filter_by(status="queued").one().status = "succeeded"
+    assert_manual(propose(requester, "third_refund"))
+    apply_time += timedelta(days=1)
+    assert propose(requester, "fourth_refund")["status"] == "auto_applied"
 
 
 def test_single_patch_cannot_exceed_concept_quota(approval):
@@ -486,8 +520,19 @@ def test_thirty_automatic_corrections_share_one_persisted_build(approval):
 @pytest.mark.parametrize(
     "checkpoint", ["proposal", "write", "add", "commit", "finalize"]
 )
-def test_auto_apply_recovers_same_batch_across_process_death(approval, checkpoint):
+@pytest.mark.parametrize("enabled", [True, False])
+def test_auto_apply_recovers_same_batch_across_process_death(
+    approval, checkpoint, enabled
+):
     root, requester, _ = approval
+    if not enabled:
+        with sessions().begin() as db:
+            db.add(
+                ProjectSetting(
+                    project_id="default", key=auto_build.AUTO_BUILD_KEY, value="false"
+                )
+            )
+        assert not auto_build.auto_build_enabled("default")
     pid = os.fork()
     if pid == 0:
 
@@ -527,6 +572,20 @@ def test_auto_apply_recovers_same_batch_across_process_death(approval, checkpoin
         assert auto_build.process_due_pending_builds(later) == []
     corrections.recover_applying()
     corrections.recover_applying()
+    if not enabled:
+        assert auto_build.process_due_pending_builds(later) == []
+        status = auto_build.source_status("default")
+        assert status["error"] == "auto_build_disabled"
+        assert status["due_in_seconds"] is None
+        with sessions()() as db:
+            assert (
+                db.get(ProjectPendingBuild, "default").correction_batch_id == batch_id
+            )
+            assert db.query(Build).count() == 0
+        with sessions().begin() as db:
+            db.get(
+                ProjectSetting, ("default", auto_build.AUTO_BUILD_KEY)
+            ).value = "true"
     auto_build.process_due_pending_builds(later)
     auto_build.process_due_pending_builds(later)
     with sessions()() as db:
