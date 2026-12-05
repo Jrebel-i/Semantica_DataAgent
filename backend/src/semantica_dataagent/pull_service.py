@@ -220,15 +220,18 @@ CALL () {
     }
     RETURN target, task.ref AS task_ref, output.ref AS output_ref
 }
+CALL (target, task_ref) {
+    OPTIONAL MATCH (direct:SDAMetricDefinition {generation: $generation})
+                   -[dependency:DEPENDS_ON|MAPS_TO]->(target)
+    WHERE task_ref IS NULL OR $depth >= 2
+    RETURN collect(DISTINCT CASE WHEN direct IS NOT NULL
+                   THEN {metric_ref: direct.ref, role: dependency.role} END) AS metric_dependencies
+}
 OPTIONAL MATCH (concept:SDAConcept {generation: $generation})-[:MAPS_TO]->(target)
 WHERE task_ref IS NULL OR $depth >= 2
 OPTIONAL MATCH (concept)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
-OPTIONAL MATCH (direct:SDAMetricDefinition {generation: $generation})
-               -[dependency:DEPENDS_ON|MAPS_TO]->(target)
-WHERE task_ref IS NULL OR $depth >= 2
-WITH target, task_ref, output_ref, concept, collect(DISTINCT metric.ref) AS metric_refs,
-     collect(DISTINCT CASE WHEN direct IS NOT NULL
-                           THEN {metric_ref: direct.ref, role: dependency.role} END) AS metric_dependencies
+WITH target, task_ref, output_ref, concept, metric_dependencies,
+     collect(DISTINCT metric.ref) AS metric_refs
 WHERE concept IS NOT NULL OR size(metric_dependencies) > 0 OR task_ref IS NOT NULL
 RETURN concept.ref AS concept_ref, [target.ref] AS target_refs, metric_refs,
        metric_dependencies, task_ref, output_ref

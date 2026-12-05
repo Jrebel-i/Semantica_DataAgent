@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
@@ -38,6 +38,8 @@ _TASK_CHANGES = frozenset(
 )
 _TIER2_CHANGES = _BREAKING | _TASK_CHANGES
 _UNKNOWN = "snapshot_unavailable"
+_RESTORABLE_DELETIONS = {"field_added": "field_deleted", "table_added": "table_deleted"}
+_RENAME_REPAIR_REASONS = (*_RESTORABLE_DELETIONS.values(), "suspected_rename")
 _ACKNOWLEDGEABLE = frozenset({"task_logic_changed", "schema_drift"})
 _TIER3_RUNNING_STALE_SECONDS = 600
 
@@ -533,14 +535,10 @@ def _pending_for_run(db: Session, run: ChangeImpactRun) -> dict[str, int]:
 def _clear_restored_reasons(
     db: Session, run: ChangeImpactRun, changes: list[dict]
 ) -> set[str]:
-    deletion_for_addition = {
-        "field_added": "field_deleted",
-        "table_added": "table_deleted",
-    }
     restored = {
-        change["ref"]: deletion_for_addition[change["kind"]]
+        change["ref"]: _RESTORABLE_DELETIONS[change["kind"]]
         for change in changes
-        if change["kind"] in deletion_for_addition
+        if change["kind"] in _RESTORABLE_DELETIONS
     }
     affected: set[str] = set()
     if not restored:
@@ -548,7 +546,7 @@ def _clear_restored_reasons(
     instance = db.get(ProjectPullInstance, (run.project_id, run.instance_id))
     if instance is None:
         return affected
-    prior_runs = db.scalars(
+    history = (
         select(ChangeImpactRun)
         .filter_by(
             project_id=run.project_id, instance_id=run.instance_id, status="completed"
@@ -557,7 +555,33 @@ def _clear_restored_reasons(
             ChangeImpactRun.id < run.id,
             ChangeImpactRun.created_at >= instance.created_at,
         )
-        .order_by(ChangeImpactRun.id.desc())
+    )
+    reasons = (
+        history.with_only_columns(
+            EntityHealthStaleReason.broken_ref, func.min(ChangeImpactRun.id)
+        )
+        .join(
+            EntityHealthStaleReason,
+            (EntityHealthStaleReason.project_id == ChangeImpactRun.project_id)
+            & (EntityHealthStaleReason.impact_run_id == ChangeImpactRun.id),
+        )
+        .where(EntityHealthStaleReason.reason_type.in_(_RENAME_REPAIR_REASONS))
+        .group_by(EntityHealthStaleReason.broken_ref)
+    )
+    candidates: dict[str, int] = {}
+    for batch in batched(restored, 500):
+        candidates.update(
+            db.execute(
+                reasons.where(EntityHealthStaleReason.broken_ref.in_(batch))
+            ).all()
+        )
+    if not candidates:
+        return affected
+    restored = {ref: restored[ref] for ref in candidates}
+    prior_runs = db.scalars(
+        history.where(ChangeImpactRun.id >= min(candidates.values())).order_by(
+            ChangeImpactRun.id.desc()
+        )
     )
     # The latest known add/delete event identifies the deletion being reversed.
     for prior in prior_runs:
@@ -568,7 +592,7 @@ def _clear_restored_reasons(
             ref, kind = change["ref"], change["kind"]
             if ref not in restored:
                 continue
-            if kind in deletion_for_addition:
+            if kind in _RESTORABLE_DELETIONS:
                 restored.pop(ref)
                 continue
             if kind != restored[ref]:
@@ -745,7 +769,11 @@ def _repair_entries(
     )
     for run in runs:
         for entry in (run.analysis_result or {}).get("tier3", {}).get("proposals", ()):
-            if entry.get("entity_ref") != entity_ref or not entry.get("broken_ref"):
+            if entry.get("entity_ref") != entity_ref:
+                continue
+            broken_ref = entry.get("broken_ref") or ""
+            deletion_type = broken_ref.partition(":")[0] + "_deleted"
+            if deletion_type not in _RESTORABLE_DELETIONS.values():
                 continue
             if str(entry.get("impact_run_id", run.id)) != str(run.id):
                 continue
@@ -757,7 +785,8 @@ def _repair_entries(
                 {
                     "proposal_id": proposal_id,
                     "impact_run_id": run.id,
-                    "broken_ref": entry["broken_ref"],
+                    "broken_ref": broken_ref,
+                    "reason_types": (deletion_type, "suspected_rename"),
                 }
             )
     return entries
@@ -821,6 +850,7 @@ def recover_repaired_entities() -> int:
                     EntityHealthStaleReason.entity_ref == row.entity_ref,
                     EntityHealthStaleReason.impact_run_id == entry["impact_run_id"],
                     EntityHealthStaleReason.broken_ref == entry["broken_ref"],
+                    EntityHealthStaleReason.reason_type.in_(entry["reason_types"]),
                 )
                 result = db.execute(statement)
                 cleared = cleared or bool(result.rowcount)
@@ -846,6 +876,7 @@ def recover_repaired_entities() -> int:
                 if not any(
                     reason.impact_run_id == entry["impact_run_id"]
                     and reason.broken_ref == entry["broken_ref"]
+                    and reason.reason_type in entry["reason_types"]
                     for reason in remaining
                 ):
                     continue

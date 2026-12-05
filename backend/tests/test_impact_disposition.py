@@ -857,6 +857,7 @@ def test_successful_repair_during_pending_pull_preserves_barrier(warehouse):
     pull([("total", "Integer")])
     pull([("amount", "Integer")])
     deleted = _analyze_next(project)
+    _seed_reasons(project, [(deleted.id, "schema_drift", FIELD)])
     with sessions().begin() as db:
         run = db.get(ChangeImpactRun, deleted.id)
         run.analysis_result = run.analysis_result | {
@@ -888,7 +889,7 @@ def test_successful_repair_during_pending_pull_preserves_barrier(warehouse):
     assert impact.recover_repaired_entities() == 0
     row = _health(project)
     assert (row.status, row.impact_run_id) == ("pending_analysis", pending.id)
-    assert not _reason_types(project)
+    assert _reason_types(project) == {"schema_drift"}
     assert impact.analyze_run(pending.id)
     assert (_health(project).status, _health(project).stale_reason) == (
         "stale",
