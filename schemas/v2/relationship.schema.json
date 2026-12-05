@@ -28,6 +28,13 @@
         "minLength": 1
       }
     },
+    "cardinality": {
+      "description": "Relationship cardinality in the from-to direction.",
+      "enum": ["one_to_one", "many_to_one", "one_to_many", "many_to_many", "unknown"]
+    },
+    "cardinality_source": {
+      "enum": ["declared", "probed", "ossie"]
+    },
     "to_catalog": {
       "type": "string",
       "minLength": 1

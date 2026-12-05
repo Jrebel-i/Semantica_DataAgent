@@ -22,6 +22,7 @@
     "name": {
       "type": "string"
     },
+    "description": { "type": "string" },
     "concept_ref": {
       "type": "string",
       "pattern": "^concept:[a-z0-9][a-z0-9_-]*$",
@@ -36,7 +37,21 @@
       }
     },
     "grain": {
-      "type": "string"
+      "oneOf": [
+        { "type": "string" },
+        { "$ref": "#/$defs/GrainObject" }
+      ]
+    },
+    "definition_version": {
+      "description": "Content hash of the metric calculation, independent of display text.",
+      "type": "string",
+      "pattern": "^mv1:[0-9a-f]{12}$",
+      "not": { "pattern": "\\n" }
+    },
+    "dependencies": { "$ref": "#/$defs/Dependencies" },
+    "table_refs": {
+      "description": "Declared table scope when role-grouped dependencies are absent.",
+      "$ref": "#/$defs/TableRefs"
     },
     "source": {
       "type": "string",
@@ -44,5 +59,104 @@
     }
   },
   "required": ["ref", "expression", "dialect"],
-  "additionalProperties": false
+  "not": { "required": ["table_refs", "dependencies"] },
+  "additionalProperties": false,
+  "$defs": {
+    "NonEmptyString": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S"
+    },
+    "GrainObject": {
+      "type": "object",
+      "properties": {
+        "entity_keys": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NonEmptyString" }
+        },
+        "time": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "properties": {
+                "field_ref": { "$ref": "#/$defs/NonEmptyString" },
+                "unit": {
+                  "enum": ["second", "minute", "hour", "day", "week", "month", "quarter", "year"]
+                },
+                "timezone": { "$ref": "#/$defs/NonEmptyString" }
+              },
+              "required": ["field_ref", "unit", "timezone"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "description": { "type": "string" },
+        "legacy_unstructured": { "const": true }
+      },
+      "oneOf": [
+        {
+          "required": ["entity_keys", "time"],
+          "not": { "required": ["legacy_unstructured"] }
+        },
+        {
+          "required": ["description", "legacy_unstructured"],
+          "not": {
+            "anyOf": [{ "required": ["entity_keys"] }, { "required": ["time"] }]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "Dependencies": {
+      "type": "object",
+      "properties": {
+        "table_refs": { "$ref": "#/$defs/TableRefs" },
+        "field_refs": {
+          "type": "object",
+          "properties": {
+            "expression": { "$ref": "#/$defs/FieldRefs" },
+            "filter": { "$ref": "#/$defs/FieldRefs" },
+            "grain": { "$ref": "#/$defs/FieldRefs" }
+          },
+          "required": ["expression", "filter", "grain"],
+          "additionalProperties": false
+        },
+        "relationship_refs": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "description": "A relationship ref, including long refs bounded by the graph index limit.",
+            "anyOf": [
+              { "pattern": "^relationship:[^:\\s]+:[^:\\s]+:[^:\\s]+$" },
+              {
+                "minLength": 2048,
+                "maxLength": 2048,
+                "pattern": "^relationship:[^:\\s]+(?::[^:\\s]+){0,2}#[0-9a-f]{32}$"
+              }
+            ],
+            "not": { "pattern": "\\s" }
+          }
+        }
+      },
+      "required": ["table_refs", "field_refs", "relationship_refs"],
+      "additionalProperties": false
+    },
+    "TableRefs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^table:[^:\\s]+$",
+        "not": { "pattern": "\\s" }
+      }
+    },
+    "FieldRefs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^field:[^:\\s]+$",
+        "not": { "pattern": "\\s" }
+      }
+    }
+  }
 }

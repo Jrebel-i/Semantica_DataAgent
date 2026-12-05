@@ -8,8 +8,6 @@ import pytest
 import yaml
 from cryptography.fernet import Fernet
 from jsonschema import Draft202012Validator
-from test_semantic_overrides import _headers, _setup_override_project, client  # noqa: F401
-
 from semantica_dataagent import (
     knowledge,
     source_directory,
@@ -19,6 +17,7 @@ from semantica_dataagent import (
 )
 from semantica_dataagent.canonical import Record, _load_schema_and_validator
 from semantica_dataagent.db import CorrectionProposal, MetadataOverride, sessions
+from test_semantic_overrides import _headers, _setup_override_project, client  # noqa: F401
 
 SLUG = "flights__booking"
 REF = f"concept:{SLUG}"
@@ -288,7 +287,7 @@ def test_metric_with_link_creates_schema_valid_record_at_incremental_seam(source
     assert result.stale_overrides == []
     assert result.applied_count == 2
     (metric,) = (r for r in result.records if r.kind == "metric_definition")
-    assert metric.data == {
+    assert {k: v for k, v in metric.data.items() if k != "definition_version"} == {
         **METRIC,
         "ref": METRIC_REF,
         "concept_ref": REF,
@@ -318,7 +317,7 @@ def test_metric_can_link_to_existing_ossie_concept(source):
     )
     assert result.stale_overrides == []
     (metric,) = (r for r in result.records if r.kind == "metric_definition")
-    assert metric.data == {
+    assert {k: v for k, v in metric.data.items() if k != "definition_version"} == {
         **METRIC,
         "ref": METRIC_REF,
         "concept_ref": REF,
@@ -399,13 +398,14 @@ def test_metric_override_merges_only_matching_ref_with_existing_concept(
         "filters": [],
         "source": "overrides",
     }
+    data = {k: v for k, v in metric.data.items() if k != "definition_version"}
     if key == METRIC_KEY:
-        assert metric.data == {**expected, "grain": "日"}
+        assert data == {**expected, "grain": "日"}
         assert metric.source_files == [ossie_path, overrides.OVERRIDE_RELATIVE_PATH]
         assert base.data["concept_ref"] == original_ref
         assert base.source_files == [ossie_path]
     else:
-        assert metric.data == expected
+        assert data == expected
         assert list(metric.source_files) == [overrides.OVERRIDE_RELATIVE_PATH]
         assert metrics[0] == base
 

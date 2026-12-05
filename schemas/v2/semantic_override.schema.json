@@ -42,6 +42,47 @@
       "type": "array",
       "items": { "$ref": "#/$defs/NonEmptyString" }
     },
+    "GrainObject": {
+      "type": "object",
+      "properties": {
+        "entity_keys": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/NonEmptyString" }
+        },
+        "time": {
+          "oneOf": [
+            { "type": "null" },
+            {
+              "type": "object",
+              "properties": {
+                "field_ref": { "$ref": "#/$defs/NonEmptyString" },
+                "unit": {
+                  "enum": ["second", "minute", "hour", "day", "week", "month", "quarter", "year"]
+                },
+                "timezone": { "$ref": "#/$defs/NonEmptyString" }
+              },
+              "required": ["field_ref", "unit", "timezone"],
+              "additionalProperties": false
+            }
+          ]
+        },
+        "description": { "type": "string" },
+        "legacy_unstructured": { "const": true }
+      },
+      "oneOf": [
+        {
+          "required": ["entity_keys", "time"],
+          "not": { "required": ["legacy_unstructured"] }
+        },
+        {
+          "required": ["description", "legacy_unstructured"],
+          "not": {
+            "anyOf": [{ "required": ["entity_keys"] }, { "required": ["time"] }]
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
     "Slug": {
       "type": "string",
       "pattern": "^[a-z0-9][a-z0-9_-]*$",
@@ -161,7 +202,12 @@
           "enum": ["hive", "spark", "doris", "OSSIE_SQL_2026", "ANSI_SQL"]
         },
         "concept_ref": { "$ref": "#/$defs/Slug" },
-        "grain": { "type": "string" },
+        "grain": {
+          "oneOf": [
+            { "type": "string" },
+            { "$ref": "#/$defs/GrainObject" }
+          ]
+        },
         "table": { "$ref": "#/$defs/NonEmptyString" },
         "tables": {
           "type": "array",

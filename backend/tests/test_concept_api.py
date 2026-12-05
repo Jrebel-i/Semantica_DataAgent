@@ -1,5 +1,6 @@
 """Concept API contract tests. The issue_427 e2e check exercises Cypher itself."""
 
+import json
 from urllib.parse import quote
 
 import pytest
@@ -373,3 +374,51 @@ def test_concept_detail_uses_ref_for_unnamed_metric(api, monkeypatch):
         DETAIL["metrics"][0],
         {**metric, "name": "metric:unnamed", "grain": None},
     ]
+
+
+SCALAR_GRAIN = {"entity_keys": [], "time": None}
+TIME_GRAIN = {
+    "entity_keys": [],
+    "time": {
+        "field_ref": "field:shop.orders.paid_at",
+        "unit": "day",
+        "timezone": "UTC",
+    },
+}
+WRAPPED_GRAIN = {"description": "order", "legacy_unstructured": True}
+
+
+@pytest.mark.parametrize(
+    ("stored_json", "grain"),
+    [
+        (json.dumps(SCALAR_GRAIN), SCALAR_GRAIN),
+        (json.dumps(TIME_GRAIN), TIME_GRAIN),
+        (json.dumps(WRAPPED_GRAIN), WRAPPED_GRAIN),
+        ("{", "order"),
+        ("{}", "order"),
+        ("42", "order"),
+        ("null", "order"),
+    ],
+)
+def test_concept_detail_reads_structured_grain_from_graph(
+    api, monkeypatch, stored_json, grain
+):
+    from semantica_dataagent import knowledge
+
+    http, headers = api
+
+    def execute(_store, query, _params):
+        assert ".grain_json" in query
+        return [
+            {
+                "concept": {"ref": ORDERS, "name": "Orders"},
+                "mappings": [],
+                "metrics": [{**DETAIL["metrics"][0], "grain_json": stored_json}],
+                "documents": [],
+            }
+        ]
+
+    monkeypatch.setattr(knowledge, "execute", execute)
+    response = http.get(f"{CONCEPTS}/{ORDERS}", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["metrics"][0]["grain"] == grain

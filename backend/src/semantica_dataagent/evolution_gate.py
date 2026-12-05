@@ -60,7 +60,7 @@ def validate_evolution_candidate(
     existing_overrides: Mapping[str, Any] | None = None,
     existing_docs: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
-    """Run deterministic L1 static validation and anti-duplication checks."""
+    """Run the shared L1 override schema checks (including grain) and deduplication."""
     l1_report = semantic_overrides.run_l1_gate(
         target=target,
         patch=patch,
