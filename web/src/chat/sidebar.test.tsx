@@ -412,5 +412,9 @@ test("侧栏展示已分享标记，并可通过会话菜单打开分享弹窗",
     screen.getByRole("button", { name: messages.shareConversation }),
   );
   expect(await screen.findByText(messages.shareDialogTitle)).toBeTruthy();
-  expect(await screen.findByText(/\/share\/share-token-000001/)).toBeTruthy();
+  expect(
+    await screen.findByDisplayValue(
+      `${window.location.origin}/share/share-token-000001`,
+    ),
+  ).toBeTruthy();
 });

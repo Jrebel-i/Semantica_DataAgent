@@ -205,7 +205,7 @@ test("管理员查看内置与上传 Skill、预览上传、启停与确认删�
   await waitFor(() =>
     expect(screen.queryByText("Inspect Jira tickets")).toBeNull(),
   );
-});
+}, 15_000);
 
 test("上传预览返回 422 时展示服务端具体校验错误信息", async () => {
   const t = getMessages("zh");

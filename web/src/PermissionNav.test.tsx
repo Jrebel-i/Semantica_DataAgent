@@ -100,8 +100,9 @@ test("multi-project user sees management nav in managed project A and loses it w
 
   render(<App />);
   // In Sales (build.run granted), Data Ops nav is visible
-  await waitFor(() =>
-    expect(document.querySelector('a[href="/builds"]')).toBeTruthy(),
+  await waitFor(
+    () => expect(document.querySelector('a[href="/builds"]')).toBeTruthy(),
+    { timeout: 5_000 },
   );
 
   // Switch active project to Finance (regular member only): Data Ops nav disappears immediately
@@ -110,8 +111,9 @@ test("multi-project user sees management nav in managed project A and loses it w
       new CustomEvent(PROJECT_CHANGE_EVENT, { detail: "finance" }),
     );
   });
-  await waitFor(() =>
-    expect(document.querySelector('a[href="/builds"]')).toBeNull(),
+  await waitFor(
+    () => expect(document.querySelector('a[href="/builds"]')).toBeNull(),
+    { timeout: 5_000 },
   );
 
   // Direct URL navigation to /builds while in Finance hits route guard

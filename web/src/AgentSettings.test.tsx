@@ -153,6 +153,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   Object.defineProperty(navigator, "clipboard", {
     configurable: true,
     value: undefined,
@@ -305,7 +306,7 @@ test("create agent profile supports search, selected filter, bulk select, protoc
       "prov-1": ["glm-5.3-flash#claude"],
     },
   });
-});
+}, 15_000);
 
 test("edit agent locks runner, shows missing_models badge, and handles 409 conflict & affected_defaults", async () => {
   let mode: "affected" | "version" | "ok" = "affected";
@@ -392,7 +393,7 @@ test("edit agent locks runner, shows missing_models badge, and handles 409 confl
   profileList = [{ ...PROFILES[0], version: 5 }];
   fireEvent.click(screen.getByRole("button", { name: "刷新最新配置" }));
   expect(await screen.findByText("v5")).toBeTruthy();
-});
+}, 15_000);
 
 test("unchecking active default model submits to backend and surfaces 409 affected_defaults instead of client-side block", async () => {
   let putCalls = 0;

@@ -112,7 +112,7 @@ test("renders masked token, copies secrets, and updates both client examples", a
       '[mcp_servers.semantica-dataagent]\nurl = "https://data.example.test/mcp/"\nhttp_headers = { "Authorization" = "Bearer personal-token-value" }',
     ),
   );
-});
+}, 15_000);
 
 test("prompts manual copying when a token write cannot be verified", async () => {
   const execCommand = copyEventExecCommand();

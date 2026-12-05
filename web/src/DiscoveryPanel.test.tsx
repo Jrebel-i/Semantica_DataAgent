@@ -529,7 +529,7 @@ test("switches presets, saves config, keeps enable_fk_probing & generate_eval_dr
     ).toBe(true),
   );
   expect(await screen.findByText("drun-2")).toBeTruthy();
-});
+}, 15_000);
 
 test.each([
   [

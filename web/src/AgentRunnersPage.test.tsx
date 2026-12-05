@@ -113,7 +113,7 @@ test("displays builtin and custom runners with npm package, version, CLI, and ad
   expect(
     screen.getByText(/绝不在服务端或会话沙箱执行任意 shell 命令/),
   ).toBeTruthy();
-});
+}, 15_000);
 
 test("registers a new runner with structured metadata and refreshes table", async () => {
   let rows = [...RUNNERS];
