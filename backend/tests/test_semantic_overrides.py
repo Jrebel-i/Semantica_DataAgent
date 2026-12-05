@@ -415,7 +415,7 @@ def test_evolution_policy_defaults_when_unset_or_blank_and_enforces_scope(
             "projects": [{"project_id": proj_id, "role": "member"}],
         },
     ).json()["token"]
-    proj_admin_tok = c.post(
+    proj_admin = c.post(
         "/api/v1/tokens",
         headers=headers,
         json={
@@ -423,12 +423,35 @@ def test_evolution_policy_defaults_when_unset_or_blank_and_enforces_scope(
             "role": "user",
             "projects": [{"project_id": proj_id, "role": "admin"}],
         },
-    ).json()["token"]
+    ).json()
+    proj_admin_tok = proj_admin["token"]
     outsider_tok = c.post(
         "/api/v1/tokens",
         headers=headers,
         json={"name": "policy-outsider", "role": "user", "projects": []},
     ).json()["token"]
+
+    # ``evolution.manage`` is split out of the project_manager preset (#514),
+    # so the project administrator needs an explicit grant to manage policy.
+    evolution_role = c.post(
+        "/api/v1/admin/roles",
+        headers=headers,
+        json={
+            "name": "policy-evolution-manager",
+            "scope": "project",
+            "delegatable": False,
+            "permissions": ["evolution.manage"],
+        },
+    )
+    assert evolution_role.status_code == 201, evolution_role.text
+    grant = c.put(
+        f"/api/v1/projects/{proj_id}/members/{proj_admin['id']}",
+        headers=headers,
+        json={
+            "role_ids": ["project_manager", evolution_role.json()["id"]],
+        },
+    )
+    assert grant.status_code == 200, grant.text
 
     assert (
         c.get(
