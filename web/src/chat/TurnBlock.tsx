@@ -116,12 +116,13 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
     [turn.events],
   );
   const rawSql = sqlBlocks(turn.sql);
+  const latestSql = rawSql.length > 1 ? rawSql.slice(-1) : rawSql;
   const matchingPlanSql = planSql
-    ? rawSql.find((block) => normalizeSql(block.sql) === planSql)
+    ? latestSql.find((block) => normalizeSql(block.sql) === planSql)
     : undefined;
   const sql = planSql
-    ? rawSql.filter((block) => normalizeSql(block.sql) !== planSql)
-    : rawSql;
+    ? latestSql.filter((block) => normalizeSql(block.sql) !== planSql)
+    : latestSql;
   const planExpired = plan ? expiredPlans.includes(plan.id) : false;
   const executeLabel = planExpired
     ? messages.confirmExpired

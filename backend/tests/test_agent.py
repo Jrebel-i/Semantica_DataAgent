@@ -131,6 +131,283 @@ def test_pi_event_parser_keeps_sql_validated_before_a_summary_only_answer():
     assert final.data["sql"] == [{"sql": sql, "dialect": "hive"}]
 
 
+def test_pi_event_parser_drops_validated_drafts_when_propose_was_rejected():
+    drafts = [
+        "SELECT 1 FROM shop.orders",
+        "SELECT 2 FROM shop.orders",
+        "SELECT 3 FROM shop.orders",
+    ]
+    records = []
+    for index, sql in enumerate(drafts):
+        records.extend(
+            [
+                {
+                    "type": "tool_execution_start",
+                    "toolCallId": f"validate-{index}",
+                    "toolName": "mcp__dataagent__validate_sql",
+                    "args": {"sql": sql, "dialect": "hive"},
+                },
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": f"validate-{index}",
+                    "toolName": "mcp__dataagent__validate_sql",
+                    "isError": False,
+                    "result": {
+                        "content": [{"type": "text", "text": '{"status": "pass"}'}]
+                    },
+                },
+            ]
+        )
+        if index < 2:
+            records.extend(
+                [
+                    {
+                        "type": "tool_execution_start",
+                        "toolCallId": f"propose-{index}",
+                        "toolName": "mcp__dataagent__propose_query",
+                        "args": {"sql": sql},
+                    },
+                    {
+                        "type": "tool_execution_end",
+                        "toolCallId": f"propose-{index}",
+                        "toolName": "mcp__dataagent__propose_query",
+                        "isError": True,
+                        "result": {
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": '{"code": "binding_unresolved"}',
+                                }
+                            ]
+                        },
+                    },
+                ]
+            )
+    records.append(
+        {
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "请先确认供应商字段口径。"}],
+                "stopReason": "stop",
+            },
+        }
+    )
+    events, final = _parse(records)
+    assert [event.type for event in events].count("tool_end") == 5
+    assert final.type == DONE
+    assert final.data["sql"] == []
+
+
+def test_rejected_propose_drafts_are_not_persisted_as_turn_sql(client, monkeypatch):
+    from semantica_dataagent import agent_runner
+
+    drafts = ["SELECT 1 FROM shop.orders", "SELECT 2 FROM shop.orders"]
+
+    class DraftRunner:
+        agent_id = "pi"
+
+        def available(self):
+            return True
+
+        async def run(self, request):
+            parser = PiEventParser()
+            records = []
+            for index, sql in enumerate(drafts):
+                records.extend(
+                    [
+                        {
+                            "type": "tool_execution_start",
+                            "toolCallId": f"validate-{index}",
+                            "toolName": "mcp__dataagent__validate_sql",
+                            "args": {"sql": sql, "dialect": "hive"},
+                        },
+                        {
+                            "type": "tool_execution_end",
+                            "toolCallId": f"validate-{index}",
+                            "toolName": "mcp__dataagent__validate_sql",
+                            "isError": False,
+                            "result": {
+                                "content": [
+                                    {"type": "text", "text": '{"status": "pass"}'}
+                                ]
+                            },
+                        },
+                        {
+                            "type": "tool_execution_start",
+                            "toolCallId": f"propose-{index}",
+                            "toolName": "mcp__dataagent__propose_query",
+                            "args": {"sql": sql},
+                        },
+                        {
+                            "type": "tool_execution_end",
+                            "toolCallId": f"propose-{index}",
+                            "toolName": "mcp__dataagent__propose_query",
+                            "isError": True,
+                            "result": {
+                                "content": [
+                                    {
+                                        "type": "text",
+                                        "text": '{"code": "binding_unresolved"}',
+                                    }
+                                ]
+                            },
+                        },
+                    ]
+                )
+            records.append(
+                {
+                    "type": "message_end",
+                    "message": {
+                        "role": "assistant",
+                        "content": [
+                            {"type": "text", "text": "请先确认供应商字段口径。"}
+                        ],
+                        "stopReason": "stop",
+                    },
+                }
+            )
+            for record in records:
+                for event in parser.feed(record):
+                    yield event
+            yield parser.finish()
+
+    monkeypatch.setitem(agent_runner.RUNNERS, "pi", DraftRunner())
+    c, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    provider = c.post(
+        "/api/v1/providers",
+        headers=headers,
+        json={
+            "name": "Local",
+            "base_url": "http://127.0.0.1:3425",
+            "models": ["model"],
+        },
+    ).json()
+    response = c.post(
+        "/api/v1/conversations/ask",
+        headers=headers,
+        json={
+            "question": "统计订单量",
+            "agent": "pi",
+            "provider_id": provider["id"],
+            "model": "model",
+        },
+    )
+    events = _sse(response.text)
+    conversation_id = events[0][1]["conversation_id"]
+    detail = c.get(f"/api/v1/conversations/{conversation_id}", headers=headers).json()
+    turn = detail["turns"][0]
+    assert turn["status"] == "completed"
+    assert turn["sql"] == []
+    tool_ends = [
+        event["data"] for event in turn["events"] if event["type"] == "tool_end"
+    ]
+    assert any(
+        event["name"].endswith("propose_query") and event["is_error"]
+        for event in tool_ends
+    )
+
+
+def test_pi_event_parser_keeps_only_latest_validated_sql_without_propose_attempts():
+    drafts = ["SELECT 1 FROM shop.orders", "SELECT 2 FROM shop.orders"]
+    records = []
+    for index, sql in enumerate(drafts):
+        records.extend(
+            [
+                {
+                    "type": "tool_execution_start",
+                    "toolCallId": f"validate-{index}",
+                    "toolName": "mcp__dataagent__validate_sql",
+                    "args": {"sql": sql, "dialect": "hive"},
+                },
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": f"validate-{index}",
+                    "toolName": "mcp__dataagent__validate_sql",
+                    "isError": False,
+                    "result": {
+                        "content": [{"type": "text", "text": '{"status": "pass"}'}]
+                    },
+                },
+            ]
+        )
+    records.append(
+        {
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "最终采用第二条 SQL。"}],
+                "stopReason": "stop",
+            },
+        }
+    )
+    _, final = _parse(records)
+    assert final.type == DONE
+    assert final.data["sql"] == [{"sql": drafts[-1], "dialect": "hive"}]
+
+
+def test_pi_event_parser_keeps_only_successful_propose_sql_after_rejected_drafts():
+    rejected = "SELECT 1 FROM shop.orders"
+    accepted = "SELECT 2 FROM shop.orders"
+    records = []
+    for index, sql in enumerate((rejected, accepted)):
+        records.extend(
+            [
+                {
+                    "type": "tool_execution_start",
+                    "toolCallId": f"validate-{index}",
+                    "toolName": "mcp__dataagent__validate_sql",
+                    "args": {"sql": sql, "dialect": "hive"},
+                },
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": f"validate-{index}",
+                    "toolName": "mcp__dataagent__validate_sql",
+                    "isError": False,
+                    "result": {
+                        "content": [{"type": "text", "text": '{"status": "pass"}'}]
+                    },
+                },
+                {
+                    "type": "tool_execution_start",
+                    "toolCallId": f"propose-{index}",
+                    "toolName": "mcp__dataagent__propose_query",
+                    "args": {"sql": sql},
+                },
+                {
+                    "type": "tool_execution_end",
+                    "toolCallId": f"propose-{index}",
+                    "toolName": "mcp__dataagent__propose_query",
+                    "isError": index == 0,
+                    "result": {
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": '{"code": "binding_unresolved"}'
+                                if index == 0
+                                else '{"id": "plan-1", "sql": "SELECT 2 FROM shop.orders"}',
+                            }
+                        ]
+                    },
+                },
+            ]
+        )
+    records.append(
+        {
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "已生成查询计划，请确认。"}],
+                "stopReason": "stop",
+            },
+        }
+    )
+    _, final = _parse(records)
+    assert final.type == DONE
+    assert final.data["sql"] == [{"sql": accepted, "dialect": "doris"}]
+
+
 def test_pi_event_parser_emits_clarification_placeholder():
     parser = PiEventParser()
     events = parser.feed(
