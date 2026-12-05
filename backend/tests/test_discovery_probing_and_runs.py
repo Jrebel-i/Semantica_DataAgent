@@ -851,8 +851,20 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
                                             "type": "bigint",
                                         },
                                         {"name": "matched_count", "type": "bigint"},
+                                        {
+                                            "name": "from_valid_row_count",
+                                            "type": "bigint",
+                                        },
+                                        {
+                                            "name": "to_valid_row_count",
+                                            "type": "bigint",
+                                        },
+                                        {
+                                            "name": "to_distinct_key_count",
+                                            "type": "bigint",
+                                        },
                                     ],
-                                    "data": [[100, 95]],
+                                    "data": [[100, 95, 140, 108, 108]],
                                 },
                             }
                         },
@@ -980,6 +992,8 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     assert ev["join_hit"] is True
     assert ev["sample_distinct_count"] == 100
     assert ev["matched_count"] == 95
+    assert ev.get("from_valid_row_count") == 140
+    assert ev["to_valid_row_count"] == ev["to_distinct_key_count"] == 108
     assert ev.get("query_history_sample") == {"matches": 3, "size": 3}
     assert "query_history_frequency" not in ev
     assert ev["distinct_callers"] == 3
@@ -1049,6 +1063,10 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     )
     rel_records = [r.data for r in applied.records if r.kind == "relationship"]
     assert len(rel_records) == 1
+    assert (rel_records[0]["cardinality"], rel_records[0]["cardinality_source"]) == (
+        "many_to_one",
+        "probed",
+    )
 
     snapshot = sql_validation.Snapshot(
         tables=tables, edges=[], documents=[], relationships=rel_records
@@ -2919,8 +2937,11 @@ def test_verified_fk_merged_when_llm_bundles_with_pending_override(
                             "columns": [
                                 {"name": "sample_distinct_count", "type": "bigint"},
                                 {"name": "matched_count", "type": "bigint"},
+                                {"name": "from_valid_row_count", "type": "bigint"},
+                                {"name": "to_valid_row_count", "type": "bigint"},
+                                {"name": "to_distinct_key_count", "type": "bigint"},
                             ],
-                            "data": [[100, matched]],
+                            "data": [[100, matched, 150, 102, 102]],
                         },
                     }
                 },
@@ -3023,6 +3044,13 @@ def test_verified_fk_merged_when_llm_bundles_with_pending_override(
     assert (
         "fk_shop_dwd_orders__shop_dim_user__user_id"
         in (proposal["structured_patch"]["relationships"])
+    )
+    edge = proposal["structured_patch"]["relationships"][
+        "fk_shop_dwd_orders__shop_dim_user__user_id"
+    ]
+    assert (edge["cardinality"], edge["cardinality_source"]) == (
+        "many_to_one",
+        "probed",
     )
     trigger = proposal["evidence"]["trigger_evidence"]
     assert trigger["fk_probe_evidence"][0]["inclusion_rate"] == 0.95

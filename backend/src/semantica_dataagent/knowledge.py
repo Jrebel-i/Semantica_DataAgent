@@ -725,6 +725,73 @@ def execute(store, query, parameters):
     return result["records"]
 
 
+KnownCardinality = Literal["one_to_one", "one_to_many", "many_to_one", "many_to_many"]
+KNOWN_CARDINALITIES = get_args(KnownCardinality)
+
+
+def cardinality_review_item(edge):
+    relation = edge["relationship"]
+    return {
+        "ref": relation["ref"],
+        "from_ref": edge["left_ref"],
+        "to_ref": edge["right_ref"],
+        "from_columns": relation["from_columns"],
+        "to_columns": relation["to_columns"],
+        "cardinality": relation.get("cardinality") or "unknown",
+        "cardinality_source": relation.get("cardinality_source"),
+    }
+
+
+def pending_relationship_cardinalities(scope, offset: int, limit: int) -> list[dict]:
+    rows = execute(
+        read_graph(scope.values),
+        """MATCH (a:SDATable {generation:$generation})-[r:RELATES_TO]->
+                 (b:SDATable {generation:$generation})
+        WHERE r.ref IS NOT NULL AND (
+            r.cardinality_source = 'probed' OR r.cardinality IS NULL
+            OR NOT (r.cardinality IN $known)
+        )
+        RETURN a.ref AS left_ref, b.ref AS right_ref,
+               r {.ref, .from_columns, .to_columns, .cardinality, .cardinality_source}
+               AS relationship
+        ORDER BY r.ref SKIP $offset LIMIT $limit""",
+        {
+            "generation": scope.generation,
+            "known": list(KNOWN_CARDINALITIES),
+            "offset": offset,
+            "limit": limit,
+        },
+    )
+    return [cardinality_review_item(row) for row in rows]
+
+
+def declare_relationship_cardinalities(scope, declarations: list[dict]) -> list[str]:
+    """Write the whole batch only when each ref resolves to exactly one published edge."""
+    rows = execute(
+        read_graph(scope.values),
+        """UNWIND $declarations AS declaration
+        OPTIONAL MATCH (:SDATable {generation:$generation})
+                       -[r:RELATES_TO {ref:declaration.ref}]->
+                       (:SDATable {generation:$generation})
+        WITH declaration, collect(r) AS edges
+        WITH collect({declaration: declaration, edges: edges}) AS matches,
+             collect(CASE WHEN size(edges) <> 1 THEN declaration.ref END) AS unresolved
+        FOREACH (item IN CASE WHEN size(unresolved) = 0 THEN matches ELSE [] END |
+            FOREACH (edge IN item.edges |
+                SET edge.cardinality = item.declaration.cardinality,
+                    edge.cardinality_source = 'declared'
+            )
+        )
+        RETURN unresolved""",
+        {"generation": scope.generation, "declarations": declarations},
+    )
+    return (
+        sorted(rows[0]["unresolved"])
+        if rows
+        else sorted(row["ref"] for row in declarations)
+    )
+
+
 def embed(values, texts, stats=None):
     _count_round_trip("embedding")
     return embedding_embed(values, texts, stats)

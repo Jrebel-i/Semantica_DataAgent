@@ -312,7 +312,7 @@ def test_override_retry_uses_candidate_tables_and_readable_evidence(proposals, d
             ("payments", ["shop.payments"], 100),
         ]
     ]
-    evidence, _ = _enrich_proposal_evidence(
+    evidence, _, _ = _enrich_proposal_evidence(
         candidate,
         run_id="first",
         enable_fk_probing=False,

@@ -206,6 +206,8 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/document"): "project:knowledge.read",
     ("GET", "/api/v1/search"): "project:knowledge.query",
     ("GET", "/api/v1/skill"): "project:knowledge.read",
+    ("GET", "/api/v1/relationships/cardinality"): "project:knowledge.publish",
+    ("POST", "/api/v1/relationships/cardinality"): "project:knowledge.publish",
     ("GET", "/api/v1/generations"): "project:knowledge.read",
     ("POST", "/api/v1/generations/{name}/switch"): "project:knowledge.publish",
     ("GET", "/api/v1/builds"): "project:knowledge.read",
@@ -538,6 +540,27 @@ def test_four_preset_roles_and_legacy_compat_paths_matrix(tmp_path: Path, monkey
                     c.get(path, headers=_h(tokens_by_role[non_admin])).status_code
                     == 403
                 ), (path, non_admin)
+
+        cardinality_path = "/api/v1/relationships/cardinality"
+        for role, token in tokens_by_role.items():
+            authorized = role in {"platform_admin", "knowledge_maintainer"}
+            listing = c.get(
+                cardinality_path, params={"project": pid}, headers=_h(token)
+            )
+            assert listing.status_code == (200 if authorized else 403), listing.text
+            declaration = c.post(
+                cardinality_path,
+                params={"project": pid},
+                headers=_h(token),
+                json={
+                    "declarations": [
+                        {"ref": "relationship:missing", "cardinality": "one_to_one"}
+                    ]
+                },
+            )
+            assert declaration.status_code == (404 if authorized else 403), (
+                declaration.text
+            )
 
         # /api/v1/eval-tokens: platform_admin only
         assert (

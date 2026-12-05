@@ -1094,6 +1094,9 @@ def apply_overrides_detailed(
             rel_data["from_catalog"] = from_key[0]
         if to_key[0]:
             rel_data["to_catalog"] = to_key[0]
+        if "cardinality" in entry:
+            rel_data["cardinality"] = entry["cardinality"]
+            rel_data["cardinality_source"] = entry["cardinality_source"]
         if entry.get("description"):
             rel_data["description"] = entry["description"]
         if entry.get("instructions"):

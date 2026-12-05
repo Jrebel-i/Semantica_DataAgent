@@ -128,6 +128,15 @@ def test_skill_source_is_a_valid_agent_skill():
         "request_clarification",
     ):
         assert tool in text
+    for recovery_contract in (
+        "binding_unresolved",
+        "cardinality_unknown",
+        "confirmable_relationships",
+        "POST /api/v1/queries/plan",
+        'semantic_mode: "manual"',
+        "POST /api/v1/relationships/cardinality",
+    ):
+        assert recovery_contract in text
     assert "Every option must contain" in text
     assert "Do not pick a definition" in text
     normalized = " ".join(text.split())
