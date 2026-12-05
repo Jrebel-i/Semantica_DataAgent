@@ -144,6 +144,11 @@ def test_skill_source_is_a_valid_agent_skill():
     assert "treat the table as a snapshot" in normalized
     assert "never the partition column of a snapshot table" in normalized
     assert "business time column" in normalized
+    assert "resolve definitions, field meanings, and date attribution" in normalized
+    assert (
+        "metric-definition ambiguity and field-level ambiguity before writing sql"
+        in normalized.lower()
+    )
     assert "Field-level ambiguity" in normalized
     assert "two or more fields" in normalized
     assert "field:db.table.column" in normalized

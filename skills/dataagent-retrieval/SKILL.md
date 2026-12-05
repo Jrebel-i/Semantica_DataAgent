@@ -31,10 +31,13 @@ Use this skill when a question needs warehouse knowledge or SQL. Retrieve before
    - `get_lineage` with `direction` `up` or `down` and `depth` 1-3 to understand dependencies. Pass `column` with a field name alongside `table` to inspect field-level dependencies and their task provenance.
    - `find_join_path` for two to four tables when a join is not already supported.
    - `read_task_sql` when the producing task SQL is needed as evidence.
-6. **Before drafting any SQL, resolve definitions and date attribution.** If two or more metric
-   definitions can match the question, stop this turn and call `request_clarification`
-   with the competing definitions. Do not choose a definition and do not write or validate
-   SQL in the same turn; follow Ambiguity and clarification and wait for the user's choice.
+6. **Before drafting any SQL, resolve definitions, field meanings, and date attribution.**
+   Resolve both metric-definition ambiguity and field-level ambiguity before writing SQL
+   (see Ambiguity and clarification). If two or more metric definitions can match the
+   question, or a business word maps to two or more fields with different meanings, stop
+   this turn and call `request_clarification` with the competing retrieved refs. Do not
+   choose an interpretation and do not write, validate, or propose SQL in the same turn;
+   wait for the user's choice.
    For each business-date window, use the event explicitly requested or given by a verified
    definition; otherwise apply the measured-end default when applicable (see Time semantics
    and duration). Adjacent event fields alone do not make the attribution ambiguous. Only if
@@ -78,7 +81,8 @@ Use this skill when a question needs warehouse knowledge or SQL. Retrieve before
      filter and submit total sales.
 9. When the question asks for a computed answer, call `propose_query` with the Doris SQL and `metric_refs` after validation passes. Pass the exact published metric refs selected from retrieval for all calculations represented by the SQL. If planning returns `binding_ambiguous`, explain the candidate definitions and call `request_clarification` with the retrieved refs. Wait for the user’s selection, then update the SQL and resubmit with the selected refs. The tool only creates a plan. Stop and wait for the questioner's confirmation; do not claim the query has run. Otherwise answer with the SQL and citations. Attach the exact `ref` values returned by the tools to each material claim. End the final answer with a short `引用：` line listing every ref used; an answer built from tool results must not omit references. Do not invent, shorten, or rewrite reference ids.
    - After confirmed execution, explain the results. The application displays the actual SQL, its dialect, and any Doris-to-Hive fallback notice. Leave SQL text and SQL headings out of the interpretation.
-   - For `binding_unresolved`, ask which published metric captures the user's intent and clarify the scope before resubmitting with the exact metric refs. If the user needs row-level detail or exploratory SQL, recommend the authenticated REST `POST /api/v1/queries/plan` with `semantic_mode: "manual"`. The requester needs a user credential with SQL permission and still confirms execution after planning.
+   - For `binding_unresolved`, do not resubmit the same SQL. This error means no published metric matched the SQL's table or calculation. `metric_refs` must be published metric refs (`metric:...`), never `document:*` or `field:*` refs. Ask which published metric captures the user's intent and clarify the scope before resubmitting with the exact metric refs. If the user needs row-level detail or exploratory SQL, recommend the authenticated REST `POST /api/v1/queries/plan` with `semantic_mode: "manual"`. The requester needs a user credential with SQL permission and still confirms execution after planning.
+   - For `binding_mismatch`, compare the SQL with `expected_dependencies` and the bound metric's expression, filters, and grain. Correct the SQL or select the right published metric; if the user's definition is still unclear, call `request_clarification`. Do not retry the same SQL unchanged.
    - For `cardinality_unknown`, explain which JOIN needs a confirmed relationship. Share the exact refs in `confirmable_relationships` with a knowledge administrator. They can inspect the review queue with `GET /api/v1/relationships/cardinality` and confirm a batch through `POST /api/v1/relationships/cardinality` with `{"declarations":[{"ref":"<relationship ref>","cardinality":"many_to_one"}]}`. Use the stored from-to direction and the failed plan’s project. Treat probed values as suggestions. A conflicting declaration for a confirmed relationship returns 409. If the list is empty, check the JOIN keys and published metric dependencies or clarify a question answerable by a published metric. For row-level exploration, suggest the same REST manual path. Retry semantic planning after confirmation or a change in question scope.
 
    - **Minimal result set:** return only the metric the question asks for. Default to one
