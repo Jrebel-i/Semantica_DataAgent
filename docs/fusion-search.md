@@ -14,6 +14,8 @@
 
 所有 MCP 工具接受 `cursor`。每页最多 25 条或 12,000 字符；单个值过大时通过 `result_fragment` 返回 JSON 文本片段，客户端应拼接全部片段后解码 JSON。续页必须使用相同工具和参数。每页重新执行工具，因此知识内容变化后应从头分页。
 
+列表型工具的 `outputSchema` 接受 `result` 数组页和 `result_fragment` 字符片段页。两种页都可以带 `truncated` 和 `next_cursor`，有 `next_cursor` 时继续请求下一页。
+
 对数仓型项目的 `search_knowledge(..., scope="docs")`（含重排关闭、跳过、生效与回退），分页使用 v2 一致性游标并在两阶段校验：
 
 1. **检索前校验**（先完成权限与项目解析，不触发 embedding、图/向量存储或重排调用）：校验游标版本（`v == 2`）、`project_id`、参数指纹（`fingerprint`）、分页模式（`items` / `chars`）、非负整数 `offset`、元数据字段类型与 `payload_sha256` 格式；旧版 v1 游标、跨项目游标、参数不匹配或畸形游标直接返回 `invalid_input`（“游标已失效或不匹配，请移除 cursor，从第一页重新检索”）。若将数仓 `docs` 产出的 v2 游标带入非数仓 `docs` 请求，也会在检索前直接按失效游标拒绝。

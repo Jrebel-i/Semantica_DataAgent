@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import shutil
 import socket
 import threading
 import time
@@ -40,6 +41,13 @@ def test_fusion_over_mcp(tmp_path, monkeypatch):
 
     generation = "test_" + uuid.uuid4().hex
     print(f"test generation: {generation}", flush=True)
+    source_dir = tmp_path / "source"
+    shutil.copytree(Path(__file__).resolve().parents[2] / "samples/demo", source_dir)
+    tasks_path = source_dir / "tasks.json"
+    tasks = json.loads(tasks_path.read_text(encoding="utf-8"))
+    task = next(task for task in tasks if task["name"] == "load_orders")
+    task["sql"] += "\n-- " + "订单明细 " * 5000
+    tasks_path.write_text(json.dumps(tasks, ensure_ascii=False), encoding="utf-8")
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     token = initialize()
@@ -69,9 +77,7 @@ def test_fusion_over_mcp(tmp_path, monkeypatch):
                 "milvus_uri": os.environ["TEST_MILVUS_URI"],
                 "embedding_url": os.environ["TEST_EMBEDDING_URL"],
                 "embedding_model": os.environ["TEST_EMBEDDING_MODEL"],
-                "source_directory": str(
-                    Path(__file__).resolve().parents[2] / "samples/demo"
-                ),
+                "source_directory": str(source_dir),
                 "knowledge_generation": generation,
             }
             assert (
@@ -114,6 +120,28 @@ def test_fusion_over_mcp(tmp_path, monkeypatch):
                 ClientSession(read, write) as session,
             ):
                 await session.initialize()
+                search_args = {"query": "load_orders", "scope": "all", "top_k": 1}
+                page = await session.call_tool("search_knowledge", search_args)
+                assert not page.isError
+                body = page.structuredContent
+                assert body["truncated"] is True
+                fragments = [body["result_fragment"]]
+                for _ in range(10):
+                    cursor = body.get("next_cursor")
+                    if cursor is None:
+                        break
+                    page = await session.call_tool(
+                        "search_knowledge", {**search_args, "cursor": cursor}
+                    )
+                    assert not page.isError
+                    body = page.structuredContent
+                    fragments.append(body["result_fragment"])
+                assert "next_cursor" not in body and "truncated" not in body
+                assert len(fragments) > 1
+                (hit,) = json.loads("".join(fragments))
+                assert hit["ref"] == "task:load_orders"
+                assert hit["sql"] == task["sql"]
+
                 capabilities = await session.call_tool("get_capabilities", {})
                 assert (
                     capabilities.structuredContent["current_generation"] == generation
@@ -145,8 +173,10 @@ def test_fusion_over_mcp(tmp_path, monkeypatch):
                         {"query": query, "scope": scope, "top_k": 10},
                     )
                     assert not result.isError, result.content
-                    assert expected in json.dumps(
-                        result.structuredContent, ensure_ascii=False
+                    assert set(result.structuredContent) == {"result"}
+                    assert any(
+                        hit["ref"] == expected
+                        for hit in result.structuredContent["result"]
                     )
                 result = await session.call_tool(
                     "search_knowledge",

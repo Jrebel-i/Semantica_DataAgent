@@ -370,6 +370,23 @@ def install_contract(server):
     for tool in tools.values():
         tool.parameters["additionalProperties"] = False
         tool.parameters.setdefault("properties", {})["cursor"] = {"type": "string"}
+        schema = tool.output_schema
+        if (
+            tool.fn_metadata.wrap_output
+            and schema is not None
+            and schema["properties"]["result"].get("type") == "array"
+        ):
+            # FastMCP validates the full list before this contract slices it.
+            # Advertise both page shapes while retaining the original item schema.
+            schema["anyOf"] = [
+                {"required": schema.pop("required")},
+                {"required": ["result_fragment"]},
+            ]
+            schema["properties"].update(
+                result_fragment={"type": "string"},
+                truncated={"type": "boolean"},
+                next_cursor={"type": "string"},
+            )
         if not tool.is_async:
             sync_fn = tool.fn
 
