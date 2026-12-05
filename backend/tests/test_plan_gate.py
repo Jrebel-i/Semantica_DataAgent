@@ -157,6 +157,24 @@ def test_explicit_ref_must_be_in_published_project(client, published, suffix):
     assert result.json()["detail"]["metric_refs"] == [f"metric:{suffix}"]
 
 
+def test_binding_unresolved_rejects_non_metric_refs_with_recovery_guidance(
+    client, published
+):
+    result = _plan(client, metric_refs=["document:metric-semantics/orders.md"])
+    assert result.status_code == 422
+    detail = result.json()["detail"]
+    assert detail["code"] == "binding_unresolved"
+    assert detail["metric_refs"] == ["document:metric-semantics/orders.md"]
+    message = detail["message"]
+    assert "未命中已发布指标" in message
+    assert "metric:..." in message
+    assert "document:*" in message
+    assert "field:*" in message
+    assert "POST /api/v1/queries/plan" in message
+    assert 'semantic_mode: "manual"' in message
+    assert "不要原样重复提交" in message
+
+
 def test_explicit_dependencies_must_be_in_query(client, published):
     metrics, _, _ = published
     metrics.append(ITEMS_METRIC)
@@ -448,7 +466,37 @@ def test_alternate_join_key_cannot_bypass_declared_cardinality(client, published
         "SELECT SUM(o.total) FROM shop.orders o JOIN shop.items i ON o.id = i.price",
     )
     assert result.status_code == 422, result.text
-    assert result.json()["detail"]["code"] == "cardinality_unknown"
+    detail = result.json()["detail"]
+    assert detail["code"] == "cardinality_unknown"
+    assert "confirmable_relationships" in detail["message"]
+    assert "/api/v1/relationships/cardinality" in detail["message"]
+    assert 'semantic_mode: "manual"' in detail["message"]
+
+
+def test_declared_relationship_missing_from_published_joins_has_recovery_guidance(
+    client, published
+):
+    metrics, _, _ = published
+    declared = "relationship:shop.orders:shop.items:missing_join"
+    metrics[0]["dependencies_json"] = json.dumps(
+        {"table_refs": [ORDERS_TABLE["ref"]], "relationship_refs": [declared]}
+    )
+    result = _plan(
+        client,
+        "SELECT SUM(o.total) FROM shop.orders o JOIN shop.items i ON o.id = i.order_id",
+        metric_refs=[SEMANTIC_ORDERS_REF],
+    )
+    assert result.status_code == 422, result.text
+    detail = result.json()["detail"]
+    assert detail["code"] == "cardinality_unknown"
+    assert detail["relationship_refs"] == [declared]
+    assert detail["confirmable_relationships"] == []
+    message = detail["message"]
+    assert "未出现在已发布 JOIN 路径中" in message
+    assert "relationship_refs" in message
+    assert "POST /api/v1/queries/plan" in message
+    assert 'semantic_mode: "manual"' in message
+    assert "不要原样重复提交" in message
 
 
 def test_physical_many_to_one_does_not_imply_derived_join_key_uniqueness(
@@ -539,6 +587,9 @@ def test_explicit_binding_rejects_a_different_calculation_on_the_same_table(
     assert detail["code"] == "binding_mismatch"
     assert detail["metric_ref"] == SEMANTIC_ORDERS_REF
     assert detail["expected_dependencies"]["table_refs"] == [ORDERS_TABLE["ref"]]
+    assert "expected_dependencies" in detail["message"]
+    assert "request_clarification" in detail["message"]
+    assert "不要原样重试" in detail["message"]
 
 
 def test_claim_compares_each_bound_version_when_revision_is_unchanged(

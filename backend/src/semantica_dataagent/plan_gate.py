@@ -45,6 +45,35 @@ WHERE a.ref IN $table_refs AND b.ref IN $table_refs
 RETURN a.ref AS left_ref, b.ref AS right_ref, properties(r) AS relationship
 """
 
+_BINDING_UNRESOLVED_GUIDANCE = (
+    "binding_unresolved 表示当前 SQL 未命中已发布指标：SQL 引用的表或计算没有对应的"
+    "已发布指标，或 metric_refs 与当前项目已发布代中的指标不匹配。请先检索并确认"
+    "目标已发布指标；metric_refs 只能传检索结果中的已发布指标 ref（metric:...），"
+    "不要传 document:* 或 field:* ref。若用户需要明细行、探索性查询，或找不到匹配的"
+    "已发布指标，应向用户说明无法通过 MCP 语义规划执行，并建议有 SQL 权限的用户改用"
+    ' REST POST /api/v1/queries/plan（semantic_mode: "manual"）；不要原样重复提交。'
+)
+
+_BINDING_MISMATCH_GUIDANCE = (
+    "SQL 聚合表达式与已发布指标的计算口径不匹配。请按 expected_dependencies 核对表、"
+    "字段、过滤条件、聚合公式和粒度，修改 SQL 或改选正确的已发布 metric ref；若用户"
+    "口径仍不明确，先 request_clarification，不要原样重试。"
+)
+
+_CARDINALITY_DECLARED_GUIDANCE = (
+    "指标声明的关系未出现在已发布 JOIN 路径中。请按 relationship_refs 核对 JOIN 键、"
+    "从/到表方向，并确认使用了指标依赖声明的 relationship ref；若关系尚未发布，请向"
+    "知识管理员补充，或改用 REST POST /api/v1/queries/plan"
+    '（semantic_mode: "manual"）做明细查询；不要原样重复提交。'
+)
+
+_CARDINALITY_CONFIRM_GUIDANCE = (
+    "JOIN 缺少已确认的关系基数。请将 confirmable_relationships 中的关系 ref、from/to"
+    " 方向和 JOIN 键交给知识管理员，通过 GET/POST /api/v1/relationships/cardinality "
+    "确认基数后重试；若列表为空，请核对 JOIN 键与已发布关系，或改用 REST POST "
+    '/api/v1/queries/plan（semantic_mode: "manual"）做明细查询；不要原样重复提交。'
+)
+
 
 class BoundMetricSnapshot(BaseModel):
     expression: str
@@ -116,6 +145,14 @@ def project_revision(db: Session, project_id: str) -> ProjectRevision:
 
 def _reject(code: str, message: str, http_status: int = 422, **details) -> NoReturn:
     raise HTTPException(http_status, {"code": code, "message": message, **details})
+
+
+def _binding_unresolved(reason: str, **details) -> NoReturn:
+    _reject(
+        "binding_unresolved",
+        f"{reason}。{_BINDING_UNRESOLVED_GUIDANCE}",
+        **details,
+    )
 
 
 def _ambiguous(refs: set[str]) -> None:
@@ -578,7 +615,7 @@ def _check_joins(scopes, refs, columns, relationships, metric_tables, declared_r
                 }
                 _reject(
                     "cardinality_unknown",
-                    "JOIN 缺少已确认的关系基数",
+                    _CARDINALITY_CONFIRM_GUIDANCE,
                     relationship_refs=sorted(declared_refs),
                     confirmable_relationships=[
                         confirmable[ref] for ref in sorted(confirmable)
@@ -651,7 +688,7 @@ def resolve_plan_bindings(
         if isinstance(table, exp.Table)
     ]
     if not tables or not revision.generation:
-        _reject("binding_unresolved", "当前 SQL 没有可绑定的已发布指标")
+        _binding_unresolved("当前 SQL 没有可绑定的已发布指标")
     if revision.unpublished_build_id is not None:
         _reject("project_revision_changed", "知识库正在更新，请重新规划", 409)
     try:
@@ -665,7 +702,7 @@ def resolve_plan_bindings(
     for table in tables:
         metadata, _ = match_table(table, lookup)
         if metadata is None:
-            _reject("binding_unresolved", "SQL 中存在无法绑定的物理表")
+            _binding_unresolved("SQL 中存在无法绑定的物理表")
         refs[id(table)] = metadata["ref"]
     all_refs = set(refs.values())
     scope_tables = {scope: _scope_refs(scope, refs) for scope in scopes}
@@ -716,8 +753,7 @@ def resolve_plan_bindings(
     if metric_refs is not None:
         invalid = sorted(set(chosen) - by_ref.keys())
         if invalid:
-            _reject(
-                "binding_unresolved",
+            _binding_unresolved(
                 "指标不存在于当前项目已发布代，或其依赖表未被 SQL 引用",
                 metric_refs=invalid,
             )
@@ -726,7 +762,7 @@ def resolve_plan_bindings(
                 _, dependency_tables, dependencies = by_ref[ref]
                 _reject(
                     "binding_mismatch",
-                    "SQL 聚合表达式与已发布指标计算口径不匹配",
+                    _BINDING_MISMATCH_GUIDANCE,
                     metric_ref=ref,
                     expected_dependencies={
                         **dependencies,
@@ -740,7 +776,7 @@ def resolve_plan_bindings(
     elif len(chosen) > 1:
         _ambiguous(set(chosen))
     if not chosen:
-        _reject("binding_unresolved", "未匹配到已发布指标，请提供 metric_refs")
+        _binding_unresolved("未匹配到已发布指标，请提供 metric_refs")
     bindings = []
     warnings = []
     metric_tables = set()
@@ -749,7 +785,7 @@ def resolve_plan_bindings(
         metric, dependencies_tables, dependencies = by_ref[ref]
         version = metric.get("definition_version")
         if not version:
-            _reject("binding_unresolved", "指标缺少已发布定义版本", metric_ref=ref)
+            _binding_unresolved("指标缺少已发布定义版本", metric_ref=ref)
         bindings.append(
             Binding(
                 ref,
@@ -782,7 +818,7 @@ def resolve_plan_bindings(
     ):
         _reject(
             "cardinality_unknown",
-            "指标声明的关系未出现在已发布 JOIN 路径中",
+            _CARDINALITY_DECLARED_GUIDANCE,
             relationship_refs=sorted(declared_refs - relationship_refs),
             confirmable_relationships=[],
         )

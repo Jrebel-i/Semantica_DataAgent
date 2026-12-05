@@ -133,6 +133,9 @@ def test_gate_lists_relationship_to_confirm(
     assert response.status_code == 422, response.text
     detail = response.json()["detail"]
     assert detail["code"] == "cardinality_unknown"
+    assert "confirmable_relationships" in detail["message"]
+    assert "/api/v1/relationships/cardinality" in detail["message"]
+    assert 'semantic_mode: "manual"' in detail["message"]
     assert detail.get("confirmable_relationships") == [
         {
             **relationship,

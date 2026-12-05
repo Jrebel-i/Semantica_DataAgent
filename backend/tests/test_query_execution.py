@@ -444,7 +444,14 @@ def test_mcp_proposes_only_validated_sql_without_executing(client, monkeypatch):
     assert forged.isError
     assert forged.structuredContent["code"] == "invalid_input"
     unresolved = asyncio.run(run({"sql": "SELECT 1"}))
-    assert "binding_unresolved" in unresolved.structuredContent["message"]
+    unresolved_message = unresolved.structuredContent["message"]
+    assert "binding_unresolved" in unresolved_message
+    assert "未命中已发布指标" in unresolved_message
+    assert "metric_refs" in unresolved_message
+    assert "document:*" in unresolved_message
+    assert "field:*" in unresolved_message
+    assert "POST /api/v1/queries/plan" in unresolved_message
+    assert "不要原样重复提交" in unresolved_message
     arguments = {"sql": SEMANTIC_ORDERS_SQL, "metric_refs": [SEMANTIC_ORDERS_REF]}
     result = asyncio.run(run(arguments))
     assert not result.isError
