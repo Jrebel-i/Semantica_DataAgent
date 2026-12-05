@@ -28,6 +28,7 @@ from . import (
     knowledge,
     project_context,
     rerank_config,
+    upload_extraction,
 )
 from .api_time import UtcDatetime
 from .attachments import MAX_REQUEST_BYTES
@@ -53,6 +54,10 @@ from .db import (
     sessions,
 )
 from .embedding_client import validate_settings
+from .permissions import (
+    DOCUMENT_EXTRACTION_RECOVER_PERMISSION,
+    DOCUMENT_EXTRACTION_VIEW_PERMISSION,
+)
 from .project_api import (
     project_permission_scope,
     project_scope,
@@ -113,6 +118,7 @@ async def lifespan(application):
     cleanup_task = asyncio.create_task(cleanup_loop())
 
     await asyncio.to_thread(recover_interrupted_builds)
+    await asyncio.to_thread(upload_extraction.reconcile_interrupted_uploads)
     await asyncio.to_thread(knowledge.cleanup_interrupted_generations)
     from .corrections import recover_applying, recover_reverting
     from .discovery_runner import (
@@ -146,6 +152,8 @@ async def lifespan(application):
     evolution_scheduler.start()
     discovery_dispatcher.start()
     discovery_scheduler.start()
+    extraction_stop = asyncio.Event()
+    extraction_task = asyncio.create_task(upload_extraction.run_worker(extraction_stop))
     server = create_mcp()
     application.state.mcp_app = server.streamable_http_app()
     async with server.session_manager.run():
@@ -154,6 +162,8 @@ async def lifespan(application):
         finally:
             cleanup_task.cancel()
             await asyncio.gather(cleanup_task, return_exceptions=True)
+            extraction_stop.set()
+            await extraction_task
             discovery_scheduler.stop()
             discovery_dispatcher.stop()
             evolution_scheduler.stop()
@@ -246,7 +256,7 @@ KEYS = (
         "langfuse_secret_key",
         "langfuse_capture_content",
     }
-    | {auto_build.DEBOUNCE_KEY}
+    | {auto_build.DEBOUNCE_KEY, upload_extraction.RECOVERY_AGE_KEY}
     | set(project_context.PROJECT_SETTING_KEYS)
     | set(rerank_config.RERANK_SETTING_KEYS)
 )
@@ -662,6 +672,14 @@ def put_settings(
             ) from None
         if not math.isfinite(seconds) or not 0 <= seconds <= 3600:
             raise HTTPException(status_code=422, detail="Invalid auto build debounce")
+    recovery_age = body.values.get(upload_extraction.RECOVERY_AGE_KEY)
+    if recovery_age not in (None, ""):
+        try:
+            upload_extraction.parse_recovery_age(recovery_age)
+        except ValueError:
+            raise HTTPException(
+                status_code=422, detail="Invalid document extraction recovery age"
+            ) from None
     concurrency = body.values.get("build_concurrency")
     if concurrency not in (None, "") and (
         not concurrency.isascii()
@@ -2104,7 +2122,32 @@ def upload_sources(
         if user is None or user.status != "active":
             raise HTTPException(status_code=401, detail="Invalid token")
         author = user.name
+    documents = {
+        (target / source.relative(name)).as_posix(): data
+        for name, data in files.items()
+        if name.endswith(".md")
+    }
     with source_repository(scope.project_id) as root:
+        journal_prepared = False
+        if documents:
+            category_base = source.relative(category_root)
+            suffix = (
+                target.relative_to(category_base)
+                if target.is_relative_to(category_base)
+                else None
+            )
+            category = suffix.parts[0] if suffix and suffix.parts else target.name
+            try:
+                upload_extraction.reconcile_upload(root, scope.project_id)
+                upload_extraction.prepare_upload(
+                    root, scope.project_id, documents, requester.id, author, category
+                )
+                journal_prepared = True
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Could not prepare Markdown extraction for project %s",
+                    scope.project_id,
+                )
         commit = source.upload(
             root,
             target.as_posix(),
@@ -2115,13 +2158,57 @@ def upload_sources(
             delete_root.as_posix() if delete_root else None,
             append_only=body.append_only,
         )
+        if documents:
+            try:
+                if journal_prepared:
+                    upload_extraction.reconcile_upload(root, scope.project_id, commit)
+                else:
+                    upload_extraction.record_upload(
+                        scope.project_id, commit, documents, requester.id
+                    )
+            except Exception:
+                logging.getLogger(__name__).exception(
+                    "Could not register Markdown extraction for project %s",
+                    scope.project_id,
+                )
     try:
-        auto_build.request_upload_build(scope.project_id, author)
+        auto_build.request_upload_build(scope.project_id, author, source_commit=commit)
     except Exception:
         logging.getLogger(__name__).exception(
             "Could not register automatic build for project %s", scope.project_id
         )
     return SourceCommit(commit=commit)
+
+
+@app.get(
+    "/api/v1/documents/extraction-jobs", response_model=list[upload_extraction.JobView]
+)
+def document_extraction_jobs(
+    scope: Annotated[
+        ProjectContext,
+        Depends(
+            project_permission_scope(
+                DOCUMENT_EXTRACTION_VIEW_PERMISSION, allow_frozen=True
+            )
+        ),
+    ],
+    before: Annotated[int | None, Query(gt=0)] = None,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+):
+    return upload_extraction.list_jobs(scope.project_id, before, limit)
+
+
+@app.post(
+    "/api/v1/documents/extraction-jobs/recover",
+    response_model=upload_extraction.RecoveryResult,
+)
+def recover_document_extraction_jobs(
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_scope(DOCUMENT_EXTRACTION_RECOVER_PERMISSION)),
+    ],
+):
+    return upload_extraction.recover(scope.project_id)
 
 
 @app.post("/api/v1/source/upload/preview", response_model=SourcePreview)

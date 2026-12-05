@@ -9,14 +9,15 @@ import threading
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, update
 
-from . import project_context
+from . import project_context, upload_extraction
 from .build_queue import active_build, has_successful_full_build
 from .db import (
     Build,
     CorrectionBatchBuild,
     CorrectionProposal,
+    DocumentExtractionJob,
     ProjectPendingBuild,
     ProjectSetting,
     Setting,
@@ -71,7 +72,9 @@ def _due_seconds(due_at: str | None, now: datetime) -> int | None:
     return max(0, math.ceil((due - now).total_seconds()))
 
 
-def request_upload_build(project_id: str, requested_by: str) -> bool:
+def request_upload_build(
+    project_id: str, requested_by: str, *, source_commit: str | None = None
+) -> bool:
     """Register or extend this project's pending build window.
 
     The request lives in the database, so a restart inside the window still
@@ -85,6 +88,17 @@ def request_upload_build(project_id: str, requested_by: str) -> bool:
             return False
         row = _extend_window(db, project_id, requested_by)
         row.upload_requested = True
+        if source_commit is not None:
+            db.execute(
+                update(DocumentExtractionJob)
+                .where(
+                    DocumentExtractionJob.project_id == project_id,
+                    DocumentExtractionJob.source_commit == source_commit,
+                    DocumentExtractionJob.status == "pending",
+                    DocumentExtractionJob.batch_id.is_(None),
+                )
+                .values(build_requested=True)
+            )
     pending_build_scheduler.wake()
     return True
 
@@ -119,6 +133,17 @@ def finish_correction_batch_member(
     row.correction_batch_id = batch_id
 
 
+def _close_extraction_window(db, project_id: str, batch_id: str | None) -> None:
+    db.execute(
+        update(DocumentExtractionJob)
+        .where(
+            DocumentExtractionJob.project_id == project_id,
+            DocumentExtractionJob.build_requested.is_(True),
+        )
+        .values(build_requested=False, batch_id=batch_id)
+    )
+
+
 def discard_pending_builds(project_id: str, db=None) -> None:
     """Drop this project's upload request, retaining committed corrections."""
     if db is None:
@@ -127,6 +152,7 @@ def discard_pending_builds(project_id: str, db=None) -> None:
         return
     row = db.get(ProjectPendingBuild, project_id)
     if row is not None:
+        _close_extraction_window(db, project_id, None)
         if row.correction_batch_id is None:
             db.delete(row)
         else:
@@ -184,6 +210,7 @@ def process_due_pending_builds(now: datetime | None = None) -> list[str]:
             batch_id = row.correction_batch_id
             if project_context.project_is_frozen(project_id, db):
                 if batch_id is None:
+                    _close_extraction_window(db, project_id, None)
                     db.delete(row)
                 continue
             proposal_ids: list[str] = []
@@ -200,6 +227,7 @@ def process_due_pending_builds(now: datetime | None = None) -> list[str]:
                 ):
                     continue
                 proposal_ids = [member.id for member in members if member.auto_applied]
+            _close_extraction_window(db, project_id, batch_id if proposal_ids else None)
             db.delete(row)
             if not proposal_ids and not (
                 row.upload_requested and auto_build_enabled(project_id, db)
@@ -350,6 +378,7 @@ class PendingBuildScheduler:
                     return
             try:
                 process_due_pending_builds(self.clock())
+                upload_extraction.post_build_hook()
             except Exception:
                 LOGGER.exception("Could not process pending auto-build requests")
             with self._condition:

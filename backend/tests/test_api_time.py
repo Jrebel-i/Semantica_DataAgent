@@ -70,7 +70,7 @@ def test_openapi_declares_every_time_field_as_datetime():
 
 
 def test_rest_time_fields_have_utc_offset(client, monkeypatch):
-    from semantica_dataagent import agent_runner
+    from semantica_dataagent import agent_runner, upload_extraction
     from semantica_dataagent.db import (
         AgentProfile,
         AgentRunnerRecord,
@@ -116,6 +116,7 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
             .filter_by(credential_digest=digest(admin_token))
             .one_or_none()
         )
+        upload_owner_id = owner.id
         build = Build(
             generation="naive",
             status="succeeded",
@@ -489,6 +490,12 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
     )
     assert admin_user_restored.status_code == 200, admin_user_restored.text
 
+    upload_extraction.record_upload(
+        "default",
+        "a" * 40,
+        {"knowledge/time/reference.md": b"example"},
+        upload_owner_id,
+    )
     payloads = {
         "admin_roles": c.get("/api/v1/admin/roles", headers=headers).json(),
         "admin_role": c.get(
@@ -497,6 +504,9 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         "admin_users": c.get("/api/v1/admin/users", headers=headers).json(),
         "admin_user": c.get(
             f"/api/v1/admin/users/{admin_user_id}", headers=headers
+        ).json(),
+        "document_extraction_jobs": c.get(
+            "/api/v1/documents/extraction-jobs", headers=headers
         ).json(),
         "admin_user_created": admin_user_created.json(),
         "admin_user_reset": admin_user_reset.json(),

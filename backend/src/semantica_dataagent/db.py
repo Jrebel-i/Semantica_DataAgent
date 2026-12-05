@@ -955,3 +955,43 @@ class DiscoveryCandidate(Base):
     proposal_id: Mapped[str | None]
     eval_question_id: Mapped[str | None]
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
+class DocumentExtractionJob(Base):
+    __tablename__ = "document_extraction_jobs"
+    __table_args__ = (
+        UniqueConstraint("project_id", "source_commit", "doc_path"),
+        CheckConstraint(
+            "status IN ('pending','queued','running','succeeded','failed','skipped')"
+        ),
+        Index("ix_document_extraction_jobs_status_project", "status", "project_id"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    source_commit: Mapped[str]
+    doc_path: Mapped[str]
+    document_sha256: Mapped[str]
+    status: Mapped[str]
+    requester_id: Mapped[str]
+    build_requested: Mapped[bool] = mapped_column(default=False, server_default="0")
+    batch_id: Mapped[str | None]
+    generation: Mapped[str | None]
+    cursor: Mapped[str | None]
+    model_batches: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime]
+    updated_at: Mapped[datetime]
+    message: Mapped[str | None]
+
+
+class DocumentExtractionWatermark(Base):
+    __tablename__ = "document_extraction_watermarks"
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    generation: Mapped[str] = mapped_column(primary_key=True)
+    doc_path: Mapped[str] = mapped_column(primary_key=True)
+    chunk_ref: Mapped[str] = mapped_column(primary_key=True)
+    section: Mapped[str]
+    chunk_sha256: Mapped[str]
+    content_version: Mapped[str]
+    disposition: Mapped[list[dict]] = mapped_column(JSON)

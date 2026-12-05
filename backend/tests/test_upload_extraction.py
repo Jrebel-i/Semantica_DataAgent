@@ -1,0 +1,529 @@
+"""Persisted extraction from published Markdown uploads."""
+
+from fastapi.testclient import TestClient
+from test_auto_build import configure, configure_upload_window, headers, upload
+
+
+def test_upload_is_pending_when_automatic_build_is_disabled(tmp_path, monkeypatch):
+    from semantica_dataagent.app import app
+    from semantica_dataagent.db import ProjectSetting, sessions
+
+    auth = headers(configure(tmp_path, monkeypatch))
+    with TestClient(app, headers=auth) as client:
+        configure_upload_window(client, tmp_path)
+        with sessions().begin() as db:
+            db.merge(
+                ProjectSetting(project_id="default", key="auto_build", value="false")
+            )
+        response = upload(client, auth, "default", "definitions.md", "# Revenue\n")
+        assert response.status_code == 200
+        status = client.get("/api/v1/documents/extraction-jobs", headers=auth)
+        assert status.status_code == 200
+        (job,) = status.json()
+        assert job["status"] == "pending"
+        assert job["doc_path"] == "knowledge/auto/path/definitions.md/definitions.md"
+        assert job["source_commit"] == response.json()["commit"]
+
+
+def _publish(
+    root, serial, *, build_type="incremental", batch_id=None, status="succeeded"
+):
+    import hashlib
+    import json
+    from datetime import UTC, datetime
+
+    from semantica_dataagent.db import (
+        Build,
+        CorrectionBatchBuild,
+        GenerationPointer,
+        KnowledgeGeneration,
+        generation_pointer,
+        sessions,
+    )
+    from semantica_dataagent.source_directory import git
+
+    now = datetime.now(UTC).isoformat()
+    generation = f"published_{serial}"
+    commit = git(root, "rev-parse", "HEAD").decode().strip()
+    paths = git(root, "ls-tree", "-rz", "--name-only", commit).decode().split("\0")
+    hashes = {
+        path: hashlib.sha256(git(root, "show", f"{commit}:{path}")).hexdigest()
+        for path in paths
+        if path
+    }
+    with sessions().begin() as db:
+        build = Build(
+            project_id="default",
+            status=status,
+            started_at=now,
+            counts="{}",
+            build_type=build_type,
+            source_commit=commit,
+            generation=generation,
+            source_hashes=json.dumps(hashes),
+        )
+        db.add(build)
+        db.flush()
+        if status == "succeeded":
+            db.add(
+                KnowledgeGeneration(
+                    name=generation,
+                    project_id="default",
+                    build_id=build.id,
+                    created_at=now,
+                )
+            )
+            pointer = generation_pointer(db, "default")
+            if pointer is None:
+                db.add(GenerationPointer(project_id="default", generation=generation))
+            else:
+                pointer.generation = generation
+        if batch_id is not None:
+            db.merge(
+                CorrectionBatchBuild(
+                    batch_id=batch_id, build_id=build.id, proposal_ids=[]
+                )
+            )
+    return generation
+
+
+def _start(tmp_path, monkeypatch, *, disable_auto_build=True):
+    from semantica_dataagent import auto_build, upload_extraction
+    from semantica_dataagent.app import app
+    from semantica_dataagent.db import ProjectSetting, sessions
+    from test_auto_build import pause_build_queue
+
+    pause_build_queue(monkeypatch)
+    monkeypatch.setattr(auto_build.pending_build_scheduler, "start", lambda: None)
+
+    async def paused(stop):
+        await stop.wait()
+
+    monkeypatch.setattr(upload_extraction, "run_worker", paused)
+    auth = headers(configure(tmp_path, monkeypatch))
+    if disable_auto_build:
+        with sessions().begin() as db:
+            db.merge(
+                ProjectSetting(project_id="default", key="auto_build", value="false")
+            )
+    return TestClient(app, headers=auth), auth
+
+
+def _jobs(client):
+    response = client.get("/api/v1/documents/extraction-jobs")
+    assert response.status_code == 200, response.text
+    return {job["doc_path"]: job for job in response.json()}
+
+
+def test_full_then_incremental_and_recover_only_published_content(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import upload_extraction
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        root = tmp_path / "sources"
+        assert upload(client, auth, "default", "a.md", "A").status_code == 200
+        assert upload(client, auth, "default", "b.md", "B").status_code == 200
+        assert upload_extraction.post_build_hook() == 0
+        generation = _publish(root, 1, build_type="full")
+        assert upload_extraction.post_build_hook() == 2
+        assert {job["generation"] for job in _jobs(client).values()} == {generation}
+
+        assert upload(client, auth, "default", "c.md", "C").status_code == 200
+        assert upload(client, auth, "default", "d.md", "D").status_code == 200
+        _publish(root, 2)
+        assert upload_extraction.post_build_hook() == 1
+        assert {
+            path.rsplit("/", 1)[-1]
+            for path, job in _jobs(client).items()
+            if job["status"] == "pending"
+        } == {"c.md"}
+        endpoint = "/api/v1/documents/extraction-jobs/recover"
+        assert client.post(endpoint).json() == {"queued": 0}
+        result = client.put(
+            "/api/v1/settings",
+            json={
+                "values": {upload_extraction.RECOVERY_AGE_KEY: "0"},
+            },
+        )
+        assert result.status_code == 200, result.text
+        assert client.post(endpoint).json() == {"queued": 1}
+        assert client.post(endpoint).json() == {"queued": 0}
+        assert client.post(endpoint, params={"project": "missing"}).status_code in (
+            403,
+            404,
+        )
+        private = client.post(
+            "/api/v1/projects", json={"name": "Private", "type": "document"}
+        )
+        assert private.status_code == 201, private.text
+        member = client.post(
+            "/api/v1/admin/users",
+            json={
+                "name": "Member",
+                "role": "user",
+                "projects": [{"project_id": "default", "role": "member"}],
+            },
+        )
+        assert member.status_code == 201, member.text
+        member_headers = headers(member.json()["token"])
+        params = {"project": private.json()["id"]}
+        assert client.get(
+            endpoint.removesuffix("/recover"), headers=member_headers, params=params
+        ).status_code in (403, 404)
+        assert client.post(
+            endpoint, headers=member_headers, params=params
+        ).status_code in (403, 404)
+        assert client.post(endpoint, headers=member_headers).status_code in (403, 404)
+
+
+def test_registration_failure_and_git_journal_replay_are_idempotent(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import auto_build, upload_extraction
+    from semantica_dataagent.db import User, sessions
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+
+        def fail(*args, **kwargs):
+            raise RuntimeError("simulated persistence failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(auto_build, "request_upload_build", fail)
+            patch.setattr(upload_extraction, "_record_hashes", fail)
+            response = upload(client, auth, "default", "retry.md", "retry")
+        assert response.status_code == 200
+        assert _jobs(client) == {}
+        upload_extraction.reconcile_project("default")
+        path = "knowledge/auto/path/retry.md/retry.md"
+        job = _jobs(client)[path]
+        assert (job["stage"], job["status"]) == ("build", "pending")
+        with sessions()() as db:
+            owner = db.query(User).filter_by(role="admin").first().id
+        upload_extraction.record_upload(
+            "default", job["source_commit"], {path: b"retry"}, owner
+        )
+        assert len(_jobs(client)) == 1
+
+
+def test_batch_window_requires_its_published_build(tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from semantica_dataagent import auto_build, upload_extraction
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    client, auth = _start(tmp_path, monkeypatch, disable_auto_build=False)
+    with client:
+        configure_upload_window(client, tmp_path)
+        root = tmp_path / "sources"
+        with sessions().begin() as db:
+            batch = auto_build.reserve_correction_batch(db, "default", "correction")
+            db.add(
+                CorrectionProposal(
+                    id="auto",
+                    project_id="default",
+                    owner_id="owner",
+                    target="concept:test",
+                    patch="patch",
+                    original="",
+                    diff="",
+                    reason="reason",
+                    status="auto_applied",
+                    auto_applied=True,
+                    batch_id=batch,
+                )
+            )
+        assert upload(client, auth, "default", "batch.md", "batch").status_code == 200
+        auto_build.process_due_pending_builds(datetime.now(UTC))
+        (job,) = _jobs(client).values()
+        assert job["batch_id"] == batch
+        _publish(root, 1, build_type="full")
+        assert upload_extraction.post_build_hook() == 0
+        _publish(root, 2, batch_id=batch, status="failed")
+        assert upload_extraction.post_build_hook() == 0
+        _publish(root, 3, batch_id=batch)
+        assert upload_extraction.post_build_hook() == 1
+
+
+def _mock_extraction_graph(
+    monkeypatch, doc_path, *, crash=False, unsafe=False, page_size=1
+):
+    """Use the real extractor and corrections with a deterministic graph/model boundary."""
+    import os
+
+    from semantica_dataagent import (
+        corrections,
+        discovery_doc_source,
+        knowledge,
+        knowledge_synthesizer,
+    )
+    from semantica_dataagent.discovery_api import _read_discovery_config
+    from semantica_dataagent.semantic_overrides import GateReport
+
+    assert _read_discovery_config("default")
+    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: [])
+    monkeypatch.setattr(knowledge, "read_graph", lambda *args: object())
+
+    def execute(graph, query, parameters):
+        if "MATCH (c:SDAConcept" in query:
+            return []
+        assert "source_file:$doc_path" in query
+        assert parameters["doc_path"] == doc_path
+        assert parameters["limit"] == page_size + 1
+        assert parameters["cursor"] in (None, "chunk:000")
+        chunks = [
+            {
+                "document_ref": "document:auto/definitions.md",
+                "chunk_ref": f"chunk:{index:03}",
+                "section": f"Section {index}",
+                "content": "Revenue definitions. Contact owner@example.com.",
+                "document_safe": not unsafe,
+            }
+            for index in range(2)
+            if parameters["cursor"] is None or index == 1
+        ]
+        return chunks
+
+    monkeypatch.setattr(knowledge, "execute", execute)
+    monkeypatch.setattr(
+        knowledge_synthesizer, "resolve_llm_provider", lambda *args, **kwargs: {}
+    )
+    calls = []
+
+    def model(provider, prompt, payload):
+        assert "owner@example.com" not in str(payload)
+        calls.append(payload)
+        return {
+            "proposals": [
+                {
+                    "chunk_index": 0,
+                    "reason": "From document",
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {
+                            f"concept-{index:02}": {"name": f"Name {index}"}
+                            for index in range(22)
+                        },
+                    },
+                }
+            ]
+        }
+
+    monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", model)
+    monkeypatch.setattr(
+        discovery_doc_source, "run_l1_gate", lambda **kwargs: GateReport(passed=True)
+    )
+    monkeypatch.setattr(
+        corrections, "run_l1_gate", lambda **kwargs: GateReport(passed=True)
+    )
+    monkeypatch.setattr(corrections, "_ontology_mapping_schema", lambda *args: {})
+    if crash:
+        propose = corrections.propose_in_project
+
+        def stop_after_first_proposal(*args, **kwargs):
+            propose(*args, **kwargs)
+            os._exit(77)
+
+        monkeypatch.setattr(
+            corrections, "propose_in_project", stop_after_first_proposal
+        )
+    return calls
+
+
+def test_worker_pages_and_replays_after_process_exit(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    from semantica_dataagent import project_context, upload_extraction
+    from semantica_dataagent.db import (
+        CorrectionProposal,
+        DocumentExtractionWatermark,
+        ProjectSetting,
+        sessions,
+    )
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        root = tmp_path / "sources"
+        assert (
+            upload(client, auth, "default", "definitions.md", "definitions").status_code
+            == 200
+        )
+        with sessions().begin() as db:
+            db.merge(
+                ProjectSetting(
+                    project_id="default",
+                    key=project_context.DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY,
+                    value="1",
+                )
+            )
+        _publish(root, 1, build_type="full")
+        assert upload_extraction.post_build_hook() == 1
+        (path,) = _jobs(client)
+        script = """
+import sys
+from pytest import MonkeyPatch
+sys.path.insert(0, sys.argv[1])
+from test_upload_extraction import _mock_extraction_graph
+from semantica_dataagent.upload_extraction import work_once
+_mock_extraction_graph(MonkeyPatch(), sys.argv[2], crash=True)
+work_once()
+"""
+        process = subprocess.run(
+            [sys.executable, "-c", script, str(Path(__file__).parent), path],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert process.returncode == 77, (process.stdout, process.stderr)
+        assert _jobs(client)[path]["status"] == "running"
+        with sessions()() as db:
+            (first,) = db.query(CorrectionProposal).all()
+            original = first.id
+            assert not db.query(DocumentExtractionWatermark).all()
+
+        calls = _mock_extraction_graph(monkeypatch, path)
+        assert upload_extraction.work_once()
+        assert calls == [], "the interrupted batch must be replayed from SQLite"
+        assert _jobs(client)[path]["status"] == "queued"
+        with sessions()() as db:
+            assert db.query(CorrectionProposal).count() == 20
+            assert db.get(CorrectionProposal, original)
+        assert upload_extraction.work_once()
+        assert calls == [], "the document budget also applies to later pages"
+        assert _jobs(client)[path]["status"] == "succeeded"
+        with sessions()() as db:
+            assert db.query(CorrectionProposal).count() == 20
+            marks = db.query(DocumentExtractionWatermark).all()
+            assert len(marks) == 2
+            assert {mark.chunk_ref for mark in marks} == {"chunk:000", "chunk:001"}
+            assert {mark.section for mark in marks} == {"Section 0", "Section 1"}
+            assert len({mark.chunk_sha256 for mark in marks}) == 1
+            assert {mark.doc_path for mark in marks} == {path}
+            first_mark = next(mark for mark in marks if mark.chunk_ref == "chunk:000")
+            assert original in {
+                entry["proposal_id"] for entry in first_mark.disposition
+            }
+
+
+def test_worker_skips_document_before_sending_any_chunk(tmp_path, monkeypatch):
+    from semantica_dataagent import project_context, upload_extraction
+    from semantica_dataagent.db import ProjectSetting, sessions
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        assert upload(client, auth, "default", "unsafe.md", "secret").status_code == 200
+        with sessions().begin() as db:
+            db.merge(
+                ProjectSetting(
+                    project_id="default",
+                    key=project_context.DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY,
+                    value="1",
+                )
+            )
+        _publish(tmp_path / "sources", 1, build_type="full")
+        assert upload_extraction.post_build_hook() == 1
+        (path,) = _jobs(client)
+        calls = _mock_extraction_graph(monkeypatch, path, unsafe=True)
+        assert upload_extraction.work_once()
+        assert _jobs(client)[path]["status"] == "skipped"
+        assert calls == []
+
+
+def test_empty_database_has_one_migration_head_and_unique_chunk_identity(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    import pytest
+    from alembic.script import ScriptDirectory
+    from semantica_dataagent.cli import _migration_config
+
+    configure(tmp_path, monkeypatch)
+    assert ScriptDirectory.from_config(_migration_config()).get_heads() == ["0070"]
+    with sqlite3.connect(tmp_path / "app.db") as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("0070",)
+        ]
+        insert = """
+            INSERT INTO document_extraction_watermarks
+              (project_id, generation, doc_path, chunk_ref, section, chunk_sha256,
+               content_version, disposition)
+            VALUES (?, ?, ?, ?, 'section', 'same-body', 'version', '[]')
+        """
+        identity = ("default", "gen1", "a.md", "chunk1")
+        db.execute(insert, identity)
+        db.execute(insert, ("default", "gen1", "b.md", "chunk1"))
+        db.execute(insert, ("default", "gen2", "a.md", "chunk1"))
+        db.execute(insert, ("default", "gen1", "a.md", "chunk2"))
+        db.execute(insert, ("another", "gen1", "a.md", "chunk1"))
+        with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
+            db.execute(insert, identity)
+
+
+def test_failed_page_can_be_recovered_without_reupload(tmp_path, monkeypatch):
+    from semantica_dataagent import (
+        knowledge_synthesizer,
+        project_context,
+        upload_extraction,
+    )
+    from semantica_dataagent.db import (
+        DocumentExtractionWatermark,
+        ProjectSetting,
+        sessions,
+    )
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        assert upload(client, auth, "default", "retry.md", "retry").status_code == 200
+        with sessions().begin() as db:
+            db.merge(
+                ProjectSetting(
+                    project_id="default",
+                    key=project_context.DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY,
+                    value="2",
+                )
+            )
+            db.merge(
+                ProjectSetting(
+                    project_id="default",
+                    key=project_context.DISCOVERY_DOC_SOURCE_MAX_CHARS_KEY,
+                    value="30",
+                )
+            )
+        _publish(tmp_path / "sources", 1, build_type="full")
+        assert upload_extraction.post_build_hook() == 1
+        (path,) = _jobs(client)
+        _mock_extraction_graph(monkeypatch, path, page_size=2)
+        attempts = []
+        model = knowledge_synthesizer.invoke_llm_json
+
+        def fail_first_batch(*args):
+            attempts.append(args)
+            return model(*args) if len(attempts) > 1 else None
+
+        with monkeypatch.context() as patch:
+            patch.setattr(knowledge_synthesizer, "invoke_llm_json", fail_first_batch)
+            assert upload_extraction.work_once()
+        assert len(attempts) == 1
+        job = _jobs(client)[path]
+        assert (job["status"], job["stage"]) == ("failed", "extraction")
+        with sessions()() as db:
+            assert db.query(DocumentExtractionWatermark).count() == 0
+        assert upload(client, auth, "default", "retry.md", "changed").status_code == 200
+        _publish(tmp_path / "sources", 2)
+        assert client.post("/api/v1/documents/extraction-jobs/recover").json() == {
+            "queued": 1
+        }
+        assert _jobs(client)[path]["generation"] == "published_1"
+        assert upload_extraction.work_once()
+        assert _jobs(client)[path]["status"] == "succeeded"

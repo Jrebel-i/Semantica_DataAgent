@@ -127,7 +127,7 @@ def test_persists_metric_version_and_reverse_index(client, published, source):
         revision = connection.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchall()
-        assert revision == [("0068",)]
+        assert revision == [("0070",)]
         lookup = connection.execute(
             "EXPLAIN QUERY PLAN SELECT query_id FROM query_plan_bindings WHERE metric_ref=? AND version=?",
             (SEMANTIC_ORDERS_REF, version),
