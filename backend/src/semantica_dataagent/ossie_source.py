@@ -15,10 +15,11 @@ from typing import Any, ClassVar
 import sqlglot
 import yaml
 from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
-from .canonical import ReadResult, Record
+from .canonical import ReadResult, Record, _load_schema_and_validator
 from .markdown import doc_ref
 from .source_directory import category_path, safe, safe_name
 
@@ -29,6 +30,16 @@ MODEL_EXTENSIONS = {".yaml", ".yml", ".json"}
 _SLUG_NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
 _SLUG_CHARACTER = re.compile(r"[^a-z0-9_-]")
 _METRIC_DIALECTS = {"hive", "spark", "doris"}
+METRIC_EXTENSION_KEYS = (
+    "ref",
+    "concept_ref",
+    "filters",
+    "grain",
+    "dependencies",
+    "table_refs",
+    "definition_version",
+)
+RELATIONSHIP_EXTENSION_KEYS = ("cardinality", "cardinality_source")
 
 DATATYPE_MAP: dict[str, str] = {
     "String": "string",
@@ -374,6 +385,25 @@ def _ai_context_parts(ai_context: Any) -> tuple[str, list[str], list[str]]:
         ]
         return instructions, synonyms, examples
     return "", [], []
+
+
+def _semantica_data(obj: dict[str, Any]) -> dict[str, Any]:
+    data: dict[str, Any] = {}
+    for extension in obj.get("nonportable_extensions") or ():
+        if extension["vendor_name"] == SEMANTICA_VENDOR_NAME:
+            data.update(extension["data"])
+    return data
+
+
+def _validate_canonical(kind: str, data: dict[str, Any], source: str | None) -> None:
+    _, validator = _load_schema_and_validator(kind)
+    try:
+        validator.validate(data)
+    except ValidationError as exc:
+        path = ".".join(map(str, exc.absolute_path))
+        raise ValueError(
+            f"{source}: invalid Ossie {kind} extension ({path}): {exc.message}"
+        ) from exc
 
 
 def _extract_semantica_extension(
@@ -814,6 +844,15 @@ def _resolve_relationships(
             rel_data["from_catalog"] = from_meta.catalog
         if to_meta.catalog is not None:
             rel_data["to_catalog"] = to_meta.catalog
+        extension = _semantica_data(rel_obj)
+        properties = {
+            key: extension[key]
+            for key in (*RELATIONSHIP_EXTENSION_KEYS, "name")
+            if key in extension
+        }
+        if properties:
+            rel_data.update(properties)
+            _validate_canonical("relationship", rel_data, rel_file)
         resolved.append((rel_data, rel_file))
         stats["relationships"] += 1
     return resolved, notes
@@ -918,24 +957,38 @@ def _derive_dataset_records(
     stats["concepts"] += 1
 
     for metric in dataset.get("metrics") or []:
-        expression, dialect = _select_expression(metric["expression"])
-        canonical_dialect = "spark" if dialect == "OSSIE_SQL_2026" else dialect.lower()
-        if canonical_dialect not in _METRIC_DIALECTS:
-            stats["metric_definitions_skipped"] += 1
-            continue
-        candidates[(*names, metric["name"])] = Record(
-            "metric_definition",
-            {
-                "name": metric["name"],
-                "expression": expression,
-                "dialect": canonical_dialect,
-                "source": "ossie",
-            },
-            rel_file,
-            None,
-            (rel_file,),
+        _derive_metric(
+            metric, _semantica_data(metric), names, rel_file, candidates, stats
         )
-        stats["metric_definitions"] += 1
+
+
+def _derive_metric(
+    metric: dict[str, Any],
+    extension: dict[str, Any],
+    names: tuple[str, ...],
+    rel_file: str,
+    candidates: dict[tuple[str, ...], Record],
+    stats: Counter[str],
+) -> bool:
+    expression, dialect = _select_expression(metric["expression"])
+    canonical_dialect = "spark" if dialect == "OSSIE_SQL_2026" else dialect.lower()
+    if canonical_dialect not in _METRIC_DIALECTS:
+        stats["metric_definitions_skipped"] += 1
+        return False
+    data = {
+        "name": extension.get("name", metric["name"]),
+        "expression": expression,
+        "dialect": canonical_dialect,
+        "source": "ossie",
+        **{key: extension[key] for key in METRIC_EXTENSION_KEYS if key in extension},
+    }
+    if "description" in metric:
+        data["description"] = metric["description"]
+    candidates[(*names, metric["name"])] = Record(
+        "metric_definition", data, rel_file, None, (rel_file,)
+    )
+    stats["metric_definitions"] += 1
+    return True
 
 
 def _ontology_suffix(names: tuple[str, ...]) -> str:
@@ -957,13 +1010,16 @@ def _finalize_ontology_records(
         ref = f"{prefix}:{slug}"
         if any(_SLUG_NAME.fullmatch(name) is None for name in names):
             ref += _ontology_suffix(names)
+        if "ref" in record.data:
+            _validate_canonical(record.kind, record.data, record.source_file)
+            ref = record.data["ref"]
         refs[names] = ref
 
     counts = Counter(refs.values())
     seen: dict[str, tuple[str, ...]] = {}
     for names in sorted(refs):
         ref = refs[names]
-        if counts[ref] > 1:
+        if counts[ref] > 1 and "ref" not in candidates[names].data:
             ref += _ontology_suffix(names)
         if ref in seen:
             other = seen[ref]
@@ -978,7 +1034,9 @@ def _finalize_ontology_records(
     for names, record in candidates.items():
         record.data["ref"] = refs[names]
         if record.kind == "metric_definition":
-            record.data["concept_ref"] = refs[names[:-1]]
+            if names[:-1] in refs:
+                record.data.setdefault("concept_ref", refs[names[:-1]])
+            _validate_canonical(record.kind, record.data, record.source_file)
     return sorted(
         candidates.values(), key=lambda record: (record.kind, record.data["ref"])
     )
@@ -1043,6 +1101,7 @@ class OssieAdapter:
         table_instances: dict[tuple[str, str, str], tuple[str | None, str]] = {}
         relationships: list[tuple[dict[str, Any], str]] = []
         ontology_candidates: dict[tuple[str, ...], Record] = {}
+        linked_concepts: dict[str, Record] = {}
         doc_records: list[Record] = []
         index_entries: list[dict[str, str]] = []
         seen_models: dict[str, tuple[str | None, str]] = {}
@@ -1121,6 +1180,31 @@ class OssieAdapter:
                     )
                 seen_model_metrics.add(mname)
                 stats["metrics"] += 1
+                extension = _semantica_data(metric_obj)
+                if not any(key in extension for key in METRIC_EXTENSION_KEYS):
+                    continue
+                # A model metric has no dataset concept by default.
+                names = (model_name, "")
+                imported = _derive_metric(
+                    metric_obj, extension, names, rel_file, ontology_candidates, stats
+                )
+                if (
+                    imported
+                    and "concept_ref" in extension
+                    and "concept_name" in extension
+                ):
+                    concept = {
+                        "ref": extension["concept_ref"],
+                        "name": extension["concept_name"],
+                        "source": "ossie",
+                    }
+                    _validate_canonical("concept", concept, rel_file)
+                    record = Record("concept", concept, rel_file, None, (rel_file,))
+                    previous = linked_concepts.setdefault(concept["ref"], record)
+                    if previous.data != concept:
+                        raise ValueError(
+                            f"{rel_file}: conflicting names for {concept['ref']}"
+                        )
 
             rel_items, rel_notes = _resolve_relationships(
                 model.get("relationships") or [], rel_file, dataset_meta, stats
@@ -1165,7 +1249,13 @@ class OssieAdapter:
         records = _build_canonical_records(
             merged_tables, merged_fields, relationships, stats
         )
-        records.extend(_finalize_ontology_records(ontology_candidates))
+        ontology = _finalize_ontology_records(ontology_candidates)
+        records.extend(ontology)
+        existing_concepts = {r.data["ref"] for r in ontology if r.kind == "concept"}
+        for ref, record in sorted(linked_concepts.items()):
+            if ref not in existing_concepts:
+                records.append(record)
+                stats["concepts"] += 1
         index_content = _render_index_document(index_entries)
         index_source_key = f"{rel_root.as_posix()}/__derived__/{category}/index.md"
         hashes[index_source_key] = hashlib.sha256(

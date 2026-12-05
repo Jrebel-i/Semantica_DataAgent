@@ -1,9 +1,84 @@
 """Write ontology nodes, relationships and Concept vectors for one generation."""
 
+import json
+
 from .refs import bounded_ref
 from .stage_contract import WRITE_BATCH_SIZE, StageResult
 
 _WARNING_LIMIT = 20
+
+
+def grain_field_refs(grain: dict) -> list[str]:
+    refs = list(grain.get("entity_keys", ()))
+    if time := grain.get("time"):
+        refs.append(time["field_ref"])
+    return refs
+
+
+def _metric_dependency_rows(metrics, generation, storage):
+    from .knowledge import reference
+
+    rows = []
+    entity_keys = {}
+    for metric in metrics.values():
+        dependencies = metric.pop("dependencies", None)
+        fields = {}
+        if dependencies is not None:
+            metric["dependencies_json"] = json.dumps(dependencies, ensure_ascii=False)
+            fields = dependencies["field_refs"].copy()
+        grain = metric.pop("grain", None)
+        if isinstance(grain, str):
+            grain = {"description": grain, "legacy_unstructured": True}
+        if grain is not None:
+            metric["grain_json"] = json.dumps(grain, ensure_ascii=False)
+            metric["grain_is_structured"] = not grain.get("legacy_unstructured")
+            if time := grain.get("time"):
+                metric["grain_time_unit"] = time["unit"]
+            if keys := grain.get("entity_keys"):
+                entity_keys[metric["ref"]] = bounded_ref(keys[0])
+            fields["grain"] = [*fields.get("grain", ()), *grain_field_refs(grain)]
+        for role, targets in fields.items():
+            rows.extend(
+                {"metric_ref": metric["ref"], "target_ref": target, "role": role}
+                for target in dict.fromkeys(bounded_ref(ref) for ref in targets)
+            )
+
+    refs = sorted({row["target_ref"] for row in rows})
+    found = {}
+    for offset in range(0, len(refs), WRITE_BATCH_SIZE):
+        found.update(
+            (field["ref"], field)
+            for field in storage.execute(
+                """MATCH (f:SDAEntity {generation:$generation})
+                WHERE f.ref IN $refs AND f:SDAField
+                RETURN f.ref AS ref, f.catalog AS catalog, f.database AS database, f.table AS table""",
+                {
+                    "generation": generation,
+                    "refs": refs[offset : offset + WRITE_BATCH_SIZE],
+                },
+            )
+        )
+    for row in rows:
+        if row["target_ref"] not in found:
+            raise ValueError(
+                "metric_definition {metric_ref} DEPENDS_ON ({role}) 指向不存在的字段 {target_ref}".format(
+                    **row
+                )
+            )
+    for metric in metrics.values():
+        if key := entity_keys.get(metric["ref"]):
+            field = found[key]
+            # This property indexes the first entity key's table. The full key
+            # set, including keys on other tables, lives in JSON and the edges.
+            metric["grain_entity_table_ref"] = reference(
+                "table",
+                {
+                    "catalog": field["catalog"],
+                    "database": field["database"],
+                    "name": field["table"],
+                },
+            )
+    return rows
 
 
 def vector_text(item: dict) -> str:
@@ -144,10 +219,13 @@ def write(records, generation, storage):
         mappings.extend((ref, mapping) for mapping in row.pop("maps_to", ()))
         if record.kind == "concept":
             references.extend((ref, target) for target in row.pop("references", ()))
+        elif row["ref"] != ref:
+            row["canonical_ref"] = ref
         nodes[ref] = row
     if not concepts and not metrics:
         return StageResult()
 
+    depends_on = _metric_dependency_rows(metrics, generation, storage)
     maps_to, dangling, duplicate, warnings = _mapping_rows(
         mappings, generation, storage
     )
@@ -158,6 +236,8 @@ def write(records, generation, storage):
         if concept_ref is None:
             continue
         metric["concept_ref"] = bounded_ref(concept_ref)
+        if metric["concept_ref"] != concept_ref:
+            metric["canonical_concept_ref"] = concept_ref
         if concept_ref in concepts:
             has_metric.append(
                 {"concept_ref": metric["concept_ref"], "metric_ref": metric["ref"]}
@@ -202,6 +282,18 @@ def write(records, generation, storage):
             CREATE (c)-[:HAS_METRIC]->(m)""",
             {"generation": generation, "rows": has_metric},
         )
+    if depends_on:
+        written = storage.execute(
+            """UNWIND $rows AS row
+            MATCH (m:SDAMetricDefinition {generation:$generation, ref:row.metric_ref})
+            MATCH (f:SDAEntity {generation:$generation, ref:row.target_ref})
+            WHERE f:SDAField
+            CREATE (m)-[:DEPENDS_ON {role:row.role}]->(f)
+            RETURN count(*) AS written""",
+            {"generation": generation, "rows": depends_on},
+        )
+        if sum(batch["written"] for batch in written) != len(depends_on):
+            raise ValueError("metric_definition DEPENDS_ON 端点在写入期间发生变化")
     referenced_by, dangling_references, duplicate_references, reference_warnings = (
         _write_references(references, generation, storage)
     )
@@ -219,6 +311,7 @@ def write(records, generation, storage):
             "maps_to_edge": len(maps_to),
             "referenced_by_edge": referenced_by,
             "has_metric_edge": len(has_metric),
+            "depends_on_edge": len(depends_on),
             "concept_dangling_maps_to": dangling,
             "concept_duplicate_maps_to": duplicate,
             "concept_dangling_references": dangling_references,
