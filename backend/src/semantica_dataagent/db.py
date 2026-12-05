@@ -4,8 +4,22 @@ import uuid
 from datetime import UTC, datetime
 from threading import Lock
 
-from sqlalchemy import JSON, Index, LargeBinary, create_engine, event, text
+from sqlalchemy import (
+    JSON,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    LargeBinary,
+    UniqueConstraint,
+    create_engine,
+    event,
+    text,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, sessionmaker
+
+from .api_time import UtcDatetime
 
 
 class Base(DeclarativeBase):
@@ -594,6 +608,99 @@ class PullRecord(Base):
     build_id: Mapped[int | None]
     source_directory: Mapped[str | None]
     operation_id: Mapped[str | None]
+    impact_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
+
+
+class ChangeImpactRun(Base):
+    __tablename__ = "change_impact_runs"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "instance_id",
+            "base_commit",
+            "head_commit",
+            name="uq_change_impact_run_commits",
+        ),
+        CheckConstraint(
+            "status IN ('pending', 'diffing', 'analyzing', 'proposing', 'completed', 'failed')",
+            name="ck_change_impact_run_status",
+        ),
+        Index("ix_change_impact_runs_status", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    instance_id: Mapped[str]
+    base_commit: Mapped[str]
+    head_commit: Mapped[str]
+    status: Mapped[str] = mapped_column(default="pending", server_default="pending")
+    pre_change_snapshot_ref: Mapped[str | None]
+    pre_change_dependencies: Mapped[list[dict] | None] = mapped_column(
+        JSON(none_as_null=True)
+    )
+    created_at: Mapped[UtcDatetime] = mapped_column(
+        DateTime, default=lambda: datetime.now(UTC)
+    )
+    finished_at: Mapped[UtcDatetime | None] = mapped_column(DateTime)
+
+    def transition_to(self, status: str) -> None:
+        allowed = {
+            "pending": {"diffing", "failed"},
+            "diffing": {"analyzing", "failed"},
+            "analyzing": {"proposing", "failed"},
+            "proposing": {"completed", "failed"},
+            "failed": {"pending"},
+        }
+        if status not in allowed.get(self.status, ()):
+            raise ValueError(
+                f"Invalid impact run transition: {self.status} -> {status}"
+            )
+        self.status = status
+        self.finished_at = (
+            datetime.now(UTC) if status in {"completed", "failed"} else None
+        )
+
+
+class EntityHealthStatus(Base):
+    __tablename__ = "entity_health_status"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('active', 'stale', 'pending_analysis')",
+            name="ck_entity_health_status",
+        ),
+        CheckConstraint(
+            "severity IN ('breaking', 'semantic_drift')",
+            name="ck_entity_health_severity",
+        ),
+    )
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    entity_ref: Mapped[str] = mapped_column(primary_key=True)
+    status: Mapped[str] = mapped_column(default="active", server_default="active")
+    severity: Mapped[str | None]
+    stale_reason: Mapped[str | None]
+    impact_run_id: Mapped[int | None] = mapped_column(
+        ForeignKey("change_impact_runs.id")
+    )
+    repair_proposal_id: Mapped[str | None]
+
+
+class EntityHealthStaleReason(Base):
+    __tablename__ = "entity_health_stale_reasons"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["project_id", "entity_ref"],
+            ["entity_health_status.project_id", "entity_health_status.entity_ref"],
+        ),
+    )
+
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    entity_ref: Mapped[str] = mapped_column(primary_key=True)
+    impact_run_id: Mapped[int] = mapped_column(
+        ForeignKey("change_impact_runs.id"), primary_key=True
+    )
+    reason_type: Mapped[str] = mapped_column(primary_key=True)
+    broken_ref: Mapped[str] = mapped_column(primary_key=True)
 
 
 class ProjectPullInstance(Base):
