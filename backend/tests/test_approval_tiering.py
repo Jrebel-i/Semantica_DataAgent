@@ -474,6 +474,21 @@ def test_daily_quota_survives_separate_build_windows_without_run_evidence(
     assert propose(requester, "fourth_refund")["status"] == "auto_applied"
 
 
+def test_daily_quota_counts_same_day_reverted_entries(approval):
+    from semantica_dataagent.app import app
+
+    _, requester, token = approval
+    set_limit(1)
+    first = propose(requester, "first_refund")
+    assert first["status"] == "auto_applied"
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    reverted = client.post(f"/api/v1/corrections/{first['id']}/revert")
+    assert reverted.status_code == 200, reverted.text
+    assert reverted.json()["status"] == "reverted"
+    assert reverted.json()["auto_applied"] is False
+    assert_manual(propose(requester, "second_refund"))
+
+
 def test_single_patch_cannot_exceed_concept_quota(approval):
     _, requester, _ = approval
     set_limit(1)
