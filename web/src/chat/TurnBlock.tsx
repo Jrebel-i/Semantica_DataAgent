@@ -121,7 +121,6 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
     () => clarificationsOfTurn(turn.events ?? []),
     [turn.events],
   );
-  const rawSql = sqlBlocks(turn.sql);
   const latestSql = rawSql.length > 1 ? rawSql.slice(-1) : rawSql;
   const matchingPlanSql = planSql
     ? latestSql.find((block) => normalizeSql(block.sql) === planSql)
