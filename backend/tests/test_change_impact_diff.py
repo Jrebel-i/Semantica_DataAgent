@@ -5,6 +5,8 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier
 
 import pytest
+from test_change_impact_model import pulls as pull_fixture  # noqa: F401
+
 from semantica_dataagent import change_impact_diff as diff
 from semantica_dataagent import change_impact_service as impact
 from semantica_dataagent import project_context
@@ -16,7 +18,6 @@ from semantica_dataagent.db import (
 )
 from semantica_dataagent.plugins import PullArtifact
 from semantica_dataagent.scheduler import PullInstanceScheduler
-from test_change_impact_model import pulls as pull_fixture  # noqa: F401
 
 pytest_plugins = ("test_pull_lifecycle",)
 
@@ -118,6 +119,21 @@ def test_paths_preserve_field_mapping_task_output_and_depth():
     truncated = impact.trace_impacts(changes, rows, {FIELD: TABLE}, depth=1)
     assert {i.confidence for i in truncated if i.entity_ref == METRIC} == {"low"}
     assert any(i.entity_ref == CONCEPT and i.confidence == "high" for i in truncated)
+
+
+def test_direct_metric_dependency_wins_over_depth_limited_concept_path():
+    rows = [{"concept_ref": CONCEPT, "target_refs": [FIELD], "metric_refs": [METRIC]}]
+    changes = [diff.Change("field_deleted", FIELD, table_ref=TABLE)]
+    impacts = impact.trace_impacts(
+        changes,
+        rows,
+        {FIELD: TABLE},
+        depth=1,
+        direct_metrics={FIELD: {METRIC}},
+    )
+    assert {(i.path, i.confidence) for i in impacts if i.entity_ref == METRIC} == {
+        ((FIELD, METRIC), "high")
+    }
 
 
 def _artifact(field, sql):

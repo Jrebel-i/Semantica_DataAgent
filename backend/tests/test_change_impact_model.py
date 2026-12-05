@@ -11,6 +11,8 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+from sqlalchemy import create_engine, inspect, text
+
 from semantica_dataagent import db as models
 from semantica_dataagent import knowledge, project_context, pull_service
 from semantica_dataagent.db import (
@@ -21,7 +23,6 @@ from semantica_dataagent.db import (
     sessions,
 )
 from semantica_dataagent.plugins import PullArtifact
-from sqlalchemy import create_engine, inspect, text
 
 pytest_plugins = ("test_pull_lifecycle",)
 

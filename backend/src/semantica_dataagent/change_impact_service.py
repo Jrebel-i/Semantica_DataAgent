@@ -133,8 +133,21 @@ def trace_impacts(
                 for table in sorted(table_edges.get(ref, set()))
                 if table not in visited
             )
+    # A path beyond the configured depth is not low confidence when the same
+    # entity is also confirmed by a shorter path for the same cause.
+    confirmed = {
+        (item.entity_ref, item.reason_type, item.broken_ref)
+        for item in results
+        if item.confidence == "high"
+    }
     return sorted(
-        results, key=lambda item: (item.broken_ref, item.path, item.reason_type)
+        (
+            item
+            for item in results
+            if item.confidence == "high"
+            or (item.entity_ref, item.reason_type, item.broken_ref) not in confirmed
+        ),
+        key=lambda item: (item.broken_ref, item.path, item.reason_type),
     )
 
 
