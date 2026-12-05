@@ -1159,6 +1159,37 @@ def _should_run_stage(stage, selected, storage) -> bool:
     return True
 
 
+def _reconcile_snapshot(storage, records, generation):
+    from .relationships import reconcile
+
+    reconcile(storage, records, generation)
+    rows = []
+    for record in records:
+        if record.kind != "relationship":
+            continue
+        data = record.data
+        if "cardinality" in data or "cardinality_source" in data:
+            rows.append(
+                {
+                    "ref": reference("relationship", data),
+                    "database": data["from_database"],
+                    "table": data["from_table"],
+                    "catalog": data.get("from_catalog") or "",
+                    "cardinality": data.get("cardinality"),
+                    "cardinality_source": data.get("cardinality_source"),
+                }
+            )
+    if rows:
+        storage.execute(
+            """UNWIND $rows AS row
+            MATCH (a:SDATable {generation:$generation, database:row.database, name:row.table})
+            WHERE coalesce(a.catalog, '') = row.catalog
+            MATCH (a)-[r:RELATES_TO {ref:row.ref}]->(:SDATable {generation:$generation})
+            SET r.cardinality = row.cardinality, r.cardinality_source = row.cardinality_source""",
+            {"generation": generation, "rows": rows},
+        )
+
+
 def _run_stages_and_reconcile(
     build_id,
     generation,
@@ -1532,7 +1563,6 @@ def run_build(build_id):
                 ]
         counts.update(Counter(r.kind for r in selected))
 
-        from .relationships import reconcile
         from .stages import STAGES
 
         values["_build_id"] = build_id
@@ -1708,7 +1738,7 @@ def run_build(build_id):
                     failures,
                     logs,
                     STAGES,
-                    reconcile,
+                    _reconcile_snapshot,
                 )
 
         try:
@@ -1985,7 +2015,6 @@ def build_candidate_generation(
     generation_name: str | None = None,
 ) -> CandidateGeneration:
     """Build an isolated temporary candidate generation without touching GenerationPointer."""
-    from .relationships import reconcile
     from .semantic_overrides import apply_overrides_detailed
     from .stages import STAGES
 
@@ -2041,7 +2070,7 @@ def build_candidate_generation(
                 result = stage(records, cand_gen, storage)
                 if result.errors:
                     raise ValueError("; ".join(result.errors))
-            reconcile(storage, records, cand_gen)
+            _reconcile_snapshot(storage, records, cand_gen)
             emb_counts = storage.embedding_counts()
 
         with sessions().begin() as db:

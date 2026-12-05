@@ -111,6 +111,7 @@ def test_writes_ontology_nodes_and_validated_edges_with_provenance():
             "concept_dangling_references": 0,
             "concept_duplicate_references": 0,
             "has_metric_edge": 1,
+            "depends_on_edge": 0,
             "concept_dangling_maps_to": 1,
             "concept_duplicate_maps_to": 1,
             "metric_definition_orphan": 0,
@@ -136,7 +137,9 @@ def test_writes_ontology_nodes_and_validated_edges_with_provenance():
     ]
     assert storage.params_for("CREATE (n:SDAEntity:SDAMetricDefinition)")["rows"] == [
         {
-            **metric.data,
+            **{key: value for key, value in metric.data.items() if key != "grain"},
+            "grain_json": '{"description": "order", "legacy_unstructured": true}',
+            "grain_is_structured": False,
             "source_file": metric.source_file,
             "source_key": metric.source_file,
             "source_files": [],

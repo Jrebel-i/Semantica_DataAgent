@@ -56,6 +56,27 @@ def _make_fake_stores():
                 return {"success": True, "records": []}
             gen = params.get("generation")
 
+            if "RETURN properties(m) AS metric, c.name AS concept_name" in q:
+                rows = []
+                for node in self.nodes:
+                    if (
+                        "SDAMetricDefinition" not in node["labels"]
+                        or node["props"].get("generation") != gen
+                    ):
+                        continue
+                    concept_names = [
+                        self._find_node(rel["start"])["props"]["name"]
+                        for rel in self.rels
+                        if rel["type"] == "HAS_METRIC" and rel["end"] == node["id"]
+                    ]
+                    rows.append(
+                        {
+                            "metric": dict(node["props"]),
+                            "concept_name": next(iter(concept_names), None),
+                        }
+                    )
+                return {"success": True, "records": rows}
+
             if (
                 "MATCH (t:SDATable {generation:$generation})-[:HAS_DOCUMENT]->(d:SDADocument {generation:$generation})"
                 in q

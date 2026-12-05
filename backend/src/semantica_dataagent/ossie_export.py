@@ -13,12 +13,17 @@ from typing import Any, Literal
 import yaml
 
 from . import knowledge, project_context
+from .concept_api import _metric_grain
+from .concept_stage import grain_field_refs
 from .ossie_source import (
+    METRIC_EXTENSION_KEYS,
     OSSIE_TARGET_VERSION,
+    RELATIONSHIP_EXTENSION_KEYS,
     SEMANTICA_VENDOR_NAME,
     extract_single_column,
     validate_ossie_schema,
 )
+from .refs import bounded_ref
 
 ExportFormat = Literal["yaml", "json"]
 
@@ -233,7 +238,7 @@ def _build_relationships(
     dataset_names: dict[tuple[str, str, str], str],
     ref_to_key: dict[str, tuple[str, str, str]],
 ) -> list[dict[str, Any]]:
-    candidates: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    candidates: list[tuple[tuple[Any, ...], dict[str, Any], dict[str, Any]]] = []
     for row in rel_rows:
         props = row.get("relationship") or {}
         from_key = ref_to_key.get(row.get("from_ref") or "") or (
@@ -264,24 +269,23 @@ def _build_relationships(
             tuple(from_cols),
             tuple(to_cols),
         )
-        candidates.append(
-            (
-                sort_key,
-                {
-                    "name": raw_name,
-                    "from": from_ds,
-                    "to": to_ds,
-                    "from_columns": from_cols,
-                    "to_columns": to_cols,
-                },
-            )
-        )
+        relationship = {
+            "name": raw_name,
+            "from": from_ds,
+            "to": to_ds,
+            "from_columns": from_cols,
+            "to_columns": to_cols,
+        }
+        extension = {
+            key: props[key] for key in RELATIONSHIP_EXTENSION_KEYS if key in props
+        }
+        candidates.append((sort_key, relationship, extension))
 
     candidates.sort(key=lambda item: item[0])
     name_counts = Counter(item[1]["name"] for item in candidates)
     used_names: set[str] = set()
     relationships: list[dict[str, Any]] = []
-    for _, rel in candidates:
+    for _, rel, extension in candidates:
         name = rel["name"]
         if name_counts[name] > 1 or name in used_names:
             candidate = f"{rel['from']}__{rel['to']}__{name}"
@@ -290,10 +294,65 @@ def _build_relationships(
                 while f"{candidate}__{suffix}" in used_names:
                     suffix += 1
                 candidate = f"{candidate}__{suffix}"
-            rel = {**rel, "name": candidate}
+            # Keep the canonical name so metric relationship refs survive.
+            extension["name"] = name
+            rel["name"] = candidate
+        _attach_extension(rel, extension)
         used_names.add(rel["name"])
         relationships.append(rel)
     return relationships
+
+
+def _attach_extension(obj: dict[str, Any], data: dict[str, Any]) -> None:
+    if data:
+        obj["nonportable_extensions"] = [
+            {"vendor_name": SEMANTICA_VENDOR_NAME, "data": data}
+        ]
+
+
+def _build_metrics(metric_rows, allowed_refs: set[str] | None) -> list[dict[str, Any]]:
+    metrics = []
+    for row in metric_rows:
+        props = row["metric"]
+        data = {key: props[key] for key in METRIC_EXTENSION_KEYS if key in props}
+        for key in ("ref", "concept_ref"):
+            if canonical := props.get(f"canonical_{key}"):
+                data[key] = canonical
+        if (grain := _metric_grain(props)) is not None:
+            data["grain"] = grain
+        dependencies = {}
+        if raw_dependencies := props.get("dependencies_json"):
+            dependencies = json.loads(raw_dependencies)
+            data["dependencies"] = dependencies
+        if allowed_refs is not None:
+            scope_refs = set(data.get("table_refs", ()))
+            scope_refs.update(dependencies.get("table_refs", ()))
+            scope_refs.update(dependencies.get("relationship_refs", ()))
+            for field_refs in dependencies.get("field_refs", {}).values():
+                scope_refs.update(field_refs)
+            if isinstance(grain, dict):
+                scope_refs.update(grain_field_refs(grain))
+            if not scope_refs or any(
+                bounded_ref(ref) not in allowed_refs for ref in scope_refs
+            ):
+                continue
+        if row.get("concept_name") is not None:
+            data["concept_name"] = row["concept_name"]
+        if "name" in props:
+            data["name"] = props["name"]
+        metric = {
+            "name": props["ref"].removeprefix("metric:"),
+            "expression": {
+                "dialects": [
+                    {"dialect": props["dialect"], "expression": props["expression"]}
+                ]
+            },
+        }
+        if "description" in props:
+            metric["description"] = props["description"]
+        _attach_extension(metric, data)
+        metrics.append(metric)
+    return metrics
 
 
 def validate_ossie_document(document: dict[str, Any]) -> None:
@@ -307,7 +366,12 @@ def validate_ossie_document(document: dict[str, Any]) -> None:
 
 def _query_graph_snapshot(
     project_id: str, database: str | None
-) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], list[dict[str, Any]]]:
+) -> tuple[
+    list[dict[str, Any]],
+    dict[str, list[dict[str, Any]]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
     values = (
         knowledge.settings()
         if project_id in (None, project_context.DEFAULT_PROJECT_ID)
@@ -381,7 +445,15 @@ def _query_graph_snapshot(
                properties(r) AS relationship""",
         params,
     )
-    return table_rows, docs_by_table_ref, rel_rows
+    metric_rows = knowledge.execute(
+        store,
+        """MATCH (m:SDAMetricDefinition {generation:$generation})
+        OPTIONAL MATCH (c:SDAConcept {generation:$generation})-[:HAS_METRIC]->(m)
+        RETURN properties(m) AS metric, c.name AS concept_name
+        ORDER BY metric.ref""",
+        params,
+    )
+    return table_rows, docs_by_table_ref, rel_rows, metric_rows
 
 
 def export_ossie_document(
@@ -404,7 +476,7 @@ def export_ossie_document(
             f"仅数仓型项目支持导出为 Apache Ossie（当前项目类型：{resolved_type}）"
         )
 
-    table_rows, docs_by_table_ref, rel_rows = _query_graph_snapshot(
+    table_rows, docs_by_table_ref, rel_rows, metric_rows = _query_graph_snapshot(
         project_id, database
     )
 
@@ -453,6 +525,22 @@ def export_ossie_document(
     relationships = _build_relationships(rel_rows, dataset_names, ref_to_key)
     if relationships:
         document["relationships"] = relationships
+    allowed_refs = None
+    if database is not None:
+        allowed_refs = set(ref_to_key)
+        allowed_refs.update(
+            field["ref"]
+            for row in table_rows
+            for field in row["fields"]
+            if field.get("ref")
+        )
+        allowed_refs.update(
+            row["relationship"]["ref"]
+            for row in rel_rows
+            if row["relationship"].get("ref")
+        )
+    if metrics := _build_metrics(metric_rows, allowed_refs):
+        document["metrics"] = metrics
 
     validate_ossie_document(document)
     return document
