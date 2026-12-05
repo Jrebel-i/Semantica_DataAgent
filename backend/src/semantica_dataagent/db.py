@@ -638,6 +638,7 @@ class ChangeImpactRun(Base):
     pre_change_dependencies: Mapped[list[dict] | None] = mapped_column(
         JSON(none_as_null=True)
     )
+    analysis_result: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     created_at: Mapped[UtcDatetime] = mapped_column(
         DateTime, default=lambda: datetime.now(UTC)
     )

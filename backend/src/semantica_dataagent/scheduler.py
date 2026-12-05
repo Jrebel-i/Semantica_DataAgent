@@ -424,7 +424,7 @@ class PullInstanceScheduler:
 
     def tick_once(self, *, now: datetime | None = None) -> list[tuple[str, str]]:
         """Scan enabled instances on active projects and trigger due pulls once."""
-        from . import pull_service
+        from . import change_impact_service, pull_service
         from .db import Project, ProjectPullInstance, sessions
 
         now_utc = as_utc(now if now is not None else self._clock())
@@ -485,6 +485,7 @@ class PullInstanceScheduler:
                     project_id,
                     instance_id,
                 )
+        change_impact_service.analyze_pending_runs()
         return triggered
 
     def _run(self) -> None:

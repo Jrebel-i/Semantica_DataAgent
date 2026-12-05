@@ -60,6 +60,9 @@ def test_empty_database_upgrades_through_one_impact_head(tmp_path):
             "entity_health_status",
             "entity_health_stale_reasons",
         } <= set(schema.get_table_names())
+        assert "analysis_result" in {
+            column["name"] for column in schema.get_columns("change_impact_runs")
+        }
         assert schema.get_pk_constraint("entity_health_status")[
             "constrained_columns"
         ] == ["project_id", "entity_ref"]
@@ -67,6 +70,46 @@ def test_empty_database_upgrades_through_one_impact_head(tmp_path):
             item["column_names"]
             for item in schema.get_unique_constraints("change_impact_runs")
         ]
+        with engine.begin() as connection:
+            connection.execute(
+                text("""
+                INSERT INTO change_impact_runs
+                    (id, project_id, instance_id, base_commit, head_commit, created_at,
+                     pre_change_dependencies, analysis_result)
+                VALUES (41, 'default', 'legacy', 'base', 'head', CURRENT_TIMESTAMP,
+                        '[]', '{"changes":[]}')
+                """)
+            )
+        command.downgrade(config, "0063")
+        assert "analysis_result" not in {
+            column["name"]
+            for column in inspect(engine).get_columns("change_impact_runs")
+        }
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT pre_change_dependencies FROM change_impact_runs WHERE id = 41"
+                    )
+                ).scalar_one()
+                == "[]"
+            )
+            assert (
+                connection.execute(
+                    text(
+                        "SELECT name FROM sqlite_master WHERE name = 'delete_project_change_impact'"
+                    )
+                ).scalar_one()
+                == "delete_project_change_impact"
+            )
+        command.upgrade(config, "head")
+        with engine.connect() as connection:
+            assert (
+                connection.execute(
+                    text("SELECT analysis_result FROM change_impact_runs WHERE id = 41")
+                ).scalar_one()
+                is None
+            )
         command.downgrade(config, "0060")
         assert "impact_snapshot" not in {
             column["name"] for column in inspect(engine).get_columns("pull_records")
