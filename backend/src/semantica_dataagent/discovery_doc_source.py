@@ -199,11 +199,11 @@ def _submit_draft(
     concepts: set[str],
 ) -> DocumentDraft:
     target = f"{kind}:{slug}"
-    submission = {}
+    submission: dict[str, Any] = {}
     if evidence.get("upload_generation"):
         identity = [
             project_id,
-            evidence["upload_generation"],
+            evidence["discovery_run_id"],
             evidence["document_ref"],
             evidence["chunk_ref"],
             evidence["section"],
@@ -387,6 +387,8 @@ def run_document_source(
     doc_path: str | None = None,
     after_chunk: str | None = None,
     processed: Callable[[dict[str, Any]], bool] | None = None,
+    budget: _DraftBudget | None = None,
+    earlier_concepts: set[str] | None = None,
     replay_batch: Callable[[list[dict[str, Any]], Callable[[], Any]], Any]
     | None = None,
 ) -> DocumentSourceResult:
@@ -534,6 +536,10 @@ def run_document_source(
         if not clean_chunks:
             result.message = "文档块已处理"
             return result
+    budget = budget if budget is not None else _DraftBudget()
+    if doc_path is not None and not budget.remaining_drafts:
+        result.message = "文档抽取草稿预算已用完"
+        return result
     provider = knowledge_synthesizer.resolve_llm_provider(
         project_id,
         source_type="discovery",
@@ -549,11 +555,13 @@ def run_document_source(
         len(chunk["content"]) + len(chunk["section"]) for chunk in clean_chunks
     )
     sent_chars = attempted = completed = 0
-    budget = _DraftBudget()
     concepts = {item["ref"].removeprefix("concept:") for item in known_concepts}
     concepts.update(
         slug for slug, entry in existing["concepts"].items() if entry.get("name")
     )
+    if earlier_concepts is not None:
+        concepts.update(earlier_concepts)
+    initial_concepts = concepts.copy()
     concept_context = [
         {
             "slug": scrub_document_model_text(item["ref"].removeprefix("concept:"))[
@@ -614,6 +622,8 @@ def run_document_source(
                 output.get("proposals"), list
             ):
                 result.errors.append(f"文档来源第 {attempted} 批未返回有效的提案列表")
+                if doc_path is not None:
+                    break
                 continue
             completed += 1
             result.drafts.extend(
@@ -627,6 +637,8 @@ def run_document_source(
                     budget=budget,
                 )
             )
+    if earlier_concepts is not None:
+        earlier_concepts.update(concepts - initial_concepts)
     result.llm_used = completed > 0
     result.counts.update(
         doc_characters_sent={"count": sent_chars, "of": available_chars},

@@ -249,7 +249,9 @@ def test_batch_window_requires_its_published_build(tmp_path, monkeypatch):
         assert upload_extraction.post_build_hook() == 1
 
 
-def _mock_extraction_graph(monkeypatch, doc_path, *, crash=False, unsafe=False):
+def _mock_extraction_graph(
+    monkeypatch, doc_path, *, crash=False, unsafe=False, page_size=1
+):
     """Use the real extractor and corrections with a deterministic graph/model boundary."""
     import os
 
@@ -271,7 +273,7 @@ def _mock_extraction_graph(monkeypatch, doc_path, *, crash=False, unsafe=False):
             return []
         assert "source_file:$doc_path" in query
         assert parameters["doc_path"] == doc_path
-        assert parameters["limit"] == 2
+        assert parameters["limit"] == page_size + 1
         assert parameters["cursor"] in (None, "chunk:000")
         chunks = [
             {
@@ -395,15 +397,20 @@ work_once()
             assert db.query(CorrectionProposal).count() == 20
             assert db.get(CorrectionProposal, original)
         assert upload_extraction.work_once()
-        assert len(calls) == 1
+        assert calls == [], "the document budget also applies to later pages"
         assert _jobs(client)[path]["status"] == "succeeded"
         with sessions()() as db:
+            assert db.query(CorrectionProposal).count() == 20
             marks = db.query(DocumentExtractionWatermark).all()
             assert len(marks) == 2
             assert {mark.chunk_ref for mark in marks} == {"chunk:000", "chunk:001"}
             assert {mark.section for mark in marks} == {"Section 0", "Section 1"}
             assert len({mark.chunk_sha256 for mark in marks}) == 1
             assert {mark.doc_path for mark in marks} == {path}
+            first_mark = next(mark for mark in marks if mark.chunk_ref == "chunk:000")
+            assert original in {
+                entry["proposal_id"] for entry in first_mark.disposition
+            }
 
 
 def test_worker_skips_document_before_sending_any_chunk(tmp_path, monkeypatch):
@@ -483,23 +490,40 @@ def test_failed_page_can_be_recovered_without_reupload(tmp_path, monkeypatch):
                 ProjectSetting(
                     project_id="default",
                     key=project_context.DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY,
-                    value="1",
+                    value="2",
+                )
+            )
+            db.merge(
+                ProjectSetting(
+                    project_id="default",
+                    key=project_context.DISCOVERY_DOC_SOURCE_MAX_CHARS_KEY,
+                    value="30",
                 )
             )
         _publish(tmp_path / "sources", 1, build_type="full")
         assert upload_extraction.post_build_hook() == 1
         (path,) = _jobs(client)
-        _mock_extraction_graph(monkeypatch, path)
+        _mock_extraction_graph(monkeypatch, path, page_size=2)
+        attempts = []
+        model = knowledge_synthesizer.invoke_llm_json
+
+        def fail_first_batch(*args):
+            attempts.append(args)
+            return model(*args) if len(attempts) > 1 else None
+
         with monkeypatch.context() as patch:
-            patch.setattr(knowledge_synthesizer, "invoke_llm_json", lambda *args: None)
+            patch.setattr(knowledge_synthesizer, "invoke_llm_json", fail_first_batch)
             assert upload_extraction.work_once()
+        assert len(attempts) == 1
         job = _jobs(client)[path]
         assert (job["status"], job["stage"]) == ("failed", "extraction")
         with sessions()() as db:
             assert db.query(DocumentExtractionWatermark).count() == 0
+        assert upload(client, auth, "default", "retry.md", "changed").status_code == 200
+        _publish(tmp_path / "sources", 2)
         assert client.post("/api/v1/documents/extraction-jobs/recover").json() == {
             "queued": 1
         }
-        assert upload_extraction.work_once()
+        assert _jobs(client)[path]["generation"] == "published_1"
         assert upload_extraction.work_once()
         assert _jobs(client)[path]["status"] == "succeeded"

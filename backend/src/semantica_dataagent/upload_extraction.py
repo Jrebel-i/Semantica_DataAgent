@@ -59,8 +59,7 @@ class JobView(BaseModel):
     message: str | None
 
     @computed_field
-    @property
-    def stage(self) -> str:
+    def stage(self) -> Literal["build", "extraction"]:
         if self.status == "pending":
             return "build"
         return "extraction"
@@ -82,12 +81,20 @@ def record_upload(
 
 
 def _record_hashes(
-    project_id: str, commit: str, documents: dict[str, str], requester_id: str
+    project_id: str,
+    commit: str,
+    documents: dict[str, str],
+    requester_id: str,
+    *,
+    created_at: datetime | None = None,
 ) -> None:
     if not documents:
         return
     now = datetime.now(UTC)
     with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        if project_context.project_is_frozen(project_id, db):
+            raise ValueError("Project is frozen")
         db.execute(
             insert(Job).on_conflict_do_nothing(
                 index_elements=["project_id", "source_commit", "doc_path"]
@@ -100,7 +107,7 @@ def _record_hashes(
                     "document_sha256": digest,
                     "requester_id": requester_id,
                     "status": "pending",
-                    "created_at": now,
+                    "created_at": created_at or now,
                     "updated_at": now,
                 }
                 for path, digest in documents.items()
@@ -120,6 +127,7 @@ def prepare_upload(
     journal = root / ".git" / _UPLOAD_JOURNAL
     intent = {
         "parent": _head(root),
+        "created_at": datetime.now(UTC).isoformat(),
         "project_id": project_id,
         "requester_id": requester_id,
         "author": author,
@@ -207,12 +215,20 @@ def reconcile_upload(root: Path, project_id: str, commit: str | None = None) -> 
                 journal.unlink()
                 return
     _record_hashes(
-        intent["project_id"], commit, intent["documents"], intent["requester_id"]
+        intent["project_id"],
+        commit,
+        intent["documents"],
+        intent["requester_id"],
+        created_at=datetime.fromisoformat(intent["created_at"])
+        if "created_at" in intent
+        else None,
     )
     journal.unlink()
 
 
 def reconcile_project(project_id: str) -> None:
+    if project_context.project_is_frozen(project_id):
+        return
     directory = project_context.source_directory_value(project_id)
     if directory and (Path(directory) / ".git" / _UPLOAD_JOURNAL).is_file():
         with preview_repository(directory) as root:
@@ -242,10 +258,10 @@ def list_jobs(project_id: str, before: int | None, limit: int) -> list[JobView]:
         ]
 
 
-def _is_ancestor(root: str | None, earlier: str, later: str) -> bool:
+def _is_ancestor(root: str | Path | None, earlier: str, later: str | None) -> bool:
     if earlier == later:
         return True
-    if not root:
+    if not root or later is None:
         return False
     try:
         return git(root, "merge-base", earlier, later).decode().strip() == earlier
@@ -295,7 +311,7 @@ def _eligible_batch(db, job: Job, build: Build, *, exact: bool) -> bool:
 
 def _covered_jobs(
     project_id: str, *, recover: bool
-) -> list[tuple[int, str, str, str | None]]:
+) -> list[tuple[int, str, str, str | None, int | None]]:
     """Find published coverage without holding SQLite's writer lock during Git IO."""
     with sessions()() as db:
         if project_context.project_is_frozen(project_id, db):
@@ -314,10 +330,6 @@ def _covered_jobs(
             .limit(1)
         )
         if recover:
-            pointer = generation_pointer(db, project_id)
-            if pointer is None:
-                return []
-            builds = builds.filter(Build.generation == pointer.generation)
             cutoff = datetime.now(UTC) - timedelta(hours=_recovery_age(db))
             jobs = jobs.filter(
                 (Job.status == "failed")
@@ -340,7 +352,13 @@ def _covered_jobs(
                 )
             )
         pending = jobs.all()
-        matches = []
+        matches = {}
+        preferred = {
+            job.id: job.generation for job in pending if recover and job.generation
+        }
+        pointer = generation_pointer(db, project_id) if recover else None
+        if pointer is not None:
+            builds = builds.order_by((Build.generation == pointer.generation).desc())
         root = project_context.source_directory_value(project_id)
         ancestry = {}
         for build in builds.order_by(Build.id.desc()):
@@ -364,13 +382,30 @@ def _covered_jobs(
                 if ancestry[commits] and _eligible_batch(
                     db, job, build, exact=not recover
                 ):
-                    matches.append((job.id, job.status, build.generation, job.batch_id))
+                    linkage = (
+                        db.get(CorrectionBatchBuild, job.batch_id)
+                        if job.batch_id
+                        else None
+                    )
+                    match = (
+                        job.id,
+                        job.status,
+                        build.generation,
+                        job.batch_id,
+                        linkage.build_id if linkage else None,
+                    )
+                    if preferred.get(job.id) == build.generation:
+                        matches[job.id] = match
+                    else:
+                        matches.setdefault(job.id, match)
+                        if job.id in preferred:
+                            remaining.append(job)
                 else:
                     remaining.append(job)
             pending = remaining
             if not pending:
                 break
-        return matches
+        return list(matches.values())
 
 
 def parse_recovery_age(value: str) -> float:
@@ -404,8 +439,7 @@ def _enqueue_covered(project_id: str, *, recover: bool) -> int:
             .with_entities(Build.generation, Build.id)
             .all()
         )
-        pointer = generation_pointer(db, project_id) if recover else None
-        for job_id, status, generation, batch_id in matches:
+        for job_id, status, generation, batch_id, linked_build_id in matches:
             job = db.get(Job, job_id)
             if (
                 job is None
@@ -413,18 +447,19 @@ def _enqueue_covered(project_id: str, *, recover: bool) -> int:
                 or job.batch_id != batch_id
                 or job.build_requested
                 or generation not in published
-                or (recover and (pointer is None or pointer.generation != generation))
             ):
                 continue
             if job.batch_id is not None:
                 linkage = db.get(CorrectionBatchBuild, job.batch_id)
-                if linkage is None or (
-                    not recover and linkage.build_id != published[generation]
-                ):
+                if linkage is None or linkage.build_id != linked_build_id:
                     continue
-            if job.generation != generation:
-                job.cursor = None
-                job.model_batches = {}
+                linked_build = db.get(Build, linked_build_id)
+                if linked_build is None or linked_build.status != "succeeded":
+                    continue
+                if not recover and linkage.build_id != published[generation]:
+                    continue
+            # Coverage proves identical document bytes. Retain the cursor,
+            # budget and model checkpoint when a pruned snapshot is replaced.
             job.generation = generation
             job.status = "queued"
             job.updated_at = datetime.now(UTC)
@@ -489,7 +524,15 @@ def _process_page(job: Job) -> None:
             )
 
     def replay_batch(batch, invoke):
-        key = hashlib.sha256(json.dumps(batch, sort_keys=True).encode()).hexdigest()
+        # The graph generation can change on recovery, while the same
+        # document bytes and chunk identities make this page replayable.
+        replay_input = [
+            {key: value for key, value in chunk.items() if key != "upload_generation"}
+            for chunk in batch
+        ]
+        key = hashlib.sha256(
+            json.dumps(replay_input, sort_keys=True).encode()
+        ).hexdigest()
         if key in job.model_batches:
             return job.model_batches[key]
         output = invoke()
@@ -523,8 +566,14 @@ def _process_page(job: Job) -> None:
             row = db.get(Job, job.id)
             if row is None:
                 raise ValueError("Extraction job was deleted")
-            job.model_batches = row.model_batches = {"page_config": page_config}
+            job.model_batches = row.model_batches = {
+                **row.model_batches,
+                "page_config": page_config,
+            }
     config.update(page_config)
+    progress = job.model_batches.get("progress", {})
+    budget = discovery_doc_source._DraftBudget(**progress.get("budget", {}))
+    earlier_concepts = set(progress.get("concepts", []))
     with project_context.bind_generation(project_id, generation):
         result = discovery_doc_source.run_document_source(
             project_id,
@@ -536,6 +585,8 @@ def _process_page(job: Job) -> None:
             doc_path=job.doc_path,
             after_chunk=job.cursor,
             processed=processed,
+            budget=budget,
+            earlier_concepts=earlier_concepts,
             replay_batch=replay_batch,
         )
 
@@ -580,6 +631,15 @@ def _process_page(job: Job) -> None:
         row.model_batches = {}
         row.message = result.message
         if result.next_cursor is not None:
+            row.model_batches = {
+                "progress": {
+                    "budget": {
+                        "remaining_drafts": budget.remaining_drafts,
+                        "remaining_chars": budget.remaining_chars,
+                    },
+                    "concepts": sorted(earlier_concepts),
+                }
+            }
             row.status = "queued"
             row.cursor = result.next_cursor
         else:
