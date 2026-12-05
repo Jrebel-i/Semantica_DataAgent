@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import difflib
 import hashlib
 import json
@@ -65,6 +66,7 @@ from .semantic_overrides import (
     load_overrides_file,
     merge_overrides_doc,
     migrate_legacy_metadata_overrides,
+    normalize_override_document,
     normalize_structured_patch,
     override_file_path,
     run_l1_gate,
@@ -2286,8 +2288,181 @@ def _restore_reverting_row(proposal_id: str, prior_status: str) -> None:
             row.status = prior_status
 
 
+_MISSING_OVERRIDE_KEY = object()
+
+
+def _parse_override_snapshot(text: str | None, label: str) -> dict[str, Any]:
+    if not text or not text.strip():
+        return normalize_override_document({"version": 1})
+    try:
+        loaded = yaml.safe_load(text)
+        return normalize_override_document(loaded)
+    except (TypeError, ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f"{label}无法解析为语义覆盖 YAML：{exc}") from exc
+
+
+def _override_snapshot_value(doc: Mapping[str, Any], section: str, key: str) -> Any:
+    entries = doc.get(section)
+    if not isinstance(entries, Mapping) or key not in entries:
+        return _MISSING_OVERRIDE_KEY
+    return entries[key]
+
+
+def _json_override_value(value: Any) -> Any:
+    if value is _MISSING_OVERRIDE_KEY:
+        return None
+    return copy.deepcopy(value)
+
+
+def _metric_concept_references(project_id: str, concept_refs: set[str]) -> list[str]:
+    if not concept_refs:
+        return []
+    values = _settings(project_id)
+    project = project_context.from_values(values, project_id)
+    try:
+        rows = knowledge.execute(
+            knowledge.read_graph(project.values),
+            """
+            MATCH (m:SDAMetricDefinition {generation:$generation})
+            WHERE m.concept_ref IN $refs
+               OR any(
+                    ref IN $refs
+                    WHERE coalesce(m.dependencies_json, '') CONTAINS ('"' + ref + '"')
+               )
+            RETURN DISTINCT m.ref AS ref
+            ORDER BY ref
+            """,
+            {"generation": project.generation, "refs": sorted(concept_refs)},
+        )
+    except (
+        KeyError,
+        knowledge.StorageUnavailable,
+        ValueError,
+        RuntimeError,
+        OSError,
+    ) as exc:
+        raise ValueError(
+            "无法读取当前有效代中的指标引用，暂不能删除概念，请稍后重试"
+        ) from exc
+    return sorted({str(row["ref"]) for row in rows if row.get("ref")})
+
+
+def _structured_revert_message(proposal_id: str, commit_sha: str) -> str:
+    return (
+        f"Structured revert correction {proposal_id}\n\n"
+        f"This reverts commit {commit_sha}.\n"
+    )
+
+
+def _build_structured_revert_plan(
+    root: Path,
+    *,
+    proposal_id: str,
+    project_id: str,
+    structured_patch: str,
+    original: str,
+    applied: str,
+    source_path: str,
+    commit_sha: str,
+) -> dict[str, Any]:
+    try:
+        patch = normalize_structured_patch(json.loads(structured_patch))
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"提案的 structured_patch 无法解析：{exc}") from exc
+    original_doc = _parse_override_snapshot(original, "提案前 YAML ")
+    applied_doc = _parse_override_snapshot(applied, "提案后 YAML ")
+    path = safe(root, relative(source_path))
+    before_existed = path.is_file()
+    if before_existed:
+        before_content = path.read_text(encoding="utf-8")
+    elif path.exists():
+        raise ValueError("语义覆盖目标不是普通文件")
+    else:
+        before_content = ""
+    current_doc = _parse_override_snapshot(before_content, "当前 YAML ")
+
+    changed_keys: list[tuple[str, str, Any, Any]] = []
+    conflicts: list[str] = []
+    for section in ("tables", "fields", "relationships", "metrics", "concepts"):
+        for key in patch.get(section) or {}:
+            before = _override_snapshot_value(original_doc, section, key)
+            after = _override_snapshot_value(applied_doc, section, key)
+            if before == after:
+                continue
+            current = _override_snapshot_value(current_doc, section, key)
+            if current == before:
+                continue
+            if current != after:
+                conflicts.append(f"{section}/{key}")
+                continue
+            changed_keys.append((section, key, before, after))
+
+    if conflicts:
+        raise ValueError(
+            "结构化回滚冲突：覆盖键 "
+            + "、".join(conflicts)
+            + " 已被后续提案修改，请管理员手工处理"
+        )
+
+    delete_concepts = {
+        f"concept:{key}"
+        for section, key, before, _after in changed_keys
+        if section == "concepts" and before is _MISSING_OVERRIDE_KEY
+    }
+    references = _metric_concept_references(project_id, delete_concepts)
+    if references:
+        raise ValueError(
+            "概念仍被当前有效代指标引用，不能删除："
+            + "、".join(references)
+            + "；请先解除引用后重试"
+        )
+
+    reverse_doc = copy.deepcopy(current_doc)
+    for section, key, before, _after in changed_keys:
+        entries = reverse_doc.setdefault(section, {})
+        if before is _MISSING_OVERRIDE_KEY:
+            entries.pop(key, None)
+        else:
+            entries[key] = copy.deepcopy(before)
+    after_content = dump_overrides_yaml(reverse_doc)
+    delete_file = not original.strip() and not any(
+        reverse_doc[section] for section in reverse_doc if section != "version"
+    )
+    return {
+        "mode": "structured",
+        "source_path": source_path,
+        "before_existed": before_existed,
+        "before_content": before_content,
+        "after_content": after_content,
+        "delete_file": delete_file,
+        "commit_message": _structured_revert_message(proposal_id, commit_sha),
+        "covered_keys": [
+            {"section": section, "key": key}
+            for section, key, _before, _after in changed_keys
+        ],
+        "before_values": [
+            {
+                "section": section,
+                "key": key,
+                "existed": before is not _MISSING_OVERRIDE_KEY,
+                "value": _json_override_value(before),
+            }
+            for section, key, before, _after in changed_keys
+        ],
+        "applied_values": [
+            {
+                "section": section,
+                "key": key,
+                "existed": after is not _MISSING_OVERRIDE_KEY,
+                "value": _json_override_value(after),
+            }
+            for section, key, _before, after in changed_keys
+        ],
+    }
+
+
 def _finalize_revert(
-    proposal_id: str, revert_sha: str, actor_name: str
+    proposal_id: str, revert_sha: str, actor_name: str, *, mode: str = "git"
 ) -> ProposalView:
     source_dir_val: str | None = None
     with sessions().begin() as db:
@@ -2299,6 +2474,13 @@ def _finalize_revert(
         row.status = "reverted"
         row.revert_commit_sha = revert_sha
         row.reverted_at = datetime.now(UTC)
+        row.auto_applied = False
+        proposal_suppression.write_revert_entry(
+            db,
+            proposal_id,
+            mode=mode,
+            reverted_at=row.reverted_at,
+        )
         # Both Git and the structured revert (#596) can finalize here. The
         # reverted row participates in proposal_suppression's cooldown pool.
         if (
@@ -2317,6 +2499,7 @@ def _finalize_revert(
     if source_dir_val:
         _remove_revert_journal(Path(source_dir_val), proposal_id)
     project_context.wake_build_queue()
+    _wake_impact_recovery()
     return result
 
 
@@ -2346,6 +2529,57 @@ def _find_revert_commit(root: Path, commit_sha: str) -> str | None:
     if len(matches) > 1:
         raise ValueError("Multiple revert commits for one correction")
     return matches[0] if matches else None
+
+
+def _recover_structured_revert_write(
+    root: Path, journal: Mapping[str, Any], source_path: str
+) -> str | None:
+    """Finish a structured YAML write, or undo an uncommitted one."""
+    path = safe(root, relative(source_path))
+    current_exists = path.is_file()
+    current = path.read_text(encoding="utf-8") if current_exists else ""
+    before_existed = bool(journal.get("before_existed", True))
+    before_content = str(journal.get("before_content") or "")
+    after_content = str(journal.get("after_content") or "")
+    delete_file = bool(journal.get("delete_file"))
+    staged = [
+        item
+        for item in git(root, "diff", "--cached", "--name-only").decode().splitlines()
+        if item
+    ]
+
+    written = (
+        (not current_exists)
+        if delete_file
+        else (current_exists and current == after_content)
+    )
+    if written:
+        if any(item != source_path for item in staged):
+            raise ValueError(
+                "Unrelated staged changes prevent structured revert recovery"
+            )
+        if not staged:
+            git(root, "add", "--", source_path)
+        git(
+            root,
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            str(journal["commit_message"]),
+            author=str(journal.get("actor_name") or "system"),
+        )
+        return git(root, "rev-parse", "HEAD").decode().strip()
+
+    untouched = current_exists == before_existed and (
+        not current_exists or current == before_content
+    )
+    if untouched:
+        if source_path in staged:
+            _unstage_path(root, source_path)
+        return None
+
+    raise ValueError("Semantic overrides changed during structured revert recovery")
 
 
 @dataclass(frozen=True)
@@ -2379,9 +2613,25 @@ def _recover_git_reverting_row(snap: _RevertingSnapshot) -> None:
             if journal and journal.get("actor_name")
             else (snap.reviewer_name or "system")
         )
+        mode = (
+            str(journal.get("mode") or "git")
+            if journal and journal.get("mode") in {"git", "structured"}
+            else "git"
+        )
         matched_sha = _find_revert_commit(root, commit_sha) if commit_sha else None
         if matched_sha:
-            _finalize_revert(snap.id, matched_sha, actor_name)
+            _finalize_revert(snap.id, matched_sha, actor_name, mode=mode)
+            return
+        if mode == "structured":
+            source_path = str(journal.get("source_path") or "") if journal else ""
+            if not source_path:
+                raise ValueError("Structured revert journal has no target file")
+            written_sha = _recover_structured_revert_write(root, journal, source_path)
+            if written_sha:
+                _finalize_revert(snap.id, written_sha, actor_name, mode="structured")
+                return
+            _remove_revert_journal(root, snap.id)
+            _restore_reverting_row(snap.id, prior_status)
             return
         _abort_revert_if_active(root)
         _remove_revert_journal(root, snap.id)
@@ -2440,6 +2690,15 @@ def revert(
         prior_status = row.status
         commit_sha = row.commit_sha
         source_dir = row.source_directory
+        source_path = row.source_path
+        structured_patch = row.structured_patch
+        original_snapshot = row.original
+        applied_snapshot = row.patch
+        structured_revert = bool(
+            structured_patch
+            and source_path
+            and (row.target_kind == "override" or source_path == OVERRIDE_RELATIVE_PATH)
+        )
         row.status = "reverting"
 
     attempted_revert = False
@@ -2448,27 +2707,74 @@ def revert(
             if git(root, "diff", "--cached", "--name-only"):
                 raise HTTPException(409, "Source repository has staged changes")
             pre_revert_head = git(root, "rev-parse", "HEAD").decode().strip()
-            _write_revert_journal(
-                root,
-                proposal_id,
-                {
-                    "proposal_id": proposal_id,
-                    "prior_status": prior_status,
-                    "commit_sha": commit_sha,
-                    "pre_revert_head": pre_revert_head,
-                    "actor_name": actor_name,
-                },
-            )
-            attempted_revert = True
-            try:
-                git(root, "revert", "--no-edit", commit_sha, author=actor_name)
-            except ValueError as exc:
-                _abort_revert_if_active(root)
-                _remove_revert_journal(root, proposal_id)
-                _restore_reverting_row(proposal_id, prior_status)
-                raise HTTPException(409, f"Git revert failed: {exc}") from exc
-            revert_sha = git(root, "rev-parse", "HEAD").decode().strip()
-            return _finalize_revert(proposal_id, revert_sha, actor_name)
+            if structured_revert:
+                assert structured_patch is not None
+                assert source_path is not None
+                plan = _build_structured_revert_plan(
+                    root,
+                    proposal_id=proposal_id,
+                    project_id=project_id,
+                    structured_patch=structured_patch,
+                    original=original_snapshot,
+                    applied=applied_snapshot,
+                    source_path=source_path,
+                    commit_sha=commit_sha,
+                )
+                _write_revert_journal(
+                    root,
+                    proposal_id,
+                    {
+                        "proposal_id": proposal_id,
+                        "prior_status": prior_status,
+                        "commit_sha": commit_sha,
+                        "pre_revert_head": pre_revert_head,
+                        "actor_name": actor_name,
+                        **plan,
+                    },
+                )
+                attempted_revert = True
+                path = safe(root, relative(source_path))
+                if plan.get("delete_file"):
+                    if path.exists():
+                        path.unlink()
+                else:
+                    _atomic_write(path, plan["after_content"])
+                git(root, "add", "--", source_path)
+                git(
+                    root,
+                    "commit",
+                    "--quiet",
+                    "--allow-empty",
+                    "-m",
+                    plan["commit_message"],
+                    author=actor_name,
+                )
+                revert_sha = git(root, "rev-parse", "HEAD").decode().strip()
+                return _finalize_revert(
+                    proposal_id, revert_sha, actor_name, mode="structured"
+                )
+            else:
+                _write_revert_journal(
+                    root,
+                    proposal_id,
+                    {
+                        "proposal_id": proposal_id,
+                        "prior_status": prior_status,
+                        "commit_sha": commit_sha,
+                        "pre_revert_head": pre_revert_head,
+                        "actor_name": actor_name,
+                    },
+                )
+                attempted_revert = True
+                try:
+                    git(root, "revert", "--no-edit", commit_sha, author=actor_name)
+                except ValueError as exc:
+                    _abort_revert_if_active(root)
+                    _remove_revert_journal(root, proposal_id)
+                    _restore_reverting_row(proposal_id, prior_status)
+                    raise HTTPException(409, f"Git revert failed: {exc}") from exc
+                revert_sha = git(root, "rev-parse", "HEAD").decode().strip()
+                return _finalize_revert(proposal_id, revert_sha, actor_name)
     except HTTPException:
         if not attempted_revert:
             _restore_reverting_row(proposal_id, prior_status)

@@ -19,6 +19,41 @@ from .db import CorrectionProposal
 _PERSISTED_CLUSTER_LIMIT = 10
 
 
+def write_revert_entry(
+    db: Session,
+    proposal_id: str,
+    *,
+    mode: str,
+    reverted_at: datetime | None = None,
+) -> dict[str, Any]:
+    """Persist an explicit suppression marker on a successfully reverted proposal.
+
+    The cooldown pool is still driven by the reverted row and ``reverted_at``;
+    this marker only records why the proposal is suppressed.  It deliberately
+    does not participate in retry eligibility decisions.
+    """
+    row = db.get(CorrectionProposal, proposal_id)
+    if row is None:
+        raise ValueError("Proposal not found")
+    raw_gate = row.gate_report
+    try:
+        gate = json.loads(raw_gate) if raw_gate else {}
+    except (TypeError, ValueError):
+        gate = {"_unparsed_gate_report": raw_gate}
+    if not isinstance(gate, dict):
+        gate = {"_unparsed_gate_report": raw_gate}
+    marker = {
+        "proposal_id": row.id,
+        "status": "reverted",
+        "mode": mode,
+        "reverted_at": (reverted_at or datetime.now(UTC)).isoformat(),
+        "cooldown_source": "reverted_pool",
+    }
+    gate["proposal_suppression"] = marker
+    row.gate_report = json.dumps(gate, ensure_ascii=False)
+    return marker
+
+
 def duplicate_pool(
     db: Session, project_id: str, active_statuses: tuple[str, ...]
 ) -> Query[CorrectionProposal]:
