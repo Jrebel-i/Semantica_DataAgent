@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from . import knowledge
 from .auth import Requester, current_requester, current_user
+from .canonical import _load_schema_and_validator
 from .project_api import project_scope, require_project_permission
 from .project_context import ProjectContext
 
@@ -47,6 +48,19 @@ class ConceptMetric(BaseModel):
     expression: str
     dialect: str
     grain: str | dict[str, Any] | None = None
+
+
+def _metric_grain(metric: dict[str, Any]) -> str | dict[str, Any] | None:
+    stored_json = metric.get("grain_json")
+    if isinstance(stored_json, str):
+        try:
+            grain = json.loads(stored_json)
+        except json.JSONDecodeError:
+            return metric.get("grain")
+        _, validator = _load_schema_and_validator("metric_definition")
+        if validator.evolve(schema={"$ref": "#/$defs/GrainObject"}).is_valid(grain):
+            return grain
+    return metric.get("grain")
 
 
 class ConceptDocument(BaseModel):
@@ -174,11 +188,7 @@ def concept_detail(
             name=metric["ref"] if metric.get("name") is None else metric["name"],
             expression=metric["expression"],
             dialect=metric["dialect"],
-            grain=(
-                json.loads(metric["grain_json"])
-                if metric.get("grain_json") is not None
-                else metric.get("grain")
-            ),
+            grain=_metric_grain(metric),
         )
         for metric in row["metrics"]
     ]

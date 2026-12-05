@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -862,9 +862,7 @@ def _metric_table_names(entry: Mapping[str, Any]) -> list[str]:
     )
 
 
-def metric_definition_version(
-    definition: Mapping[str, Any], *, table_refs: Iterable[str] | None = None
-) -> str:
+def metric_definition_version(definition: Mapping[str, Any]) -> str:
     """Hash a validated definition's calculation inputs using canonical JSON."""
     grain = definition.get("grain")
     if isinstance(grain, str):
@@ -874,14 +872,13 @@ def metric_definition_version(
             "entity_keys": sorted(set(grain["entity_keys"])),
             "time": grain["time"],
         }
-    if table_refs is None:
-        table_refs = definition.get("dependencies", {}).get("table_refs", ())
+    table_scope = definition.get("dependencies", definition)
     payload = {
         "expression": definition["expression"],
         "dialect": definition["dialect"],
         "filters": sorted(set(definition.get("filters", ()))),
         "grain": grain,
-        "table_refs": sorted(set(table_refs)),
+        "table_refs": sorted(set(table_scope.get("table_refs", ()))),
         "concept_ref": definition.get("concept_ref"),
     }
     encoded = json.dumps(
@@ -1218,7 +1215,6 @@ def apply_overrides_detailed(
         existing = metrics_by_ref.get(ref)
         if existing is not None:
             metric_data = {**existing.data, **metric_data}
-        table_refs = None
         if "table" in entry or "tables" in entry:
             table_refs = sorted(
                 {
@@ -1234,10 +1230,20 @@ def apply_overrides_detailed(
                     **metric_data["dependencies"],
                     "table_refs": table_refs,
                 }
-        metric_data["definition_version"] = metric_definition_version(
-            metric_data, table_refs=table_refs
-        )
+            else:
+                metric_data["table_refs"] = table_refs
+        version = metric_definition_version(metric_data)
+        metric_data["definition_version"] = version
         if existing is not None:
+            if "dependencies" in metric_data and version != metric_definition_version(
+                existing.data
+            ):
+                # Keep the known table scope when the previous calculation's
+                # field and join declarations are invalidated.
+                metric_data["table_refs"] = metric_data.pop("dependencies")[
+                    "table_refs"
+                ]
+                existing.data.pop("dependencies")
             existing.data.update(metric_data)
             _attach_override_source(existing)
             continue

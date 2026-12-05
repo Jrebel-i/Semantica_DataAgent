@@ -49,12 +49,17 @@
       "not": { "pattern": "\\n" }
     },
     "dependencies": { "$ref": "#/$defs/Dependencies" },
+    "table_refs": {
+      "description": "Declared table scope when role-grouped dependencies are absent.",
+      "$ref": "#/$defs/TableRefs"
+    },
     "source": {
       "type": "string",
       "enum": ["overrides", "ossie", "discovery"]
     }
   },
   "required": ["ref", "expression", "dialect"],
+  "not": { "required": ["table_refs", "dependencies"] },
   "additionalProperties": false,
   "$defs": {
     "NonEmptyString": {
@@ -106,14 +111,7 @@
     "Dependencies": {
       "type": "object",
       "properties": {
-        "table_refs": {
-          "type": "array",
-          "items": {
-            "type": "string",
-            "pattern": "^table:[^:\\s]+$",
-            "not": { "pattern": "\\s" }
-          }
-        },
+        "table_refs": { "$ref": "#/$defs/TableRefs" },
         "field_refs": {
           "type": "object",
           "properties": {
@@ -128,13 +126,29 @@
           "type": "array",
           "items": {
             "type": "string",
-            "pattern": "^relationship:[^:\\s]+:[^:\\s]+:[^:\\s]+$",
+            "description": "A relationship ref, including long refs bounded by the graph index limit.",
+            "anyOf": [
+              { "pattern": "^relationship:[^:\\s]+:[^:\\s]+:[^:\\s]+$" },
+              {
+                "minLength": 2048,
+                "maxLength": 2048,
+                "pattern": "^relationship:[^:\\s]+(?::[^:\\s]+){0,2}#[0-9a-f]{32}$"
+              }
+            ],
             "not": { "pattern": "\\s" }
           }
         }
       },
       "required": ["table_refs", "field_refs", "relationship_refs"],
       "additionalProperties": false
+    },
+    "TableRefs": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^table:[^:\\s]+$",
+        "not": { "pattern": "\\s" }
+      }
     },
     "FieldRefs": {
       "type": "array",

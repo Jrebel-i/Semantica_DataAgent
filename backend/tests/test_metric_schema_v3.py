@@ -126,6 +126,12 @@ def test_relationship_cardinality_and_role_grouped_dependencies():
         "relationship_refs": [knowledge.reference("relationship", RELATIONSHIP)],
     }
     assert validator.is_valid({**DEFINITION, "dependencies": dependencies})
+    bounded = knowledge.reference(
+        "relationship", {**RELATIONSHIP, "from_table": "long_name_" * 250}
+    )
+    assert validator.is_valid(
+        {**DEFINITION, "dependencies": {**dependencies, "relationship_refs": [bounded]}}
+    )
     for invalid in (
         {"field_refs": ["field:flights.bookings.amount"]},
         {"field_refs": {**role_refs, "join": []}},
@@ -162,14 +168,14 @@ def test_override_metric_version_tracks_semantics_and_sorts_sets(source):  # noq
         "tables": ["flights.bookings", "flights.flights"],
     }
 
-    def build(**changes):
+    def build(*, previous=(), **changes):
         result = apply(
             source,
             {
                 "concepts": {SLUG: {"name": "航班预订"}, "other": {"name": "其他概念"}},
                 "metrics": {METRIC_KEY: {**entry, **changes}},
             },
-            tables,
+            [*tables, *previous],
         )
         assert not result.stale_overrides
         (metric,) = (r.data for r in result.records if r.kind == "metric_definition")
@@ -180,6 +186,28 @@ def test_override_metric_version_tracks_semantics_and_sorts_sets(source):  # noq
     assert original["grain"] == entry["grain"]
     version = original.get("definition_version")
     assert version == "mv1:c0cb09eeb75d"
+    table_refs = [
+        "table:flights.bookings",
+        "table:flights.flights",
+    ]
+    assert original["table_refs"] == table_refs
+    assert "dependencies" not in original
+    assert semantic_overrides.metric_definition_version(original) == version
+    declared = {
+        "table_refs": table_refs,
+        "field_refs": {
+            "expression": ["field:flights.bookings.amount"],
+            "filter": [],
+            "grain": [],
+        },
+        "relationship_refs": [knowledge.reference("relationship", RELATIONSHIP)],
+    }
+    base = {name: value for name, value in original.items() if name != "table_refs"}
+    previous = [Record("metric_definition", {**base, "dependencies": declared})]
+    assert build(previous=previous, description="展示说明")["dependencies"] == declared
+    changed = build(previous=previous, expression="COUNT(1)")
+    assert changed["table_refs"] == table_refs
+    assert "dependencies" not in changed
     assert version == build()["definition_version"]
     assert (
         version
