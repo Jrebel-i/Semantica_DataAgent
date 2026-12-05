@@ -1385,6 +1385,15 @@ def enqueue_build(
     notify: bool = True,
     dedupe: bool = False,
 ) -> int:
+    # Scheduled requests use dedupe; explicit requests can release a held batch.
+    if not dedupe:
+        from .auto_build import enqueue_manual_build
+
+        build_id = enqueue_manual_build(project_id, build_type, triggered_by)
+        if notify:
+            wake_build_queue()
+        return build_id
+
     from .build_queue import enqueue_build as _enqueue_build
 
     return _enqueue_build(

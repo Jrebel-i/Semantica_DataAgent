@@ -22,7 +22,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import case, func, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
 from . import auto_build, knowledge, markdown, project_context, proposal_suppression
@@ -36,7 +36,6 @@ from .db import (
     CorrectionProposal,
     KnowledgeGap,
     MetadataOverride,
-    ProjectPendingBuild,
     User,
     sessions,
 )
@@ -662,22 +661,45 @@ def _within_ontology_quota(
     reserved = db.query(CorrectionProposal).filter_by(
         project_id=project_id, approval_tier="auto"
     )
+    report = CorrectionProposal.gate_report
+    safe_report = case((func.json_valid(report), report), else_="{}")
     if isinstance(run_id, str) and run_id:
-        report = CorrectionProposal.gate_report
-        safe_report = case((func.json_valid(report), report), else_="{}")
         reserved = reserved.filter(
             CorrectionProposal.source == source,
             func.json_extract(safe_report, f"$.evidence.trigger_evidence.{run_key}")
             == run_id,
         )
     else:
-        pending = db.get(ProjectPendingBuild, project_id)
-        if pending is None or pending.correction_batch_id is None:
-            return True
-        reserved = reserved.filter_by(batch_id=pending.correction_batch_id)
+        proposal = CorrectionProposal
+        applied_on = func.date(
+            func.coalesce(
+                func.json_extract(safe_report, "$.auto_applied_at"), proposal.created_at
+            )
+        )
+        reserved = reserved.filter(
+            or_(
+                proposal.status.in_(("pending", "applying")),
+                and_(
+                    or_(
+                        proposal.auto_applied.is_(True),
+                        proposal.approval_origin == "auto_l1",
+                    ),
+                    applied_on == datetime.now(UTC).date().isoformat(),
+                ),
+            )
+        )
     used = 0
-    for (stored_patch,) in reserved.with_entities(CorrectionProposal.structured_patch):
-        used += len(json.loads(stored_patch)["concepts"])
+    patches = reserved.with_entities(CorrectionProposal.structured_patch)
+    for (stored_patch,) in patches:
+        if stored_patch is None:
+            continue  # Legacy unstructured corrections have no concept entries.
+        try:
+            concepts = json.loads(stored_patch).get("concepts", {})
+        except (AttributeError, TypeError, ValueError):
+            return False
+        if not isinstance(concepts, dict):
+            return False
+        used += len(concepts)
         if used + concept_count > limit:
             return False
     return True
@@ -1456,6 +1478,9 @@ def _finalize(proposal_id: str, commit_sha: str) -> ProposalView:
         batch_id = row.batch_id
         if batch_id is not None:
             row.approval_origin = "auto_l1"
+            report = json.loads(row.gate_report or "{}")
+            report["auto_applied_at"] = datetime.now(UTC).isoformat()
+            row.gate_report = json.dumps(report, ensure_ascii=False)
             auto_build.finish_correction_batch_member(
                 db, row.project_id, batch_id, triggered_by
             )

@@ -202,6 +202,90 @@ def test_auto_build_switch_skips_and_discards_requests(tmp_path, monkeypatch):
         assert pending_rows() == [], "disabling auto build kept a stale request"
 
 
+@pytest.mark.parametrize("release", ["enable", "manual"])
+def test_auto_applied_correction_waits_for_build(tmp_path, monkeypatch, release):
+    from semantica_dataagent import auto_build, knowledge
+    from semantica_dataagent.app import app
+    from semantica_dataagent.db import Build, CorrectionBatchBuild, sessions
+    from semantica_dataagent.semantic_overrides import load_overrides_file
+    from semantica_dataagent.source_directory import git
+
+    token = configure(tmp_path, monkeypatch)
+    monkeypatch.setattr(auto_build.pending_build_scheduler, "start", lambda: None)
+    monkeypatch.setattr(knowledge, "describe", lambda **_: [])
+    source = tmp_path / "sources"
+
+    def run_build(build_id):
+        assert "completed_refund" in load_overrides_file(source)[0]["concepts"]
+        with sessions().begin() as db:
+            row = db.get(Build, build_id)
+            row.source_commit = git(source, "rev-parse", "HEAD").decode().strip()
+            row.status = "succeeded"
+
+    monkeypatch.setattr(knowledge, "run_build", run_build)
+    with TestClient(app, headers=headers(token)) as client:
+        assert (
+            client.put(
+                "/api/v1/settings", json={"values": {"source_directory": str(source)}}
+            ).status_code
+            == 200
+        )
+        switch = "/api/v1/projects/default/auto-build"
+        status_url = "/api/v1/projects/default/source-status"
+        assert client.put(switch, json={"enabled": False}).status_code == 200
+        response = client.post(
+            "/api/v1/corrections",
+            json={
+                "target": "concept:completed_refund",
+                "reason": "新增退款口径术语",
+                "structured_patch": {
+                    "version": 1,
+                    "concepts": {"completed_refund": {"name": "已完成退款"}},
+                },
+            },
+        )
+        assert response.status_code == 201
+        created = response.json()
+        assert created["status"] == "auto_applied"
+        assert (
+            git(source, "rev-parse", "HEAD").decode().strip() == created["commit_sha"]
+        )
+        assert "completed_refund" in load_overrides_file(source)[0]["concepts"]
+        later = pending_due() + timedelta(seconds=1)
+        assert auto_build.process_due_pending_builds(later) == []
+        assert build_rows() == []
+        status = client.get(status_url).json()
+        assert status["state"] == "pending"
+        assert status["auto_build"] is False
+        assert status["due_in_seconds"] is None
+        assert status["error"] == "auto_build_disabled"
+
+        if release == "enable":
+            assert client.put(switch, json={"enabled": True}).status_code == 200
+            assert auto_build.process_due_pending_builds(later) == ["default"]
+        else:
+            response = client.post("/api/v1/builds", json={"build_type": "incremental"})
+            assert response.status_code == 202
+            assert client.get(switch).json() == {"enabled": False}
+            assert response.json()["id"] == build_rows()[0][0]
+        assert auto_build.process_due_pending_builds(later) == []
+        assert pending_rows() == []
+        wait_for(
+            lambda: build_rows()[0][1] == "succeeded",
+            message="released build did not run",
+        )
+        (build,) = build_rows()
+        assert build[2] == "full"
+        status = client.get(status_url).json()
+        assert status["state"] == "effective"
+        assert status["source_commit"] == created["commit_sha"]
+        assert status["error"] is None
+        with sessions()() as db:
+            batch = db.get(CorrectionBatchBuild, created["batch_id"])
+            assert batch.build_id == build[0]
+            assert batch.proposal_ids == [created["id"]]
+
+
 def test_pending_request_survives_sigkill_and_runs_once_after_restart(
     tmp_path, monkeypatch
 ):
