@@ -8,6 +8,7 @@ from urllib.parse import unquote
 
 import sqlglot
 from fastapi import HTTPException
+from pydantic import BaseModel
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlglot import exp
@@ -21,13 +22,15 @@ from .db import (
     KnowledgeGeneration,
     generation_pointer,
 )
+from .source_directory import relative
 from .table_catalog import match_table, table_lookup
 
 PlanSource = Literal["rest", "conversation_mcp", "mcp"]
 
 _METRICS = """
 MATCH (m:SDAMetricDefinition {generation:$generation})
-RETURN m {.ref, .definition_version, .expression, .dialect, .dependencies_json, .table_refs, .grain_json} AS metric
+RETURN m {.ref, .definition_version, .expression, .dialect, .dependencies_json, .table_refs, .grain_json, .filters,
+          .source, .source_file, .source_files} AS metric
 """
 _TABLES = """
 MATCH (t:SDATable {generation:$generation})
@@ -43,11 +46,31 @@ RETURN a.ref AS left_ref, b.ref AS right_ref, properties(r) AS relationship
 """
 
 
+class BoundMetricSnapshot(BaseModel):
+    expression: str
+    filters: list[str]
+    grain_json: str | None
+    source: str | None
+    paths: list[str]
+
+
+def metric_source_paths(source_file, source_files):
+    paths = set()
+    for path in [source_file, *(source_files or [])]:
+        if isinstance(path, str):
+            try:
+                paths.add(str(relative(path)))
+            except ValueError:
+                continue
+    return sorted(paths)
+
+
 @dataclass(frozen=True)
 class Binding:
     metric_ref: str
     version: str
     binding_source: Literal["explicit", "inferred"]
+    snapshot: BoundMetricSnapshot
 
 
 @dataclass(frozen=True)
@@ -143,10 +166,11 @@ def _signature(expression):
 
 
 def _metric_formula(metric):
+    expression = metric.get("expression")
+    if not isinstance(expression, str):
+        return None
     try:
-        tree = sqlglot.parse_one(
-            metric["expression"], read=metric.get("dialect") or "doris"
-        )
+        tree = sqlglot.parse_one(expression, read=metric.get("dialect") or "doris")
     except sqlglot.errors.SqlglotError:
         return None
     formula = tree.unalias().unnest()
@@ -697,6 +721,18 @@ def resolve_plan_bindings(
                 "指标不存在于当前项目已发布代，或其依赖表未被 SQL 引用",
                 metric_refs=invalid,
             )
+        for ref in chosen:
+            if ref not in eligible:
+                _, dependency_tables, dependencies = by_ref[ref]
+                _reject(
+                    "binding_mismatch",
+                    "SQL 聚合表达式与已发布指标计算口径不匹配",
+                    metric_ref=ref,
+                    expected_dependencies={
+                        **dependencies,
+                        "table_refs": sorted(dependency_tables),
+                    },
+                )
         covered = set().union(*(by_ref[ref][1] for ref in chosen))
         omitted = {ref for ref in eligible if by_ref[ref][1] - covered}
         if omitted:
@@ -715,26 +751,27 @@ def resolve_plan_bindings(
         if not version:
             _reject("binding_unresolved", "指标缺少已发布定义版本", metric_ref=ref)
         bindings.append(
-            Binding(ref, version, "explicit" if metric_refs is not None else "inferred")
+            Binding(
+                ref,
+                version,
+                "explicit" if metric_refs is not None else "inferred",
+                BoundMetricSnapshot(
+                    expression=metric["expression"],
+                    filters=metric.get("filters") or [],
+                    grain_json=metric.get("grain_json"),
+                    source=metric.get("source"),
+                    paths=metric_source_paths(
+                        metric.get("source_file"), metric.get("source_files")
+                    ),
+                ),
+            )
         )
         metric_tables.update(dependencies_tables)
         declared_refs.update(dependencies.get("relationship_refs", []))
         warnings.extend(
             _grain_warnings(
                 metric,
-                _grain_scopes(scopes, eligible[ref])
-                if ref in eligible
-                else [
-                    scope
-                    for scope in scopes
-                    if dependencies_tables <= scope_tables[scope]
-                    and isinstance(scope.expression, exp.Select)
-                    and (
-                        any(scope.find_all(exp.AggFunc))
-                        or scope.expression.args.get("group")
-                        or scope is scopes[-1]
-                    )
-                ],
+                _grain_scopes(scopes, eligible[ref]),
                 refs,
                 columns,
             )
@@ -757,12 +794,38 @@ class MetricBinding(Protocol):
     @property
     def metric_ref(self) -> str: ...
 
+    @property
+    def version(self) -> str: ...
+
+
+def _published_metric_versions(project_id, generation, refs):
+    if generation is None:
+        return {}
+    values = project_context.with_generation(
+        project_context.current_project(project_id).values, generation
+    )
+    try:
+        rows = knowledge.execute(
+            knowledge.read_graph(values),
+            """
+            MATCH (m:SDAMetricDefinition {generation:$generation})
+            WHERE m.ref IN $refs
+            RETURN m.ref AS ref, m.definition_version AS version
+            """,
+            {"generation": generation, "refs": refs},
+        )
+    except (knowledge.StorageUnavailable, RuntimeError, ValueError, OSError) as exc:
+        raise HTTPException(503, "无法读取已发布指标版本") from exc
+    return {row["ref"]: row["version"] for row in rows}
+
 
 def evaluate_plan_gate(
     db: Session,
     project_id: str,
     bindings: Sequence[MetricBinding],
     expected_revision: list | None,
+    *,
+    claim: bool = False,
 ) -> None:
     """Check health and publication in the transaction that writes or claims a plan."""
     for binding in bindings:
@@ -776,5 +839,20 @@ def evaluate_plan_gate(
                 status=health.status,
                 repair_proposal_id=health.repair_proposal_id,
             )
-    if expected_revision != project_revision(db, project_id).token():
+    revision = project_revision(db, project_id)
+    if claim and bindings:
+        versions = _published_metric_versions(
+            project_id,
+            revision.generation,
+            [binding.metric_ref for binding in bindings],
+        )
+        for binding in bindings:
+            if versions.get(binding.metric_ref) != binding.version:
+                _reject(
+                    "replan_required",
+                    "已发布指标版本已变更，请重新规划",
+                    409,
+                    metric_ref=binding.metric_ref,
+                )
+    if expected_revision != revision.token():
         _reject("project_revision_changed", "项目知识已更新，请重新规划", 409)

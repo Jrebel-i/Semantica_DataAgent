@@ -3,7 +3,7 @@
 # ruff: noqa: I001 — app must initialize before importing test modules
 import pytest
 from semantica_dataagent.app import app  # noqa: F401 — initialize app import order
-from test_plan_gate import _plan
+from test_plan_gate import _execute, _plan
 from test_plan_gate import client as query_client
 from test_plan_gate import published as published_metrics
 from test_query_execution import ORDERS_METRIC, SEMANTIC_ORDERS_REF
@@ -27,6 +27,7 @@ def test_provenance_keeps_the_planned_binding(client, published, source):
     assert binding["binding_source"] == source
     snapshot = binding["metric_version_snapshot"]
     assert snapshot["version"] == ORDERS_METRIC["definition_version"]
+    assert snapshot["expression"] == "SUM(total)"
     assert snapshot["origin_proposal"] is None
     assert snapshot["source_type"] == "unknown"
 
@@ -52,7 +53,14 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
         query_api,
         upload_extraction,
     )
-    from semantica_dataagent.db import CorrectionProposal, sessions
+    from semantica_dataagent.db import (
+        Build,
+        CorrectionProposal,
+        KnowledgeGeneration,
+        QueryPlanBinding,
+        generation_pointer,
+        sessions,
+    )
     from semantica_dataagent.semantic_overrides import (
         OVERRIDE_RELATIVE_PATH,
         dump_overrides_yaml,
@@ -213,7 +221,21 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
             async def estimate(self, _sql):
                 return {}
 
+            async def submit(self, _sql, _limit):
+                return "query-key"
+
+            async def wait(self, _key):
+                return {"columns": ["value"], "data": [[1]]}
+
         monkeypatch.setattr(query_api, "_config", lambda: (Executor(), {}))
+        assert (
+            c.put(
+                "/api/v1/me/dtb-token",
+                headers=auth,
+                json={"token": "test-executor-key"},
+            ).status_code
+            == 200
+        )
         plan = _plan(
             (c, auth), sql=SEMANTIC_ORDERS_SQL, metric_refs=[SEMANTIC_ORDERS_REF]
         )
@@ -254,6 +276,83 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
             == reverted.json()["revert_commit_sha"]
         )
 
+        # Publish a new definition, then simulate legacy same-generation graph writes.
+        changed_metric = {
+            **metric,
+            "expression": "MAX(total)",
+            "filters": ["total > 0"],
+            "grain": "全局指标",
+        }
+        overrides = load_overrides_file(root)[0]
+        overrides["metrics"][SEMANTIC_ORDERS_REF.removeprefix("metric:")] = (
+            changed_metric
+        )
+        (root / OVERRIDE_RELATIVE_PATH).write_text(dump_overrides_yaml(overrides))
+        git(root, "add", OVERRIDE_RELATIVE_PATH)
+        git(root, "commit", "-m", "Change metric calculation", author="Test")
+        updated = _run_build(settings, "incremental")
+        assert updated["status"] == "succeeded", updated
+        (new_metric,) = [
+            node["props"]
+            for node in graph.nodes
+            if "SDAMetricDefinition" in node["labels"]
+            and node["props"]["ref"] == SEMANTIC_ORDERS_REF
+            and node["props"]["generation"] == updated["generation"]
+        ]
+        (old_metric,) = [
+            node["props"]
+            for node in graph.nodes
+            if node["props"]["generation"] == generation
+            and node["props"]["ref"] == SEMANTIC_ORDERS_REF
+        ]
+        assert old_metric["definition_version"] != new_metric["definition_version"]
+        old_metric.update(new_metric, generation=generation)
+        with sessions().begin() as db:
+            generation_pointer(db, "default").generation = generation
+            db.get(KnowledgeGeneration, generation).build_id = updated["id"]
+            db.get(Build, updated["id"]).generation = generation
+
+        rejected = _execute((c, auth), plan.json()["id"])
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.json()["detail"]["code"] == "replan_required"
+        retry = _plan(
+            (c, auth),
+            sql=SEMANTIC_ORDERS_SQL.replace("SUM", "MAX"),
+            metric_refs=[SEMANTIC_ORDERS_REF],
+        )
+        assert retry.status_code == 200, retry.text
+        retry_id = retry.json()["id"]
+        assert _execute((c, auth), retry_id).status_code == 200
+
+        # Remove all graph access during provenance to prove it uses the SQLite snapshot.
+        def unavailable_graph(_values):
+            raise AssertionError("provenance should use the bound snapshot")
+
+        monkeypatch.setattr(knowledge, "read_graph", unavailable_graph)
+        old = c.get(url, headers=auth).json()["plan_bindings"][0][
+            "metric_version_snapshot"
+        ]
+        assert old["expression"] == "SUM(total)"
+        assert old["origin_proposal"]["id"] == proposal_id
+        assert old["version"] == snapshot["version"]
+        response = c.get(f"/api/v1/queries/{retry_id}/provenance", headers=auth)
+        assert response.status_code == 200, response.text
+        current = response.json()["plan_bindings"][0]["metric_version_snapshot"]
+        assert current["expression"] == "MAX(total)"
+        assert current["filters"] == ["total > 0"]
+        assert "全局指标" in current["grain_json"]
+        assert current["paths"] == [OVERRIDE_RELATIVE_PATH]
+        assert current["version"] != old["version"]
+        with sessions()() as db:
+            stored = db.get(QueryPlanBinding, (retry_id, SEMANTIC_ORDERS_REF))
+            assert stored.metric_snapshot == {
+                "expression": "MAX(total)",
+                "filters": ["total > 0"],
+                "grain_json": current["grain_json"],
+                "source": "overrides",
+                "paths": [OVERRIDE_RELATIVE_PATH],
+            }
+
 
 def test_ossie_and_manual_override_without_proposals(
     client, published, tmp_path, monkeypatch
@@ -261,6 +360,7 @@ def test_ossie_and_manual_override_without_proposals(
     from test_upload_extraction import _publish
 
     from semantica_dataagent import knowledge
+    from semantica_dataagent.db import QueryPlanBinding, sessions
     from semantica_dataagent.semantic_overrides import (
         OVERRIDE_RELATIVE_PATH,
         dump_overrides_yaml,
@@ -309,6 +409,9 @@ def test_ossie_and_manual_override_without_proposals(
             {
                 "ref": SEMANTIC_ORDERS_REF,
                 "version": ORDERS_METRIC["definition_version"],
+                "expression": "SUM(total)",
+                "filters": [],
+                "grain_json": None,
                 "source": source,
                 "source_file": path,
                 "source_files": [path],
@@ -316,11 +419,16 @@ def test_ossie_and_manual_override_without_proposals(
         ]
         result = _plan(client)
         assert result.status_code == 200, result.text
+        with sessions().begin() as db:
+            db.get(
+                QueryPlanBinding, (result.json()["id"], SEMANTIC_ORDERS_REF)
+            ).metric_snapshot = None
         url = f"/api/v1/queries/{result.json()['id']}/provenance"
         response = c.get(url, headers=auth)
         assert response.status_code == 200, response.text
         snapshot = response.json()["plan_bindings"][0]["metric_version_snapshot"]
         assert snapshot["source_type"] == source_type
+        assert snapshot["expression"] == "SUM(total)"
         assert snapshot["origin_proposal"] is None
         assert snapshot["origin_note"] == "无提案来源"
         assert snapshot["build"]["git_commit"] == {
@@ -334,6 +442,7 @@ def test_ossie_and_manual_override_without_proposals(
             "metric_version_snapshot"
         ]
         assert outdated["version"] == ORDERS_METRIC["definition_version"]
+        assert outdated["expression"] is None
         assert outdated["source_type"] == "unknown"
 
 

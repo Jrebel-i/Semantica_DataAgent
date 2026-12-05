@@ -23,7 +23,7 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select, update
 from sqlglot import exp
 from sqlglot.optimizer.scope import traverse_scope
@@ -54,8 +54,10 @@ from .dtb_ai_gateway import column_names, query_engine_details, wait_for_query_r
 from .failure_diagnostics import safe_dtb_category, safe_query_stage
 from .permissions import QUERY_PROVENANCE_PERMISSION, effective_permissions, evaluate
 from .plan_gate import (
+    BoundMetricSnapshot,
     PlanSource,
     evaluate_plan_gate,
+    metric_source_paths,
     project_revision,
     resolve_plan_bindings,
 )
@@ -65,7 +67,7 @@ from .project_context import DEFAULT_PROJECT_ID, ProjectNotFound, project_is_fro
 from .project_context import project_type as _project_type
 from .proposal_suppression import trigger_evidence
 from .semantic_overrides import OVERRIDE_RELATIVE_PATH, normalize_override_document
-from .source_directory import git, relative
+from .source_directory import git
 from .table_catalog import (
     executable_name,
     match_table,
@@ -740,6 +742,7 @@ async def _create_plan(
                     metric_ref=binding.metric_ref,
                     version=binding.version,
                     binding_source=binding.binding_source,
+                    metric_snapshot=binding.snapshot.model_dump(),
                 )
                 for binding in bindings
             )
@@ -930,7 +933,9 @@ async def _execute(
         bindings = db.scalars(
             select(QueryPlanBinding).where(QueryPlanBinding.query_id == query_id)
         ).all()
-        evaluate_plan_gate(db, project_id, bindings, saved_plan.get("project_revision"))
+        evaluate_plan_gate(
+            db, project_id, bindings, saved_plan.get("project_revision"), claim=True
+        )
         secret = db.get(PersonalDtbToken, user.id)
         if secret is None:
             raise HTTPException(400, "请先在个人设置中保存 DTB / AI Gov Dev Key")
@@ -1745,6 +1750,9 @@ class ProvenanceProposal(BaseModel):
 
 class MetricVersionSnapshot(BaseModel):
     version: str
+    expression: str | None = None
+    filters: list[str] | None = None
+    grain_json: str | None = None
     source_type: Literal["ossie", "override", "canonical", "unknown"]
     paths: list[str]
     origin_proposal: ProvenanceProposal | None
@@ -1778,8 +1786,9 @@ def _metric_sources(project_id, generation, bindings):
             MATCH (m:SDAMetricDefinition {generation:$generation})
             WHERE m.ref IN $refs
             RETURN m.ref AS ref, m.definition_version AS version,
-                   m.source AS source, m.source_file AS source_file,
-                   m.source_files AS source_files
+                   m.expression AS expression, m.filters AS filters,
+                   m.grain_json AS grain_json, m.source AS source,
+                   m.source_file AS source_file, m.source_files AS source_files
             """,
             {"generation": generation, "refs": list(versions)},
         )
@@ -1793,18 +1802,12 @@ def _metric_sources(project_id, generation, bindings):
     for row in rows:
         if row["ref"] not in versions or versions[row["ref"]] != row["version"]:
             continue
-        paths = []
-        for path in [row["source_file"], *(row["source_files"] or [])]:
-            if not isinstance(path, str):
-                continue
-            try:
-                paths.append(str(relative(path)))
-            except ValueError:
-                continue
         sources[row["ref"]] = {
-            "version": row["version"],
+            "expression": row.get("expression"),
+            "filters": row.get("filters"),
+            "grain_json": row.get("grain_json"),
             "source": row["source"],
-            "paths": sorted(set(paths)),
+            "paths": metric_source_paths(row["source_file"], row["source_files"]),
         }
     return sources
 
@@ -1865,7 +1868,19 @@ def _provenance_bindings(db, project_id, saved_plan, bindings):
         if type(build_id) is int and isinstance(generation, str)
         else None
     )
-    sources = _metric_sources(project_id, generation, bindings) if build else {}
+    snapshots = {}
+    legacy_bindings = []
+    for binding in bindings:
+        if binding.metric_snapshot is not None:
+            try:
+                snapshots[binding.metric_ref] = BoundMetricSnapshot.model_validate(
+                    binding.metric_snapshot
+                )
+                continue
+            except ValidationError:
+                logger.warning("Invalid metric snapshot for query %s", binding.query_id)
+        legacy_bindings.append(binding)
+    sources = _metric_sources(project_id, generation, legacy_bindings) if build else {}
 
     directory = project_context.source_directory_value(project_id) if build else None
     root = Path(directory).expanduser() if directory else None
@@ -1932,14 +1947,20 @@ def _provenance_bindings(db, project_id, saved_plan, bindings):
 
     result = []
     for binding in bindings:
-        source = sources.get(binding.metric_ref)
-        if not isinstance(source, dict) or source.get("version") != binding.version:
-            source = {}
+        snapshot = snapshots.get(binding.metric_ref)
+        source = (
+            snapshot.model_dump(include={"source", "paths"})
+            if snapshot
+            else sources.get(binding.metric_ref, {})
+        )
         source_type = {
             "ossie": "ossie",
             "overrides": "override",
             "canonical": "canonical",
-        }.get(source.get("source"), "canonical" if source else "unknown")
+        }.get(
+            source.get("source"),
+            "canonical" if source.get("source") or source.get("paths") else "unknown",
+        )
         paths = source.get("paths", [])
         if source_type == "override" and OVERRIDE_RELATIVE_PATH not in paths:
             paths = sorted([*paths, OVERRIDE_RELATIVE_PATH])
@@ -1982,6 +2003,13 @@ def _provenance_bindings(db, project_id, saved_plan, bindings):
                 binding_source=binding.binding_source,
                 metric_version_snapshot=MetricVersionSnapshot(
                     version=binding.version,
+                    expression=(
+                        snapshot.expression if snapshot else source.get("expression")
+                    ),
+                    filters=snapshot.filters if snapshot else source.get("filters"),
+                    grain_json=(
+                        snapshot.grain_json if snapshot else source.get("grain_json")
+                    ),
                     source_type=source_type,
                     paths=paths,
                     origin_proposal=origin,

@@ -1727,10 +1727,26 @@ async def confirm_query(
             False,
             project_id=conversation_project_id,
             cleanup_stack=cleanup_stack,
+            has_query_result=True,
         ):
             yield chunk
 
     return StreamingResponse(resumed(), media_type="text/event-stream")
+
+
+def _warn_about_stale_citations(project_id: str, event: AgentEvent) -> AgentEvent:
+    from .change_impact_service import stale_query_warnings
+
+    refs = [
+        ref
+        for citation in event.data.get("citations", [])
+        if isinstance(citation, dict) and isinstance(ref := citation.get("ref"), str)
+    ]
+    warnings = stale_query_warnings(project_id, refs, "")
+    if not warnings:
+        return event
+    text = "\n\n".join([event.data.get("text", ""), *warnings])
+    return AgentEvent(DONE, {**event.data, "text": text})
 
 
 async def _stream(
@@ -1744,6 +1760,7 @@ async def _stream(
     project_id: str | None = None,
     cleanup_stack: contextlib.ExitStack | None = None,
     initial_events: Iterable[EventView] = (),
+    has_query_result: bool = False,
 ) -> AsyncIterator[str]:
     if include_conversation:
         yield _sse(
@@ -1802,6 +1819,10 @@ async def _stream(
         async for event in runner.run(run_request):
             if await request.is_disconnected():
                 break
+            if event.type == "query_result":
+                has_query_result = True
+            if event.type == DONE and not has_query_result:
+                event = _warn_about_stale_citations(project_id, event)
             _record_event(turn_id, seq, event)
             seq += 1
             payload = {"conversation_id": conversation_id, "turn_id": turn_id}

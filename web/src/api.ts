@@ -1743,6 +1743,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/relationships/cardinality": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Pending Relationship Cardinalities */
+        get: operations["list_pending_relationship_cardinalities_api_v1_relationships_cardinality_get"];
+        put?: never;
+        /** Declare Cardinalities */
+        post: operations["declare_cardinalities_api_v1_relationships_cardinality_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/search": {
         parameters: {
             query?: never;
@@ -2703,6 +2721,21 @@ export interface components {
             status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
             /** Triggered By */
             triggered_by: string | null;
+        };
+        /** CardinalityBatch */
+        CardinalityBatch: {
+            /** Declarations */
+            declarations: components["schemas"]["CardinalityDeclaration"][];
+        };
+        /** CardinalityDeclaration */
+        CardinalityDeclaration: {
+            /**
+             * Cardinality
+             * @enum {string}
+             */
+            cardinality: "one_to_one" | "one_to_many" | "many_to_one" | "many_to_many";
+            /** Ref */
+            ref: string;
         };
         /** CategoryView */
         CategoryView: {
@@ -4305,6 +4338,12 @@ export interface components {
         /** MetricVersionSnapshot */
         MetricVersionSnapshot: {
             build: components["schemas"]["ProvenanceBuild"] | null;
+            /** Expression */
+            expression?: string | null;
+            /** Filters */
+            filters?: string[] | null;
+            /** Grain Json */
+            grain_json?: string | null;
             /** Origin Note */
             origin_note: ("无提案来源" | "提案来源无法核实") | null;
             origin_proposal: components["schemas"]["ProvenanceProposal"] | null;
@@ -7654,6 +7693,8 @@ export interface operations {
     recover_document_extraction_jobs_api_v1_documents_extraction_jobs_recover_post: {
         parameters: {
             query?: {
+                /** @description 待处理任务的最小年龄（小时）。省略时使用系统配置，默认 24。 */
+                age_hours?: number | null;
                 project?: string | null;
             };
             header?: never;
@@ -10345,6 +10386,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+        };
+    };
+    list_pending_relationship_cardinalities_api_v1_relationships_cardinality_get: {
+        parameters: {
+            query?: {
+                offset?: number;
+                limit?: number;
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    declare_cardinalities_api_v1_relationships_cardinality_post: {
+        parameters: {
+            query?: {
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CardinalityBatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };

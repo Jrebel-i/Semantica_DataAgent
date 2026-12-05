@@ -1666,6 +1666,51 @@
         "title": "BuildView",
         "type": "object"
       },
+      "CardinalityBatch": {
+        "additionalProperties": false,
+        "properties": {
+          "declarations": {
+            "items": {
+              "$ref": "#/components/schemas/CardinalityDeclaration"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Declarations",
+            "type": "array"
+          }
+        },
+        "required": [
+          "declarations"
+        ],
+        "title": "CardinalityBatch",
+        "type": "object"
+      },
+      "CardinalityDeclaration": {
+        "additionalProperties": false,
+        "properties": {
+          "cardinality": {
+            "enum": [
+              "one_to_one",
+              "one_to_many",
+              "many_to_one",
+              "many_to_many"
+            ],
+            "title": "Cardinality",
+            "type": "string"
+          },
+          "ref": {
+            "minLength": 1,
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "cardinality"
+        ],
+        "title": "CardinalityDeclaration",
+        "type": "object"
+      },
       "CategoryView": {
         "properties": {
           "description": {
@@ -6270,6 +6315,42 @@
                 "type": "null"
               }
             ]
+          },
+          "expression": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expression"
+          },
+          "filters": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Filters"
+          },
+          "grain_json": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Grain Json"
           },
           "origin_note": {
             "anyOf": [
@@ -13879,6 +13960,26 @@
         "operationId": "recover_document_extraction_jobs_api_v1_documents_extraction_jobs_recover_post",
         "parameters": [
           {
+            "description": "待处理任务的最小年龄（小时）。省略时使用系统配置，默认 24。",
+            "in": "query",
+            "name": "age_hours",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 8760,
+                  "minimum": 0,
+                  "type": "number"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "待处理任务的最小年龄（小时）。省略时使用系统配置，默认 24。",
+              "title": "Age Hours"
+            }
+          },
+          {
             "in": "query",
             "name": "project",
             "required": false,
@@ -18036,6 +18137,135 @@
           }
         ],
         "summary": "Audit"
+      }
+    },
+    "/api/v1/relationships/cardinality": {
+      "get": {
+        "operationId": "list_pending_relationship_cardinalities_api_v1_relationships_cardinality_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Pending Relationship Cardinalities"
+      },
+      "post": {
+        "operationId": "declare_cardinalities_api_v1_relationships_cardinality_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CardinalityBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Declare Cardinalities"
       }
     },
     "/api/v1/search": {

@@ -42,6 +42,7 @@ from .source_directory import git, preview_repository
 LOGGER = logging.getLogger(__name__)
 RECOVERY_AGE_KEY = "document_extraction_recover_after_hours"
 DEFAULT_RECOVERY_AGE_HOURS = 24.0
+MAX_RECOVERY_AGE_HOURS = 24 * 365
 _UPLOAD_JOURNAL = "dataagent-document-extraction.json"
 
 
@@ -310,7 +311,7 @@ def _eligible_batch(db, job: Job, build: Build, *, exact: bool) -> bool:
 
 
 def _covered_jobs(
-    project_id: str, *, recover: bool
+    project_id: str, *, recover: bool, age_hours: float | None
 ) -> list[tuple[int, str, str, str | None, int | None]]:
     """Find published coverage without holding SQLite's writer lock during Git IO."""
     with sessions()() as db:
@@ -330,7 +331,8 @@ def _covered_jobs(
             .limit(1)
         )
         if recover:
-            cutoff = datetime.now(UTC) - timedelta(hours=_recovery_age(db))
+            hours = _recovery_age(db) if age_hours is None else age_hours
+            cutoff = datetime.now(UTC) - timedelta(hours=hours)
             jobs = jobs.filter(
                 (Job.status == "failed")
                 | ((Job.status == "pending") & (Job.created_at <= cutoff))
@@ -410,7 +412,7 @@ def _covered_jobs(
 
 def parse_recovery_age(value: str) -> float:
     hours = float(value)
-    if not math.isfinite(hours) or not 0 <= hours <= 24 * 365:
+    if not math.isfinite(hours) or not 0 <= hours <= MAX_RECOVERY_AGE_HOURS:
         raise ValueError("Invalid document extraction recovery age")
     return hours
 
@@ -425,8 +427,10 @@ def _recovery_age(db) -> float:
     return DEFAULT_RECOVERY_AGE_HOURS
 
 
-def _enqueue_covered(project_id: str, *, recover: bool) -> int:
-    matches = _covered_jobs(project_id, recover=recover)
+def _enqueue_covered(
+    project_id: str, *, recover: bool, age_hours: float | None = None
+) -> int:
+    matches = _covered_jobs(project_id, recover=recover, age_hours=age_hours)
     if not matches:
         return 0
     queued = 0
@@ -485,9 +489,11 @@ def post_build_hook() -> int:
     return queued
 
 
-def recover(project_id: str) -> RecoveryResult:
+def recover(project_id: str, *, age_hours: float | None = None) -> RecoveryResult:
     reconcile_project(project_id)
-    return RecoveryResult(queued=_enqueue_covered(project_id, recover=True))
+    return RecoveryResult(
+        queued=_enqueue_covered(project_id, recover=True, age_hours=age_hours)
+    )
 
 
 def _scrub_output(value):
