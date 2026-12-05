@@ -211,6 +211,10 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/builds"): "project:knowledge.read",
     ("GET", "/api/v1/builds/{build_id}"): "project:knowledge.read",
     ("POST", "/api/v1/builds"): "project:build.run",
+    (
+        "POST",
+        "/api/v1/impact/entities/{entity_ref}/acknowledge",
+    ): "project:impact.acknowledge",
     ("GET", "/api/v1/source/files"): "project:knowledge.edit",
     ("GET", "/api/v1/source/file"): "project:knowledge.edit",
     ("GET", "/api/v1/source/history"): "project:knowledge.edit",
@@ -780,3 +784,96 @@ def test_spec_510_end_to_end_legacy_upgrade_rollback_and_auth_enforcement(
                     permission="discovery.manage",
                     project_id="default",
                 )
+
+
+def test_impact_acknowledge_requires_project_permission_and_rejects_cross_project_run(
+    tmp_path: Path, monkeypatch
+):
+    from urllib.parse import quote
+
+    from semantica_dataagent.app import app
+    from semantica_dataagent.cli import initialize
+    from semantica_dataagent.db import ChangeImpactRun, sessions
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "impact-matrix.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    admin_token = initialize()
+    with TestClient(app) as c:
+        first = c.post(
+            "/api/v1/projects",
+            headers=_h(admin_token),
+            json={"name": "Impact A", "type": "warehouse"},
+        ).json()["id"]
+        second = c.post(
+            "/api/v1/projects",
+            headers=_h(admin_token),
+            json={"name": "Impact B", "type": "warehouse"},
+        ).json()["id"]
+        manager = c.post(
+            "/api/v1/admin/users",
+            headers=_h(admin_token),
+            json={
+                "name": "Impact Manager",
+                "role": "user",
+                "projects": [{"project_id": first, "role": "admin"}],
+            },
+        ).json()
+        member = c.post(
+            "/api/v1/admin/users",
+            headers=_h(admin_token),
+            json={
+                "name": "Impact Member",
+                "role": "user",
+                "projects": [{"project_id": first, "role": "member"}],
+            },
+        ).json()
+        with sessions().begin() as db:
+            first_run = ChangeImpactRun(
+                project_id=first,
+                instance_id="orders",
+                base_commit="a" * 40,
+                head_commit="b" * 40,
+                status="completed",
+                analysis_result={},
+            )
+            second_run = ChangeImpactRun(
+                project_id=second,
+                instance_id="orders",
+                base_commit="c" * 40,
+                head_commit="d" * 40,
+                status="completed",
+                analysis_result={},
+            )
+            db.add_all([first_run, second_run])
+            db.flush()
+            first_run_id, second_run_id = first_run.id, second_run.id
+
+        entity = quote("table:lake.sales.orders", safe="")
+        body = {"impact_run_id": first_run_id, "reason_type": "schema_drift"}
+        assert (
+            c.post(
+                f"/api/v1/impact/entities/{entity}/acknowledge",
+                params={"project": first},
+                headers=_h(member["token"]),
+                json=body,
+            ).status_code
+            == 403
+        )
+        assert (
+            c.post(
+                f"/api/v1/impact/entities/{entity}/acknowledge",
+                params={"project": first},
+                headers=_h(manager["token"]),
+                json={"impact_run_id": second_run_id, "reason_type": "schema_drift"},
+            ).status_code
+            == 404
+        )
+        assert (
+            c.post(
+                f"/api/v1/impact/entities/{entity}/acknowledge",
+                params={"project": second},
+                headers=_h(manager["token"]),
+                json={"impact_run_id": second_run_id, "reason_type": "schema_drift"},
+            ).status_code
+            == 404
+        )

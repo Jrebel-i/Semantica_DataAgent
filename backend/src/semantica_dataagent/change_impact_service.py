@@ -3,24 +3,29 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections import defaultdict, deque
 from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from . import knowledge, project_context
 from .change_impact_diff import Change, diff_snapshots, read_snapshot
 from .db import (
+    Build,
     ChangeImpactRun,
+    CorrectionProposal,
     EntityHealthStaleReason,
     EntityHealthStatus,
     Project,
     ProjectPullInstance,
     PullRecord,
+    User,
     sessions,
 )
 
@@ -31,7 +36,18 @@ _BREAKING = frozenset(
 _TASK_CHANGES = frozenset(
     {"task_sql_unconfirmed", "task_logic_changed", "task_deleted"}
 )
+_TIER2_CHANGES = _BREAKING | _TASK_CHANGES
 _UNKNOWN = "snapshot_unavailable"
+_ACKNOWLEDGEABLE = frozenset({"task_logic_changed", "schema_drift"})
+_TIER3_RUNNING_STALE_SECONDS = 600
+
+
+def classify_changes(changes: list[Change]) -> dict[str, int]:
+    """Count Tier 1 noise and Tier 2 findings without deciding entity health."""
+    counts = {"tier1": 0, "tier2": 0}
+    for change in changes:
+        counts["tier2" if change.kind in _TIER2_CHANGES else "tier1"] += 1
+    return counts
 
 
 @dataclass(frozen=True)
@@ -319,6 +335,36 @@ def _run_context(db: Session, run_id: int):
     return run, base, directory
 
 
+def _tier3_candidates(result: dict) -> list[dict]:
+    """Return entities whose suspected rename has a concrete replacement candidate."""
+    candidates = {
+        change["ref"]: tuple(change.get("candidates") or ())
+        for change in result.get("changes") or ()
+        if change.get("kind") in _BREAKING and change.get("candidates")
+    }
+    found: dict[tuple[str, str], dict] = {}
+    for impact in result.get("impacts") or ():
+        broken_ref = impact.get("broken_ref")
+        options = candidates.get(broken_ref)
+        if (
+            impact.get("reason_type") not in _BREAKING
+            or not options
+            or impact.get("entity_ref") == broken_ref
+        ):
+            continue
+        key = (impact["entity_ref"], broken_ref)
+        found.setdefault(
+            key,
+            {
+                "entity_ref": impact["entity_ref"],
+                "broken_ref": broken_ref,
+                "candidates": list(options),
+                "confidence": impact.get("confidence"),
+            },
+        )
+    return [found[key] for key in sorted(found)]
+
+
 def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
     project = project_context.current_project(run.project_id)
     depth = project_context.impact_lineage_max_depth(project.values)
@@ -362,7 +408,7 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
             Impact(ref, _UNKNOWN, ref, (ref,), "low")
             for ref in sorted(_dependency_refs(dependencies))
         ]
-    return {
+    result = {
         "effective_base_commit": base,
         "snapshot_unavailable": unavailable,
         "confidence": "low"
@@ -374,15 +420,93 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
         "changes": [asdict(change) for change in changes],
         "impacts": [asdict(impact) for impact in impacts],
     }
+    tier_counts = classify_changes(changes)
+    tier3 = _tier3_candidates(result)
+    tier_counts["tier3"] = len(tier3)
+    result["tier_counts"] = tier_counts
+    result["tier3"] = {"status": "not_applicable", "attempts": 0}
+    if tier3:
+        result["tier3_candidates"] = tier3
+        result["tier3"] = {"status": "pending", "attempts": 0}
+    return result
 
 
-def _apply_health(db: Session, run: ChangeImpactRun, result: dict) -> None:
+def _reconcile_health(
+    db: Session,
+    project_id: str,
+    entity_ref: str,
+    *,
+    pending_run_id: int | None = None,
+    clear_repair: bool = False,
+) -> EntityHealthStatus:
+    """Rebuild one denormalized health row from its persisted reason rows."""
+    row = db.get(EntityHealthStatus, (project_id, entity_ref))
+    if row is None:
+        row = EntityHealthStatus(project_id=project_id, entity_ref=entity_ref)
+        db.add(row)
+    reasons = db.scalars(
+        select(EntityHealthStaleReason)
+        .filter_by(project_id=project_id, entity_ref=entity_ref)
+        .order_by(
+            EntityHealthStaleReason.impact_run_id.desc(),
+            EntityHealthStaleReason.reason_type,
+            EntityHealthStaleReason.broken_ref,
+        )
+    ).all()
+    if clear_repair:
+        row.repair_proposal_id = None
+    if pending_run_id is not None:
+        row.status = "pending_analysis"
+        row.impact_run_id = pending_run_id
+        return row
+    if not reasons:
+        row.status = "active"
+        row.severity = None
+        row.stale_reason = None
+        row.impact_run_id = None
+        row.repair_proposal_id = None
+        return row
+    # Breaking reasons outrank semantic drift; within that band the newest run wins.
+    cause = max(
+        reasons,
+        key=lambda item: (
+            item.reason_type in _BREAKING,
+            item.impact_run_id,
+            item.reason_type,
+            item.broken_ref,
+        ),
+    )
+    row.status = "stale"
+    row.severity = "breaking" if cause.reason_type in _BREAKING else "semantic_drift"
+    row.stale_reason = cause.reason_type
+    row.impact_run_id = cause.impact_run_id
+    return row
+
+
+def _pending_for_run(db: Session, run: ChangeImpactRun) -> dict[str, int]:
     pending: dict[str, int] = {}
     for other in _open_runs(db, run.project_id):
         if other.id != run.id:
             pending.update(
                 dict.fromkeys(_dependency_refs(other.pre_change_dependencies), other.id)
             )
+    for row in db.scalars(
+        select(EntityHealthStatus).filter_by(project_id=run.project_id)
+    ):
+        if (
+            row.status == "pending_analysis"
+            and row.impact_run_id is not None
+            and row.impact_run_id > run.id
+        ):
+            # A newer recorder owns this barrier even when its saved dependencies are missing.
+            pending[row.entity_ref] = max(
+                row.impact_run_id, pending.get(row.entity_ref, 0)
+            )
+    return pending
+
+
+def _apply_health(db: Session, run: ChangeImpactRun, result: dict) -> None:
+    pending = _pending_for_run(db, run)
     health = {
         row.entity_ref: row
         for row in db.scalars(
@@ -391,7 +515,9 @@ def _apply_health(db: Session, run: ChangeImpactRun, result: dict) -> None:
     }
     refs = _dependency_refs(run.pre_change_dependencies)
     refs.update(ref for ref, row in health.items() if row.impact_run_id == run.id)
-    changes = {change["ref"] for change in result["changes"] if change["candidates"]}
+    rename_candidates = {
+        change["ref"] for change in result["changes"] if change["candidates"]
+    }
     if result["snapshot_unavailable"]:
         recorded = {impact["entity_ref"] for impact in result["impacts"]}
         result["impacts"].extend(
@@ -416,51 +542,26 @@ def _apply_health(db: Session, run: ChangeImpactRun, result: dict) -> None:
                 continue
             reason = "schema_drift"
         new_reasons.add((ref, reason, broken_ref))
-        if broken_ref in changes and impact["reason_type"] in _BREAKING:
+        if broken_ref in rename_candidates and impact["reason_type"] in _BREAKING:
             new_reasons.add((ref, "suspected_rename", broken_ref))
         refs.add(ref)
 
-    causes: dict[str, list[tuple[int, str]]] = defaultdict(list)
-    for batch in batched(sorted(refs), 500):
-        for reason in db.scalars(
-            select(EntityHealthStaleReason)
-            .filter_by(project_id=run.project_id)
-            .where(EntityHealthStaleReason.entity_ref.in_(batch))
-        ):
-            causes[reason.entity_ref].append((reason.impact_run_id, reason.reason_type))
-    for ref, kind, _ in new_reasons:
-        causes[ref].append((run.id, kind))
-
-    for ref in sorted(refs):
-        row = health.get(ref)
-        if row is None:
-            row = EntityHealthStatus(project_id=run.project_id, entity_ref=ref)
-            db.add(row)
-        next_pending = pending.get(ref)
-        if (
-            row.status == "pending_analysis"
-            and row.impact_run_id is not None
-            and row.impact_run_id > run.id
-        ):
-            # A newer recorder owns this barrier even when its saved dependencies are missing.
-            next_pending = max(row.impact_run_id, next_pending or 0)
-        cause_run = None
-        if causes[ref]:
-            cause_run, kind = max(
-                causes[ref], key=lambda item: (item[1] in _BREAKING, item[0], item[1])
-            )
-            if row.severity != "breaking" or kind in _BREAKING:
-                row.severity = "breaking" if kind in _BREAKING else "semantic_drift"
-                row.stale_reason = kind
-        if next_pending is not None:
-            row.status = "pending_analysis"
-            row.impact_run_id = next_pending
-        elif row.status == "stale" or row.stale_reason or row.severity or cause_run:
-            row.status = "stale"
-            row.impact_run_id = cause_run or row.impact_run_id
-        else:
-            row.status = "active"
-            row.impact_run_id = None
+    # A later pull that re-adds a removed table/field resolves old reasons for that ref.
+    restored = {
+        change["ref"]
+        for change in result["changes"]
+        if change["kind"].endswith("_added")
+    }
+    if restored:
+        for batch in batched(sorted(restored), 500):
+            for reason in db.scalars(
+                select(EntityHealthStaleReason)
+                .filter_by(project_id=run.project_id)
+                .where(EntityHealthStaleReason.broken_ref.in_(batch))
+            ).all():
+                refs.add(reason.entity_ref)
+                db.delete(reason)
+        db.flush()
 
     if new_reasons:
         db.flush()
@@ -477,6 +578,501 @@ def _apply_health(db: Session, run: ChangeImpactRun, result: dict) -> None:
                 for ref, kind, broken in sorted(new_reasons)
             ],
         )
+        db.flush()
+
+    for ref in sorted(refs):
+        _reconcile_health(db, run.project_id, ref, pending_run_id=pending.get(ref))
+
+
+def _health_view(db: Session, project_id: str, entity_ref: str) -> dict:
+    row = db.get(EntityHealthStatus, (project_id, entity_ref))
+    remaining = db.scalars(
+        select(EntityHealthStaleReason).filter_by(
+            project_id=project_id, entity_ref=entity_ref
+        )
+    ).all()
+    if row is None:
+        return {
+            "entity_ref": entity_ref,
+            "status": "active",
+            "severity": None,
+            "stale_reason": None,
+            "remaining_reasons": 0,
+        }
+    return {
+        "entity_ref": entity_ref,
+        "status": row.status,
+        "severity": row.severity,
+        "stale_reason": row.stale_reason,
+        "remaining_reasons": len(remaining),
+    }
+
+
+def acknowledge_stale_reason(
+    project_id: str,
+    entity_ref: str,
+    impact_run_id: int,
+    reason_type: str,
+) -> dict:
+    """Remove one semantic-drift reason for a specific completed impact run."""
+    from fastapi import HTTPException
+
+    if reason_type not in _ACKNOWLEDGEABLE:
+        raise HTTPException(
+            422, "Only task_logic_changed and schema_drift can be acknowledged"
+        )
+    with sessions().begin() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
+        run = db.get(ChangeImpactRun, impact_run_id)
+        if run is None or run.project_id != project_id:
+            raise HTTPException(404, "Impact run not found in project")
+        if run.status != "completed":
+            raise HTTPException(409, "Impact run has not completed")
+        row = db.get(EntityHealthStatus, (project_id, entity_ref))
+        if row is None:
+            raise HTTPException(404, "Entity health not found in project")
+        reasons = db.scalars(
+            select(EntityHealthStaleReason).filter_by(
+                project_id=project_id,
+                entity_ref=entity_ref,
+                impact_run_id=impact_run_id,
+                reason_type=reason_type,
+            )
+        ).all()
+        for reason in reasons:
+            db.delete(reason)
+        db.flush()
+        pending_run_id = None
+        if row.status == "pending_analysis":
+            pending_run_id = row.impact_run_id
+        _reconcile_health(db, project_id, entity_ref, pending_run_id=pending_run_id)
+        db.flush()
+        return {
+            "acknowledged": len(reasons),
+            **_health_view(db, project_id, entity_ref),
+        }
+
+
+def _repair_entries(
+    db: Session, project_id: str, entity_ref: str, run_ids: set[int]
+) -> list[dict]:
+    """Return Tier 3 proposals that can explain this entity's persisted reasons."""
+    if not run_ids:
+        return []
+    entries: list[dict] = []
+    seen: set[str] = set()
+    runs = db.scalars(
+        select(ChangeImpactRun)
+        .filter(
+            ChangeImpactRun.project_id == project_id,
+            ChangeImpactRun.id.in_(run_ids),
+            ChangeImpactRun.status == "completed",
+        )
+        .order_by(ChangeImpactRun.id.desc())
+    )
+    for run in runs:
+        for entry in (run.analysis_result or {}).get("tier3", {}).get("proposals", ()):
+            if entry.get("entity_ref") != entity_ref:
+                continue
+            proposal_id = str(entry.get("proposal_id") or "")
+            if not proposal_id or proposal_id in seen:
+                continue
+            seen.add(proposal_id)
+            impact_run_id = entry.get("impact_run_id")
+            entries.append(
+                {
+                    "proposal_id": proposal_id,
+                    "impact_run_id": (
+                        int(impact_run_id) if impact_run_id is not None else run.id
+                    ),
+                    "broken_ref": entry.get("broken_ref"),
+                }
+            )
+    return entries
+
+
+def _repair_build_succeeded(db: Session, project_id: str, proposal_id: str) -> bool:
+    return (
+        db.scalar(
+            select(Build.id)
+            .filter_by(
+                project_id=project_id,
+                correction_proposal_id=proposal_id,
+                status="succeeded",
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
+def recover_repaired_entities() -> int:
+    """Restore entities whose repair proposal was approved and built successfully."""
+    recovered = 0
+    with sessions().begin() as db:
+        rows = db.scalars(
+            select(EntityHealthStatus).where(
+                EntityHealthStatus.repair_proposal_id.is_not(None)
+            )
+        ).all()
+        for row in rows:
+            reasons = db.scalars(
+                select(EntityHealthStaleReason).filter_by(
+                    project_id=row.project_id, entity_ref=row.entity_ref
+                )
+            ).all()
+            entries = _repair_entries(
+                db,
+                row.project_id,
+                row.entity_ref,
+                {reason.impact_run_id for reason in reasons},
+            )
+            if not entries:
+                if reasons:
+                    LOGGER.warning(
+                        "Cannot map repair proposal %s to entity %s in project %s",
+                        row.repair_proposal_id,
+                        row.entity_ref,
+                        row.project_id,
+                    )
+                row.repair_proposal_id = None
+                continue
+            cleared = False
+            for entry in entries:
+                if not _repair_build_succeeded(
+                    db, row.project_id, entry["proposal_id"]
+                ):
+                    continue
+                statement = delete(EntityHealthStaleReason).where(
+                    EntityHealthStaleReason.project_id == row.project_id,
+                    EntityHealthStaleReason.entity_ref == row.entity_ref,
+                    EntityHealthStaleReason.impact_run_id == entry["impact_run_id"],
+                )
+                if entry["broken_ref"]:
+                    statement = statement.where(
+                        EntityHealthStaleReason.broken_ref == entry["broken_ref"]
+                    )
+                result = db.execute(statement)
+                cleared = cleared or bool(result.rowcount)
+                db.flush()
+            if cleared:
+                _reconcile_health(db, row.project_id, row.entity_ref, clear_repair=True)
+                recovered += row.status == "active"
+            remaining = db.scalars(
+                select(EntityHealthStaleReason).filter_by(
+                    project_id=row.project_id, entity_ref=row.entity_ref
+                )
+            ).all()
+            pending = None
+            for entry in entries:
+                if not any(
+                    reason.impact_run_id == entry["impact_run_id"]
+                    and (
+                        not entry["broken_ref"]
+                        or reason.broken_ref == entry["broken_ref"]
+                    )
+                    for reason in remaining
+                ):
+                    continue
+                proposal = db.get(CorrectionProposal, entry["proposal_id"])
+                if proposal is not None and proposal.status in {"rejected", "reverted"}:
+                    continue
+                pending = entry["proposal_id"]
+                break
+            row.repair_proposal_id = pending
+    if recovered:
+        LOGGER.info("Restored %d entities after repair builds", recovered)
+    return recovered
+
+
+def _repair_actor(db: Session, project_id: str):
+    from .auth import Requester
+
+    user = (
+        db.query(User)
+        .filter(User.status == "active", User.role == "admin")
+        .order_by(User.created_at, User.id)
+        .first()
+    )
+    if user is None:
+        user = (
+            db.query(User)
+            .filter(User.status == "active")
+            .order_by(User.created_at, User.id)
+            .first()
+        )
+    if user is None:
+        return None
+    return Requester(id=user.id, role=user.role, token="", project_id=project_id)
+
+
+def _tier3_prompt(candidate: dict, run_id: int) -> str:
+    return (
+        f"变更影响分析运行 {run_id} 发现疑似重命名。实体 {candidate['entity_ref']} "
+        f"依赖的 {candidate['broken_ref']} 已消失，候选替代为 "
+        f"{', '.join(candidate['candidates'])}。请生成最小修复提案，把该实体的映射"
+        "调整为候选对象；不要删除既有知识，也不要扩大到无关实体。"
+    )
+
+
+def _process_tier3_run(run_id: int) -> None:
+    with sessions().begin() as db:
+        run = db.get(ChangeImpactRun, run_id)
+        if run is None or run.status != "completed":
+            return
+        project = db.get(Project, run.project_id)
+        if project is None or project.status != project_context.ACTIVE_STATUS:
+            return
+        result = dict(run.analysis_result or {})
+        tier3 = dict(result.get("tier3") or {})
+        status = tier3.get("status")
+        started_at = tier3.get("started_at")
+        if status == "running" and isinstance(started_at, str):
+            try:
+                started = datetime.fromisoformat(started_at)
+            except ValueError:
+                started = None
+            if started is not None and datetime.now(UTC) - started < timedelta(
+                seconds=_TIER3_RUNNING_STALE_SECONDS
+            ):
+                return
+        elif status not in {None, "pending", "running"}:
+            return
+        candidates = [item for item in result.get("tier3_candidates") or () if item]
+        if not candidates:
+            return
+        actor = _repair_actor(db, run.project_id)
+        if actor is None:
+            tier3.update(
+                status="failed",
+                attempts=int(tier3.get("attempts") or 0) + 1,
+                errors=["no active user"],
+            )
+            result["tier3"] = tier3
+            run.analysis_result = result
+            return
+        project_id = run.project_id
+        tier3.update(
+            status="running",
+            started_at=datetime.now(UTC).isoformat(),
+            attempts=int(tier3.get("attempts") or 0) + 1,
+        )
+        result["tier3"] = tier3
+        run.analysis_result = result
+
+    from . import corrections, knowledge_synthesizer
+    from .knowledge_synthesizer import LLMUnavailableError
+    from .mcp_context import bind_mcp_context
+
+    proposals: list[dict] = []
+    errors: list[str] = []
+    for candidate in candidates:
+        try:
+            synthesized = knowledge_synthesizer.synthesize_proposals(
+                project_id=project_id,
+                source_type="evolution",
+                description=_tier3_prompt(candidate, run_id),
+                raw_evidence={
+                    "impact_run_id": run_id,
+                    "entity_ref": candidate["entity_ref"],
+                    "broken_ref": candidate["broken_ref"],
+                    "candidates": candidate["candidates"],
+                    "source": "change_impact",
+                },
+                target=candidate["entity_ref"],
+                allow_multi=False,
+                skip_duplicates=True,
+            )
+        except LLMUnavailableError as exc:
+            errors.append(f"llm_unavailable: {exc.message}")
+            continue
+        except Exception as exc:  # keep deterministic stale state
+            LOGGER.exception("Tier 3 synthesis failed for impact run %s", run_id)
+            errors.append(f"synthesis_error: {type(exc).__name__}")
+            continue
+        for proposal in synthesized:
+            if proposal.is_duplicate or not proposal.gate_report.get("passed", False):
+                continue
+            extra_gate = {
+                "checks": [
+                    check
+                    for check in (proposal.gate_report.get("checks") or ())
+                    if isinstance(check, dict)
+                    and check.get("name") == "anti_duplication"
+                ],
+                "provenance": {
+                    "impact_run_id": run_id,
+                    "broken_ref": candidate["broken_ref"],
+                },
+            }
+            try:
+                with (
+                    bind_mcp_context(actor, project_id=project_id),
+                    corrections.trusted_evolution_source(),
+                ):
+                    created = corrections.propose_in_project(
+                        project_id,
+                        target=proposal.target,
+                        patch=proposal.patch,
+                        reason=proposal.reason,
+                        source="evolution",
+                        target_kind=proposal.target_kind,
+                        structured_patch=proposal.structured_patch,
+                        eval_candidate=(
+                            {"reference_sql": proposal.reference_sql}
+                            if proposal.reference_sql
+                            else None
+                        ),
+                        extra_gate_report=extra_gate,
+                        evidence={
+                            "impact_run_id": run_id,
+                            "entity_ref": candidate["entity_ref"],
+                            "broken_ref": candidate["broken_ref"],
+                            "candidates": candidate["candidates"],
+                        },
+                    )
+            except Exception as exc:  # noqa: BLE001 - proposal failure must not clear stale
+                LOGGER.info(
+                    "Tier 3 proposal rejected for impact run %s: %s", run_id, exc
+                )
+                errors.append(f"proposal_error: {type(exc).__name__}")
+                continue
+            proposal_id = str(created.get("id") or "")
+            if not proposal_id:
+                continue
+            proposals.append(
+                {
+                    "proposal_id": proposal_id,
+                    "impact_run_id": run_id,
+                    "entity_ref": candidate["entity_ref"],
+                    "broken_ref": candidate["broken_ref"],
+                }
+            )
+            with sessions().begin() as db:
+                row = db.get(
+                    EntityHealthStatus,
+                    (project_id, candidate["entity_ref"]),
+                )
+                if row is not None:
+                    row.repair_proposal_id = proposal_id
+                run = db.get(ChangeImpactRun, run_id)
+                if run is not None:
+                    result = dict(run.analysis_result or {})
+                    tier3_saved = dict(result.get("tier3") or {})
+                    saved = list(tier3_saved.get("proposals") or ())
+                    if not any(
+                        entry.get("proposal_id") == proposal_id for entry in saved
+                    ):
+                        saved.append(proposals[-1])
+                    tier3_saved["proposals"] = saved
+                    result["tier3"] = tier3_saved
+                    run.analysis_result = result
+
+    with sessions().begin() as db:
+        run = db.get(ChangeImpactRun, run_id)
+        if run is None:
+            return
+        result = dict(run.analysis_result or {})
+        tier3 = dict(result.get("tier3") or {})
+        saved_by_id = {
+            entry.get("proposal_id"): entry
+            for entry in tier3.get("proposals") or ()
+            if entry.get("proposal_id")
+        }
+        for entry in proposals:
+            saved_by_id[entry["proposal_id"]] = entry
+        tier3.update(
+            status="failed" if errors and not proposals else "completed",
+            finished_at=datetime.now(UTC).isoformat(),
+            proposals=list(saved_by_id.values()),
+            errors=errors,
+        )
+        result["tier3"] = tier3
+        run.analysis_result = result
+
+
+def process_tier3_proposals() -> int:
+    """Process persisted Tier 3 queues on the background scheduler thread."""
+    with sessions()() as db:
+        tier3_status = ChangeImpactRun.analysis_result["tier3"]["status"].as_string()
+        run_ids = db.scalars(
+            select(ChangeImpactRun.id)
+            .join(Project, Project.id == ChangeImpactRun.project_id)
+            .where(
+                Project.status == project_context.ACTIVE_STATUS,
+                ChangeImpactRun.status == "completed",
+                tier3_status.in_(("pending", "running")),
+            )
+            .order_by(ChangeImpactRun.id)
+        ).all()
+    processed = 0
+    for run_id in run_ids:
+        try:
+            _process_tier3_run(run_id)
+        except Exception:  # one run must not block the queue
+            LOGGER.exception("Tier 3 processing failed for impact run %s", run_id)
+        else:
+            processed += 1
+    return processed
+
+
+def stale_query_warnings(project_id: str, tables: list[str], sql: str) -> list[str]:
+    """Return warnings when a query touches an entity with stale/dirty health."""
+    haystack = " ".join([*(tables or ()), sql or ""]).lower()
+    if not haystack:
+        return []
+    try:
+        with sessions()() as db:
+            rows = db.scalars(
+                select(EntityHealthStatus).filter(
+                    EntityHealthStatus.project_id == project_id,
+                    EntityHealthStatus.status.in_(("stale", "pending_analysis")),
+                )
+            ).all()
+            if not rows:
+                return []
+            refs = {row.entity_ref for row in rows}
+            reasons: dict[str, set[str]] = defaultdict(set)
+            for batch in batched(sorted(refs), 500):
+                for reason in db.scalars(
+                    select(EntityHealthStaleReason)
+                    .filter_by(project_id=project_id)
+                    .where(EntityHealthStaleReason.entity_ref.in_(batch))
+                ):
+                    reasons[reason.entity_ref].add(reason.broken_ref)
+    except Exception:  # warnings must never break a query
+        LOGGER.exception("Could not read entity health for query warnings")
+        return []
+
+    matched = []
+    for row in rows:
+        candidates = {row.entity_ref, *reasons.get(row.entity_ref, ())}
+        for ref in candidates:
+            suffix = ref.split(":", 1)[-1].lower()
+            parts = suffix.split(".")
+            windows = {
+                ".".join(parts[start:end])
+                for start in range(len(parts))
+                for end in range(start + 2, len(parts) + 1)
+            }
+            if any(window in haystack for window in windows):
+                matched.append((row.entity_ref, row.status))
+                break
+            if parts and re.search(rf"\b{re.escape(parts[-1])}\b", haystack):
+                matched.append((row.entity_ref, row.status))
+                break
+    if not matched:
+        return []
+    stale = sorted({ref for ref, _ in matched})
+    pending = sorted({ref for ref, status in matched if status == "pending_analysis"})
+    message = (
+        "警告：以下知识实体因底层结构变更已标记为 stale："
+        + "、".join(stale)
+        + "。检索与回答仍可用，自动取数前需先确认变更影响。"
+    )
+    if pending:
+        message += " 其中仍在分析中的实体：" + "、".join(pending) + "。"
+    return [message]
 
 
 def analyze_run(run_id: int) -> bool:
@@ -548,3 +1144,5 @@ def analyze_pending_runs() -> None:
         key = (project_id, instance_id)
         if key not in blocked and not analyze_run(run_id):
             blocked.add(key)
+    recover_repaired_entities()
+    process_tier3_proposals()

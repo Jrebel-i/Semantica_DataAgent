@@ -101,6 +101,7 @@ PERMISSION_POINTS: tuple[PermissionPoint, ...] = (
     PermissionPoint("build.run", "发起构建", "project", write=True),
     PermissionPoint("knowledge.publish", "发布知识", "project", write=True),
     PermissionPoint("correction.review", "审核纠错", "project", write=True),
+    PermissionPoint("impact.acknowledge", "确认变更影响", "project", write=True),
     PermissionPoint("member.manage", "管理项目成员", "project", write=True),
     PermissionPoint("project.rename", "修改项目名称", "project", write=True),
     PermissionPoint("project.settings", "常规项目设置", "project", write=True),
@@ -174,6 +175,7 @@ PRESET_ROLES: tuple[PresetRole, ...] = (
                     "build.run",
                     "knowledge.publish",
                     "correction.review",
+                    "impact.acknowledge",
                 }
             )
         ),
@@ -185,7 +187,13 @@ PRESET_ROLES: tuple[PresetRole, ...] = (
         True,
         tuple(
             sorted(
-                {*_BASIC_MEMBER, "member.manage", "project.rename", "project.settings"}
+                {
+                    *_BASIC_MEMBER,
+                    "member.manage",
+                    "project.rename",
+                    "project.settings",
+                    "impact.acknowledge",
+                }
             )
         ),
     ),

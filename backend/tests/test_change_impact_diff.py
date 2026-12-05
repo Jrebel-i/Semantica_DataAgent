@@ -44,6 +44,10 @@ def test_schema_diff_keeps_all_rename_candidates_at_jaccard_boundary():
         tables={
             ("lake", "sales", "new_a"): common | dict.fromkeys("xyz", ("int", False)),
             ("lake", "sales", "new_b"): common | dict.fromkeys("klm", ("int", False)),
+            ("lake", "sales", "new_c"): {
+                **{f"c{i}": ("int", False) for i in range(6)},
+                **dict.fromkeys("xyz", ("int", False)),
+            },
             ("other", "sales", "old"): common,
             ("lake", "sales", "orders"): {
                 "a": ("bigint", False),
@@ -63,6 +67,55 @@ def test_schema_diff_keeps_all_rename_candidates_at_jaccard_boundary():
     assert changes["field_deleted", "field:lake.sales.orders.c"].candidates == (
         "field:lake.sales.orders.d",
     )
+
+
+def test_partition_toggle_is_an_incompatible_breaking_change():
+    old = diff.Snapshot(tables={("lake", "sales", "orders"): {"dt": ("string", False)}})
+    new = diff.Snapshot(tables={("lake", "sales", "orders"): {"dt": ("string", True)}})
+    [change] = diff.diff_snapshots(old, new)
+    assert (change.kind, change.before, change.after) == (
+        "partition_changed",
+        False,
+        True,
+    )
+
+
+def test_task_deleted_carries_outputs_from_the_pre_change_snapshot(monkeypatch):
+    monkeypatch.setattr(
+        diff,
+        "_fingerprint",
+        lambda _task: {
+            "ast": "removed",
+            "dialect": "hive",
+            "outputs": [("lake", "sales", "orders")],
+        },
+    )
+    old = diff.Snapshot(
+        tables={("lake", "sales", "orders"): {"id": ("int", False)}},
+        tasks={TASK: {"sql": "INSERT INTO lake.sales.orders SELECT 1"}},
+    )
+    new = diff.Snapshot(
+        tables={("lake", "sales", "orders"): {"id": ("int", False)}}, tasks={}
+    )
+    [change] = diff.diff_snapshots(old, new)
+    assert (change.kind, change.ref, change.outputs) == (
+        "task_deleted",
+        TASK,
+        (TABLE,),
+    )
+
+
+def test_unsupported_statement_falls_back_to_unconfirmed_sql():
+    changes = diff.diff_snapshots(
+        diff.Snapshot(tasks={TASK: {"sql": "VACUUM"}}),
+        diff.Snapshot(tasks={TASK: {"sql": "VACUUM ANALYZE"}}),
+    )
+    [change] = changes
+    assert (change.kind, change.reason) == (
+        "task_sql_unconfirmed",
+        "unsupported_statement",
+    )
+    assert change.before != change.after
 
 
 @pytest.mark.parametrize(
