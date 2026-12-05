@@ -7,13 +7,50 @@ Obsolete Phase-8 L2 candidate-generation A/B gating has been retired in Phase 11
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import knowledge_synthesizer, semantic_overrides
+from . import knowledge_synthesizer, proposal_suppression, semantic_overrides
 from .agent_types import ProviderConfig
 
 DEFAULT_JUDGE_TIMEOUT_SECONDS = 60.0
+
+
+def correction_retry_blocker(
+    db,
+    project_id: str,
+    structured_patch: dict[str, Any],
+    evidence: Mapping[str, Any],
+) -> str | None:
+    """Check active and cooled-down structured proposals at the write boundary."""
+    pool = proposal_suppression.duplicate_pool(
+        db, project_id, ("pending", "applying", "reverting")
+    )
+    for proposal in pool.filter_by(target_kind="override"):
+        if not proposal.structured_patch:
+            continue
+        try:
+            previous = json.loads(proposal.structured_patch)
+        except ValueError:
+            continue
+        if not isinstance(previous, dict):
+            continue
+        if proposal.status in {"rejected", "reverted"} and not structured_patch.get(
+            "concepts"
+        ):
+            matches = knowledge_synthesizer._overrides_overlap(
+                structured_patch, previous
+            )
+        else:
+            matches = knowledge_synthesizer._override_matches_existing(
+                previous, structured_patch
+            )
+        if matches and proposal_suppression.blocks_retry(
+            proposal, evidence, structured_patch=structured_patch
+        ):
+            return proposal.id
+    return None
 
 
 def _judge_payload(provider: ProviderConfig, model: str, prompt: str) -> dict[str, Any]:

@@ -121,6 +121,8 @@ class ProjectPendingBuild(Base):
     due_at: Mapped[str]
     requested_by: Mapped[str]
     requested_at: Mapped[str]
+    correction_batch_id: Mapped[str | None]
+    upload_requested: Mapped[bool] = mapped_column(default=True, server_default="1")
 
 
 class ProjectAudit(Base):
@@ -526,6 +528,12 @@ class CorrectionProposal(Base):
     diff: Mapped[str]
     reason: Mapped[str]
     status: Mapped[str] = mapped_column(default="pending")
+    approval_tier: Mapped[str] = mapped_column(
+        default="manual", server_default="manual"
+    )
+    auto_applied: Mapped[bool] = mapped_column(default=False, server_default="0")
+    approval_origin: Mapped[str | None]
+    batch_id: Mapped[str | None] = mapped_column(index=True)
     original_patch: Mapped[str | None]
     structured_patch: Mapped[str | None]
     gate_report: Mapped[str | None]
@@ -538,6 +546,15 @@ class CorrectionProposal(Base):
     reviewed_at: Mapped[datetime | None]
     reverted_at: Mapped[datetime | None]
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
+class CorrectionBatchBuild(Base):
+    __tablename__ = "correction_batch_builds"
+    batch_id: Mapped[str] = mapped_column(primary_key=True)
+    build_id: Mapped[int] = mapped_column(
+        ForeignKey("builds.id", ondelete="CASCADE"), index=True
+    )
+    proposal_ids: Mapped[list[str]] = mapped_column(JSON)
 
 
 class MetadataOverride(Base):
