@@ -96,13 +96,19 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
 }) {
   const plan = queryEvent<QueryPlan>(turn.events ?? [], "query_plan");
   const result = queryEvent<QueryResult>(turn.events ?? [], "query_result");
+  const rawSql = sqlBlocks(turn.sql);
+  const executedSql =
+    result?.executed_sql ?? rawSql.find((block) => block.executed);
   const planStatus =
-    plan?.execution_status ??
+    (executedSql ? "succeeded" : plan?.execution_status) ??
     (turn.status === "awaiting_confirmation" ? "planned" : undefined);
   const canExecutePlan = planStatus === "planned" || planStatus === "failed";
-  const planSqlText = plan?.sql?.trim() ? plan.sql : "";
+  const planSqlText = !executedSql && plan?.sql?.trim() ? plan.sql : "";
   const planSql = planSqlText ? normalizeSql(planSqlText) : "";
-  const strippedAnswer = stripCitationRefs(turn.answer ?? "");
+  const interpretingResult = executedSql && turn.status === "running";
+  const strippedAnswer = stripCitationRefs(
+    interpretingResult ? "" : (turn.answer ?? ""),
+  );
   const answer = planSqlText
     ? stripMatchingSql(strippedAnswer.text, planSqlText)
     : strippedAnswer.text;
@@ -115,14 +121,13 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
     () => clarificationsOfTurn(turn.events ?? []),
     [turn.events],
   );
-  const rawSql = sqlBlocks(turn.sql);
   const latestSql = rawSql.length > 1 ? rawSql.slice(-1) : rawSql;
   const matchingPlanSql = planSql
     ? latestSql.find((block) => normalizeSql(block.sql) === planSql)
     : undefined;
-  const sql = planSql
-    ? latestSql.filter((block) => normalizeSql(block.sql) !== planSql)
-    : latestSql;
+  const sql = executedSql
+    ? [executedSql]
+    : latestSql.filter((block) => !planSql || normalizeSql(block.sql) !== planSql);
   const planExpired = plan ? expiredPlans.includes(plan.id) : false;
   const executeLabel = planExpired
     ? messages.confirmExpired

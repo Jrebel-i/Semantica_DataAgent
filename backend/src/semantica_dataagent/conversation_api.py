@@ -28,8 +28,8 @@ from pydantic import BaseModel, Field, Json, ValidationError, field_validator
 from sqlalchemy import func, text
 from sqlalchemy.exc import SQLAlchemyError
 
-from .agent_plugin import build_attachment_prompt
-from .agent_runner import DONE, ERROR, AgentEvent, AgentTurnRequest
+from .agent_plugin import build_attachment_prompt, strip_sql_sections
+from .agent_runner import DONE, ERROR, TEXT_DELTA, AgentEvent, AgentTurnRequest
 from .api_time import UtcDatetime
 from .assistant_catalog import (
     AssistantResolutionError,
@@ -661,6 +661,8 @@ def _sse(event: str, data: dict) -> str:
 
 def _record_event(turn_id: int, seq: int, event: AgentEvent) -> None:
     with sessions().begin() as db:
+        if event.type == "query_result" and (block := event.data.get("executed_sql")):
+            db.get(Turn, turn_id).sql = json.dumps([block], ensure_ascii=False)
         db.add(
             TurnEvent(
                 turn_id=turn_id,
@@ -1674,6 +1676,11 @@ async def confirm_query(
         prompt = "查询已执行，请根据以下结果信息给出结论：\n" + json.dumps(
             agent_input, ensure_ascii=False
         )
+        if result.get("executed_sql"):
+            prompt = (
+                "只解释查询结果。系统会展示实际执行的 SQL 和方言，请勿在结论中写 SQL 或 SQL 标题。\n"
+                + prompt
+            )
         event = AgentEvent("query_result", result)
         _record_event(turn_id, seq, event)
     except (Exception, asyncio.CancelledError):
@@ -1727,7 +1734,7 @@ async def confirm_query(
             False,
             project_id=conversation_project_id,
             cleanup_stack=cleanup_stack,
-            has_query_result=True,
+            confirmed_result=result,
         ):
             yield chunk
 
@@ -1760,7 +1767,7 @@ async def _stream(
     project_id: str | None = None,
     cleanup_stack: contextlib.ExitStack | None = None,
     initial_events: Iterable[EventView] = (),
-    has_query_result: bool = False,
+    confirmed_result: dict | None = None,
 ) -> AsyncIterator[str]:
     if include_conversation:
         yield _sse(
@@ -1815,14 +1822,33 @@ async def _stream(
         submit("trace-create", trace, secrets, evaluation=evaluation)
     seq = start_seq
     terminal = False
+    has_query_result = confirmed_result is not None
+    executed_sql = confirmed_result.get("executed_sql") if confirmed_result else None
+    fallback_occurred = (
+        confirmed_result is not None
+        and confirmed_result.get("fallback_occurred") is True
+    )
     try:
         async for event in runner.run(run_request):
             if await request.is_disconnected():
                 break
             if event.type == "query_result":
                 has_query_result = True
-            if event.type == DONE and not has_query_result:
-                event = _warn_about_stale_citations(project_id, event)
+            if executed_sql and event.type == TEXT_DELTA:
+                # The final event carries the interpretation after removing SQL drafts.
+                continue
+            if event.type == DONE:
+                if executed_sql:
+                    answer = strip_sql_sections(event.data.get("text", ""))
+                    if fallback_occurred:
+                        notice = "该表不在 Doris，已改查 Hive。"
+                        if notice not in answer:
+                            answer = f"{answer}\n\n{notice}" if answer else notice
+                    event = AgentEvent(
+                        DONE, {**event.data, "text": answer, "sql": [executed_sql]}
+                    )
+                elif not has_query_result:
+                    event = _warn_about_stale_citations(project_id, event)
             _record_event(turn_id, seq, event)
             seq += 1
             payload = {"conversation_id": conversation_id, "turn_id": turn_id}

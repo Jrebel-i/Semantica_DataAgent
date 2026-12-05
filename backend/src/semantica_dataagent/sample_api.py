@@ -512,9 +512,12 @@ async def _run_sql(
         async with asyncio.timeout(float(config.get("timeout_seconds", 300))):
             key = await executor.submit(sql, limit)
             stage = "poll"
-            # The wait helper only uses the statement when it resubmits to Presto.
             key, result = await wait_for_query_result(
-                executor, key, presto_sql if presto_sql is not None else sql, limit
+                executor,
+                key,
+                sql,
+                limit,
+                fallback_sql=lambda: presto_sql if presto_sql is not None else sql,
             )
     except ExecutorAuthenticationError as exc:
         raise ToolInvalidInput(

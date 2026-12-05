@@ -235,16 +235,36 @@ def extract_refs(text: str) -> list[str]:
     return refs
 
 
+def _is_sql_fence(language: str, sql: str) -> bool:
+    return language in _SQL_LANGS or (
+        not language and re.match(r"(?is)^(select|with)\b", sql) is not None
+    )
+
+
+def strip_sql_sections(text: str) -> str:
+    """Remove SQL drafts from the interpretation of an executed query."""
+    text = _FENCE_RE.sub(
+        lambda match: (
+            ""
+            if match.group(1).lower() in {"presto", "trino", "athena"}
+            or _is_sql_fence(match.group(1).lower(), match.group(2).strip())
+            else match.group(0)
+        ),
+        text,
+    )
+    return re.sub(
+        r"(?im)^[ \t]{0,3}#{1,6}[ \t]+SQL(?:[ \t]*[（(][^\r\n）)]*[）)])?[ \t]*#*[ \t]*(?:\r?\n|$)",
+        "",
+        text,
+    ).strip()
+
+
 def extract_sql(text: str) -> list[dict]:
     blocks = []
     for match in _FENCE_RE.finditer(text):
         language = match.group(1).lower()
         sql = match.group(2).strip()
-        if not sql:
-            continue
-        if language not in _SQL_LANGS and (
-            language or not re.match(r"(?is)^(select|with)\b", sql)
-        ):
+        if not sql or not _is_sql_fence(language, sql):
             continue
         aliases = {
             "spark": "spark",

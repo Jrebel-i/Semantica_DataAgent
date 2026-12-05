@@ -612,3 +612,73 @@ test("断连失败且 turn.sql 为空时仍保留展示 query_plan 的 SQL", asy
     "FROM dm.dm_ancillary_orders",
   );
 });
+
+test.each([
+  ["doris", false, true, "completed"],
+  ["hive", true, true, "completed"],
+  ["hive", true, false, "completed"],
+  ["hive", false, true, "running"],
+] as const)(
+  "只显示实际执行的 %s SQL（只读 %s，结果可用 %s，状态 %s）",
+  (dialect, readOnly, hasResult, status) => {
+    const plannedSql = "SELECT SUM(total) FROM shop.orders";
+    const executed = {
+      sql: `SELECT * FROM (${plannedSql}) AS _dataagent_query LIMIT 100`,
+      dialect,
+      executed: true,
+    };
+    render(
+      <TurnBlock
+        turn={{
+          id: 1,
+          sequence: 1,
+          question: "查销售额",
+          status,
+          answer:
+            status === "running"
+              ? "草稿 SQL"
+              : dialect === "hive"
+                ? "该表不在 Doris，已改查 Hive。"
+                : "结论",
+          sql: hasResult ? [] : [executed],
+          citations: [],
+          error: null,
+          events: [
+            {
+              seq: 0,
+              type: "query_plan",
+              data: {
+                id: "query",
+                sql: plannedSql,
+                execution_status: "succeeded",
+              },
+            },
+            ...(hasResult
+              ? [
+                  {
+                    seq: 1,
+                    type: "query_result",
+                    data: {
+                      id: "query",
+                      columns: ["sales"],
+                      rows: [[42]],
+                      row_count: 1,
+                      executed_sql: executed,
+                    },
+                  },
+                ]
+              : []),
+          ],
+        }}
+        messages={getMessages("zh")}
+        copied=""
+        onCopy={vi.fn()}
+        readOnly={readOnly}
+      />,
+    );
+    expect(screen.getByText(dialect)).toBeTruthy();
+    expect(screen.getAllByRole("button", { name: /复制 SQL/ })).toHaveLength(1);
+    expect(screen.queryByText(plannedSql, { selector: ".sr-only" })).toBeNull();
+    expect(screen.queryByText("草稿 SQL")).toBeNull();
+  },
+);

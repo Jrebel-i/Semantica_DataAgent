@@ -8,6 +8,7 @@ import logging
 import re
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any, ClassVar
 from urllib.parse import quote
@@ -416,7 +417,12 @@ class DtbAiGatewayExecutor:
             await asyncio.sleep(self.poll_interval)
 
     async def wait_with_fallback(
-        self, key: str, sql: str, limit: int
+        self,
+        key: str,
+        sql: str,
+        limit: int,
+        *,
+        fallback_sql: Callable[[], str] | None = None,
     ) -> tuple[str, dict]:
         try:
             result = await self.wait(key)
@@ -432,13 +438,21 @@ class DtbAiGatewayExecutor:
                 **result,
                 "data_source": self.data_source,
                 "fallback_occurred": False,
+                "executed_sql": sql,
             }
 
         logger.warning("dtb_engine_fallback doris_ai -> presto")
         telemetry.record_dtb_engine_fallback()
+        if fallback_sql is not None:
+            sql = fallback_sql()
         key = await self._submit(sql, limit, "presto")
         result = await self.wait(key)
-        return key, {**result, "data_source": "presto", "fallback_occurred": True}
+        return key, {
+            **result,
+            "data_source": "presto",
+            "fallback_occurred": True,
+            "executed_sql": sql,
+        }
 
     async def download(self, key: str, format: str) -> tuple[bytes, str | None]:
         return await self._request(
@@ -453,11 +467,18 @@ class DtbAiGatewayExecutor:
 
 
 async def wait_for_query_result(
-    executor: QueryExecutor, key: str, sql: str, limit: int
+    executor: QueryExecutor,
+    key: str,
+    sql: str,
+    limit: int,
+    *,
+    fallback_sql: Callable[[], str] | None = None,
 ) -> tuple[str, dict]:
     """Return the result together with the key that produced it."""
     if isinstance(executor, DtbAiGatewayExecutor):
-        return await executor.wait_with_fallback(key, sql, limit)
+        return await executor.wait_with_fallback(
+            key, sql, limit, fallback_sql=fallback_sql
+        )
     return key, await executor.wait(key)
 
 
