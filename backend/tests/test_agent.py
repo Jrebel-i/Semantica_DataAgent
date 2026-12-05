@@ -1968,16 +1968,21 @@ def test_pi_config_is_isolated_and_never_writes_secrets(tmp_path: Path):
 
 
 @pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def initialized_agent_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("DATAAGENT_AGENT_ROOT", str(tmp_path / "agents"))
-    from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
 
-    token = initialize()
+    return initialize()
+
+
+@pytest.fixture
+def client(initialized_agent_db):
+    from semantica_dataagent.app import app
+
     with TestClient(app) as test_client:
-        yield test_client, token
+        yield test_client, initialized_agent_db
 
 
 class FakeRunner:
@@ -3192,7 +3197,10 @@ def test_sqlite_sessions_enable_wal_mode(client):
     assert str(mode).lower() == "wal"
 
 
-def test_cleanup_expired_sessions_skips_write_lock_when_nothing_expired(client):
+def test_cleanup_expired_sessions_skips_write_lock_when_nothing_expired(
+    initialized_agent_db,
+):
+    # The engine-wide listener must only see SQL from this test's calls.
     from datetime import UTC, datetime, timedelta
 
     from semantica_dataagent import conversation_api

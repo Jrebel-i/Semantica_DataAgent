@@ -304,33 +304,38 @@ def test_failed_atomic_replace_preserves_original_document(tmp_path, monkeypatch
 
 @pytest.mark.parametrize("crash_at", ["precheck", "write", "add", "commit", "finalize"])
 def test_interrupted_approval_recovers_without_duplicate_commits(
-    client, monkeypatch, tmp_path, crash_at
+    initialized_app, monkeypatch, tmp_path, crash_at
 ):
     import os
     import signal
     import subprocess
+    import threading
 
-    from test_source_api import upload
-
+    from fastapi.testclient import TestClient
     from semantica_dataagent import corrections, knowledge
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import Build, CorrectionProposal, sessions
+    from test_source_api import upload
 
-    c, token = client
+    app, token = initialized_app
     headers = {"Authorization": f"Bearer {token}"}
     root = tmp_path / "source"
-    assert (
-        c.put(
-            "/api/v1/settings",
-            headers=headers,
-            json={"values": {"source_directory": str(root)}},
-        ).status_code
-        == 200
-    )
-    assert (
-        upload(c, headers, "knowledge/metrics", {"sales.md": "before\n"}).status_code
-        == 200
-    )
+    # Finish the lifespan so its workers and portal are stopped before fork.
+    with TestClient(app) as c:
+        assert (
+            c.put(
+                "/api/v1/settings",
+                headers=headers,
+                json={"values": {"source_directory": str(root)}},
+            ).status_code
+            == 200
+        )
+        assert (
+            upload(
+                c, headers, "knowledge/metrics", {"sales.md": "before\n"}
+            ).status_code
+            == 200
+        )
     requester = _requester(token="recovery-admin-" + crash_at)
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(
@@ -363,8 +368,8 @@ def test_interrupted_approval_recovers_without_duplicate_commits(
             ["git", "-C", str(root), "add", "knowledge/metrics/sales.md"], check=True
         )
         path.write_text("before\n")
-    pid = os.fork()
-    if pid == 0:
+
+    def crash_during_approval():
         if crash_at == "precheck":
 
             def die_before_lock(_directory):
@@ -400,7 +405,19 @@ def test_interrupted_approval_recovers_without_duplicate_commits(
             type("Scope", (), {"project_id": "default"})(),
             Requester(id=requester.id, role="admin", token=requester.token),
         )
-        os._exit(2)
+
+    workers = [
+        thread.name
+        for thread in threading.enumerate()
+        if thread.name.startswith("dataagent-")
+    ]
+    assert workers == [], f"DataAgent workers still running before fork: {workers}"
+    pid = os.fork()
+    if pid == 0:
+        try:
+            crash_during_approval()
+        finally:
+            os._exit(2)
     _, status = os.waitpid(pid, 0)
     assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
     corrections.recover_applying()

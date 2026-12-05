@@ -89,14 +89,19 @@ def call(
 
 
 @pytest.fixture
-def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def initialized_app(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("DATAAGENT_AGENT_ROOT", str(tmp_path / "agents"))
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
 
-    token = initialize()
+    return app, initialize()
+
+
+@pytest.fixture
+def client(initialized_app):
+    app, token = initialized_app
     with TestClient(app) as test_client:
         yield test_client, token
 
