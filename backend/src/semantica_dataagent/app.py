@@ -1394,18 +1394,24 @@ async def sample_table_data(
     )
 
 
-async def propose_query(sql: str) -> dict:
+async def propose_query(sql: str, metric_refs: list[str] | None = None) -> dict:
     """Propose a validated Doris SQL query for the questioner to confirm."""
     _require_online_mcp()
-    return await _propose_query(sql, project_id=_mcp_project_arg())
+    return await _propose_query(
+        sql, project_id=_mcp_project_arg(), metric_refs=metric_refs
+    )
 
 
 async def execute_query(
-    sql: str | None = None, confirmation_id: str | None = None
+    sql: str | None = None,
+    confirmation_id: str | None = None,
+    metric_refs: list[str] | None = None,
 ) -> dict:
     """Plan SQL, then execute only after the user explicitly confirms the plan."""
     _require_online_mcp()
-    return await _execute_query(sql, confirmation_id, project_id=_mcp_project_arg())
+    return await _execute_query(
+        sql, confirmation_id, project_id=_mcp_project_arg(), metric_refs=metric_refs
+    )
 
 
 def _require_online_mcp() -> None:

@@ -779,7 +779,7 @@ def test_independent_sql_execute_download_and_share_permissions_rest_and_mcp(
     plan_resp = c.post(
         f"/api/v1/queries/plan?project={proj['id']}",
         headers=_h(sql_user["token"]),
-        json={"sql": "SELECT id FROM shop.orders"},
+        json={"sql": "SELECT id FROM shop.orders", "semantic_mode": "manual"},
     )
     assert plan_resp.status_code == 200, plan_resp.text
     sql_qid = plan_resp.json()["id"]

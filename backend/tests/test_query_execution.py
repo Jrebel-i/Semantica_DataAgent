@@ -38,7 +38,9 @@ def test_personal_dtb_token_is_encrypted_and_never_echoed(client):
 def test_query_plan_rejects_non_select(client):
     c, headers = client
     response = c.post(
-        "/api/v1/queries/plan", headers=headers, json={"sql": "DELETE FROM shop.orders"}
+        "/api/v1/queries/plan",
+        headers=headers,
+        json={"semantic_mode": "manual", "sql": "DELETE FROM shop.orders"},
     )
     assert response.status_code == 422, response.text
     assert "SELECT" in response.text
@@ -46,7 +48,12 @@ def test_query_plan_rejects_non_select(client):
 
 def test_query_endpoints_require_authentication(client):
     c, _ = client
-    assert c.post("/api/v1/queries/plan", json={"sql": "SELECT 1"}).status_code == 401
+    assert (
+        c.post(
+            "/api/v1/queries/plan", json={"semantic_mode": "manual", "sql": "SELECT 1"}
+        ).status_code
+        == 401
+    )
     assert c.get("/api/v1/me/dtb-token").status_code == 401
 
 
@@ -106,7 +113,11 @@ def test_latest_partition_subquery_is_accepted(client, monkeypatch, sql):
     c, headers = client
     _configure_partition_plan(monkeypatch)
 
-    response = c.post("/api/v1/queries/plan", headers=headers, json={"sql": sql})
+    response = c.post(
+        "/api/v1/queries/plan",
+        headers=headers,
+        json={"semantic_mode": "manual", "sql": sql},
+    )
 
     assert response.status_code == 200, response.text
     plan = response.json()
@@ -189,7 +200,11 @@ def test_invalid_latest_partition_subquery_is_rejected(client, monkeypatch, sql)
     c, headers = client
     _configure_partition_plan(monkeypatch)
 
-    response = c.post("/api/v1/queries/plan", headers=headers, json={"sql": sql})
+    response = c.post(
+        "/api/v1/queries/plan",
+        headers=headers,
+        json={"semantic_mode": "manual", "sql": sql},
+    )
 
     assert response.status_code == 422, response.text
     assert "缺少分区条件" in response.text
@@ -242,8 +257,9 @@ def test_latest_partition_execution_is_still_limited(client, monkeypatch):
         "/api/v1/queries/plan",
         headers=headers,
         json={
+            "semantic_mode": "manual",
             "sql": "SELECT * FROM shop.orders "
-            "WHERE dt = (SELECT MAX(dt) FROM shop.orders)"
+            "WHERE dt = (SELECT MAX(dt) FROM shop.orders)",
         },
     )
     assert response.status_code == 200, response.text
@@ -286,7 +302,11 @@ def test_expired_query_confirmation_cannot_execute(client, monkeypatch):
     monkeypatch.setattr(query_api, "_config", lambda: (Plugin(), {}))
     c, headers = client
     c.put("/api/v1/me/dtb-token", headers=headers, json={"token": "test-token"})
-    plan = c.post("/api/v1/queries/plan", headers=headers, json={"sql": "SELECT 1"})
+    plan = c.post(
+        "/api/v1/queries/plan",
+        headers=headers,
+        json={"semantic_mode": "manual", "sql": "SELECT 1"},
+    )
     assert plan.status_code == 200, plan.text
     query_id = plan.json()["id"]
     with sessions().begin() as db:
@@ -297,14 +317,58 @@ def test_expired_query_confirmation_cannot_execute(client, monkeypatch):
     assert response.status_code == 410, response.text
 
 
+SEMANTIC_ORDERS_SQL = "SELECT SUM(total) FROM shop.orders"
+SEMANTIC_ORDERS_REF = "metric:order-total"
+ORDERS_TABLE = {
+    "ref": "table:shop.orders",
+    "database": "shop",
+    "name": "orders",
+    "fields": [
+        {"name": name, "partition": False}
+        for name in ("total", "id", "customer_id", "created")
+    ],
+}
+ORDERS_METRIC = {
+    "ref": SEMANTIC_ORDERS_REF,
+    "definition_version": "mv1:aaaaaaaaaaaa",
+    "expression": "SUM(total)",
+    "dialect": "doris",
+    "table_refs": [ORDERS_TABLE["ref"]],
+}
+
+
+def _seed_published_generation():
+    from semantica_dataagent.db import GenerationPointer, sessions
+
+    with sessions().begin() as db:
+        db.add(GenerationPointer(project_id="default", generation="published-orders"))
+
+
+def _publish_orders(monkeypatch):
+    from semantica_dataagent import knowledge, plan_gate
+
+    _seed_published_generation()
+
+    monkeypatch.setattr(knowledge, "describe", lambda **_: [ORDERS_TABLE])
+    monkeypatch.setattr(
+        plan_gate, "_load_published", lambda *_: ([ORDERS_TABLE], [ORDERS_METRIC], [])
+    )
+
+
 def test_mcp_proposes_only_validated_sql_without_executing(client, monkeypatch):
     import asyncio
 
     from mcp.types import CallToolRequest, CallToolRequestParams
-    from semantica_dataagent import knowledge, query_api, sql_validation
+    from semantica_dataagent import query_api, sql_validation
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
-    from semantica_dataagent.db import User, sessions
+    from semantica_dataagent.db import (
+        Conversation,
+        QueryPlanBinding,
+        Turn,
+        User,
+        sessions,
+    )
     from semantica_dataagent.mcp_context import bind_mcp_context
 
     submissions = []
@@ -319,7 +383,7 @@ def test_mcp_proposes_only_validated_sql_without_executing(client, monkeypatch):
         async def submit(self, sql, limit):
             submissions.append(sql)
 
-    monkeypatch.setattr(knowledge, "describe", lambda **_: [])
+    _publish_orders(monkeypatch)
     monkeypatch.setattr(query_api, "_config", lambda: (Plugin(), {"row_limit": 100}))
     monkeypatch.setattr(
         sql_validation, "validate_sql", lambda sql, dialect: {"status": "pass"}
@@ -327,40 +391,74 @@ def test_mcp_proposes_only_validated_sql_without_executing(client, monkeypatch):
     _, headers = client
     token = headers["Authorization"].removeprefix("Bearer ")
 
-    async def run():
+    with sessions().begin() as db:
+        owner = db.query(User).first()
+        requester = Requester(id=owner.id, role=owner.role, token=token)
+        conversation = Conversation(
+            owner_id=owner.id,
+            title="Orders",
+            agent="test",
+            provider_id="test",
+            model="test",
+        )
+        db.add(conversation)
+        db.flush()
+        turn = Turn(
+            conversation_id=conversation.id,
+            sequence=1,
+            question="Total?",
+            status="running",
+            answer="",
+            sql="",
+            citations="[]",
+        )
+        db.add(turn)
+        db.flush()
+        conversation_id, turn_id = conversation.id, str(turn.id)
+
+    async def run(arguments):
         server = create_mcp()
         server.get_context = lambda: None
         handler = server._mcp_server.request_handlers[CallToolRequest]
-        with sessions()() as db:
-            owner = db.query(User).first()
-            requester = Requester(id=owner.id, role=owner.role, token=token)
-        with bind_mcp_context(requester):
+        with bind_mcp_context(requester, conversation_id, turn_id):
             return (
                 await handler(
                     CallToolRequest(
                         method="tools/call",
                         params=CallToolRequestParams(
-                            name="propose_query", arguments={"sql": "SELECT 1"}
+                            name="propose_query", arguments=arguments
                         ),
                     )
                 )
             ).root
 
-    result = asyncio.run(run())
+    forged = asyncio.run(
+        run({"sql": "SELECT 1", "semantic_mode": "manual", "source": "rest"})
+    )
+    assert forged.isError
+    assert forged.structuredContent["code"] == "invalid_input"
+    unresolved = asyncio.run(run({"sql": "SELECT 1"}))
+    assert "binding_unresolved" in unresolved.structuredContent["message"]
+    arguments = {"sql": SEMANTIC_ORDERS_SQL, "metric_refs": [SEMANTIC_ORDERS_REF]}
+    result = asyncio.run(run(arguments))
     assert not result.isError
     plan = result.structuredContent
-    assert plan["sql"] == "SELECT 1"
+    assert plan["sql"] == SEMANTIC_ORDERS_SQL
     assert plan["data_source"] == "doris_ai"
     assert plan["estimated_partitions"] == 3
     assert plan["estimated_rows"] == 20
     assert plan["row_limit"] == 100
-    assert plan["id"]
+    with sessions()() as db:
+        assert (
+            db.get(QueryPlanBinding, (plan["id"], SEMANTIC_ORDERS_REF)).binding_source
+            == "explicit"
+        )
     assert not submissions
 
     monkeypatch.setattr(
         sql_validation, "validate_sql", lambda sql, dialect: {"status": "issues"}
     )
-    rejected = asyncio.run(run())
+    rejected = asyncio.run(run(arguments))
     assert rejected.isError
     assert not submissions
 
@@ -479,7 +577,9 @@ def test_partition_safety_and_execution(client, monkeypatch):
             "select * from shop.orders where dt = '2025' or 1=1",
         ]:
             response = c.post(
-                "/api/v1/queries/plan", headers=headers, json={"sql": sql}
+                "/api/v1/queries/plan",
+                headers=headers,
+                json={"semantic_mode": "manual", "sql": sql},
             )
             assert response.status_code == 422, response.text
         monkeypatch.setattr(
@@ -493,7 +593,7 @@ def test_partition_safety_and_execution(client, monkeypatch):
             c.post(
                 "/api/v1/queries/plan",
                 headers=headers,
-                json={"sql": "select * from shop.orders"},
+                json={"semantic_mode": "manual", "sql": "select * from shop.orders"},
             ).status_code
             == 503
         )
@@ -511,7 +611,10 @@ def test_partition_safety_and_execution(client, monkeypatch):
         response = c.post(
             "/api/v1/queries/plan",
             headers=headers,
-            json={"sql": "select * from shop.orders where dt = '2025'"},
+            json={
+                "semantic_mode": "manual",
+                "sql": "select * from shop.orders where dt = '2025'",
+            },
         )
         assert response.status_code == 200, response.text
         plan = response.json()
@@ -565,7 +668,10 @@ def test_partition_safety_and_execution(client, monkeypatch):
         plan2 = c.post(
             "/api/v1/queries/plan",
             headers=headers,
-            json={"sql": "select * from shop.orders where dt = '2025'"},
+            json={
+                "semantic_mode": "manual",
+                "sql": "select * from shop.orders where dt = '2025'",
+            },
         ).json()
         response = c.post(
             "/api/v1/queries/" + plan2["id"] + "/execute",
@@ -649,7 +755,10 @@ def test_interrupted_execution_preserves_audit(tmp_path, monkeypatch):
             plan = c.post(
                 "/api/v1/queries/plan",
                 headers=headers,
-                json={"sql": "select * from shop.orders where dt = '2025'"},
+                json={
+                    "semantic_mode": "manual",
+                    "sql": "select * from shop.orders where dt = '2025'",
+                },
             ).json()
         path = "/api/v1/queries/" + plan["id"]
 
@@ -686,7 +795,7 @@ def test_local_mcp_confirmation_and_download(client, monkeypatch):
     from datetime import UTC, datetime, timedelta
 
     from mcp.types import CallToolRequest, CallToolRequestParams
-    from semantica_dataagent import knowledge, query_api
+    from semantica_dataagent import query_api
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import QueryAudit, QueryExecution, User, sessions
@@ -708,7 +817,7 @@ def test_local_mcp_confirmation_and_download(client, monkeypatch):
         async def wait(self, key):
             return {"columns": ["value"], "data": [[1], [2]]}
 
-    monkeypatch.setattr(knowledge, "describe", lambda **_: [])
+    _publish_orders(monkeypatch)
     monkeypatch.setattr(query_api, "_config", lambda: (Plugin(), {"row_limit": 2}))
     c, headers = client
     c.put("/api/v1/me/dtb-token", headers=headers, json={"token": "fake"})
@@ -743,7 +852,12 @@ def test_local_mcp_confirmation_and_download(client, monkeypatch):
                 ).root
 
         assert (await call(first, {})).isError
-        plan = await call(first, {"sql": "SELECT 1"})
+        forged = await call(first, {"sql": "SELECT 1", "semantic_mode": "manual"})
+        assert forged.isError
+        assert forged.structuredContent["code"] == "invalid_input"
+        unresolved = await call(first, {"sql": "SELECT 1"})
+        assert "binding_unresolved" in unresolved.structuredContent["message"]
+        plan = await call(first, {"sql": SEMANTIC_ORDERS_SQL})
         assert not plan.isError
         query_id = plan.structuredContent["id"]
         assert not calls
@@ -840,7 +954,7 @@ def test_local_mcp_confirmation_and_download(client, monkeypatch):
             c.get(f"/api/v1/queries/{query_id}/download", headers=headers).status_code
             == 404
         )
-        expired = await call(first, {"sql": "SELECT 1"})
+        expired = await call(first, {"sql": SEMANTIC_ORDERS_SQL})
         with sessions().begin() as db:
             db.get(QueryExecution, expired.structuredContent["id"]).created_at = (
                 datetime.now(UTC) - timedelta(minutes=31)

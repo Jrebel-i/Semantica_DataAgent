@@ -57,7 +57,11 @@ def test_catalog_qualified_snapshot_query_preserves_catalog(
         f"WHERE dt = (SELECT MAX(dt) FROM {catalog}.shop.orders)"
     )
 
-    response = c.post("/api/v1/queries/plan", headers=headers, json={"sql": sql})
+    response = c.post(
+        "/api/v1/queries/plan",
+        headers=headers,
+        json={"sql": sql, "semantic_mode": "manual"},
+    )
 
     assert response.status_code == 200, response.text
     plan = response.json()
@@ -76,10 +80,11 @@ def test_catalog_aware_metadata_selects_exact_catalog(client, monkeypatch):
         "/api/v1/queries/plan",
         headers=headers,
         json={
+            "semantic_mode": "manual",
             "sql": (
                 "SELECT * FROM hive.shop.orders "
                 "WHERE dt = (SELECT MAX(dt) FROM hive.shop.orders)"
-            )
+            ),
         },
     )
 
@@ -311,10 +316,11 @@ def test_three_part_plan_succeeds_when_knowledge_records_the_same_catalog(
         "/api/v1/queries/plan",
         headers=headers,
         json={
+            "semantic_mode": "manual",
             "sql": (
                 "SELECT * FROM hive.shop.orders "
                 "WHERE dt = (SELECT MAX(dt) FROM hive.shop.orders)"
-            )
+            ),
         },
     )
 
@@ -331,7 +337,10 @@ def test_legacy_two_part_plan_still_succeeds_without_catalog_metadata(
     response = c.post(
         "/api/v1/queries/plan",
         headers=headers,
-        json={"sql": "SELECT * FROM shop.orders WHERE dt = '2025-01-01'"},
+        json={
+            "sql": "SELECT * FROM shop.orders WHERE dt = '2025-01-01'",
+            "semantic_mode": "manual",
+        },
     )
 
     assert response.status_code == 200, response.text

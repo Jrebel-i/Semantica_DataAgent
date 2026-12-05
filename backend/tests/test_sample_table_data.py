@@ -920,7 +920,10 @@ def test_query_fallback_download_link_uses_presto_key(
         plan = c.post(
             "/api/v1/queries/plan",
             headers=headers,
-            json={"sql": "SELECT id, dt FROM shop.orders WHERE dt = '2025-01-03'"},
+            json={
+                "sql": "SELECT id, dt FROM shop.orders WHERE dt = '2025-01-03'",
+                "semantic_mode": "manual",
+            },
         )
         assert plan.status_code == 200, plan.text
         path = f"/api/v1/queries/{plan.json()['id']}"

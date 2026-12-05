@@ -1,0 +1,705 @@
+"""Resolve published metric bindings and enforce query planning and claim gates."""
+
+import json
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Literal, NoReturn, Protocol
+from urllib.parse import unquote
+
+import sqlglot
+from fastapi import HTTPException
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+from sqlglot import exp
+from sqlglot.optimizer.scope import Scope, traverse_scope
+
+from . import knowledge, project_context
+from .db import (
+    Build,
+    ChangeImpactRun,
+    EntityHealthStatus,
+    KnowledgeGeneration,
+    generation_pointer,
+)
+from .table_catalog import match_table, table_lookup
+
+PlanSource = Literal["rest", "conversation_mcp", "mcp"]
+
+_METRICS = """
+MATCH (m:SDAMetricDefinition {generation:$generation})
+RETURN m {.ref, .definition_version, .expression, .dialect, .dependencies_json, .table_refs, .grain_json} AS metric
+"""
+_TABLES = """
+MATCH (t:SDATable {generation:$generation})
+WHERE toLower(t.name) IN $names
+OPTIONAL MATCH (t)-[:HAS_FIELD]->(f:SDAField {generation:$generation})
+WITH t, collect(f.name) AS columns
+RETURN t {.ref, .catalog, .database, .name, columns:columns} AS physical_table
+"""
+_RELATIONSHIPS = """
+MATCH (a:SDATable {generation:$generation})-[r:RELATES_TO]->(b:SDATable {generation:$generation})
+WHERE a.ref IN $table_refs AND b.ref IN $table_refs
+RETURN a.ref AS left_ref, b.ref AS right_ref, properties(r) AS relationship
+"""
+
+
+@dataclass(frozen=True)
+class Binding:
+    metric_ref: str
+    version: str
+    binding_source: Literal["explicit", "inferred"]
+
+
+@dataclass(frozen=True)
+class ProjectRevision:
+    generation: str | None
+    build_id: int | None
+    impact_run_id: int | None
+    unpublished_build_id: int | None
+
+    def token(self) -> list:
+        return [
+            self.generation,
+            self.build_id,
+            self.impact_run_id,
+            self.unpublished_build_id,
+        ]
+
+
+def project_revision(db: Session, project_id: str) -> ProjectRevision:
+    """Use SQLite's publication pointer and pull barrier journal as the revision."""
+    pointer = generation_pointer(db, project_id)
+    generation = pointer.generation if pointer else None
+    published = db.get(KnowledgeGeneration, generation) if generation else None
+    build_id = published.build_id if published else None
+    return ProjectRevision(
+        generation,
+        build_id,
+        db.scalar(
+            select(func.max(ChangeImpactRun.id)).where(
+                ChangeImpactRun.project_id == project_id
+            )
+        ),
+        db.scalar(
+            select(func.max(Build.id)).where(
+                Build.project_id == project_id,
+                Build.generation == generation,
+                Build.status.in_(("running", "failed")),
+                Build.id > (build_id or 0),
+            )
+        ),
+    )
+
+
+def _reject(code: str, message: str, http_status: int = 422, **details) -> NoReturn:
+    raise HTTPException(http_status, {"code": code, "message": message, **details})
+
+
+def _ambiguous(refs: set[str]) -> None:
+    _reject(
+        "binding_ambiguous",
+        "存在多个或未声明的指标候选，请明确提供 metric_refs",
+        candidates=sorted(refs),
+    )
+
+
+def _load_published(project_id, generation, tables):
+    values = project_context.with_generation(
+        project_context.current_project(project_id).values, generation
+    )
+    store = knowledge.read_graph(values)
+    params = {"generation": generation}
+    physical_tables = [
+        row["physical_table"]
+        for row in knowledge.execute(
+            store,
+            _TABLES,
+            {**params, "names": sorted({t.name.lower() for t in tables})},
+        )
+    ]
+    metrics = [row["metric"] for row in knowledge.execute(store, _METRICS, params)]
+    relationships = (
+        knowledge.execute(
+            store,
+            _RELATIONSHIPS,
+            {**params, "table_refs": [table["ref"] for table in physical_tables]},
+        )
+        if len(tables) > 1
+        else []
+    )
+    return physical_tables, metrics, relationships
+
+
+def _json_property(metric, key):
+    return json.loads(value) if (value := metric.get(key)) is not None else {}
+
+
+def _signature(expression):
+    return expression.transform(
+        lambda node: (
+            exp.column(node.name.lower()) if isinstance(node, exp.Column) else node
+        )
+    ).sql(dialect="doris", normalize=True)
+
+
+def _metric_aggregates(metric):
+    try:
+        tree = sqlglot.parse_one(
+            metric["expression"], read=metric.get("dialect") or "doris"
+        )
+    except sqlglot.errors.SqlglotError:
+        return set()
+    return {_signature(node) for node in tree.find_all(exp.AggFunc)}
+
+
+def _source_refs(source, physical_refs):
+    pending = [source]
+    visited = set()
+    refs = set()
+    while pending:
+        current = pending.pop()
+        if isinstance(current, exp.Table):
+            if ref := physical_refs.get(id(current)):
+                refs.add(ref)
+        elif current not in visited:
+            visited.add(current)
+            pending.extend(source for _, source in current.selected_sources.values())
+            pending.extend(current.union_scopes)
+    return refs
+
+
+def _active_scopes(tree):
+    scopes = traverse_scope(tree)
+    if not scopes:
+        return []
+    active = set()
+    pending = [scopes[-1]]
+    while pending:
+        scope = pending.pop()
+        if scope in active:
+            continue
+        active.add(scope)
+        pending.extend(scope.union_scopes)
+        pending.extend(scope.subquery_scopes)
+        pending.extend(
+            source
+            for _, source in scope.selected_sources.values()
+            if isinstance(source, Scope)
+        )
+    return [scope for scope in scopes if scope in active]
+
+
+def _scope_refs(scope, physical_refs):
+    return set().union(
+        *(
+            _source_refs(source, physical_refs)
+            for _, source in scope.selected_sources.values()
+        )
+    )
+
+
+def _group_expressions(select_query):
+    group = select_query.args.get("group")
+    if group is None:
+        return []
+    aliases = {
+        item.alias.lower(): item.unalias()
+        for item in select_query.selects
+        if item.alias
+    }
+    expressions = []
+    for expr in group.expressions:
+        if isinstance(expr, exp.Literal) and expr.is_int:
+            index = int(expr.this) - 1
+            if 0 <= index < len(select_query.selects):
+                expr = select_query.selects[index].unalias()
+        if isinstance(expr, exp.Column) and not expr.table:
+            expr = aliases.get(expr.name.lower(), expr)
+        expressions.append(expr)
+    return expressions
+
+
+_TIME_UNITS = ("second", "minute", "hour", "day", "week", "month", "quarter", "year")
+
+
+def _source_column(source, name, physical_refs, columns, visited=frozenset()):
+    if isinstance(source, exp.Table):
+        ref = physical_refs.get(id(source))
+        return (ref, name) if ref is not None and name in columns[ref] else None
+    if (
+        source in visited
+        or not isinstance(source.expression, exp.Select)
+        or source.outer_columns
+    ):
+        return None
+    visited = visited | {source}
+    projections = [
+        item.unalias()
+        for item in source.expression.selects
+        if item.alias_or_name.lower() == name
+    ]
+    if not projections and any(
+        isinstance(item, exp.Star) for item in source.expression.selects
+    ):
+        return _column_origin(exp.column(name), source, physical_refs, columns, visited)
+    if len(projections) == 1:
+        return _column_origin(projections[0], source, physical_refs, columns, visited)
+    return None
+
+
+def _column_origin(expression, scope, physical_refs, columns, visited=frozenset()):
+    if not isinstance(expression, exp.Column) or expression.is_star:
+        return None
+    candidates = [
+        origin
+        for alias, (_, source) in scope.selected_sources.items()
+        if not expression.table or alias.lower() == expression.table.lower()
+        if (
+            origin := _source_column(
+                source, expression.name.lower(), physical_refs, columns
+            )
+        )
+    ]
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _scope_aggregates(scope, physical_refs, columns, scope_tables):
+    signatures = []
+    for aggregate in scope.find_all(exp.AggFunc):
+        origins = {
+            column: _column_origin(column, scope, physical_refs, columns)
+            for column in aggregate.find_all(exp.Column)
+        }
+        if any(origin is None for origin in origins.values()):
+            continue
+        normalized = aggregate.copy()
+        for column in normalized.find_all(exp.Column):
+            column.replace(exp.column(origins[column][1]))
+        tables = {origin[0] for origin in origins.values()} if origins else scope_tables
+        signatures.append((_signature(normalized), tables))
+    return signatures
+
+
+def _field_matches(expression, field_ref, scope, physical_refs, columns):
+    table_ref, _, field = field_ref.removeprefix("field:").rpartition(".")
+    return _column_origin(expression, scope, physical_refs, columns) == (
+        f"table:{table_ref}",
+        unquote(field).lower(),
+    )
+
+
+def _grain_warnings(metric, scopes, physical_refs, columns):
+    grain = _json_property(metric, "grain_json")
+    if not grain or grain.get("legacy_unstructured"):
+        return []
+    warnings = []
+    for scope in scopes:
+        query = scope.expression
+        if not isinstance(query, exp.Select):
+            continue
+        groups = _group_expressions(query)
+        projected = query.selects
+        dimensions = (
+            groups if groups or list(scope.find_all(exp.AggFunc)) else projected
+        )
+        keys = grain.get("entity_keys", [])
+        time = grain.get("time")
+        matched = set()
+        group = query.args.get("group")
+        if (
+            (keys or time)
+            and group
+            and any(
+                group.args.get(option)
+                for option in ("grouping_sets", "cube", "rollup", "totals")
+            )
+        ):
+            _reject(
+                "grain_mismatch",
+                "SQL 包含低于指标声明粒度的汇总",
+                metric_ref=metric["ref"],
+            )
+        for field_ref in keys:
+            for dimension in dimensions:
+                if _field_matches(
+                    dimension.unalias(), field_ref, scope, physical_refs, columns
+                ):
+                    matched.add(_signature(dimension.unalias()))
+                    break
+            else:
+                _reject(
+                    "grain_mismatch",
+                    "SQL 未达到指标声明的粒度",
+                    metric_ref=metric["ref"],
+                    field_ref=field_ref,
+                )
+        if time:
+            for dimension in dimensions:
+                value = dimension.unalias()
+                unit = "second"
+                column = value
+                if isinstance(value, (exp.DateTrunc, exp.TimestampTrunc)):
+                    unit = value.args["unit"].name.lower()
+                    column = value.this
+                if not _field_matches(
+                    column, time["field_ref"], scope, physical_refs, columns
+                ):
+                    continue
+                if unit in _TIME_UNITS and _TIME_UNITS.index(unit) <= _TIME_UNITS.index(
+                    time["unit"]
+                ):
+                    matched.add(_signature(value))
+                    if unit != time["unit"]:
+                        warnings.append(
+                            f"指标 {metric['ref']} 的 SQL 时间粒度细于声明粒度"
+                        )
+                    break
+            else:
+                _reject(
+                    "grain_mismatch",
+                    "SQL 未达到指标声明的时间粒度",
+                    metric_ref=metric["ref"],
+                    field_ref=time["field_ref"],
+                )
+        if {_signature(expr) for expr in groups} - matched:
+            warnings.append(f"指标 {metric['ref']} 的 SQL 分组粒度细于声明粒度")
+    return warnings
+
+
+def _unique_on(source, columns):
+    if not isinstance(source, Scope) or not isinstance(source.expression, exp.Select):
+        return False
+    query = source.expression
+    projections = {item.alias_or_name.lower(): item.unalias() for item in query.selects}
+    if source.outer_columns or not columns <= projections.keys() or query.is_star:
+        return False
+    if query.args.get("distinct"):
+        return len(projections) == len(query.selects) and projections.keys() <= columns
+    groups = _group_expressions(query)
+    if query.args.get("group") and any(
+        query.args["group"].args.get(option)
+        for option in ("grouping_sets", "cube", "rollup", "totals")
+    ):
+        return False
+    return bool(groups) and set(groups) <= {projections[column] for column in columns}
+
+
+def _join_keys(join, left_alias, right_alias):
+    condition = join.args.get("on")
+    predicates = [condition] if condition is not None else []
+    keys = {
+        (column.name.lower(), column.name.lower())
+        for column in join.args.get("using", ())
+    }
+    while predicates:
+        predicate = predicates.pop()
+        if isinstance(predicate, exp.Paren):
+            predicates.append(predicate.this)
+        elif isinstance(predicate, exp.And):
+            predicates.extend((predicate.left, predicate.right))
+        elif isinstance(predicate, exp.EQ) and all(
+            isinstance(side, exp.Column) for side in (predicate.left, predicate.right)
+        ):
+            left, right = predicate.left, predicate.right
+            if right.table.lower() == left_alias.lower():
+                left, right = right, left
+            if (
+                left.table.lower() == left_alias.lower()
+                and right.table.lower() == right_alias.lower()
+            ):
+                keys.add((left.name.lower(), right.name.lower()))
+    return keys
+
+
+def _join_cardinalities(join, left, right, refs, columns, relationships):
+    left_alias, left_source = left
+    right_alias, right_source = right
+    keys = _join_keys(join, left_alias, right_alias)
+    origins = {}
+    for left_name, right_name in keys:
+        left_origin = _source_column(left_source, left_name, refs, columns)
+        right_origin = _source_column(right_source, right_name, refs, columns)
+        if left_origin and right_origin:
+            origins[left_origin, right_origin] = left_name, right_name
+    matches = []
+    for edge in relationships:
+        relation = edge["relationship"]
+        for reverse in (False, True):
+            first, second = ("to", "from") if reverse else ("from", "to")
+            endpoints = (
+                (edge["right_ref"], edge["left_ref"])
+                if reverse
+                else (edge["left_ref"], edge["right_ref"])
+            )
+            required = set(
+                zip(
+                    (
+                        (endpoints[0], name.lower())
+                        for name in relation[f"{first}_columns"]
+                    ),
+                    (
+                        (endpoints[1], name.lower())
+                        for name in relation[f"{second}_columns"]
+                    ),
+                    strict=True,
+                )
+            )
+            if not required or not required <= origins.keys():
+                continue
+            cardinality = relation.get("cardinality", "unknown")
+            if reverse:
+                cardinality = {
+                    "one_to_many": "many_to_one",
+                    "many_to_one": "one_to_many",
+                }.get(cardinality, cardinality)
+            matches.append((cardinality, {origins[key] for key in required}))
+    return matches
+
+
+def _check_joins(scopes, refs, columns, relationships, metric_tables, declared_refs):
+    for scope in scopes:
+        query = scope.expression
+        if not isinstance(query, exp.Select):
+            continue
+        from_clause = query.args.get("from_")
+        if from_clause is None:
+            continue
+        left_aliases = [from_clause.this.alias_or_name]
+        for join in query.args.get("joins", ()):
+            alias = join.this.alias_or_name
+            right = scope.sources[alias]
+            prefix_refs = set().union(
+                *(_source_refs(scope.sources[name], refs) for name in left_aliases)
+            )
+            candidates = [
+                (scope.sources[left_alias], cardinality, keys)
+                for left_alias in left_aliases
+                for cardinality, keys in _join_cardinalities(
+                    join,
+                    (left_alias, scope.sources[left_alias]),
+                    (alias, right),
+                    refs,
+                    columns,
+                    relationships,
+                )
+            ]
+            if not candidates or any(
+                cardinality
+                not in {"one_to_one", "one_to_many", "many_to_one", "many_to_many"}
+                for _, cardinality, _ in candidates
+            ):
+                _reject(
+                    "cardinality_unknown",
+                    "JOIN 缺少已确认的关系基数",
+                    relationship_refs=sorted(declared_refs),
+                )
+            for left_source, cardinality, keys in candidates:
+                right_refs = _source_refs(right, refs)
+                left_keys = {a for a, _ in keys}
+                right_keys = {b for _, b in keys}
+                left_unique = len(left_aliases) == 1 and _unique_on(
+                    left_source, left_keys
+                )
+                right_unique = _unique_on(right, right_keys)
+                # The final SELECT can project a pre-aggregated metric through
+                # a fanout, but further aggregation could count it more than once.
+                projection_only = (
+                    scope.is_root
+                    and not query.args.get("group")
+                    and not any(scope.find_all(exp.AggFunc))
+                )
+                left_preaggregated = (
+                    projection_only
+                    and left_unique
+                    and any(left_source.find_all(exp.AggFunc))
+                )
+                right_preaggregated = (
+                    projection_only
+                    and right_unique
+                    and any(right.find_all(exp.AggFunc))
+                )
+                if (
+                    cardinality in {"one_to_many", "many_to_many"}
+                    and prefix_refs & metric_tables
+                    and not (right_unique or left_preaggregated)
+                ) or (
+                    cardinality in {"many_to_one", "many_to_many"}
+                    and right_refs & metric_tables
+                    and not (left_unique or right_preaggregated)
+                ):
+                    _reject("fanout_risk", "JOIN 会放大指标聚合，请先按连接键去重")
+            left_aliases.append(alias)
+
+
+def resolve_plan_bindings(
+    tree: exp.Query,
+    project_id: str,
+    revision: ProjectRevision,
+    *,
+    source: PlanSource,
+    allow_manual: bool,
+    requested_mode: str,
+    metric_refs: list[str] | None,
+) -> tuple[list[Binding], list[str]]:
+    """Resolve declared or inferred metrics from the current published generation."""
+    if requested_mode == "manual":
+        if source != "rest" or not allow_manual or metric_refs is not None:
+            _reject("manual_not_allowed", "手工模式仅适用于有取数权限的 REST 手工查询")
+        return [], []
+    scopes = _active_scopes(tree)
+    tables = [
+        table
+        for scope in scopes
+        for _, table in scope.selected_sources.values()
+        if isinstance(table, exp.Table)
+    ]
+    if not tables or not revision.generation:
+        _reject("binding_unresolved", "当前 SQL 没有可绑定的已发布指标")
+    if revision.unpublished_build_id is not None:
+        _reject("project_revision_changed", "知识库正在更新，请重新规划", 409)
+    try:
+        physical, metrics, relationships = _load_published(
+            project_id, revision.generation, tables
+        )
+    except Exception as exc:
+        raise HTTPException(503, "无法读取已发布指标") from exc
+    lookup = table_lookup(physical)
+    refs = {}
+    for table in tables:
+        metadata, _ = match_table(table, lookup)
+        if metadata is None:
+            _reject("binding_unresolved", "SQL 中存在无法绑定的物理表")
+        refs[id(table)] = metadata["ref"]
+    all_refs = set(refs.values())
+    scope_tables = {scope: _scope_refs(scope, refs) for scope in scopes}
+    columns = {
+        table["ref"]: {
+            name.lower()
+            for name in table.get(
+                "columns", [field["name"] for field in table.get("fields", ())]
+            )
+        }
+        for table in physical
+    }
+    scope_aggs = {
+        scope: _scope_aggregates(scope, refs, columns, scope_tables[scope])
+        for scope in scopes
+    }
+    by_ref = {}
+    eligible = {}
+    for metric in metrics:
+        dependencies = _json_property(metric, "dependencies_json")
+        dependencies_tables = set(
+            dependencies.get("table_refs", metric.get("table_refs") or [])
+        )
+        if not dependencies_tables or not dependencies_tables <= all_refs:
+            continue
+        ref = metric["ref"]
+        by_ref[ref] = (metric, dependencies_tables, dependencies)
+        aggregates = _metric_aggregates(metric)
+        matching_scopes = [
+            scope
+            for scope in scopes
+            if aggregates
+            and dependencies_tables <= scope_tables[scope]
+            and aggregates
+            <= {
+                signature
+                for signature, measure_tables in scope_aggs[scope]
+                if measure_tables <= dependencies_tables
+            }
+        ]
+        if matching_scopes:
+            eligible[ref] = matching_scopes
+    chosen = (
+        list(dict.fromkeys(metric_refs))
+        if metric_refs is not None
+        else sorted(eligible)
+    )
+    if metric_refs is not None:
+        invalid = sorted(set(chosen) - by_ref.keys())
+        if invalid:
+            _reject(
+                "binding_unresolved",
+                "指标不存在于当前项目已发布代，或其依赖表未被 SQL 引用",
+                metric_refs=invalid,
+            )
+        covered = set().union(*(by_ref[ref][1] for ref in chosen))
+        omitted = {ref for ref in eligible if by_ref[ref][1] - covered}
+        if omitted:
+            _ambiguous(omitted)
+    elif len(chosen) > 1:
+        _ambiguous(set(chosen))
+    if not chosen:
+        _reject("binding_unresolved", "未匹配到已发布指标，请提供 metric_refs")
+    bindings = []
+    warnings = []
+    metric_tables = set()
+    declared_refs = set()
+    for ref in chosen:
+        metric, dependencies_tables, dependencies = by_ref[ref]
+        version = metric.get("definition_version")
+        if not version:
+            _reject("binding_unresolved", "指标缺少已发布定义版本", metric_ref=ref)
+        bindings.append(
+            Binding(ref, version, "explicit" if metric_refs is not None else "inferred")
+        )
+        metric_tables.update(dependencies_tables)
+        declared_refs.update(dependencies.get("relationship_refs", []))
+        warnings.extend(
+            _grain_warnings(
+                metric,
+                eligible.get(ref)
+                or [
+                    scope
+                    for scope in scopes
+                    if dependencies_tables <= scope_tables[scope]
+                    and isinstance(scope.expression, exp.Select)
+                    and (
+                        scope_aggs[scope]
+                        or scope.expression.args.get("group")
+                        or scope is scopes[-1]
+                    )
+                ],
+                refs,
+                columns,
+            )
+        )
+    relationship_refs = {edge["relationship"]["ref"] for edge in relationships}
+    if declared_refs - relationship_refs and any(
+        scope.expression.args.get("joins") for scope in scopes
+    ):
+        _reject(
+            "cardinality_unknown",
+            "指标声明的关系未出现在已发布 JOIN 路径中",
+            relationship_refs=sorted(declared_refs - relationship_refs),
+        )
+    _check_joins(scopes, refs, columns, relationships, metric_tables, declared_refs)
+    return bindings, list(dict.fromkeys(warnings))
+
+
+class MetricBinding(Protocol):
+    @property
+    def metric_ref(self) -> str: ...
+
+
+def evaluate_plan_gate(
+    db: Session,
+    project_id: str,
+    bindings: Sequence[MetricBinding],
+    expected_revision: list | None,
+) -> None:
+    """Check health and publication in the transaction that writes or claims a plan."""
+    for binding in bindings:
+        health = db.get(EntityHealthStatus, (project_id, binding.metric_ref))
+        if health is not None and health.status in {"stale", "pending_analysis"}:
+            _reject(
+                "metric_stale",
+                "指标受变更影响，暂不可取数",
+                409,
+                metric_ref=binding.metric_ref,
+                status=health.status,
+                repair_proposal_id=health.repair_proposal_id,
+            )
+    if expected_revision != project_revision(db, project_id).token():
+        _reject("project_revision_changed", "项目知识已更新，请重新规划", 409)

@@ -588,6 +588,20 @@ class QueryExecution(Base):
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
 
+class QueryPlanBinding(Base):
+    __tablename__ = "query_plan_bindings"
+    __table_args__ = (
+        Index("ix_query_plan_bindings_metric_version", "metric_ref", "version"),
+    )
+
+    query_id: Mapped[str] = mapped_column(
+        ForeignKey("query_executions.id", ondelete="CASCADE"), primary_key=True
+    )
+    metric_ref: Mapped[str] = mapped_column(primary_key=True)
+    version: Mapped[str]
+    binding_source: Mapped[str]
+
+
 class QueryAudit(Base):
     __tablename__ = "query_audit"
     id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid.uuid4().hex)
