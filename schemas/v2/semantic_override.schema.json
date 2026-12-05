@@ -177,6 +177,8 @@
           "minItems": 1,
           "items": { "$ref": "#/$defs/NonEmptyString" }
         },
+        "cardinality": { "enum": ["one_to_one", "one_to_many", "many_to_one", "many_to_many", "unknown"] },
+        "cardinality_source": { "const": "probed" },
         "description": { "type": "string" },
         "instructions": { "type": "string" }
       },
@@ -189,6 +191,10 @@
         "to_table",
         "to_columns"
       ],
+      "dependentRequired": {
+        "cardinality": ["cardinality_source"],
+        "cardinality_source": ["cardinality"]
+      },
       "additionalProperties": false
     },
     "MetricOverride": {

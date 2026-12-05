@@ -57,6 +57,7 @@ from .embedding_client import validate_settings
 from .permissions import (
     DOCUMENT_EXTRACTION_RECOVER_PERMISSION,
     DOCUMENT_EXTRACTION_VIEW_PERMISSION,
+    RELATIONSHIP_CARDINALITY_PERMISSION,
 )
 from .project_api import (
     project_permission_scope,
@@ -1124,6 +1125,69 @@ def build_detail(
         if row is None or (row.project_id or "default") != scope.project_id:
             raise HTTPException(status_code=404, detail="Build not found")
         return build_view(row)
+
+
+class CardinalityDeclaration(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ref: str = Field(min_length=1)
+    cardinality: knowledge.KnownCardinality
+
+
+class CardinalityBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    declarations: list[CardinalityDeclaration] = Field(min_length=1, max_length=100)
+
+
+@app.get("/api/v1/relationships/cardinality")
+def list_pending_relationship_cardinalities(
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_scope(RELATIONSHIP_CARDINALITY_PERMISSION)),
+    ],
+    offset: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+):
+    return {
+        "generation": scope.generation,
+        "relationships": knowledge.pending_relationship_cardinalities(
+            scope, offset, limit
+        ),
+    }
+
+
+@app.post("/api/v1/relationships/cardinality")
+def declare_cardinalities(
+    body: CardinalityBatch,
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_scope(RELATIONSHIP_CARDINALITY_PERMISSION)),
+    ],
+):
+    refs = [item.ref for item in body.declarations]
+    if len(refs) != len(set(refs)):
+        raise HTTPException(status_code=422, detail="Duplicate relationship refs")
+    unresolved, conflicts = knowledge.declare_relationship_cardinalities(
+        scope, [item.model_dump() for item in body.declarations]
+    )
+    if unresolved:
+        raise HTTPException(
+            status_code=404,
+            detail={
+                "code": "relationship_ref_unresolved",
+                "relationship_refs": unresolved,
+            },
+        )
+    if conflicts:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "relationship_cardinality_already_confirmed",
+                "relationship_refs": conflicts,
+            },
+        )
+    return {"generation": scope.generation, "relationship_refs": refs}
 
 
 class ImpactAcknowledge(BaseModel):

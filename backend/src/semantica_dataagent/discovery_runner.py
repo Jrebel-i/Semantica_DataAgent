@@ -10,6 +10,7 @@ import re
 import threading
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -508,7 +509,9 @@ def _norm_rel_pair(
     )
 
 
-def _rel_entry_pair(entry: Mapping[str, Any]) -> frozenset | None:
+def _rel_entry_pair(
+    entry: Mapping[str, Any], *, directed: bool = False
+) -> frozenset | None:
     from_db = str(entry.get("from_database") or "").strip()
     from_tbl = str(entry.get("from_table") or "").strip()
     to_db = str(entry.get("to_database") or "").strip()
@@ -521,6 +524,17 @@ def _rel_entry_pair(entry: Mapping[str, Any]) -> frozenset | None:
         return None
     ft = ".".join(p for p in (entry.get("from_catalog"), from_db, from_tbl) if p)
     tt = ".".join(p for p in (entry.get("to_catalog"), to_db, to_tbl) if p)
+    if directed:
+        from_identity = (
+            entry.get("from_catalog") or "",
+            from_db.lower(),
+            from_tbl.lower(),
+        )
+        to_identity = (entry.get("to_catalog") or "", to_db.lower(), to_tbl.lower())
+        return frozenset(
+            ((from_identity, fc.lower()), (to_identity, tc.lower()))
+            for fc, tc in zip(from_cols, to_cols, strict=True)
+        )
     return _norm_rel_pair(ft, from_cols, tt, to_cols)
 
 
@@ -589,6 +603,8 @@ def _relationship_structured_patch(
         "to_database": cand.to_database,
         "to_table": cand.to_table_name,
         "to_columns": list(cand.to_columns),
+        "cardinality": outcome.cardinality,
+        "cardinality_source": "probed",
         "description": (
             f"知识发现探活核验通过的候选外键关系："
             f"{cand.from_table}({', '.join(cand.from_columns)}) -> "
@@ -925,7 +941,7 @@ def _enrich_proposal_evidence(
     cluster_summaries: Sequence[Mapping[str, Any]],
     passed_outcomes: Sequence[FkProbeOutcome],
     history_sample_size: int = 0,
-) -> tuple[dict[str, Any], set[frozenset]]:
+) -> tuple[dict[str, Any], set[frozenset], knowledge_synthesizer.SynthesizedProposal]:
     cand_kind = _candidate_kind_for_proposal(cand)
     ref_tables = _proposal_referenced_tables(cand)
     matching_clusters = [
@@ -991,18 +1007,40 @@ def _enrich_proposal_evidence(
         }
 
     covered_fk_pairs: set[frozenset] = set()
-    outcome_by_pair = {
-        outcome.candidate.normalized_pair_key(): outcome for outcome in passed_outcomes
-    }
+    outcome_by_direction = {}
+    for probed_outcome in passed_outcomes:
+        key, patch = _relationship_structured_patch(
+            probed_outcome.candidate, probed_outcome
+        )
+        direction = _rel_entry_pair(patch["relationships"][key], directed=True)
+        outcome_by_direction[direction] = probed_outcome
+    updated_relationships = {}
     matched_fk_evs: list[dict[str, Any]] = []
     if isinstance(cand.structured_patch, Mapping):
-        for rel_entry in (cand.structured_patch.get("relationships") or {}).values():
+        for key, rel_entry in (
+            cand.structured_patch.get("relationships") or {}
+        ).items():
             if not isinstance(rel_entry, Mapping):
                 continue
-            pair = _rel_entry_pair(rel_entry)
-            if pair is not None and pair in outcome_by_pair:
-                outcome = outcome_by_pair[pair]
-                covered_fk_pairs.add(pair)
+            direction = _rel_entry_pair(rel_entry, directed=True)
+            if direction is None:
+                continue
+            outcome = outcome_by_direction.get(direction)
+            reverse = outcome is None
+            if reverse:
+                outcome = outcome_by_direction.get(
+                    frozenset((b, a) for a, b in direction)
+                )
+            if outcome is not None:
+                covered_fk_pairs.add(outcome.candidate.normalized_pair_key())
+                cardinality = outcome.cardinality
+                if reverse:
+                    cardinality = knowledge.reverse_cardinality(cardinality)
+                updated_relationships[key] = {
+                    **rel_entry,
+                    "cardinality": cardinality,
+                    "cardinality_source": "probed",
+                }
                 fk_ev = _fk_outcome_aggregate_evidence(
                     outcome, run_id=run_id, history_sample_size=history_sample_size
                 )
@@ -1027,9 +1065,9 @@ def _enrich_proposal_evidence(
 
     if enable_fk_probing and passed_outcomes and not matched_fk_evs:
         text_haystack = f"{cand.target} {cand.patch} {cand.resolved_path}".lower()
-        for outcome in passed_outcomes:
-            ft = outcome.candidate.from_table.lower()
-            tt = outcome.candidate.to_table.lower()
+        for probed_outcome in passed_outcomes:
+            ft = probed_outcome.candidate.from_table.lower()
+            tt = probed_outcome.candidate.to_table.lower()
             ft_short = ".".join(ft.split(".")[-2:])
             tt_short = ".".join(tt.split(".")[-2:])
             if (
@@ -1040,13 +1078,24 @@ def _enrich_proposal_evidence(
             ):
                 matched_fk_evs.append(
                     _fk_outcome_aggregate_evidence(
-                        outcome, run_id=run_id, history_sample_size=history_sample_size
+                        probed_outcome,
+                        run_id=run_id,
+                        history_sample_size=history_sample_size,
                     )
                 )
 
     if matched_fk_evs:
         trigger_evidence["fk_probe_evidence"] = matched_fk_evs
-    return trigger_evidence, covered_fk_pairs
+    if updated_relationships and cand.structured_patch is not None:
+        structured_patch = {
+            **cand.structured_patch,
+            "relationships": {
+                **cand.structured_patch["relationships"],
+                **updated_relationships,
+            },
+        }
+        cand = replace(cand, structured_patch=structured_patch)
+    return trigger_evidence, covered_fk_pairs, cand
 
 
 def _proposal_duplicates_existing_relationship(
@@ -1553,7 +1602,7 @@ async def _execute_discovery_run_async(
         if outcome.decision == "passed":
             passed_outcomes.append(outcome)
             continue
-        cand = outcome.candidate
+        fk_candidate = outcome.candidate
         evidence = _fk_outcome_aggregate_evidence(
             outcome, run_id=run_id, history_sample_size=queries_fetched
         )
@@ -1561,7 +1610,7 @@ async def _execute_discovery_run_async(
             run_id=run_id,
             project_id=project_id,
             candidate_kind="relationship",
-            target=cand.target_ref(),
+            target=fk_candidate.target_ref(),
             evidence=evidence,
             decision=outcome.decision,
             reason=outcome.reason,
@@ -1668,7 +1717,7 @@ async def _execute_discovery_run_async(
                 )
             for cand in synthesized:
                 cand_kind = _candidate_kind_for_proposal(cand)
-                trigger_evidence, matched_fk_pairs = _enrich_proposal_evidence(
+                trigger_evidence, matched_fk_pairs, cand = _enrich_proposal_evidence(
                     cand,
                     run_id=run_id,
                     enable_fk_probing=probe_relationships_flag,
@@ -1824,14 +1873,14 @@ async def _execute_discovery_run_async(
 
     # Persist any verified FK probe relationships not already covered by LLM synthesis
     for outcome in passed_outcomes:
-        cand = outcome.candidate
-        pair_key = cand.normalized_pair_key()
+        fk_candidate = outcome.candidate
+        pair_key = fk_candidate.normalized_pair_key()
         if pair_key in covered_fk_pairs:
             continue
         evidence = _fk_outcome_aggregate_evidence(
             outcome, run_id=run_id, history_sample_size=queries_fetched
         )
-        target_ref = cand.target_ref()
+        target_ref = fk_candidate.target_ref()
         if pair_key in dedup["relationships"]:
             duplicates_skipped += 1
             _record_candidate(
@@ -1845,10 +1894,10 @@ async def _execute_discovery_run_async(
             )
             continue
 
-        _, structured_patch = _relationship_structured_patch(cand, outcome)
+        _, structured_patch = _relationship_structured_patch(fk_candidate, outcome)
         reason_text = (
-            f"冷启动知识发现探活核验通过的外键关系：{cand.from_table}({', '.join(cand.from_columns)}) "
-            f"-> {cand.to_table}({', '.join(cand.to_columns)})，"
+            f"冷启动知识发现探活核验通过的外键关系：{fk_candidate.from_table}({', '.join(fk_candidate.from_columns)}) "
+            f"-> {fk_candidate.to_table}({', '.join(fk_candidate.to_columns)})，"
             f"采样包含度 {outcome.overlap_ratio:.2%}（样本 {outcome.sample_distinct_count}，"
             f"命中 {outcome.matched_count}，JOIN 存在性校验通过）。"
         )

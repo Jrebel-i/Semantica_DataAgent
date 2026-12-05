@@ -7,9 +7,10 @@ import logging
 import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypedDict
 
 from sqlglot import exp
+from sqlglot.dialects.doris import Doris
 
 from . import discovery_executor, knowledge, project_context, sample_api
 from .discovery_executor import (
@@ -186,6 +187,12 @@ class FkCandidate:
         )
 
 
+class _ProbeKeyCounts(TypedDict, total=False):
+    from_valid_row_count: int | None
+    to_valid_row_count: int | None
+    to_distinct_key_count: int | None
+
+
 @dataclass(frozen=True)
 class FkProbeOutcome:
     """Aggregated Stage 2/3 probing outcome; contains ZERO raw business fact rows."""
@@ -200,6 +207,29 @@ class FkProbeOutcome:
     join_matched: bool | None = None
     probe_partitions: dict[str, dict[str, str]] = field(default_factory=dict)
 
+    from_valid_row_count: int | None = None
+    to_valid_row_count: int | None = None
+    to_distinct_key_count: int | None = None
+
+    @property
+    def cardinality(self) -> str:
+        if not (
+            self.from_valid_row_count
+            and self.to_valid_row_count
+            and self.to_distinct_key_count
+            and self.sample_distinct_count
+            and self.sample_distinct_count <= self.from_valid_row_count
+            and self.to_distinct_key_count <= self.to_valid_row_count
+        ):
+            return "unknown"
+        left = (
+            "one" if self.sample_distinct_count == self.from_valid_row_count else "many"
+        )
+        right = (
+            "one" if self.to_distinct_key_count == self.to_valid_row_count else "many"
+        )
+        return f"{left}_to_{right}"
+
     def to_evidence(self) -> dict[str, Any]:
         """Serialize strictly aggregated metrics & partition labels (no fact values)."""
         return {
@@ -213,6 +243,11 @@ class FkProbeOutcome:
             "distinct_callers": self.candidate.distinct_callers,
             "sample_distinct_count": self.sample_distinct_count,
             "matched_count": self.matched_count,
+            "from_valid_row_count": self.from_valid_row_count,
+            "to_valid_row_count": self.to_valid_row_count,
+            "to_distinct_key_count": self.to_distinct_key_count,
+            "cardinality": self.cardinality,
+            "cardinality_source": "probed" if self.decision == "passed" else None,
             "overlap_ratio": self.overlap_ratio,
             "join_matched": self.join_matched,
             "probe_partitions": {
@@ -912,6 +947,14 @@ def _build_bounded_side_subquery(
     return _subquery(inner, alias)
 
 
+class _DorisProbeGenerator(Doris.Generator):
+    # Doris supports native FULL OUTER JOIN, unlike the inherited MySQL SELECT rewrite.
+    TRANSFORMS = {  # noqa: RUF012 - SQLGlot's generator expects a class dispatch table.
+        **Doris.Generator.TRANSFORMS,
+        exp.Select: Doris.Generator.select_sql,
+    }
+
+
 def build_inclusion_probe_sql(
     candidate: FkCandidate,
     *,
@@ -921,7 +964,7 @@ def build_inclusion_probe_sql(
     from_is_partitioned: bool,
     to_is_partitioned: bool,
 ) -> str:
-    """Step 1 AST SQL: aggregate inclusion count (returns ONLY 1 row of 2 integers)."""
+    """Step 1 AST SQL: aggregate inclusion and key counts (returns one row)."""
     if from_is_partitioned and not from_partitions:
         raise DiscoverySqlValidationError("分区表缺少有效分区过滤，拒绝无分区扫描")
     if to_is_partitioned and not to_partitions:
@@ -935,13 +978,6 @@ def build_inclusion_probe_sql(
         alias="c_raw",
     )
     key_cols = [f"k{idx}" for idx in range(len(candidate.from_columns))]
-    child_distinct = _subquery(
-        exp.select(*[build_column_node(k) for k in key_cols])
-        .distinct()
-        .from_(child_raw),
-        "c",
-    )
-
     parent_raw = _build_bounded_side_subquery(
         candidate.to_table,
         candidate.to_columns,
@@ -949,52 +985,94 @@ def build_inclusion_probe_sql(
         sample_limit=None if to_is_partitioned else sample_limit,
         alias="p_raw",
     )
-    parent_distinct = _subquery(
-        exp.select(*[build_column_node(k) for k in key_cols])
-        .distinct()
-        .from_(parent_raw),
-        "p",
-    )
 
-    on_expr: exp.Expression | None = None
-    for k in key_cols:
-        eq = exp.EQ(
-            this=build_column_node(k, table_alias="c"),
-            expression=build_column_node(k, table_alias="p"),
+    def grouped_keys(raw, alias):
+        keys = [build_column_node(key) for key in key_cols]
+        return _subquery(
+            exp.select(
+                *keys,
+                exp.alias_(
+                    exp.Window(this=exp.Count(this=exp.Star())), "distinct_keys"
+                ),
+                exp.alias_(
+                    exp.Window(this=exp.Sum(this=exp.Count(this=exp.Star()))),
+                    "valid_rows",
+                ),
+            )
+            .from_(raw)
+            .group_by(*keys),
+            alias,
         )
-        on_expr = eq if on_expr is None else exp.and_(on_expr, eq)
-    assert on_expr is not None
 
-    matched_case = exp.Case(
+    child = grouped_keys(child_raw, "c")
+    parent = grouped_keys(parent_raw, "p")
+    child_keys = [build_column_node(key, table_alias="c") for key in key_cols]
+    parent_keys = [build_column_node(key, table_alias="p") for key in key_cols]
+    on = exp.and_(
+        *(
+            exp.EQ(this=c.copy(), expression=p.copy())
+            for c, p in zip(child_keys, parent_keys, strict=True)
+        )
+    )
+    matched = exp.Case(
         ifs=[
             exp.If(
-                this=exp.Not(
-                    this=exp.Is(
-                        this=build_column_node("k0", table_alias="p"),
-                        expression=exp.Null(),
-                    )
+                this=exp.and_(
+                    exp.Not(
+                        this=exp.Is(this=child_keys[0].copy(), expression=exp.Null())
+                    ),
+                    exp.Not(
+                        this=exp.Is(this=parent_keys[0].copy(), expression=exp.Null())
+                    ),
                 ),
                 true=exp.Literal.number(1),
             )
         ],
         default=exp.Literal.number(0),
     )
+    side_totals = {
+        "sample_distinct_count": ("c", "distinct_keys"),
+        "from_valid_row_count": ("c", "valid_rows"),
+        "to_valid_row_count": ("p", "valid_rows"),
+        "to_distinct_key_count": ("p", "distinct_keys"),
+    }
+    # A cast in the JOIN can match one source key to several target keys. Count
+    # containment once per source key and read totals computed before joining.
+    per_child_key = _subquery(
+        exp.select(
+            *(
+                exp.alias_(
+                    exp.Max(this=build_column_node(column, table_alias=side)), name
+                )
+                for name, (side, column) in side_totals.items()
+            ),
+            exp.alias_(exp.Max(this=matched), "matched"),
+        )
+        .from_(child)
+        .join(parent, on=on, join_type="FULL OUTER")
+        .group_by(*child_keys),
+        "key_matches",
+    )
     query = (
         exp.select(
             exp.alias_(
-                exp.Count(this=exp.Star()),
-                exp.Identifier(this="sample_distinct_count", quoted=True),
+                exp.Max(this=build_column_node("sample_distinct_count")),
+                "sample_distinct_count",
+                quoted=True,
             ),
             exp.alias_(
-                exp.Sum(this=matched_case),
-                exp.Identifier(this="matched_count", quoted=True),
+                exp.Sum(this=build_column_node("matched")), "matched_count", quoted=True
+            ),
+            *(
+                exp.alias_(exp.Max(this=build_column_node(name)), name, quoted=True)
+                for name in side_totals
+                if name != "sample_distinct_count"
             ),
         )
-        .from_(child_distinct)
-        .join(parent_distinct, on=on_expr, join_type="LEFT")
+        .from_(per_child_key)
         .limit(1)
     )
-    sql = query.sql(dialect="doris")
+    sql = _DorisProbeGenerator(dialect=Doris()).generate(query)
     ensure_readonly_select_sql(sql, dialect="doris", require_limit=True)
     return sql
 
@@ -1275,6 +1353,7 @@ async def probe_fk_candidates(
 
             sample_distinct = 0
             matched_count = 0
+            key_counts: _ProbeKeyCounts = {}
             if step1_res.rows:
                 row0 = step1_res.rows[0]
                 lowered_cols = [c.lower() for c in step1_res.columns]
@@ -1290,6 +1369,15 @@ async def probe_fk_candidates(
                 )
                 sample_distinct = max(0, _parse_int_cell(row0[idx_sample]))
                 matched_count = max(0, _parse_int_cell(row0[idx_matched]))
+                counts = {
+                    name: max(0, _parse_int_cell(value))
+                    for name, value in zip(lowered_cols, row0, strict=True)
+                }
+                key_counts = {
+                    "from_valid_row_count": counts.get("from_valid_row_count"),
+                    "to_valid_row_count": counts.get("to_valid_row_count"),
+                    "to_distinct_key_count": counts.get("to_distinct_key_count"),
+                }
             # Discard step1_res rows immediately after extracting aggregate integers
             del step1_res
 
@@ -1304,6 +1392,7 @@ async def probe_fk_candidates(
                     overlap_ratio=0.0,
                     join_matched=False,
                     probe_partitions=probe_partitions,
+                    **key_counts,
                 )
 
             overlap_ratio = round(min(1.0, matched_count / sample_distinct), 4)
@@ -1318,6 +1407,7 @@ async def probe_fk_candidates(
                     overlap_ratio=overlap_ratio,
                     join_matched=False,
                     probe_partitions=probe_partitions,
+                    **key_counts,
                 )
 
             if abort_event.is_set():
@@ -1359,6 +1449,7 @@ async def probe_fk_candidates(
                     matched_count=matched_count,
                     overlap_ratio=overlap_ratio,
                     probe_partitions=probe_partitions,
+                    **key_counts,
                 )
 
             join_matched = len(step2_res.rows) > 0
@@ -1375,6 +1466,7 @@ async def probe_fk_candidates(
                     overlap_ratio=overlap_ratio,
                     join_matched=False,
                     probe_partitions=probe_partitions,
+                    **key_counts,
                 )
 
             return FkProbeOutcome(
@@ -1387,6 +1479,7 @@ async def probe_fk_candidates(
                 overlap_ratio=overlap_ratio,
                 join_matched=True,
                 probe_partitions=probe_partitions,
+                **key_counts,
             )
 
     raw_results = await asyncio.gather(*(_probe_one(cand) for cand in candidates))

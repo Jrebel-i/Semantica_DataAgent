@@ -35,6 +35,7 @@ SCHEDULED_EVOLUTION_PRINCIPAL_ID = "evolution-scheduler"
 QUERY_PROVENANCE_PERMISSION = "history.read_own"
 DOCUMENT_EXTRACTION_VIEW_PERMISSION = "knowledge.read"
 DOCUMENT_EXTRACTION_RECOVER_PERMISSION = "knowledge.publish"
+RELATIONSHIP_CARDINALITY_PERMISSION = "knowledge.publish"
 
 MCP_TOOL_PERMISSIONS: dict[str, str] = {
     "describe_tables": "knowledge.read",

@@ -725,6 +725,99 @@ def execute(store, query, parameters):
     return result["records"]
 
 
+KnownCardinality = Literal["one_to_one", "one_to_many", "many_to_one", "many_to_many"]
+KNOWN_CARDINALITIES = get_args(KnownCardinality)
+
+
+def reverse_cardinality(cardinality: str) -> str:
+    return {"one_to_many": "many_to_one", "many_to_one": "one_to_many"}.get(
+        cardinality, cardinality
+    )
+
+
+def cardinality_review_item(edge):
+    relation = edge["relationship"]
+    return {
+        "ref": relation["ref"],
+        "from_ref": edge["left_ref"],
+        "to_ref": edge["right_ref"],
+        "from_columns": relation["from_columns"],
+        "to_columns": relation["to_columns"],
+        "cardinality": relation.get("cardinality") or "unknown",
+        "cardinality_source": relation.get("cardinality_source"),
+    }
+
+
+def pending_relationship_cardinalities(scope, offset: int, limit: int) -> list[dict]:
+    rows = execute(
+        read_graph(scope.values),
+        """MATCH (a:SDATable {generation:$generation})-[r:RELATES_TO]->
+                 (b:SDATable {generation:$generation})
+        WHERE r.ref IS NOT NULL AND (
+            r.cardinality_source = 'probed' OR r.cardinality IS NULL
+            OR NOT (r.cardinality IN $known)
+        )
+        RETURN a.ref AS left_ref, b.ref AS right_ref,
+               r {.ref, .from_columns, .to_columns, .cardinality, .cardinality_source}
+               AS relationship
+        ORDER BY r.ref SKIP $offset LIMIT $limit""",
+        {
+            "generation": scope.generation,
+            "known": list(KNOWN_CARDINALITIES),
+            "offset": offset,
+            "limit": limit,
+        },
+    )
+    return [cardinality_review_item(row) for row in rows]
+
+
+def declare_relationship_cardinalities(
+    scope, declarations: list[dict]
+) -> tuple[list[str], list[str]]:
+    """Confirm pending edges as one batch while preserving known cardinalities."""
+    rows = execute(
+        read_graph(scope.values),
+        """UNWIND $declarations AS declaration
+        OPTIONAL MATCH (:SDATable {generation:$generation})
+                       -[r:RELATES_TO {ref:declaration.ref}]->
+                       (:SDATable {generation:$generation})
+        WITH declaration, collect(r) AS edges
+        ORDER BY declaration.ref
+        WITH collect({declaration: declaration, edge: head(edges)}) AS matches,
+             collect(CASE WHEN size(edges) <> 1 THEN declaration.ref END) AS unresolved
+        WITH CASE WHEN size(unresolved) = 0 THEN matches ELSE [] END AS eligible, unresolved
+        FOREACH (item IN eligible |
+            FOREACH (edge IN [item.edge] | SET edge.cardinality = edge.cardinality)
+        )
+        WITH eligible, unresolved, [
+            item IN eligible
+            WHERE item.edge.cardinality IN $known
+            AND coalesce(item.edge.cardinality_source, '') <> 'probed'
+            AND NOT (
+                coalesce(item.edge.cardinality_source, '') = 'declared'
+                AND item.edge.cardinality = item.declaration.cardinality
+            )
+            | item.declaration.ref
+        ] AS conflicts
+        FOREACH (item IN CASE WHEN size(conflicts) = 0 THEN eligible ELSE [] END |
+            FOREACH (edge IN [item.edge] |
+                SET edge.cardinality = item.declaration.cardinality,
+                    edge.cardinality_source = 'declared'
+            )
+        )
+        RETURN unresolved, conflicts""",
+        {
+            "generation": scope.generation,
+            "declarations": declarations,
+            "known": list(KNOWN_CARDINALITIES),
+        },
+    )
+    # The first SET takes the relationship lock before the check, including on retry.
+    if not rows:
+        return sorted(row["ref"] for row in declarations), []
+    return sorted(rows[0]["unresolved"]), sorted(rows[0]["conflicts"])
+
+
 def embed(values, texts, stats=None):
     _count_round_trip("embedding")
     return embedding_embed(values, texts, stats)

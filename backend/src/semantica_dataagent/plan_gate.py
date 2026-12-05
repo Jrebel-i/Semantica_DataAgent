@@ -502,16 +502,15 @@ def _join_cardinalities(join, left, right, refs, columns, relationships, declare
             if not required or not required <= origins.keys():
                 continue
             cardinality = relation.get("cardinality", "unknown")
+            if relation.get("cardinality_source") == "probed":
+                cardinality = "unknown"
             if reverse:
-                cardinality = {
-                    "one_to_many": "many_to_one",
-                    "many_to_one": "one_to_many",
-                }.get(cardinality, cardinality)
-            matches.append((cardinality, {origins[key] for key in required}))
+                cardinality = knowledge.reverse_cardinality(cardinality)
+            matches.append((cardinality, {origins[key] for key in required}, edge))
             if relation["ref"] in declared_refs:
                 matched_declared.add(endpoints)
     if (joined_endpoints & declared_pairs) - matched_declared:
-        return [("unknown", set())]
+        return [*matches, ("unknown", set(), None)]
     return matches
 
 
@@ -531,9 +530,9 @@ def _check_joins(scopes, refs, columns, relationships, metric_tables, declared_r
                 *(_source_refs(scope.sources[name], refs) for name in left_aliases)
             )
             candidates = [
-                (scope.sources[left_alias], cardinality, keys)
+                (scope.sources[left_alias], cardinality, keys, edge)
                 for left_alias in left_aliases
-                for cardinality, keys in _join_cardinalities(
+                for cardinality, keys, edge in _join_cardinalities(
                     join,
                     (left_alias, scope.sources[left_alias]),
                     (alias, right),
@@ -544,16 +543,24 @@ def _check_joins(scopes, refs, columns, relationships, metric_tables, declared_r
                 )
             ]
             if not candidates or any(
-                cardinality
-                not in {"one_to_one", "one_to_many", "many_to_one", "many_to_many"}
-                for _, cardinality, _ in candidates
+                cardinality not in knowledge.KNOWN_CARDINALITIES
+                for _, cardinality, _, _ in candidates
             ):
+                confirmable = {
+                    edge["relationship"]["ref"]: knowledge.cardinality_review_item(edge)
+                    for _, cardinality, _, edge in candidates
+                    if edge is not None
+                    and cardinality not in knowledge.KNOWN_CARDINALITIES
+                }
                 _reject(
                     "cardinality_unknown",
                     "JOIN 缺少已确认的关系基数",
                     relationship_refs=sorted(declared_refs),
+                    confirmable_relationships=[
+                        confirmable[ref] for ref in sorted(confirmable)
+                    ],
                 )
-            for left_source, cardinality, keys in candidates:
+            for left_source, cardinality, keys, _ in candidates:
                 right_refs = _source_refs(right, refs)
                 left_keys = {a for a, _ in keys}
                 right_keys = {b for _, b in keys}
@@ -740,6 +747,7 @@ def resolve_plan_bindings(
             "cardinality_unknown",
             "指标声明的关系未出现在已发布 JOIN 路径中",
             relationship_refs=sorted(declared_refs - relationship_refs),
+            confirmable_relationships=[],
         )
     _check_joins(scopes, refs, columns, relationships, metric_tables, declared_refs)
     return bindings, list(dict.fromkeys(warnings))
