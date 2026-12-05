@@ -947,6 +947,14 @@ def _build_bounded_side_subquery(
     return _subquery(inner, alias)
 
 
+class _DorisProbeGenerator(Doris.Generator):
+    # Doris supports native FULL OUTER JOIN, unlike the inherited MySQL SELECT rewrite.
+    TRANSFORMS = {  # noqa: RUF012 - SQLGlot's generator expects a class dispatch table.
+        **Doris.Generator.TRANSFORMS,
+        exp.Select: Doris.Generator.select_sql,
+    }
+
+
 def build_inclusion_probe_sql(
     candidate: FkCandidate,
     *,
@@ -981,7 +989,16 @@ def build_inclusion_probe_sql(
     def grouped_keys(raw, alias):
         keys = [build_column_node(key) for key in key_cols]
         return _subquery(
-            exp.select(*keys, exp.alias_(exp.Count(this=exp.Star()), "key_rows"))
+            exp.select(
+                *keys,
+                exp.alias_(
+                    exp.Window(this=exp.Count(this=exp.Star())), "distinct_keys"
+                ),
+                exp.alias_(
+                    exp.Window(this=exp.Sum(this=exp.Count(this=exp.Star()))),
+                    "valid_rows",
+                ),
+            )
             .from_(raw)
             .group_by(*keys),
             alias,
@@ -989,55 +1006,73 @@ def build_inclusion_probe_sql(
 
     child = grouped_keys(child_raw, "c")
     parent = grouped_keys(parent_raw, "p")
+    child_keys = [build_column_node(key, table_alias="c") for key in key_cols]
+    parent_keys = [build_column_node(key, table_alias="p") for key in key_cols]
     on = exp.and_(
         *(
-            exp.EQ(
-                this=build_column_node(key, table_alias="c"),
-                expression=build_column_node(key, table_alias="p"),
-            )
-            for key in key_cols
+            exp.EQ(this=c.copy(), expression=p.copy())
+            for c, p in zip(child_keys, parent_keys, strict=True)
         )
     )
-    child_key = build_column_node("k0", table_alias="c")
-    parent_key = build_column_node("k0", table_alias="p")
     matched = exp.Case(
         ifs=[
             exp.If(
                 this=exp.and_(
-                    exp.Not(this=exp.Is(this=child_key.copy(), expression=exp.Null())),
-                    exp.Not(this=exp.Is(this=parent_key.copy(), expression=exp.Null())),
+                    exp.Not(
+                        this=exp.Is(this=child_keys[0].copy(), expression=exp.Null())
+                    ),
+                    exp.Not(
+                        this=exp.Is(this=parent_keys[0].copy(), expression=exp.Null())
+                    ),
                 ),
                 true=exp.Literal.number(1),
             )
         ],
         default=exp.Literal.number(0),
     )
-    # Aggregating each key before joining prevents duplicate keys from inflating counts.
-    query = (
+    side_totals = {
+        "sample_distinct_count": ("c", "distinct_keys"),
+        "from_valid_row_count": ("c", "valid_rows"),
+        "to_valid_row_count": ("p", "valid_rows"),
+        "to_distinct_key_count": ("p", "distinct_keys"),
+    }
+    # A cast in the JOIN can match one source key to several target keys. Count
+    # containment once per source key and read totals computed before joining.
+    per_child_key = _subquery(
         exp.select(
-            exp.alias_(exp.Count(this=child_key), "sample_distinct_count", quoted=True),
-            exp.alias_(exp.Sum(this=matched), "matched_count", quoted=True),
-            exp.alias_(
-                exp.Sum(this=build_column_node("key_rows", table_alias="c")),
-                "from_valid_row_count",
-                quoted=True,
+            *(
+                exp.alias_(
+                    exp.Max(this=build_column_node(column, table_alias=side)), name
+                )
+                for name, (side, column) in side_totals.items()
             ),
-            exp.alias_(
-                exp.Sum(this=build_column_node("key_rows", table_alias="p")),
-                "to_valid_row_count",
-                quoted=True,
-            ),
-            exp.alias_(
-                exp.Count(this=parent_key), "to_distinct_key_count", quoted=True
-            ),
+            exp.alias_(exp.Max(this=matched), "matched"),
         )
         .from_(child)
         .join(parent, on=on, join_type="FULL OUTER")
+        .group_by(*child_keys),
+        "key_matches",
+    )
+    query = (
+        exp.select(
+            exp.alias_(
+                exp.Max(this=build_column_node("sample_distinct_count")),
+                "sample_distinct_count",
+                quoted=True,
+            ),
+            exp.alias_(
+                exp.Sum(this=build_column_node("matched")), "matched_count", quoted=True
+            ),
+            *(
+                exp.alias_(exp.Max(this=build_column_node(name)), name, quoted=True)
+                for name in side_totals
+                if name != "sample_distinct_count"
+            ),
+        )
+        .from_(per_child_key)
         .limit(1)
     )
-    # Doris supports FULL OUTER JOIN. Its SQLGlot generator inherits MySQL's
-    # UNION rewrite, which would apply LIMIT to two separate aggregate rows.
-    sql = Doris().generator().select_sql(query)
+    sql = _DorisProbeGenerator(dialect=Doris()).generate(query)
     ensure_readonly_select_sql(sql, dialect="doris", require_limit=True)
     return sql
 

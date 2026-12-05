@@ -505,10 +505,7 @@ def _join_cardinalities(join, left, right, refs, columns, relationships, declare
             if relation.get("cardinality_source") == "probed":
                 cardinality = "unknown"
             if reverse:
-                cardinality = {
-                    "one_to_many": "many_to_one",
-                    "many_to_one": "one_to_many",
-                }.get(cardinality, cardinality)
+                cardinality = knowledge.reverse_cardinality(cardinality)
             matches.append((cardinality, {origins[key] for key in required}, edge))
             if relation["ref"] in declared_refs:
                 matched_declared.add(endpoints)

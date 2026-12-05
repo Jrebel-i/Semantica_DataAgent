@@ -1168,7 +1168,7 @@ def declare_cardinalities(
     refs = [item.ref for item in body.declarations]
     if len(refs) != len(set(refs)):
         raise HTTPException(status_code=422, detail="Duplicate relationship refs")
-    unresolved = knowledge.declare_relationship_cardinalities(
+    unresolved, conflicts = knowledge.declare_relationship_cardinalities(
         scope, [item.model_dump() for item in body.declarations]
     )
     if unresolved:
@@ -1177,6 +1177,14 @@ def declare_cardinalities(
             detail={
                 "code": "relationship_ref_unresolved",
                 "relationship_refs": unresolved,
+            },
+        )
+    if conflicts:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "relationship_cardinality_already_confirmed",
+                "relationship_refs": conflicts,
             },
         )
     return {"generation": scope.generation, "relationship_refs": refs}

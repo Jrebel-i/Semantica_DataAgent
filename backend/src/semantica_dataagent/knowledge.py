@@ -729,6 +729,12 @@ KnownCardinality = Literal["one_to_one", "one_to_many", "many_to_one", "many_to_
 KNOWN_CARDINALITIES = get_args(KnownCardinality)
 
 
+def reverse_cardinality(cardinality: str) -> str:
+    return {"one_to_many": "many_to_one", "many_to_one": "one_to_many"}.get(
+        cardinality, cardinality
+    )
+
+
 def cardinality_review_item(edge):
     relation = edge["relationship"]
     return {
@@ -765,8 +771,10 @@ def pending_relationship_cardinalities(scope, offset: int, limit: int) -> list[d
     return [cardinality_review_item(row) for row in rows]
 
 
-def declare_relationship_cardinalities(scope, declarations: list[dict]) -> list[str]:
-    """Write the whole batch only when each ref resolves to exactly one published edge."""
+def declare_relationship_cardinalities(
+    scope, declarations: list[dict]
+) -> tuple[list[str], list[str]]:
+    """Confirm pending edges as one batch while preserving known cardinalities."""
     rows = execute(
         read_graph(scope.values),
         """UNWIND $declarations AS declaration
@@ -774,22 +782,40 @@ def declare_relationship_cardinalities(scope, declarations: list[dict]) -> list[
                        -[r:RELATES_TO {ref:declaration.ref}]->
                        (:SDATable {generation:$generation})
         WITH declaration, collect(r) AS edges
-        WITH collect({declaration: declaration, edges: edges}) AS matches,
+        ORDER BY declaration.ref
+        WITH collect({declaration: declaration, edge: head(edges)}) AS matches,
              collect(CASE WHEN size(edges) <> 1 THEN declaration.ref END) AS unresolved
-        FOREACH (item IN CASE WHEN size(unresolved) = 0 THEN matches ELSE [] END |
-            FOREACH (edge IN item.edges |
+        WITH CASE WHEN size(unresolved) = 0 THEN matches ELSE [] END AS eligible, unresolved
+        FOREACH (item IN eligible |
+            FOREACH (edge IN [item.edge] | SET edge.cardinality = edge.cardinality)
+        )
+        WITH eligible, unresolved, [
+            item IN eligible
+            WHERE item.edge.cardinality IN $known
+            AND coalesce(item.edge.cardinality_source, '') <> 'probed'
+            AND NOT (
+                coalesce(item.edge.cardinality_source, '') = 'declared'
+                AND item.edge.cardinality = item.declaration.cardinality
+            )
+            | item.declaration.ref
+        ] AS conflicts
+        FOREACH (item IN CASE WHEN size(conflicts) = 0 THEN eligible ELSE [] END |
+            FOREACH (edge IN [item.edge] |
                 SET edge.cardinality = item.declaration.cardinality,
                     edge.cardinality_source = 'declared'
             )
         )
-        RETURN unresolved""",
-        {"generation": scope.generation, "declarations": declarations},
+        RETURN unresolved, conflicts""",
+        {
+            "generation": scope.generation,
+            "declarations": declarations,
+            "known": list(KNOWN_CARDINALITIES),
+        },
     )
-    return (
-        sorted(rows[0]["unresolved"])
-        if rows
-        else sorted(row["ref"] for row in declarations)
-    )
+    # The first SET takes the relationship lock before the check, including on retry.
+    if not rows:
+        return sorted(row["ref"] for row in declarations), []
+    return sorted(rows[0]["unresolved"]), sorted(rows[0]["conflicts"])
 
 
 def embed(values, texts, stats=None):

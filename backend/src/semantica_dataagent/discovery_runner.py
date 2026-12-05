@@ -1035,10 +1035,7 @@ def _enrich_proposal_evidence(
                 covered_fk_pairs.add(outcome.candidate.normalized_pair_key())
                 cardinality = outcome.cardinality
                 if reverse:
-                    cardinality = {
-                        "one_to_many": "many_to_one",
-                        "many_to_one": "one_to_many",
-                    }.get(cardinality, cardinality)
+                    cardinality = knowledge.reverse_cardinality(cardinality)
                 updated_relationships[key] = {
                     **rel_entry,
                     "cardinality": cardinality,

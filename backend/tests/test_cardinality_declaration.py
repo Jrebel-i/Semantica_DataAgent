@@ -59,6 +59,47 @@ def test_probe_counts_valid_rows_and_distinct_composite_keys():
         }
 
 
+def test_probe_counts_each_side_before_mixed_type_matches():
+    candidate = FkCandidate(
+        "shop.orders",
+        None,
+        "shop",
+        "orders",
+        ["id"],
+        "shop.items",
+        None,
+        "shop",
+        "items",
+        ["order_id"],
+    )
+    sql = build_inclusion_probe_sql(
+        candidate,
+        from_partitions=[],
+        to_partitions=[],
+        sample_limit=10,
+        from_is_partitioned=False,
+        to_is_partitioned=False,
+    )
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.executescript("""
+            ATTACH ':memory:' AS shop;
+            CREATE TABLE shop.orders (id INT);
+            CREATE TABLE shop.items (order_id TEXT);
+            INSERT INTO shop.orders VALUES (1);
+            INSERT INTO shop.items VALUES ('1'), ('01'), ('1');
+        """)
+        cursor = db.execute(sql)
+        assert dict(
+            zip((column[0] for column in cursor.description), cursor.fetchone())
+        ) == {
+            "sample_distinct_count": 1,
+            "matched_count": 1,
+            "from_valid_row_count": 1,
+            "to_valid_row_count": 3,
+            "to_distinct_key_count": 2,
+        }
+
+
 @pytest.mark.parametrize(
     "source, cardinality", [(None, None), ("probed", "one_to_one")]
 )
@@ -176,12 +217,19 @@ def test_admin_declaration_validates_refs_and_changes_next_plan(
         assert parameters["generation"] == "published_orders"
         declarations = parameters["declarations"]
         missing = [item["ref"] for item in declarations if item["ref"] != REF]
-        if not missing:
+        conflicts = [
+            item["ref"]
+            for item in declarations
+            if item["ref"] == REF
+            and relation["cardinality_source"] == "declared"
+            and item["cardinality"] != relation["cardinality"]
+        ]
+        if not missing and not conflicts:
             relation.update(
                 cardinality=declarations[0]["cardinality"],
                 cardinality_source="declared",
             )
-        return [{"unresolved": missing}]
+        return [{"unresolved": missing, "conflicts": conflicts}]
 
     monkeypatch.setattr(knowledge, "execute", execute)
     c, headers = client
@@ -216,5 +264,12 @@ def test_admin_declaration_validates_refs_and_changes_next_plan(
         "relationship_refs": [REF],
     }
     assert relation["cardinality_source"] == "declared"
+    conflict = c.post(
+        PATH,
+        headers=headers,
+        json={"declarations": [{**declaration, "cardinality": "one_to_many"}]},
+    )
+    assert conflict.status_code == 409, conflict.text
+    assert conflict.json()["detail"]["relationship_refs"] == [REF]
     plan = _plan(client, JOIN)
     assert plan.status_code == 200, plan.text
