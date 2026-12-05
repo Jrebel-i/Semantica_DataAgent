@@ -26,7 +26,6 @@ _PRESETS = [
             "evolution.manage",
             "executor.manage",
             "history.read_own",
-            "impact.acknowledge",
             "knowledge.edit",
             "knowledge.publish",
             "knowledge.query",
@@ -54,7 +53,6 @@ _PRESETS = [
             "correction.review",
             "correction.submit",
             "history.read_own",
-            "impact.acknowledge",
             "knowledge.edit",
             "knowledge.publish",
             "knowledge.query",
@@ -71,7 +69,6 @@ _PRESETS = [
         [
             "correction.submit",
             "history.read_own",
-            "impact.acknowledge",
             "knowledge.query",
             "knowledge.read",
             "member.manage",

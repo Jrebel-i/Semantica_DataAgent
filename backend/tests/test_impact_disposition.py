@@ -2,9 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
+from alembic import command
+from alembic.config import Config
+from alembic.script import ScriptDirectory
 
 from semantica_dataagent import (
     change_impact_service as impact,
@@ -14,6 +20,9 @@ from semantica_dataagent import (
     knowledge,
     knowledge_synthesizer,
     query_api,
+)
+from semantica_dataagent import (
+    db as models,
 )
 from semantica_dataagent.db import (
     Build,
@@ -43,6 +52,13 @@ DEPENDENCIES = [
         "metric_refs": [METRIC],
     }
 ]
+IMPACT_ACKNOWLEDGE = "impact.acknowledge"
+ACKNOWLEDGE_ROLES = (
+    "platform_admin",
+    "knowledge_maintainer",
+    "project_manager",
+    "legacy_project_admin_capabilities",
+)
 
 
 def _artifact(fields, sql):
@@ -70,6 +86,35 @@ datasets:
         tasks=[{"name": "orders:load", "sql": sql}],
         table_count=1,
     )
+
+
+def _migration_config(db_path: Path) -> Config:
+    config = Config()
+    config.set_main_option(
+        "script_location", str(Path(models.__file__).parent / "migrations")
+    )
+    config.set_main_option("sqlalchemy.url", f"sqlite:///{db_path}")
+    return config
+
+
+def _role_permissions(db_path: Path) -> dict[str, list[str]]:
+    with sqlite3.connect(db_path) as conn:
+        return {
+            role_id: json.loads(permissions)
+            for role_id, permissions in conn.execute(
+                "SELECT id, permissions FROM roles"
+            )
+        }
+
+
+def _insert_role(db_path: Path, role_id: str, permissions: list[str]) -> None:
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "INSERT INTO roles "
+            "(id, name, scope, preset, delegatable, permissions, created_at, updated_at) "
+            "VALUES (?, ?, 'project', 0, 0, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
+            (role_id, role_id, json.dumps(permissions)),
+        )
 
 
 class _Graph:
@@ -680,3 +725,66 @@ def test_query_plan_and_execution_attach_stale_warning(env, monkeypatch):
     )
     assert executed.status_code == 200, executed.text
     assert executed.json()["warnings"] == plan.json()["warnings"]
+
+
+def test_0067_grants_acknowledge_on_empty_upgrade_to_single_head(tmp_path):
+    db_path = tmp_path / "empty.db"
+    config = _migration_config(db_path)
+
+    command.upgrade(config, "head")
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("0067",)
+        ]
+    assert ScriptDirectory.from_config(config).get_heads() == ["0067"]
+    roles = _role_permissions(db_path)
+    for role_id in ACKNOWLEDGE_ROLES[:-1]:
+        assert roles[role_id].count(IMPACT_ACKNOWLEDGE) == 1
+    assert IMPACT_ACKNOWLEDGE not in roles["platform_user"]
+
+
+def test_0067_grants_legacy_admin_and_skips_existing_permission(tmp_path):
+    db_path = tmp_path / "legacy.db"
+    config = _migration_config(db_path)
+    command.upgrade(config, "0066")
+    roles = _role_permissions(db_path)
+    roles["knowledge_maintainer"].append(IMPACT_ACKNOWLEDGE)
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "UPDATE roles SET permissions = ? WHERE id = 'knowledge_maintainer'",
+            (json.dumps(roles["knowledge_maintainer"]),),
+        )
+    _insert_role(db_path, "legacy_member_capabilities", ["sql.execute"])
+    _insert_role(db_path, "legacy_project_admin_capabilities", ["build.run"])
+
+    command.upgrade(config, "head")
+
+    roles = _role_permissions(db_path)
+    assert roles["knowledge_maintainer"].count(IMPACT_ACKNOWLEDGE) == 1
+    assert roles["legacy_project_admin_capabilities"].count(IMPACT_ACKNOWLEDGE) == 1
+    assert IMPACT_ACKNOWLEDGE not in roles["legacy_member_capabilities"]
+
+
+def test_0067_downgrade_removes_acknowledge_and_reupgrade_is_idempotent(tmp_path):
+    db_path = tmp_path / "downgrade.db"
+    config = _migration_config(db_path)
+    command.upgrade(config, "0066")
+    _insert_role(db_path, "legacy_project_admin_capabilities", ["build.run"])
+    command.upgrade(config, "head")
+
+    for role_id in ACKNOWLEDGE_ROLES:
+        assert _role_permissions(db_path)[role_id].count(IMPACT_ACKNOWLEDGE) == 1
+
+    command.downgrade(config, "-1")
+
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("0066",)
+        ]
+    for role_id in ACKNOWLEDGE_ROLES:
+        assert IMPACT_ACKNOWLEDGE not in _role_permissions(db_path)[role_id]
+
+    command.upgrade(config, "0067")
+    for role_id in ACKNOWLEDGE_ROLES:
+        assert _role_permissions(db_path)[role_id].count(IMPACT_ACKNOWLEDGE) == 1
