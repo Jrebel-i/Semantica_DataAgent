@@ -735,6 +735,18 @@ def _read_settings(db, project_id: str = DEFAULT_PROJECT_ID) -> dict[str, str]:
     return values
 
 
+def impact_lineage_max_depth(values: Mapping[str, Any]) -> int:
+    """Read the impact traversal limit, with a deploy-time default override."""
+    raw = values.get("impact_lineage_max_depth") or os.environ.get(
+        "DATAAGENT_IMPACT_LINEAGE_MAX_DEPTH", "2"
+    )
+    try:
+        depth = int(raw)
+    except (TypeError, ValueError):
+        return 2
+    return depth if depth >= 1 else 2
+
+
 def normalize_values(values: Mapping[str, Any]) -> dict[str, Any]:
     """Apply the defaults and secret handling previously done by settings()."""
     result = dict(values)
