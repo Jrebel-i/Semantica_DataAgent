@@ -5,6 +5,7 @@ import json
 import socket
 
 import httpx
+import jsonschema
 import pytest
 from mcp.server.fastmcp import FastMCP
 from mcp.shared.memory import create_connected_server_and_client_session
@@ -76,6 +77,65 @@ def call_registered(server, name, arguments):
         ).root
 
     return asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ("tool_name", "arguments"),
+    [
+        ("describe_tables", {"names": ["shop.orders"]}),
+        ("search_knowledge", {"query": "load_orders", "scope": "all"}),
+        ("lookup_dim_values", {"table": "shop.orders", "keyword": "paid"}),
+        ("list_categories", {}),
+        ("get_lineage", {"table": "shop.orders"}),
+    ],
+)
+@pytest.mark.parametrize("oversized", [False, True], ids=["items", "chars"])
+def test_registered_list_output_schema_accepts_pages(
+    monkeypatch, tool_name, arguments, oversized
+):
+    from semantica_dataagent import app
+    from semantica_dataagent.mcp_contract import PAGE_CHARS
+
+    sql = "SELECT * FROM shop.orders -- 订单"
+    if oversized:
+        sql += "x" * PAGE_CHARS
+    rows = [{"ref": "task:load_orders", "sql": sql}]
+    monkeypatch.setattr(app, f"_{tool_name}", lambda *args, **kwargs: rows)
+    server = app.create_mcp()
+
+    async def registered_schema():
+        async with create_connected_server_and_client_session(server) as client:
+            tools = (await client.list_tools()).tools
+        return next(tool.outputSchema for tool in tools if tool.name == tool_name)
+
+    schema = asyncio.run(registered_schema())
+    assert schema is not None
+    first = call_registered(server, tool_name, arguments)
+    assert not first.isError
+    body = first.structuredContent
+    jsonschema.validate(body, schema)
+
+    if not oversized:
+        assert body == {"result": rows}
+        assert [part.text.encode() for part in first.content] == [
+            (
+                '{"result": [{"ref": "task:load_orders", "sql": '
+                '"SELECT * FROM shop.orders -- 订单"}]}'
+            ).encode()
+        ]
+        return
+
+    raw = json.dumps(rows, ensure_ascii=False)
+    cursor = body["next_cursor"]
+    assert body == {
+        "result_fragment": raw[:PAGE_CHARS],
+        "truncated": True,
+        "next_cursor": cursor,
+    }
+    last = call_registered(server, tool_name, {**arguments, "cursor": cursor})
+    assert not last.isError
+    jsonschema.validate(last.structuredContent, schema)
+    assert last.structuredContent == {"result_fragment": raw[PAGE_CHARS:]}
 
 
 @pytest.fixture
