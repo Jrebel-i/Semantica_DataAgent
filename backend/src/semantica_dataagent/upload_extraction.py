@@ -1,0 +1,647 @@
+"""Durable extraction of Markdown uploads from published knowledge snapshots."""
+
+from __future__ import annotations
+
+import asyncio
+import fcntl
+import hashlib
+import json
+import logging
+import math
+import os
+from collections import defaultdict
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, computed_field
+from sqlalchemy import or_, select, text, update
+from sqlalchemy.dialects.sqlite import insert
+
+from . import discovery_doc_source, knowledge, project_context
+from .api_time import UtcDatetime
+from .db import (
+    Build,
+    CorrectionBatchBuild,
+    KnowledgeGeneration,
+    Project,
+    Setting,
+    generation_pointer,
+    sessions,
+)
+from .db import (
+    DocumentExtractionJob as Job,
+)
+from .db import (
+    DocumentExtractionWatermark as Watermark,
+)
+from .permissions import authorize_background_initiator
+from .semantic_overrides import scrub_document_model_text
+from .source_directory import git, preview_repository
+
+LOGGER = logging.getLogger(__name__)
+RECOVERY_AGE_KEY = "document_extraction_recover_after_hours"
+DEFAULT_RECOVERY_AGE_HOURS = 24.0
+_UPLOAD_JOURNAL = "dataagent-document-extraction.json"
+
+
+class JobView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    source_commit: str
+    doc_path: str
+    status: Literal["pending", "queued", "running", "succeeded", "failed", "skipped"]
+    generation: str | None
+    batch_id: str | None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+    message: str | None
+
+    @computed_field
+    @property
+    def stage(self) -> str:
+        if self.status == "pending":
+            return "build"
+        return "extraction"
+
+
+class RecoveryResult(BaseModel):
+    queued: int
+
+
+def record_upload(
+    project_id: str, commit: str, documents: dict[str, bytes], requester_id: str
+) -> None:
+    _record_hashes(
+        project_id,
+        commit,
+        {path: hashlib.sha256(data).hexdigest() for path, data in documents.items()},
+        requester_id,
+    )
+
+
+def _record_hashes(
+    project_id: str, commit: str, documents: dict[str, str], requester_id: str
+) -> None:
+    if not documents:
+        return
+    now = datetime.now(UTC)
+    with sessions().begin() as db:
+        db.execute(
+            insert(Job).on_conflict_do_nothing(
+                index_elements=["project_id", "source_commit", "doc_path"]
+            ),
+            [
+                {
+                    "project_id": project_id,
+                    "source_commit": commit,
+                    "doc_path": path,
+                    "document_sha256": digest,
+                    "requester_id": requester_id,
+                    "status": "pending",
+                    "created_at": now,
+                    "updated_at": now,
+                }
+                for path, digest in documents.items()
+            ],
+        )
+
+
+def prepare_upload(
+    root: Path,
+    project_id: str,
+    documents: dict[str, bytes],
+    requester_id: str,
+    author: str,
+    category: str,
+) -> None:
+    """Write the upload intent under the source repository lock, before Git changes."""
+    journal = root / ".git" / _UPLOAD_JOURNAL
+    intent = {
+        "parent": _head(root),
+        "project_id": project_id,
+        "requester_id": requester_id,
+        "author": author,
+        "subject_prefix": f"上传知识类 {category}：",
+        "documents": {
+            path: hashlib.sha256(data).hexdigest() for path, data in documents.items()
+        },
+    }
+    if journal.exists():
+        raise ValueError("A previous Markdown upload still needs reconciliation")
+    temp = journal.with_suffix(".new")
+    temp.write_text(json.dumps(intent), encoding="utf-8")
+    temp.replace(journal)
+
+
+def _head(root: Path) -> str | None:
+    try:
+        return git(root, "rev-parse", "--verify", "HEAD").decode().strip()
+    except ValueError:
+        branch = git(root, "symbolic-ref", "--quiet", "HEAD").decode().strip()
+        if git(root, "for-each-ref", "--format=%(refname)", branch):
+            raise
+        return None
+
+
+def reconcile_upload(root: Path, project_id: str, commit: str | None = None) -> None:
+    """Replay an upload interrupted after Git commit and before SQLite registration.
+
+    The repository lock serializes application writers. When the caller lost the
+    return value, verify the first child of the pre-upload HEAD, its upload
+    metadata and all Markdown blobs before accepting it.
+    """
+    journal = root / ".git" / _UPLOAD_JOURNAL
+    try:
+        intent = json.loads(journal.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return
+    if intent["project_id"] != project_id:
+        raise ValueError("Markdown upload journal belongs to another project")
+    if commit is None:
+        head = _head(root)
+        parent = intent["parent"]
+        if head is None or head == parent:
+            journal.unlink()
+            return
+        if parent is not None and not _is_ancestor(root, parent, head):
+            return
+        commits = (
+            git(
+                root,
+                "rev-list",
+                "--first-parent",
+                "--reverse",
+                f"{parent}..{head}" if parent else head,
+            )
+            .decode()
+            .splitlines()
+        )
+        commit = commits[0]
+        actual_parent, author, subject = (
+            git(
+                root,
+                "show",
+                "-s",
+                "--format=%P%x00%an%x00%s",
+                commit,
+            )
+            .decode()
+            .rstrip("\n")
+            .split("\x00", 2)
+        )
+        if (
+            actual_parent != (parent or "")
+            or author != intent["author"]
+            or not subject.startswith(intent["subject_prefix"])
+        ):
+            journal.unlink()
+            return
+        for path, digest in intent["documents"].items():
+            try:
+                blob = git(root, "show", f"{commit}:{path}")
+            except ValueError:
+                return
+            if hashlib.sha256(blob).hexdigest() != digest:
+                journal.unlink()
+                return
+    _record_hashes(
+        intent["project_id"], commit, intent["documents"], intent["requester_id"]
+    )
+    journal.unlink()
+
+
+def reconcile_project(project_id: str) -> None:
+    directory = project_context.source_directory_value(project_id)
+    if directory and (Path(directory) / ".git" / _UPLOAD_JOURNAL).is_file():
+        with preview_repository(directory) as root:
+            reconcile_upload(root, project_id)
+
+
+def reconcile_interrupted_uploads() -> None:
+    with sessions()() as db:
+        projects = db.scalars(select(Project.id)).all()
+    for project in projects:
+        try:
+            reconcile_project(project)
+        except Exception:
+            LOGGER.exception(
+                "Could not reconcile interrupted Markdown upload for %s", project
+            )
+
+
+def list_jobs(project_id: str, before: int | None, limit: int) -> list[JobView]:
+    with sessions()() as db:
+        query = select(Job).where(Job.project_id == project_id)
+        if before is not None:
+            query = query.where(Job.id < before)
+        return [
+            JobView.model_validate(row)
+            for row in db.scalars(query.order_by(Job.id.desc()).limit(limit))
+        ]
+
+
+def _is_ancestor(root: str | None, earlier: str, later: str) -> bool:
+    if earlier == later:
+        return True
+    if not root:
+        return False
+    try:
+        return git(root, "merge-base", earlier, later).decode().strip() == earlier
+    except (OSError, ValueError):
+        return False
+
+
+def _published_builds(db, project_id: str):
+    return (
+        db.query(Build)
+        .join(KnowledgeGeneration, KnowledgeGeneration.build_id == Build.id)
+        .filter(
+            Build.project_id == project_id,
+            Build.status == "succeeded",
+            Build.source_commit.is_not(None),
+            KnowledgeGeneration.name == Build.generation,
+            KnowledgeGeneration.project_id == project_id,
+            KnowledgeGeneration.deleting.is_(False),
+        )
+    )
+
+
+def _eligible_batch(db, job: Job, build: Build, *, exact: bool) -> bool:
+    if job.batch_id is None:
+        return True
+    linkage = db.get(CorrectionBatchBuild, job.batch_id)
+    if linkage is None:
+        return False
+    if exact:
+        return linkage.build_id == build.id
+    # A later snapshot can recover a previously published batch, including
+    # after its original generation has been collected.
+    linked = db.get(Build, linkage.build_id)
+    return (
+        linked is not None
+        and linked.status == "succeeded"
+        and linked.project_id == job.project_id
+        and bool(linked.generation)
+        and bool(linked.source_commit)
+        and _is_ancestor(
+            project_context.source_directory_value(job.project_id),
+            linked.source_commit,
+            build.source_commit,
+        )
+    )
+
+
+def _covered_jobs(
+    project_id: str, *, recover: bool
+) -> list[tuple[int, str, str, str | None]]:
+    """Find published coverage without holding SQLite's writer lock during Git IO."""
+    with sessions()() as db:
+        if project_context.project_is_frozen(project_id, db):
+            return []
+        jobs = db.query(Job).filter(Job.project_id == project_id)
+        builds = _published_builds(db, project_id)
+        first_full_id = db.scalar(
+            select(Build.id)
+            .where(
+                Build.project_id == project_id,
+                Build.status == "succeeded",
+                Build.build_type == "full",
+                Build.generation.is_not(None),
+            )
+            .order_by(Build.id)
+            .limit(1)
+        )
+        if recover:
+            pointer = generation_pointer(db, project_id)
+            if pointer is None:
+                return []
+            builds = builds.filter(Build.generation == pointer.generation)
+            cutoff = datetime.now(UTC) - timedelta(hours=_recovery_age(db))
+            jobs = jobs.filter(
+                (Job.status == "failed")
+                | ((Job.status == "pending") & (Job.created_at <= cutoff))
+            )
+        else:
+            jobs = jobs.filter(Job.status == "pending", Job.build_requested.is_(False))
+            batch_builds = select(CorrectionBatchBuild.build_id).where(
+                CorrectionBatchBuild.batch_id.in_(
+                    jobs.with_entities(Job.batch_id).statement
+                )
+            )
+            builds = builds.filter(
+                or_(
+                    Build.id == first_full_id,
+                    Build.id.in_(batch_builds),
+                    Build.source_commit.in_(
+                        jobs.with_entities(Job.source_commit).statement
+                    ),
+                )
+            )
+        pending = jobs.all()
+        matches = []
+        root = project_context.source_directory_value(project_id)
+        ancestry = {}
+        for build in builds.order_by(Build.id.desc()):
+            hashes = json.loads(build.source_hashes or "{}")
+            remaining = []
+            for job in pending:
+                if hashes.get(job.doc_path) != job.document_sha256:
+                    remaining.append(job)
+                    continue
+                if (
+                    not recover
+                    and job.source_commit != build.source_commit
+                    and build.id != first_full_id
+                    and job.batch_id is None
+                ):
+                    remaining.append(job)
+                    continue
+                commits = (job.source_commit, build.source_commit)
+                if commits not in ancestry:
+                    ancestry[commits] = _is_ancestor(root, *commits)
+                if ancestry[commits] and _eligible_batch(
+                    db, job, build, exact=not recover
+                ):
+                    matches.append((job.id, job.status, build.generation, job.batch_id))
+                else:
+                    remaining.append(job)
+            pending = remaining
+            if not pending:
+                break
+        return matches
+
+
+def parse_recovery_age(value: str) -> float:
+    hours = float(value)
+    if not math.isfinite(hours) or not 0 <= hours <= 24 * 365:
+        raise ValueError("Invalid document extraction recovery age")
+    return hours
+
+
+def _recovery_age(db) -> float:
+    setting = db.get(Setting, RECOVERY_AGE_KEY)
+    if setting is not None:
+        try:
+            return parse_recovery_age(setting.value)
+        except (ValueError, TypeError):
+            pass
+    return DEFAULT_RECOVERY_AGE_HOURS
+
+
+def _enqueue_covered(project_id: str, *, recover: bool) -> int:
+    matches = _covered_jobs(project_id, recover=recover)
+    if not matches:
+        return 0
+    queued = 0
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        if project_context.project_is_frozen(project_id, db):
+            return 0
+        published = dict(
+            _published_builds(db, project_id)
+            .with_entities(Build.generation, Build.id)
+            .all()
+        )
+        pointer = generation_pointer(db, project_id) if recover else None
+        for job_id, status, generation, batch_id in matches:
+            job = db.get(Job, job_id)
+            if (
+                job is None
+                or job.status != status
+                or job.batch_id != batch_id
+                or job.build_requested
+                or generation not in published
+                or (recover and (pointer is None or pointer.generation != generation))
+            ):
+                continue
+            if job.batch_id is not None:
+                linkage = db.get(CorrectionBatchBuild, job.batch_id)
+                if linkage is None or (
+                    not recover and linkage.build_id != published[generation]
+                ):
+                    continue
+            if job.generation != generation:
+                job.cursor = None
+                job.model_batches = {}
+            job.generation = generation
+            job.status = "queued"
+            job.updated_at = datetime.now(UTC)
+            job.message = None
+            queued += 1
+    return queued
+
+
+def post_build_hook() -> int:
+    """Consume published build records as a durable post-build signal."""
+    with sessions()() as db:
+        projects = db.scalars(
+            select(Job.project_id).where(Job.status == "pending").distinct()
+        ).all()
+    queued = 0
+    for project in projects:
+        try:
+            queued += _enqueue_covered(project, recover=False)
+        except Exception:
+            LOGGER.exception(
+                "Could not queue published Markdown uploads for %s", project
+            )
+    return queued
+
+
+def recover(project_id: str) -> RecoveryResult:
+    reconcile_project(project_id)
+    return RecoveryResult(queued=_enqueue_covered(project_id, recover=True))
+
+
+def _scrub_output(value):
+    if isinstance(value, str):
+        return scrub_document_model_text(value)
+    if isinstance(value, list):
+        return [_scrub_output(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            scrub_document_model_text(key): _scrub_output(item)
+            for key, item in value.items()
+        }
+    return value
+
+
+def _process_page(job: Job) -> None:
+    assert job.generation is not None
+    project_id = job.project_id
+    generation = job.generation
+    if not project_context.generation_is_readable(project_id, generation):
+        raise ValueError("Published generation unavailable")
+
+    def watermark_key(chunk):
+        return project_id, generation, job.doc_path, chunk["chunk_ref"]
+
+    def processed(chunk):
+        with sessions()() as db:
+            mark = db.get(Watermark, watermark_key(chunk))
+            return (
+                mark is not None
+                and mark.section == chunk["section"]
+                and mark.chunk_sha256 == chunk["chunk_sha256"]
+                and mark.content_version == chunk["upload_content_version"]
+            )
+
+    def replay_batch(batch, invoke):
+        key = hashlib.sha256(json.dumps(batch, sort_keys=True).encode()).hexdigest()
+        if key in job.model_batches:
+            return job.model_batches[key]
+        output = invoke()
+        if not isinstance(output, dict) or not isinstance(
+            output.get("proposals"), list
+        ):
+            return output
+        output = _scrub_output(output)
+        with sessions().begin() as db:
+            row = db.get(Job, job.id)
+            if row is None:
+                raise ValueError("Extraction job was deleted")
+            job.model_batches = row.model_batches = {**row.model_batches, key: output}
+        return output
+
+    with sessions()() as db:
+        requester = authorize_background_initiator(
+            db,
+            user_id=job.requester_id,
+            permission="knowledge.edit",
+            project_id=project_id,
+        )
+    config = project_context.discovery_config(project_id)
+    page_config = job.model_batches.get("page_config")
+    if page_config is None:
+        page_config = {
+            key: config.get(key)
+            for key in ("doc_source_max_chunks", "doc_source_max_chars")
+        }
+        with sessions().begin() as db:
+            row = db.get(Job, job.id)
+            if row is None:
+                raise ValueError("Extraction job was deleted")
+            job.model_batches = row.model_batches = {"page_config": page_config}
+    config.update(page_config)
+    with project_context.bind_generation(project_id, generation):
+        result = discovery_doc_source.run_document_source(
+            project_id,
+            f"upload:{job.id}",
+            requester,
+            config,
+            knowledge.describe(summary=False, project_id=project_id),
+            llm_fn=None,
+            doc_path=job.doc_path,
+            after_chunk=job.cursor,
+            processed=processed,
+            replay_batch=replay_batch,
+        )
+
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = db.get(Job, job.id)
+        if row is None:
+            return
+        row.updated_at = datetime.now(UTC)
+        if result.errors:
+            row.status = "failed"
+            row.message = "；".join(result.errors)
+            return
+        snapshot = db.get(KnowledgeGeneration, generation)
+        if snapshot is None or snapshot.deleting:
+            row.status = "failed"
+            row.message = "已发布的知识代已清理，请通过补领接口重试"
+            return
+        dispositions = defaultdict(list)
+        for draft in result.drafts:
+            dispositions[draft.evidence.get("chunk_ref")].append(
+                {
+                    "target": draft.target,
+                    "decision": draft.decision,
+                    "proposal_id": draft.proposal_id,
+                }
+            )
+        for chunk in result.page:
+            db.merge(
+                Watermark(
+                    project_id=project_id,
+                    generation=generation,
+                    doc_path=job.doc_path,
+                    chunk_ref=chunk["chunk_ref"],
+                    section=chunk["section"],
+                    chunk_sha256=chunk["chunk_sha256"],
+                    content_version=chunk["upload_content_version"],
+                    disposition=dispositions[chunk["chunk_ref"]]
+                    or [{"decision": "skipped"}],
+                )
+            )
+        row.model_batches = {}
+        row.message = result.message
+        if result.next_cursor is not None:
+            row.status = "queued"
+            row.cursor = result.next_cursor
+        else:
+            row.status = "succeeded" if result.llm_used or job.cursor else "skipped"
+
+
+def work_once() -> bool:
+    """Claim one page. The OS releases the exclusive worker lock on process exit."""
+    database = Path(os.environ["DATAAGENT_DB_PATH"]).resolve()
+    lock_path = database.with_name(database.name + ".extraction.lock")
+    with lock_path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        with sessions().begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            # A dead process can leave one page running. Resume it before a
+            # second job for the same document can start a new model call.
+            candidates = db.scalars(
+                select(Job)
+                .where(Job.status.in_(("queued", "running")))
+                .order_by((Job.status == "running").desc(), Job.updated_at, Job.id)
+            )
+            job = None
+            for row in candidates:
+                if project_context.project_is_frozen(row.project_id, db):
+                    row.status = "queued"
+                    continue
+                job = row
+                break
+            if job is None:
+                return False
+            job.status = "running"
+            job.updated_at = datetime.now(UTC)
+            db.flush()
+            db.expunge(job)
+        try:
+            _process_page(job)
+        except Exception:
+            LOGGER.exception("Markdown extraction failed for job %s", job.id)
+            with sessions().begin() as db:
+                db.execute(
+                    update(Job)
+                    .where(Job.id == job.id)
+                    .values(
+                        status="failed",
+                        message="文档抽取失败，可通过补领接口重试",
+                        updated_at=datetime.now(UTC),
+                    )
+                )
+        return True
+
+
+async def run_worker(stop: asyncio.Event) -> None:
+    while not stop.is_set():
+        try:
+            if await asyncio.to_thread(work_once):
+                continue
+        except Exception:
+            LOGGER.exception("Could not poll document extraction jobs")
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=1)
+        except TimeoutError:
+            pass

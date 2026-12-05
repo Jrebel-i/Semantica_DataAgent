@@ -32,6 +32,9 @@ WAREHOUSE = "warehouse"
 SCHEDULED_DISCOVERY_PRINCIPAL_ID = "discovery-scheduler"
 SCHEDULED_EVOLUTION_PRINCIPAL_ID = "evolution-scheduler"
 
+DOCUMENT_EXTRACTION_VIEW_PERMISSION = "knowledge.read"
+DOCUMENT_EXTRACTION_RECOVER_PERMISSION = "knowledge.publish"
+
 MCP_TOOL_PERMISSIONS: dict[str, str] = {
     "describe_tables": "knowledge.read",
     "search_knowledge": "knowledge.query",

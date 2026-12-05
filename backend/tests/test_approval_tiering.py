@@ -9,9 +9,6 @@ import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
 from fastapi.testclient import TestClient
-from test_auto_build import configure
-from test_clarification import _requester, bound
-
 from semantica_dataagent import auto_build, corrections, knowledge, project_context
 from semantica_dataagent.build_queue import recover_interrupted_builds
 from semantica_dataagent.cli import _migration_config
@@ -28,6 +25,8 @@ from semantica_dataagent.db import (
 )
 from semantica_dataagent.semantic_overrides import load_overrides_file
 from semantica_dataagent.source_directory import git
+from test_auto_build import configure
+from test_clarification import _requester, bound
 
 
 @pytest.fixture
@@ -566,7 +565,7 @@ def test_migration_preserves_history_and_has_one_head(tmp_path, monkeypatch):
     db_path = tmp_path / "app.db"
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(db_path))
     config = _migration_config()
-    assert ScriptDirectory.from_config(config).get_heads() == ["0068"]
+    assert ScriptDirectory.from_config(config).get_heads() == ["0070"]
     command.upgrade(config, "0063")
     with sqlite3.connect(db_path) as db:
         db.executemany(
@@ -593,5 +592,5 @@ def test_migration_preserves_history_and_has_one_head(tmp_path, monkeypatch):
         assert db.query(CorrectionBatchBuild).count() == 0
     with sqlite3.connect(db_path) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0068",)
+            ("0070",)
         ]

@@ -15,6 +15,7 @@ from sqlglot import exp
 
 from . import corrections, knowledge, knowledge_synthesizer, project_context
 from .auth import Requester
+from .db import CorrectionProposal, sessions
 from .discovery_executor import DiscoveryStageCount
 from .mcp_context import bind_mcp_context
 from .semantic_overrides import (
@@ -77,6 +78,8 @@ class DocumentSourceResult:
     errors: list[str] = field(default_factory=list)
     message: str = ""
     llm_used: bool = False
+    page: list[dict[str, Any]] = field(default_factory=list)
+    next_cursor: str | None = None
 
 
 @dataclass(frozen=True)
@@ -196,6 +199,27 @@ def _submit_draft(
     concepts: set[str],
 ) -> DocumentDraft:
     target = f"{kind}:{slug}"
+    submission = {}
+    if evidence.get("upload_generation"):
+        identity = [
+            project_id,
+            evidence["upload_generation"],
+            evidence["document_ref"],
+            evidence["chunk_ref"],
+            evidence["section"],
+            evidence["upload_content_version"],
+            target,
+        ]
+        proposal_id = hashlib.sha256(json.dumps(identity).encode()).hexdigest()[:32]
+        with sessions()() as db:
+            prior = db.get(CorrectionProposal, proposal_id)
+        if prior is not None:
+            if kind == "concept":
+                concepts.add(slug)
+            return DocumentDraft(
+                kind, target, evidence, "proposed", proposal_id=proposal_id
+            )
+        submission["proposal_id"] = proposal_id
     audit_target = scrub_untrusted_text(target)
     try:
         if kind == "concept":
@@ -255,6 +279,7 @@ def _submit_draft(
             reason=reason,
             source="discovery",
             evidence=evidence,
+            **submission,
             extra_gate_report={
                 "checks": [{"name": "anti_duplication", "passed": True, "details": []}]
             },
@@ -305,6 +330,9 @@ def _batch_candidates(
             "section": chunk["section"],
             "chunk_sha256": chunk["chunk_sha256"],
         }
+        if "upload_generation" in chunk:
+            evidence["upload_generation"] = chunk["upload_generation"]
+            evidence["upload_content_version"] = chunk["upload_content_version"]
         reason = str(item.get("reason") or "").strip() or "从 Markdown 文档提取定义"
         try:
             for kind, slug, patch in _draft_patches(item.get("structured_patch")):
@@ -356,6 +384,11 @@ def run_document_source(
     tables: Sequence[dict[str, Any]],
     *,
     llm_fn: Callable[[dict[str, Any]], dict[str, Any] | None] | None,
+    doc_path: str | None = None,
+    after_chunk: str | None = None,
+    processed: Callable[[dict[str, Any]], bool] | None = None,
+    replay_batch: Callable[[list[dict[str, Any]], Callable[[], Any]], Any]
+    | None = None,
 ) -> DocumentSourceResult:
     result = DocumentSourceResult()
     project = project_context.current_project(project_id)
@@ -382,39 +415,66 @@ def run_document_source(
             config.get("doc_source_categories")
         ),
     }
-    if not params["categories"]:
+    if doc_path is None and not params["categories"]:
         result.message = "文档来源已跳过（未配置有效文档类别）"
         return result
     try:
         graph = knowledge.read_graph(project.values)
-        counts = knowledge.execute(
-            graph, _CHUNK_MATCH + "RETURN count(c) AS total", params
-        )
-        if not counts:
-            result.message = "文档来源已跳过（缺少已构建的知识代）"
-            return result
-        total = counts[0]["total"]
-        chunks = (
-            knowledge.execute(
+        if doc_path is not None:
+            chunks = knowledge.execute(
                 graph,
-                _CHUNK_MATCH
-                + """
-            WITH d, c
-            ORDER BY d.ref, c.start_line, c.ref
-            LIMIT $limit
-            RETURN d.ref AS document_ref, c.ref AS chunk_ref,
-                   c.section AS section, c.content AS content,
-                   NOT (d.content =~ $private_key_document_pattern) AS document_safe
-            """,
+                """
+                MATCH (d:SDADocument {generation:$generation, source_file:$doc_path})
+                      -[:HAS_CHUNK]->(c:SDAChunk {generation:$generation})
+                WHERE coalesce(d.generated, false) = false
+                  AND ($cursor IS NULL OR c.ref > $cursor)
+                RETURN d.ref AS document_ref, c.ref AS chunk_ref,
+                       c.section AS section, c.content AS content,
+                       NOT (d.content =~ $private_key_document_pattern) AS document_safe
+                ORDER BY c.ref
+                LIMIT $limit
+                """,
                 {
-                    **params,
-                    "limit": max_chunks,
+                    "generation": project.generation,
+                    "doc_path": doc_path,
+                    "cursor": after_chunk,
+                    "limit": max_chunks + 1,
                     "private_key_document_pattern": DOCUMENT_PRIVATE_KEY_PATTERN,
                 },
             )
-            if total
-            else []
-        )
+            if len(chunks) > max_chunks:
+                chunks = chunks[:max_chunks]
+                result.next_cursor = chunks[-1]["chunk_ref"]
+            total = len(chunks)
+        else:
+            counts = knowledge.execute(
+                graph, _CHUNK_MATCH + "RETURN count(c) AS total", params
+            )
+            if not counts:
+                result.message = "文档来源已跳过（缺少已构建的知识代）"
+                return result
+            total = counts[0]["total"]
+            chunks = (
+                knowledge.execute(
+                    graph,
+                    _CHUNK_MATCH
+                    + """
+                WITH d, c
+                ORDER BY d.ref, c.start_line, c.ref
+                LIMIT $limit
+                RETURN d.ref AS document_ref, c.ref AS chunk_ref,
+                       c.section AS section, c.content AS content,
+                       NOT (d.content =~ $private_key_document_pattern) AS document_safe
+                """,
+                    {
+                        **params,
+                        "limit": max_chunks,
+                        "private_key_document_pattern": DOCUMENT_PRIVATE_KEY_PATTERN,
+                    },
+                )
+                if total
+                else []
+            )
         result.counts["doc_chunks_selected"] = {"count": len(chunks), "of": total}
         if not chunks:
             result.message = "文档来源未找到匹配类别的 Markdown 文档块"
@@ -422,6 +482,7 @@ def run_document_source(
         # A private key can span multiple chunks, including a continuation with no marker.
         chunks = [chunk for chunk in chunks if chunk["document_safe"] is True]
         if not chunks:
+            result.next_cursor = None
             result.message = "文档来源已跳过（没有通过私钥检查的文档块）"
             return result
         known_concepts = knowledge.execute(
@@ -445,19 +506,15 @@ def run_document_source(
         result.errors.append("读取文档来源或语义覆盖文件失败")
         return result
 
-    provider = knowledge_synthesizer.resolve_llm_provider(
-        project_id,
-        source_type="discovery",
-        provider_id=config.get("provider_id"),
-        model=config.get("model"),
-    )
-    if llm_fn is None and provider is None:
-        result.errors.append("文档来源缺少可用的大模型提供方或模型")
-        result.counts["doc_llm_batches"] = {"count": 0, "of": 0}
-        return result
-
     clean_chunks = []
     for chunk in chunks:
+        if doc_path is not None:
+            version = json.dumps([chunk["section"], chunk["content"]])
+            chunk = {
+                **chunk,
+                "upload_generation": project.generation,
+                "upload_content_version": hashlib.sha256(version.encode()).hexdigest(),
+            }
         content = scrub_document_model_text(chunk["content"])
         section = scrub_document_model_text(chunk["section"])
         clean_chunks.append(
@@ -469,6 +526,25 @@ def run_document_source(
                 "chunk_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
             }
         )
+    if doc_path is not None:
+        clean_chunks = [
+            chunk for chunk in clean_chunks if not processed or not processed(chunk)
+        ]
+        result.page = clean_chunks
+        if not clean_chunks:
+            result.message = "文档块已处理"
+            return result
+    provider = knowledge_synthesizer.resolve_llm_provider(
+        project_id,
+        source_type="discovery",
+        provider_id=config.get("provider_id"),
+        model=config.get("model"),
+    )
+    if llm_fn is None and provider is None:
+        result.errors.append("文档来源缺少可用的大模型提供方或模型")
+        result.counts["doc_llm_batches"] = {"count": 0, "of": 0}
+        return result
+
     available_chars = sum(
         len(chunk["content"]) + len(chunk["section"]) for chunk in clean_chunks
     )
@@ -516,20 +592,24 @@ def run_document_source(
             sent_chars += sum(map(len, payload["chunks"])) + sum(
                 map(len, payload["sections"])
             )
-            output = (
-                llm_fn(
-                    {
-                        **payload,
-                        "provider": provider,
-                        "source_type": "discovery",
-                        "document_source": True,
-                    }
+
+            def invoke(payload=payload):
+                return (
+                    llm_fn(
+                        {
+                            **payload,
+                            "provider": provider,
+                            "source_type": "discovery",
+                            "document_source": True,
+                        }
+                    )
+                    if llm_fn is not None
+                    else knowledge_synthesizer.invoke_llm_json(
+                        provider, _SYSTEM_PROMPT, payload
+                    )
                 )
-                if llm_fn is not None
-                else knowledge_synthesizer.invoke_llm_json(
-                    provider, _SYSTEM_PROMPT, payload
-                )
-            )
+
+            output = replay_batch(batch, invoke) if replay_batch else invoke()
             if not isinstance(output, Mapping) or not isinstance(
                 output.get("proposals"), list
             ):
