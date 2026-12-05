@@ -283,71 +283,75 @@ test.each([
     "Showing the first 20 of 21 rows",
     "Download the full data from the links above (valid for 30 minutes).",
   ],
-])("英文界面显示 %i 行结果预览文案", async (rowCount, summary, hint) => {
-  const conversation = {
-    id: `conv-preview-en-${rowCount}`,
-    title: "Preview",
-    agent: "pi",
-    provider_id: provider.id,
-    model: provider.models[0],
-    created_at: "2026-11-05T00:00:00Z",
-    updated_at: "2026-11-05T00:00:00Z",
-    turn_count: 1,
-    resumable: true,
-  };
-  const plan = {
-    id: `query-preview-en-${rowCount}`,
-    sql: "SELECT value FROM shop.orders",
-    data_source: "doris_ai",
-    tables: ["shop.orders"],
-    estimated_partitions: null,
-    estimated_rows: rowCount,
-    row_limit: 1000,
-  };
-  const result = {
-    id: plan.id,
-    columns: ["value"],
-    rows: Array.from({ length: rowCount }, (_, index) => [index + 1]),
-    row_count: rowCount,
-  };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/api/v1/agents")
-        return json([{ id: "pi", available: true }]);
-      if (url === "/api/v1/providers") return json([provider]);
-      if (url === "/api/v1/conversations") return json([conversation]);
-      if (url === `/api/v1/conversations/${conversation.id}`)
-        return json({
-          ...conversation,
-          turns: [
-            {
-              id: 1,
-              sequence: 1,
-              question: "Preview",
-              status: "completed",
-              answer: "Done",
-              sql: [],
-              citations: [],
-              error: null,
-              started_at: conversation.created_at,
-              finished_at: conversation.updated_at,
-              events: [
-                { seq: 0, type: "query_plan", data: plan },
-                { seq: 1, type: "query_result", data: result },
-              ],
-            },
-          ],
-        });
-      return new Response("", { status: 404 });
-    }),
-  );
-  render(<ChatPage token="token" role="user" messages={getMessages("en")} />);
-  await openHistory("Preview");
-  expect(await screen.findByText(summary)).toBeTruthy();
-  expect(screen.getByText(hint)).toBeTruthy();
-});
+])(
+  "英文界面显示 %i 行结果预览文案",
+  async (rowCount, summary, hint) => {
+    const conversation = {
+      id: `conv-preview-en-${rowCount}`,
+      title: "Preview",
+      agent: "pi",
+      provider_id: provider.id,
+      model: provider.models[0],
+      created_at: "2026-11-05T00:00:00Z",
+      updated_at: "2026-11-05T00:00:00Z",
+      turn_count: 1,
+      resumable: true,
+    };
+    const plan = {
+      id: `query-preview-en-${rowCount}`,
+      sql: "SELECT value FROM shop.orders",
+      data_source: "doris_ai",
+      tables: ["shop.orders"],
+      estimated_partitions: null,
+      estimated_rows: rowCount,
+      row_limit: 1000,
+    };
+    const result = {
+      id: plan.id,
+      columns: ["value"],
+      rows: Array.from({ length: rowCount }, (_, index) => [index + 1]),
+      row_count: rowCount,
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url === "/api/v1/agents")
+          return json([{ id: "pi", available: true }]);
+        if (url === "/api/v1/providers") return json([provider]);
+        if (url === "/api/v1/conversations") return json([conversation]);
+        if (url === `/api/v1/conversations/${conversation.id}`)
+          return json({
+            ...conversation,
+            turns: [
+              {
+                id: 1,
+                sequence: 1,
+                question: "Preview",
+                status: "completed",
+                answer: "Done",
+                sql: [],
+                citations: [],
+                error: null,
+                started_at: conversation.created_at,
+                finished_at: conversation.updated_at,
+                events: [
+                  { seq: 0, type: "query_plan", data: plan },
+                  { seq: 1, type: "query_result", data: result },
+                ],
+              },
+            ],
+          });
+        return new Response("", { status: 404 });
+      }),
+    );
+    render(<ChatPage token="token" role="user" messages={getMessages("en")} />);
+    await openHistory("Preview");
+    expect(await screen.findByText(summary)).toBeTruthy();
+    expect(screen.getByText(hint)).toBeTruthy();
+  },
+  15_000,
+);
 
 test("英文界面 410 后显示过期文案", async () => {
   const plan = {

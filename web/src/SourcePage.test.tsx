@@ -67,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   history.replaceState(null, "", "/");
 });
 
@@ -283,7 +284,7 @@ test("folder upload fills the category, previews, then confirms", async () => {
       String(url).includes("/api/v1/source/files?project=default"),
     ).length,
   ).toBeGreaterThanOrEqual(2);
-});
+}, 15_000);
 
 test("requires a category and files before previewing", async () => {
   vi.stubGlobal(

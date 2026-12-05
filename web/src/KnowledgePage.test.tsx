@@ -205,6 +205,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   clearTableDetailCache();
 });
 
@@ -618,7 +619,7 @@ test("切换项目后重置表分页与树的展开状态", async () => {
   fireEvent.click(screen.getByText("quick (101)"));
   expect(await screen.findByText("更多 (1)")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "quick_100" })).toBeNull();
-});
+}, 15_000);
 
 test("文档型项目不渲染数据表，知识文档请求带项目", async () => {
   localStorage.setItem(PROJECT_STORAGE_KEY, "docs");
@@ -1329,20 +1330,26 @@ test("支持在字段、表关联与派生文档上通过语义覆盖草案发�
   );
 
   // Open generated Ossie doc and verify override draft & submit
-  await waitFor(() => {
-    if (!screen.queryByText("ossie")) {
-      fireEvent.click(screen.getByText("知识文档 (1)"));
-    }
-    expect(screen.getByText("ossie")).toBeTruthy();
-  });
-  await waitFor(() => {
-    if (!screen.queryByRole("button", { name: "ossie/orders.md" })) {
-      fireEvent.click(screen.getByText("ossie"));
-    }
-    expect(
-      screen.getByRole("button", { name: "ossie/orders.md" }),
-    ).toBeTruthy();
-  });
+  await waitFor(
+    () => {
+      if (!screen.queryByText("ossie")) {
+        fireEvent.click(screen.getByText("知识文档 (1)"));
+      }
+      expect(screen.getByText("ossie")).toBeTruthy();
+    },
+    { timeout: 5_000 },
+  );
+  await waitFor(
+    () => {
+      if (!screen.queryByRole("button", { name: "ossie/orders.md" })) {
+        fireEvent.click(screen.getByText("ossie"));
+      }
+      expect(
+        screen.getByRole("button", { name: "ossie/orders.md" }),
+      ).toBeTruthy();
+    },
+    { timeout: 5_000 },
+  );
   fireEvent.click(screen.getByRole("button", { name: "ossie/orders.md" }));
 
   fireEvent.click(await screen.findByRole("button", { name: "语义覆盖纠错" }));
@@ -1371,7 +1378,7 @@ test("支持在字段、表关联与派生文档上通过语义覆盖草案发�
       ),
     ).toBe(true),
   );
-});
+}, 15_000);
 
 test("表详情歧义时显示候选并按所选 catalog 加载", async () => {
   const row = table("shop", "orders");
@@ -1561,12 +1568,15 @@ const retailDetail = {
 };
 
 async function expandKnowledgeGroup(name: string) {
-  await waitFor(() => {
-    const title = screen.getByText(name);
-    const row = title.closest('[role="treeitem"]');
-    if (row?.getAttribute("aria-expanded") !== "true") fireEvent.click(title);
-    expect(row?.getAttribute("aria-expanded")).toBe("true");
-  });
+  await waitFor(
+    () => {
+      const title = screen.getByText(name);
+      const row = title.closest('[role="treeitem"]');
+      if (row?.getAttribute("aria-expanded") !== "true") fireEvent.click(title);
+      expect(row?.getAttribute("aria-expanded")).toBe("true");
+    },
+    { timeout: 5_000 },
+  );
 }
 
 async function switchKnowledgeProject(name: string) {

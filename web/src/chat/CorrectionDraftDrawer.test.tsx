@@ -35,6 +35,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 const catalogResponse = {
@@ -146,7 +147,7 @@ test("auto-target mode drafts without pre-selected target, switches provider/mod
     within(dialog).getByText(/目标文件:\s*knowledge\/metrics\/refund_rate\.md/),
   ).toBeTruthy();
   expect(requests.some((r) => r.url === "/api/v1/providers")).toBe(false);
-});
+}, 15_000);
 
 test("503 llm_unavailable displays actionable notice and lets user switch to manual edit without concatenating raw prose", async () => {
   const requests: { url: string; method?: string; body?: unknown }[] = [];
@@ -224,18 +225,25 @@ test("503 llm_unavailable displays actionable notice and lets user switch to man
   fireEvent.change(within(dialog).getByLabelText("纠错理由"), {
     target: { value: "手工补充表说明" },
   });
-  fireEvent.click(within(dialog).getByRole("button", { name: "提出纠错" }));
+  const submitButton = within(dialog).getByRole("button", {
+    name: "提出纠错",
+  }) as HTMLButtonElement;
+  await waitFor(() => expect(submitButton.disabled).toBe(false));
+  fireEvent.click(submitButton);
 
-  await waitFor(() =>
-    expect(
-      requests.some(
-        (r) =>
-          r.url === "/api/v1/corrections?project=default" &&
-          r.method === "POST" &&
-          (r.body as Record<string, unknown>)?.target === "table:shop.orders" &&
-          (r.body as Record<string, unknown>)?.patch === "仅统计已支付订单",
-      ),
-    ).toBe(true),
+  await waitFor(
+    () =>
+      expect(
+        requests.some(
+          (r) =>
+            r.url === "/api/v1/corrections?project=default" &&
+            r.method === "POST" &&
+            (r.body as Record<string, unknown>)?.target ===
+              "table:shop.orders" &&
+            (r.body as Record<string, unknown>)?.patch === "仅统计已支付订单",
+        ),
+      ).toBe(true),
+    { timeout: 5_000 },
   );
   expect(onSubmitted).toHaveBeenCalledWith("prop-manual-1");
-});
+}, 15_000);

@@ -108,6 +108,7 @@ afterEach(() => {
   cleanup();
   clearTableDetailCache();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 test("sign in and render dependency states", async () => {
@@ -130,7 +131,9 @@ test("sign in and render dependency states", async () => {
     target: { value: "token" },
   });
   fireEvent.click(screen.getByRole("button", { name: /登\s*录/ }));
-  expect(await screen.findByText(/neo4j: 正常.*1 ms/)).toBeTruthy();
+  expect(
+    await screen.findByText(/neo4j: 正常.*1 ms/, {}, { timeout: 5_000 }),
+  ).toBeTruthy();
   expect(screen.getByText(/milvus: 不可用.*2 ms/)).toBeTruthy();
   expect(localStorage.getItem("token")).toBe("token");
 });

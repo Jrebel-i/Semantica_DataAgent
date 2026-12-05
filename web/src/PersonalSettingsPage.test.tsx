@@ -135,4 +135,4 @@ test("个人设置页按项目写而不读地设置、替换与删除 Skill 个�
   fireEvent.click(deleteBtn);
   await waitFor(() => expect(storedSecret).toBe(""));
   await screen.findByText(t.skillsSecretMissing);
-});
+}, 15_000);

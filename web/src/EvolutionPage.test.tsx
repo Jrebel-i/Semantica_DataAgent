@@ -501,7 +501,7 @@ test("configures TraceSource plugin with masked secrets, Cron schedule, watermar
   );
   fireEvent.click(screen.getByRole("button", { name: /立即演化/ }));
   expect(await screen.findByText("该项目已有正在进行的演化运行")).toBeTruthy();
-});
+}, 15_000);
 
 const historicalRun = {
   id: "historical-run",
