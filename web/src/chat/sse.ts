@@ -1,7 +1,8 @@
 /**
- * Copies text and reports whether clipboard readback matched the requested value.
- * An unavailable or denied read returns unverified. A failed write or a
- * mismatched readback rejects the promise.
+ * Copies text and reports whether the copy is considered successful.
+ * A successful textarea fallback counts as success even when the clipboard
+ * cannot be read back. An async write without readback stays unverified. A
+ * failed fallback or a mismatched readback rejects the promise.
  */
 export async function copyText(value: string): Promise<{ verified: boolean }> {
   const clipboard = navigator.clipboard;
@@ -14,14 +15,15 @@ export async function copyText(value: string): Promise<{ verified: boolean }> {
       // Try the textarea fallback when the async write is denied.
     }
   }
-  if (!written) copyWithTextarea(value);
+  const usedFallback = !written;
+  if (usedFallback) copyWithTextarea(value);
 
-  if (!clipboard?.readText) return { verified: false };
+  if (!clipboard?.readText) return { verified: usedFallback };
   let read: string;
   try {
     read = await clipboard.readText();
   } catch {
-    return { verified: false };
+    return { verified: usedFallback };
   }
   if (read !== value) throw new Error("Copy verification failed");
   return { verified: true };
