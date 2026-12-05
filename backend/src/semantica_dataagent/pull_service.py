@@ -217,8 +217,13 @@ def _capture_pull_dependencies(
     from . import knowledge
 
     with sessions()() as db:
-        runs = select(ChangeImpactRun).filter_by(
-            project_id=project_id, instance_id=instance_id
+        instance = db.get(ProjectPullInstance, (project_id, instance_id))
+        if instance is None:
+            raise PullInstanceNotFoundError(f"拉取器实例不存在：{instance_id}")
+        runs = (
+            select(ChangeImpactRun)
+            .filter_by(project_id=project_id, instance_id=instance_id)
+            .where(ChangeImpactRun.created_at >= instance.created_at)
         )
         last_analyzed = db.scalar(
             runs.with_only_columns(ChangeImpactRun.head_commit)
@@ -242,7 +247,11 @@ def _capture_pull_dependencies(
                     instance_id=instance_id,
                     status="succeeded",
                 )
-                .where(PullRecord.id < record_id, PullRecord.commit.is_not(None))
+                .where(
+                    PullRecord.id < record_id,
+                    PullRecord.started_at >= instance.created_at,
+                    PullRecord.commit.is_not(None),
+                )
                 .order_by(PullRecord.id.desc())
                 .limit(1)
             )
@@ -345,9 +354,19 @@ def _finalize_instance_pull(
         row = db.get(PullRecord, record_id)
         if row is None or row.status != "running":
             return
+        if (
+            project := db.get(Project, project_id)
+        ) is None or project.status in project_context.FROZEN_STATUSES:
+            return
         snapshot = row.impact_snapshot
-        already_registered = snapshot is None and _registered_impact(db, row, commit)
-    if snapshot is None and not already_registered:
+        inst = db.get(ProjectPullInstance, (project_id, instance_id))
+        needs_snapshot = (
+            snapshot is None
+            and inst is not None
+            and row.started_at >= inst.created_at
+            and not _registered_impact(db, row, commit)
+        )
+    if needs_snapshot:
         # Committed pulls from a pre-upgrade process have no snapshot journal.
         snapshot = _capture_pull_dependencies(project_id, instance_id, record_id)
 
@@ -358,9 +377,12 @@ def _finalize_instance_pull(
             return
         project = db.get(Project, project_id)
         if project is None or project.status in project_context.FROZEN_STATUSES:
+            return
+        inst = db.get(ProjectPullInstance, (project_id, instance_id))
+        if inst is None or row.started_at < inst.created_at:
             row.status = "failed"
             row.finished_at = datetime.now(UTC)
-            row.error = _frozen_pull_error(project_id)
+            row.error = "拉取器实例已删除或重建"
             row.impact_snapshot = None
             return
         # A repeated registration may arrive after this head advanced the
@@ -388,8 +410,7 @@ def _finalize_instance_pull(
             row.tasks = task_count
         row.finished_at = datetime.now(UTC)
 
-        inst = db.get(ProjectPullInstance, (project_id, instance_id))
-        if inst is not None and (table_count is not None or row.tables > 0):
+        if table_count is not None or row.tables > 0:
             inst.last_table_count = (
                 table_count if table_count is not None else row.tables
             )
@@ -412,6 +433,7 @@ def run_instance_pull(
         if _existing_project_is_frozen(project_id):
             raise PullConflictError(project_context.ARCHIVED_DETAIL)
 
+        recover_pulls(instance=(project_id, instance_id))
         with sessions().begin() as db:
             inst = db.get(ProjectPullInstance, (project_id, instance_id))
             if inst is None:
@@ -570,17 +592,23 @@ def run_instance_pull(
         lock.release()
 
 
-def recover_pulls(record_id=None):
+def recover_pulls(record_id=None, *, instance: tuple[str, str] | None = None):
     with sessions()() as db:
         query = db.query(PullRecord).filter(PullRecord.status == "running")
         if record_id is not None:
             query = query.filter(PullRecord.id == record_id)
+        if instance is not None:
+            query = query.filter_by(project_id=instance[0], instance_id=instance[1])
         pending = [
             (r.id, r.source_directory, r.operation_id, r.project_id, r.instance_id)
-            for r in query.all()
+            for r in query.order_by(PullRecord.id).all()
         ]
     for ident, directory, operation, project_id, instance_id in pending:
         if project_context.project_is_frozen(project_id):
+            if instance_id:
+                # A committed instance pull can finish when the project is restored.
+                # Hard project deletion removes the pull record in its own transaction.
+                continue
             with sessions().begin() as db:
                 row = db.get(PullRecord, ident)
                 if row is not None and row.status == "running":
@@ -592,23 +620,24 @@ def recover_pulls(record_id=None):
         commit = None
         if directory and operation:
             with repository(directory) as root:
-                try:
-                    raw = git(
-                        root,
-                        "log",
-                        "--format=%H%x00%B%x00",
-                        "--fixed-strings",
-                        "--grep",
-                        f"Pull-Operation: {operation}",
-                    ).decode()
-                    parts = raw.split("\0")
-                    if (
-                        len(parts) >= 2
-                        and f"Pull-Operation: {operation}" in parts[1].splitlines()
-                    ):
-                        commit = parts[0].strip()
-                except ValueError:
-                    pass
+                # --all handles an unborn source repository without swallowing
+                # Git errors that leave the commit's existence unknown.
+                raw = git(
+                    root,
+                    "log",
+                    "--all",
+                    "--max-count=1",
+                    "--format=%H%x00%B%x00",
+                    "--fixed-strings",
+                    "--grep",
+                    f"Pull-Operation: {operation}",
+                ).decode()
+                parts = raw.split("\0")
+                if (
+                    len(parts) >= 2
+                    and f"Pull-Operation: {operation}" in parts[1].splitlines()
+                ):
+                    commit = parts[0].strip()
         if commit:
             if instance_id:
                 _finalize_instance_pull(
@@ -640,7 +669,8 @@ def recover_pulls(record_id=None):
         else:
             with sessions().begin() as db:
                 row = db.get(PullRecord, ident)
-                row.status = "failed"
-                row.impact_snapshot = None
-                row.error = row.error or "Pull interrupted before commit"
-                row.finished_at = datetime.now(UTC)
+                if row is not None and row.status == "running":
+                    row.status = "failed"
+                    row.impact_snapshot = None
+                    row.error = row.error or "Pull interrupted before commit"
+                    row.finished_at = datetime.now(UTC)

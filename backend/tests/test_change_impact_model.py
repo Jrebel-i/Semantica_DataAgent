@@ -13,7 +13,13 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from semantica_dataagent import db as models
 from semantica_dataagent import knowledge, project_context, pull_service
-from semantica_dataagent.db import Build, PullRecord, sessions
+from semantica_dataagent.db import (
+    Build,
+    Project,
+    ProjectPullInstance,
+    PullRecord,
+    sessions,
+)
 from semantica_dataagent.plugins import PullArtifact
 from sqlalchemy import create_engine, inspect, text
 
@@ -65,7 +71,23 @@ def test_empty_database_upgrades_through_one_impact_head(tmp_path):
         assert "impact_snapshot" not in {
             column["name"] for column in inspect(engine).get_columns("pull_records")
         }
+        with engine.begin() as connection:
+            connection.execute(
+                text("""
+                INSERT INTO pull_records
+                    (id, project_id, instance_id, status, started_at, tables, tasks, "commit")
+                VALUES (42, 'default', 'legacy', 'succeeded', '2026-01-01 00:00:00', 10, 2, 'old-head')
+            """)
+            )
+            previous = connection.execute(
+                text("SELECT * FROM pull_records WHERE id = 42")
+            ).one()
         command.upgrade(config, "head")
+        with engine.connect() as connection:
+            restored = connection.execute(
+                text("SELECT * FROM pull_records WHERE id = 42")
+            ).one()
+            assert tuple(restored) == (*previous, None)
     finally:
         engine.dispose()
 
@@ -310,6 +332,17 @@ pull_service.run_instance_pull(project, "orders")
         "read_graph",
         lambda _values: pytest.fail("must use the journaled snapshot"),
     )
+
+    def unreadable_log(*args, **kwargs):
+        raise ValueError("Source git operation failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pull_service, "git", unreadable_log)
+        with pytest.raises(ValueError, match="Source git operation failed"):
+            pull_service.recover_pulls(record_id)
+    with sessions()() as db:
+        assert db.get(PullRecord, record_id).status == "running"
+
     pull_service.recover_pulls()
     pull_service.recover_pulls(record_id)
 
@@ -343,4 +376,61 @@ pull_service.run_instance_pull(project, "orders")
     pull_service.recover_pulls()
     with sessions()() as db:
         assert _runs(db) == runs
+        assert _health(db)["metric:revenue"] == "pending_analysis"
+
+
+def test_recreated_instance_starts_at_its_own_baseline(pulls):
+    project, pull, graph_calls = pulls
+    assert pull("v1")["status"] == "succeeded"
+    with sessions().begin() as db:
+        old_instance = db.get(ProjectPullInstance, (project, "orders"))
+        db.delete(old_instance)
+        db.flush()
+        db.add(
+            ProjectPullInstance(
+                project_id=project,
+                id="orders",
+                plugin_id="mem_stub",
+                display_name="Recreated Orders",
+            )
+        )
+    recreated = pull("v2")
+    assert recreated["status"] == "succeeded"
+    with sessions()() as db:
+        assert _runs(db)[-1][1:4] == (
+            recreated["commit"],
+            recreated["commit"],
+            "completed",
+        )
+        assert _health(db) == {}
+    assert graph_calls == []
+
+
+def test_archived_post_commit_pull_finishes_before_next_pull(pulls, monkeypatch):
+    project, pull, _ = pulls
+    first = pull("v1")
+    assert first["status"] == "succeeded"
+    publish = pull_service.publish_pull_instance
+
+    def archive_after_commit(*args, **kwargs):
+        result = publish(*args, **kwargs)
+        with sessions().begin() as db:
+            db.get(Project, project).status = "archived"
+        return result
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pull_service, "publish_pull_instance", archive_after_commit)
+        interrupted = pull("v2")
+    assert interrupted["status"] == "running"
+    pull_service.recover_pulls()
+    with sessions().begin() as db:
+        assert len(_runs(db)) == 1
+        assert _health(db) == {}
+        db.get(Project, project).status = "active"
+
+    assert pull("v2")["skipped_reason"] == "no_changes"
+    with sessions()() as db:
+        row = db.get(PullRecord, interrupted["id"])
+        assert row.status == "succeeded"
+        assert _runs(db)[-1][1:4] == (first["commit"], row.commit, "pending")
         assert _health(db)["metric:revenue"] == "pending_analysis"
