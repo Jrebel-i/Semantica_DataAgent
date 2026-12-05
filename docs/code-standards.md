@@ -177,7 +177,7 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_discovery_probing_and_runs.py::test_alembic_0041_single_head_upgrade_downgrade_and_partial_unique_index` | 迁移头写死 `0054`，修复前为 `assert ['0058'] == ['0054']`；已由本票修复 | #535 |
 | `backend/tests/test_discovery_probing_and_runs.py::test_alembic_0052_discovery_audit_round_trip[False/True]` | 迁移头写死 `0054`，修复前为 `assert ['0058'] == ['0054']`；已由本票修复 | #535 |
 | `backend/tests/test_discovery_probing_and_runs.py::test_discovery_schedule_migration_round_trip[False/True]` | 迁移头写死 `0054`，修复前为 `assert ['0058'] == ['0054']`；已由本票修复 | #535 |
-| `backend/tests/test_semantic_overrides.py::test_evolution_policy_defaults_when_unset_or_blank_and_enforces_scope` | `assert 403 == 422`；测试令牌 fixture 缺 `evolution.manage` 授权（#560 附近权限改动相关），待修复 | #610 |
+| `backend/tests/test_semantic_overrides.py::test_evolution_policy_defaults_when_unset_or_blank_and_enforces_scope` | `assert 403 == 422`；测试令牌 fixture 缺 `evolution.manage` 授权（#514 权限拆分后 `project_manager` 预设不含该权限），已由本票修复：测试显式授予自定义项目角色 | #610 |
 | `web` 全量 vitest 套件约 10 个测试文件（`AgentSettings`、`App`、`DiscoveryPanel`、sidebar 等） | 5 秒超时与跨文件全局桩泄漏；单跑通过、全量失败；待修复 | #611 |
 
 ## 从 LESSONS 升级的规则
