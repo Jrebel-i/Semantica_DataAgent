@@ -1,5 +1,6 @@
 """Query planning and claim gates through the HTTP boundary."""
 
+# ruff: noqa: I001 — initialize the app before importing its modules
 import json
 import os
 import sqlite3
@@ -9,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from threading import Barrier
 
 import pytest
+from semantica_dataagent.app import app  # noqa: F401
 from semantica_dataagent import knowledge, plan_gate, query_api
 from semantica_dataagent.db import (
     EntityHealthStatus,
@@ -89,6 +91,15 @@ def published(client, monkeypatch):
         "_config",
         lambda: (Executor(), {"row_limit": 10, "confirmation_ttl_seconds": 60}),
     )
+    monkeypatch.setattr(
+        plan_gate,
+        "_published_metric_versions",
+        lambda _project, generation, refs: {
+            metric["ref"]: metric["definition_version"]
+            for metric in metrics
+            if generation == "published-orders" and metric["ref"] in refs
+        },
+    )
     c, headers = client
     assert (
         c.put(
@@ -127,7 +138,7 @@ def test_persists_metric_version_and_reverse_index(client, published, source):
         revision = connection.execute(
             "SELECT version_num FROM alembic_version"
         ).fetchall()
-        assert revision == [("0070",)]
+        assert revision == [("0071",)]
         lookup = connection.execute(
             "EXPLAIN QUERY PLAN SELECT query_id FROM query_plan_bindings WHERE metric_ref=? AND version=?",
             (SEMANTIC_ORDERS_REF, version),
@@ -323,7 +334,7 @@ def test_relationship_cardinality_and_pre_dedup(client, published, cardinality, 
     [
         ("expired", 410, None),
         ("failed", 409, "replan_required"),
-        ("revision_changed", 409, "project_revision_changed"),
+        ("revision_changed", 409, "replan_required"),
         ("legacy", 409, "project_revision_changed"),
     ],
 )
@@ -495,8 +506,8 @@ def test_claim_holds_sqlite_writer_lock_during_health_recheck(
     real_gate = query_api.evaluate_plan_gate
     competing_errors = []
 
-    def check_with_competing_writer(*args):
-        real_gate(*args)
+    def check_with_competing_writer(*args, **kwargs):
+        real_gate(*args, **kwargs)
         with closing(
             sqlite3.connect(os.environ["DATAAGENT_DB_PATH"], timeout=0)
         ) as competitor:
@@ -513,3 +524,116 @@ def test_claim_holds_sqlite_writer_lock_during_health_recheck(
     assert result.status_code == 200, result.text
     assert competing_errors == ["database is locked"]
     assert len(published[2]) == 1
+
+
+def test_explicit_binding_rejects_a_different_calculation_on_the_same_table(
+    client, published
+):
+    result = _plan(
+        client,
+        "SELECT COUNT(total) FROM shop.orders",
+        metric_refs=[SEMANTIC_ORDERS_REF],
+    )
+    assert result.status_code == 422, result.text
+    detail = result.json()["detail"]
+    assert detail["code"] == "binding_mismatch"
+    assert detail["metric_ref"] == SEMANTIC_ORDERS_REF
+    assert detail["expected_dependencies"]["table_refs"] == [ORDERS_TABLE["ref"]]
+
+
+def test_claim_compares_each_bound_version_when_revision_is_unchanged(
+    client, published
+):
+    metrics, _, submitted = published
+    metrics.append(ITEMS_METRIC.copy())
+    sql = (
+        "SELECT SUM(total) FROM shop.orders UNION ALL SELECT SUM(price) FROM shop.items"
+    )
+    planned = _plan(client, sql, metric_refs=[SEMANTIC_ORDERS_REF, ITEMS_METRIC["ref"]])
+    assert planned.status_code == 200, planned.text
+    metrics[1]["definition_version"] = "mv1:updated"
+    response = _execute(client, planned.json()["id"])
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "replan_required"
+    assert response.json()["detail"]["metric_ref"] == ITEMS_METRIC["ref"]
+    assert not submitted
+
+
+@pytest.mark.parametrize(
+    ("citation", "returns_data", "warns"),
+    [(True, False, True), (False, False, False), (True, True, False)],
+)
+def test_answer_warns_only_for_stale_retrieval_citations(
+    client, monkeypatch, citation, returns_data, warns
+):
+    from semantica_dataagent.agent_plugin import done_event
+    from semantica_dataagent.agent_types import AgentEvent
+    from test_conversation_share import _provider, _install_runner
+
+    c, headers = client
+    answer = "订单总额的定义。"
+    if citation:
+        answer += f"\n引用：`{SEMANTIC_ORDERS_REF}`"
+    events = [AgentEvent("query_result", {})] if returns_data else []
+    _install_runner(monkeypatch, [[*events, done_event(answer)]])
+    with sessions().begin() as db:
+        db.add(
+            EntityHealthStatus(
+                project_id="default", entity_ref=SEMANTIC_ORDERS_REF, status="stale"
+            )
+        )
+    token = headers["Authorization"].removeprefix("Bearer ")
+    provider = _provider(c, token)
+    response = c.post(
+        "/api/v1/conversations/ask",
+        headers=headers,
+        json={
+            "question": f"解释 {SEMANTIC_ORDERS_REF}",
+            "agent": "pi",
+            "provider_id": provider["id"],
+            "model": "model-a",
+        },
+    )
+    assert response.status_code == 200, response.text
+    events = {
+        event: json.loads(data)
+        for block in response.text.strip().split("\n\n")
+        for event, data in [block.removeprefix("event: ").split("\ndata: ", 1)]
+    }
+    assert ("已标记为 stale" in events["done"]["text"]) == warns
+    conversation_id = events["conversation"]["conversation_id"]
+    history = c.get(f"/api/v1/conversations/{conversation_id}", headers=headers)
+    assert history.status_code == 200, history.text
+    assert history.json()["turns"][0]["answer"] == events["done"]["text"]
+
+
+def test_snapshot_migration_preserves_existing_binding_and_index(client, published):
+    from alembic import command
+    from semantica_dataagent.cli import _migration_config
+
+    planned = _plan(client)
+    assert planned.status_code == 200, planned.text
+    query_id = planned.json()["id"]
+    config = _migration_config()
+    command.downgrade(config, "0070")
+    with sqlite3.connect(os.environ["DATAAGENT_DB_PATH"]) as db:
+        assert "metric_snapshot" not in {
+            column[1] for column in db.execute("PRAGMA table_info(query_plan_bindings)")
+        }
+        old = db.execute(
+            "SELECT * FROM query_plan_bindings WHERE query_id = ?", (query_id,)
+        ).fetchone()
+        assert old == (
+            query_id,
+            SEMANTIC_ORDERS_REF,
+            ORDERS_METRIC["definition_version"],
+            "inferred",
+        )
+    command.upgrade(config, "0071")
+    with sqlite3.connect(os.environ["DATAAGENT_DB_PATH"]) as db:
+        assert db.execute(
+            "SELECT * FROM query_plan_bindings WHERE query_id = ?", (query_id,)
+        ).fetchone() == (*old, None)
+        assert "ix_query_plan_bindings_metric_version" in {
+            index[1] for index in db.execute("PRAGMA index_list(query_plan_bindings)")
+        }

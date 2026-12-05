@@ -2271,8 +2271,16 @@ def recover_document_extraction_jobs(
         ProjectContext,
         Depends(project_permission_scope(DOCUMENT_EXTRACTION_RECOVER_PERMISSION)),
     ],
+    age_hours: Annotated[
+        float | None,
+        Query(
+            ge=0,
+            le=upload_extraction.MAX_RECOVERY_AGE_HOURS,
+            description="待处理任务的最小年龄（小时）。省略时使用系统配置，默认 24。",
+        ),
+    ] = None,
 ):
-    return upload_extraction.recover(scope.project_id)
+    return upload_extraction.recover(scope.project_id, age_hours=age_hours)
 
 
 @app.post("/api/v1/source/upload/preview", response_model=SourcePreview)

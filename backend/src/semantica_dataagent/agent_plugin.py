@@ -43,7 +43,7 @@ MCP_SERVER = "dataagent"
 # conversation and tool results, well past asyncio.StreamReader's 64 KiB default.
 STREAM_LIMIT = 64 * 1024 * 1024
 _REF_RE = re.compile(
-    r"(?:document|table|field|task|dimension_value|lineage|category):"
+    r"(?:document|table|field|task|dimension_value|lineage|category|concept|metric):"
     r"[^\s\"'<>()\[\]{}`]+"
 )
 _FENCE_RE = re.compile(r"```([A-Za-z0-9_+.-]*)[ \t]*\r?\n(.*?)```", re.DOTALL)

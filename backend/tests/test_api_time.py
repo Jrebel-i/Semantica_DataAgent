@@ -93,6 +93,7 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         Provider,
         PullRecord,
         QueryExecution,
+        QueryPlanBinding,
         SkillAudit,
         Turn,
         User,
@@ -504,9 +505,29 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         {"knowledge/time/reference.md": b"example"},
         upload_owner_id,
     )
+    with sessions().begin() as db:
+        db.add(
+            QueryPlanBinding(
+                query_id="time-query",
+                metric_ref="metric:order-total",
+                version="mv1:bbbbbbbbbbbb",
+                binding_source="inferred",
+                metric_snapshot={
+                    "expression": "SUM(total)",
+                    "filters": [],
+                    "grain_json": None,
+                    "source": "ossie",
+                    "paths": ["ossie/model.yaml"],
+                },
+            )
+        )
     provenance = c.get("/api/v1/queries/time-query/provenance", headers=headers)
     assert provenance.status_code == 200, provenance.text
     assert provenance.json()["query"]["created_at"] == "2026-01-01T00:00:00Z"
+    assert (
+        provenance.json()["plan_bindings"][0]["metric_version_snapshot"]["expression"]
+        == "SUM(total)"
+    )
     payloads = {
         "query_provenance": provenance.json(),
         "admin_roles": c.get("/api/v1/admin/roles", headers=headers).json(),

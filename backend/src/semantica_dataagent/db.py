@@ -600,6 +600,7 @@ class QueryPlanBinding(Base):
     metric_ref: Mapped[str] = mapped_column(primary_key=True)
     version: Mapped[str]
     binding_source: Mapped[str]
+    metric_snapshot: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
 
 
 class QueryAudit(Base):

@@ -149,8 +149,13 @@ def test_full_then_incremental_and_recover_only_published_content(
             },
         )
         assert result.status_code == 200, result.text
-        assert client.post(endpoint).json() == {"queued": 1}
+        assert client.post(endpoint, params={"age_hours": 24}).json() == {"queued": 0}
+        assert client.post(endpoint, params={"age_hours": 0}).json() == {"queued": 1}
         assert client.post(endpoint).json() == {"queued": 0}
+        for invalid in (-1, "NaN", "inf", 8761):
+            assert (
+                client.post(endpoint, params={"age_hours": invalid}).status_code == 422
+            )
         assert client.post(endpoint, params={"project": "missing"}).status_code in (
             403,
             404,
@@ -174,7 +179,10 @@ def test_full_then_incremental_and_recover_only_published_content(
             endpoint.removesuffix("/recover"), headers=member_headers, params=params
         ).status_code in (403, 404)
         assert client.post(
-            endpoint, headers=member_headers, params=params
+            endpoint, headers=member_headers, params={**params, "age_hours": 0}
+        ).status_code in (403, 404)
+        assert client.post(
+            endpoint, headers=member_headers, params={"age_hours": 0}
         ).status_code in (403, 404)
         assert client.post(endpoint, headers=member_headers).status_code in (403, 404)
 
@@ -448,10 +456,10 @@ def test_empty_database_has_one_migration_head_and_unique_chunk_identity(
     from semantica_dataagent.cli import _migration_config
 
     configure(tmp_path, monkeypatch)
-    assert ScriptDirectory.from_config(_migration_config()).get_heads() == ["0070"]
+    assert ScriptDirectory.from_config(_migration_config()).get_heads() == ["0071"]
     with sqlite3.connect(tmp_path / "app.db") as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0070",)
+            ("0071",)
         ]
         insert = """
             INSERT INTO document_extraction_watermarks

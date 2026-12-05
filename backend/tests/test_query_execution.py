@@ -354,6 +354,12 @@ def _publish_orders(monkeypatch):
         plan_gate, "_load_published", lambda *_: ([ORDERS_TABLE], [ORDERS_METRIC], [])
     )
 
+    monkeypatch.setattr(
+        plan_gate,
+        "_published_metric_versions",
+        lambda *_: {SEMANTIC_ORDERS_REF: ORDERS_METRIC["definition_version"]},
+    )
+
 
 def test_mcp_proposes_only_validated_sql_without_executing(client, monkeypatch):
     import asyncio
