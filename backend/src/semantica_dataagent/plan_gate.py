@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlglot import exp
-from sqlglot.optimizer.scope import Scope, traverse_scope
+from sqlglot.optimizer.scope import Scope, find_all_in_scope, traverse_scope
 
 from . import knowledge, project_context
 from .db import (
@@ -142,14 +142,15 @@ def _signature(expression):
     ).sql(dialect="doris", normalize=True)
 
 
-def _metric_aggregates(metric):
+def _metric_formula(metric):
     try:
         tree = sqlglot.parse_one(
             metric["expression"], read=metric.get("dialect") or "doris"
         )
     except sqlglot.errors.SqlglotError:
-        return set()
-    return {_signature(node) for node in tree.find_all(exp.AggFunc)}
+        return None
+    formula = tree.unalias().unnest()
+    return _signature(formula) if any(find_all_in_scope(formula, exp.AggFunc)) else None
 
 
 def _source_refs(source, physical_refs):
@@ -195,6 +196,14 @@ def _scope_refs(scope, physical_refs):
             _source_refs(source, physical_refs)
             for _, source in scope.selected_sources.values()
         )
+    )
+
+
+def _expands_groups(query):
+    group = query.args.get("group")
+    return group is not None and any(
+        group.args.get(option)
+        for option in ("grouping_sets", "cube", "rollup", "totals")
     )
 
 
@@ -263,18 +272,31 @@ def _column_origin(expression, scope, physical_refs, columns, visited=frozenset(
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _scope_aggregates(scope, physical_refs, columns, scope_tables):
+def _scope_formulas(scope, physical_refs, columns, scope_tables):
+    if not isinstance(scope.expression, exp.Select):
+        return []
     signatures = []
-    for aggregate in scope.find_all(exp.AggFunc):
+    formulas = set()
+    for item in scope.expression.selects:
+        formula = item.unalias().unnest()
+        for aggregate in find_all_in_scope(formula, exp.AggFunc):
+            node = aggregate
+            while node is not formula:
+                formulas.add(node)
+                node = node.parent
+            formulas.add(formula)
+    for formula in formulas:
         origins = {
             column: _column_origin(column, scope, physical_refs, columns)
-            for column in aggregate.find_all(exp.Column)
+            for column in find_all_in_scope(formula, exp.Column)
         }
         if any(origin is None for origin in origins.values()):
             continue
-        normalized = aggregate.copy()
-        for column in normalized.find_all(exp.Column):
-            column.replace(exp.column(origins[column][1]))
+        normalized = formula.transform(
+            lambda node, origins=origins: (
+                exp.column(origins[node][1]) if node in origins else node
+            )
+        )
         tables = {origin[0] for origin in origins.values()} if origins else scope_tables
         signatures.append((_signature(normalized), tables))
     return signatures
@@ -286,6 +308,22 @@ def _field_matches(expression, field_ref, scope, physical_refs, columns):
         f"table:{table_ref}",
         unquote(field).lower(),
     )
+
+
+def _grain_scopes(scopes, matching_scopes):
+    """Follow metric-bearing sources into their downstream aggregation scopes."""
+    carriers = set(matching_scopes)
+    checks = []
+    for scope in scopes:
+        if scope in matching_scopes:
+            checks.append(scope)
+        elif any(
+            source in carriers for _, source in scope.selected_sources.values()
+        ) or any(source in carriers for source in scope.union_scopes):
+            carriers.add(scope)
+            if scope.expression.args.get("group") or any(scope.find_all(exp.AggFunc)):
+                checks.append(scope)
+    return checks
 
 
 def _grain_warnings(metric, scopes, physical_refs, columns):
@@ -305,15 +343,7 @@ def _grain_warnings(metric, scopes, physical_refs, columns):
         keys = grain.get("entity_keys", [])
         time = grain.get("time")
         matched = set()
-        group = query.args.get("group")
-        if (
-            (keys or time)
-            and group
-            and any(
-                group.args.get(option)
-                for option in ("grouping_sets", "cube", "rollup", "totals")
-            )
-        ):
+        if (keys or time) and _expands_groups(query):
             _reject(
                 "grain_mismatch",
                 "SQL 包含低于指标声明粒度的汇总",
@@ -376,12 +406,25 @@ def _unique_on(source, columns):
     if query.args.get("distinct"):
         return len(projections) == len(query.selects) and projections.keys() <= columns
     groups = _group_expressions(query)
-    if query.args.get("group") and any(
-        query.args["group"].args.get(option)
-        for option in ("grouping_sets", "cube", "rollup", "totals")
-    ):
+    if _expands_groups(query):
         return False
     return bool(groups) and set(groups) <= {projections[column] for column in columns}
+
+
+def _preserves_physical_keys(source, seen=frozenset()):
+    if isinstance(source, exp.Table):
+        return True
+    if source in seen or not isinstance(source.expression, exp.Select):
+        return False
+    sources = source.selected_sources
+    if (
+        len(sources) != 1
+        or _expands_groups(source.expression)
+        or any(source.find_all(exp.Explode, exp.Unnest))
+    ):
+        return False
+    _, parent = next(iter(sources.values()))
+    return _preserves_physical_keys(parent, seen | {source})
 
 
 def _join_keys(join, left_alias, right_alias):
@@ -411,7 +454,7 @@ def _join_keys(join, left_alias, right_alias):
     return keys
 
 
-def _join_cardinalities(join, left, right, refs, columns, relationships):
+def _join_cardinalities(join, left, right, refs, columns, relationships, declared_refs):
     left_alias, left_source = left
     right_alias, right_source = right
     keys = _join_keys(join, left_alias, right_alias)
@@ -421,6 +464,14 @@ def _join_cardinalities(join, left, right, refs, columns, relationships):
         right_origin = _source_column(right_source, right_name, refs, columns)
         if left_origin and right_origin:
             origins[left_origin, right_origin] = left_name, right_name
+    joined_endpoints = {(left[0], right[0]) for left, right in origins}
+    declared_pairs = {
+        (edge["left_ref"], edge["right_ref"])
+        for edge in relationships
+        if edge["relationship"]["ref"] in declared_refs
+    }
+    declared_pairs |= {(right, left) for left, right in declared_pairs}
+    matched_declared = set()
     matches = []
     for edge in relationships:
         relation = edge["relationship"]
@@ -431,6 +482,10 @@ def _join_cardinalities(join, left, right, refs, columns, relationships):
                 if reverse
                 else (edge["left_ref"], edge["right_ref"])
             )
+            if endpoints not in joined_endpoints:
+                continue
+            if endpoints in declared_pairs and relation["ref"] not in declared_refs:
+                continue
             required = set(
                 zip(
                     (
@@ -453,6 +508,10 @@ def _join_cardinalities(join, left, right, refs, columns, relationships):
                     "many_to_one": "one_to_many",
                 }.get(cardinality, cardinality)
             matches.append((cardinality, {origins[key] for key in required}))
+            if relation["ref"] in declared_refs:
+                matched_declared.add(endpoints)
+    if (joined_endpoints & declared_pairs) - matched_declared:
+        return [("unknown", set())]
     return matches
 
 
@@ -481,6 +540,7 @@ def _check_joins(scopes, refs, columns, relationships, metric_tables, declared_r
                     refs,
                     columns,
                     relationships,
+                    declared_refs,
                 )
             ]
             if not candidates or any(
@@ -518,14 +578,20 @@ def _check_joins(scopes, refs, columns, relationships, metric_tables, declared_r
                     and right_unique
                     and any(right.find_all(exp.AggFunc))
                 )
+                left_preserved = len(left_aliases) == 1 and (
+                    cardinality in {"one_to_one", "one_to_many"}
+                    and _preserves_physical_keys(left_source)
+                )
+                right_preserved = cardinality in {
+                    "one_to_one",
+                    "many_to_one",
+                } and _preserves_physical_keys(right)
                 if (
-                    cardinality in {"one_to_many", "many_to_many"}
-                    and prefix_refs & metric_tables
-                    and not (right_unique or left_preaggregated)
+                    prefix_refs & metric_tables
+                    and not (right_unique or right_preserved or left_preaggregated)
                 ) or (
-                    cardinality in {"many_to_one", "many_to_many"}
-                    and right_refs & metric_tables
-                    and not (left_unique or right_preaggregated)
+                    right_refs & metric_tables
+                    and not (left_unique or left_preserved or right_preaggregated)
                 ):
                     _reject("fanout_risk", "JOIN 会放大指标聚合，请先按连接键去重")
             left_aliases.append(alias)
@@ -581,8 +647,8 @@ def resolve_plan_bindings(
         }
         for table in physical
     }
-    scope_aggs = {
-        scope: _scope_aggregates(scope, refs, columns, scope_tables[scope])
+    scope_formulas = {
+        scope: _scope_formulas(scope, refs, columns, scope_tables[scope])
         for scope in scopes
     }
     by_ref = {}
@@ -596,16 +662,16 @@ def resolve_plan_bindings(
             continue
         ref = metric["ref"]
         by_ref[ref] = (metric, dependencies_tables, dependencies)
-        aggregates = _metric_aggregates(metric)
+        formula = _metric_formula(metric)
         matching_scopes = [
             scope
             for scope in scopes
-            if aggregates
+            if formula
             and dependencies_tables <= scope_tables[scope]
-            and aggregates
-            <= {
+            and formula
+            in {
                 signature
-                for signature, measure_tables in scope_aggs[scope]
+                for signature, measure_tables in scope_formulas[scope]
                 if measure_tables <= dependencies_tables
             }
         ]
@@ -649,14 +715,15 @@ def resolve_plan_bindings(
         warnings.extend(
             _grain_warnings(
                 metric,
-                eligible.get(ref)
-                or [
+                _grain_scopes(scopes, eligible[ref])
+                if ref in eligible
+                else [
                     scope
                     for scope in scopes
                     if dependencies_tables <= scope_tables[scope]
                     and isinstance(scope.expression, exp.Select)
                     and (
-                        scope_aggs[scope]
+                        any(scope.find_all(exp.AggFunc))
                         or scope.expression.args.get("group")
                         or scope is scopes[-1]
                     )

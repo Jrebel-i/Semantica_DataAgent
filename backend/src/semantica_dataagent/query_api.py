@@ -869,6 +869,17 @@ async def execute_query(
         raise ToolInvalidInput(str(exc.detail)) from exc
 
 
+def _claim_context(db, query_id, user, expected_project_id):
+    row = db.get(QueryExecution, query_id)
+    if row is None or row.owner_id != user.id:
+        raise HTTPException(404, "查询不存在")
+    saved_plan, project_id = _resolved_plan_project(db, row)
+    if expected_project_id is not None and project_id != expected_project_id:
+        raise HTTPException(404, "查询不存在")
+    require_query_project_access(db, project_id, user, permission="sql.execute")
+    return row, saved_plan, project_id
+
+
 async def _execute(
     query_id: str,
     body: ExecuteInput,
@@ -877,16 +888,17 @@ async def _execute(
     *,
     expected_project_id: str | None = None,
 ):
+    # Resolve executor plugins before acquiring SQLite's writer lock.
+    with sessions()() as db:
+        _, _, configured_project = _claim_context(
+            db, query_id, user, expected_project_id
+        )
+    plugin, config = _call_config(configured_project)
     with sessions().begin() as db:
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        row = db.get(QueryExecution, query_id)
-        if row is None or row.owner_id != user.id:
-            raise HTTPException(404, "查询不存在")
-        saved_plan, project_id = _resolved_plan_project(db, row)
-        if expected_project_id is not None and project_id != expected_project_id:
-            raise HTTPException(404, "查询不存在")
-        require_query_project_access(db, project_id, user, permission="sql.execute")
-        plugin, config = _call_config(project_id)
+        row, saved_plan, project_id = _claim_context(
+            db, query_id, user, configured_project
+        )
         limit = body.limit if body.limit is not None else config.get("row_limit", 1000)
         if limit > config.get("row_limit", 1000):
             raise HTTPException(422, "超过返回行数上限")
