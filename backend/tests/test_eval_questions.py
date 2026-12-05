@@ -793,38 +793,16 @@ def test_approved_correction_promotes_validated_sql_to_eval_questions(
 def test_auto_applied_member_correction_does_not_auto_confirm_eval_question(
     tmp_path: Path, monkeypatch
 ):
-    import base64
-
-    from semantica_dataagent import knowledge, project_context, sql_validation
+    from semantica_dataagent import sql_validation
     from semantica_dataagent.app import app
     from semantica_dataagent.project_api import create_project_record
 
     admin_token = _configure(tmp_path, monkeypatch)
     admin_headers = {"Authorization": f"Bearer {admin_token}"}
-    project = create_project_record("Auto Promo Project", "document")
+    project = create_project_record("Auto Promo Project", "warehouse")
     member_token, member_id = _create_user_token("auto-promo-member")
     member_headers = {"Authorization": f"Bearer {member_token}"}
 
-    def fake_execute(_store, _query, _parameters):
-        src_dir = project_context.project_source_directory(project.id)
-        doc_path = src_dir / "knowledge" / "metrics" / "gmv.md"
-        content = (
-            doc_path.read_text(encoding="utf-8") if doc_path.exists() else "# 旧口径\n"
-        )
-        return [
-            {
-                "node": {
-                    "content": content,
-                    "source_file": "knowledge/metrics/gmv.md",
-                }
-            }
-        ]
-
-    monkeypatch.setattr(
-        knowledge, "existing_refs", lambda refs, project_id=None: set(refs)
-    )
-    monkeypatch.setattr(knowledge, "read_graph", lambda values: object())
-    monkeypatch.setattr(knowledge, "execute", fake_execute)
     monkeypatch.setattr(
         sql_validation,
         "validate_sql",
@@ -846,41 +824,17 @@ def test_auto_applied_member_correction_does_not_auto_confirm_eval_question(
             ).status_code
             == 200
         )
-        assert (
-            client.post(
-                "/api/v1/source/upload",
-                params={"project": project.id},
-                json={
-                    "target": "knowledge/metrics",
-                    "files": [
-                        {
-                            "path": "gmv.md",
-                            "content_base64": base64.b64encode(
-                                "# 旧口径\n".encode()
-                            ).decode(),
-                        }
-                    ],
-                },
-            ).status_code
-            == 200
-        )
-        assert (
-            client.put(
-                f"/api/v1/projects/{project.id}/evolution-policy",
-                json={"correction_require_review": False},
-            ).status_code
-            == 200
-        )
-
         # Auto-applied corrections (member or admin) MUST NOT pollute eval/questions.yaml
         mem_prop = client.post(
             "/api/v1/corrections",
             params={"project": project.id},
             headers=member_headers,
             json={
-                "target": "document:gmv",
-                "target_kind": "document",
-                "patch": "# 成员直通修改\n",
+                "target": "concept:member_correction",
+                "structured_patch": {
+                    "version": 1,
+                    "concepts": {"member_correction": {"name": "成员退款口径"}},
+                },
                 "reason": "成员自动生效纠错",
                 "question": "成员自动生效的问题是否会直接进回归集",
                 "caliber": "成员口径",
@@ -894,9 +848,11 @@ def test_auto_applied_member_correction_does_not_auto_confirm_eval_question(
             "/api/v1/corrections",
             params={"project": project.id},
             json={
-                "target": "document:gmv",
-                "target_kind": "document",
-                "patch": "# 管理员直通修改\n",
+                "target": "concept:admin_correction",
+                "structured_patch": {
+                    "version": 1,
+                    "concepts": {"admin_correction": {"name": "管理员退款口径"}},
+                },
                 "reason": "管理员自动生效纠错",
                 "question": "管理员自动生效的问题也不应写进回归集",
                 "caliber": "管理员口径",

@@ -21,10 +21,10 @@ import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from sqlalchemy import select, text
+from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import IntegrityError
 
-from . import knowledge, markdown, project_context
+from . import auto_build, knowledge, markdown, project_context, proposal_suppression
 from .api_time import UtcDatetime
 from .auth import Requester
 from .auth import current_requester as rest_requester
@@ -35,13 +35,17 @@ from .db import (
     CorrectionProposal,
     KnowledgeGap,
     MetadataOverride,
+    ProjectPendingBuild,
     User,
     sessions,
 )
+from .evolution_gate import correction_retry_blocker
 from .knowledge_synthesizer import (
     LLMUnavailableError,
     OverrideKey,
+    _derive_override_target,
     append_override_merge_reason,
+    check_duplicate_candidate,
     markdown_root_for_project,
     merge_override_entries,
     override_coverage,
@@ -55,6 +59,7 @@ from .semantic_overrides import (
     GateReport,
     GateValidationError,
     _current_schema_index,
+    _SchemaIndex,
     dump_overrides_yaml,
     legacy_target_to_patch,
     load_overrides_file,
@@ -383,14 +388,31 @@ def _evolution_queue_id(
     return hashlib.sha256(payload.encode()).hexdigest()[:32]
 
 
+def _split_proposal_id(proposal_id: str) -> str:
+    return hashlib.sha256(f"{proposal_id}:split".encode()).hexdigest()[:32]
+
+
+def _submission_result(db, view: ProposalView) -> dict[str, Any]:
+    result = {**view.model_dump(mode="json"), "proposal_id": view.id}
+    other = db.get(CorrectionProposal, _split_proposal_id(view.id))
+    if other is not None and other.project_id == view.project_id:
+        result["proposal_ids"] = [view.id, other.id]
+    return result
+
+
 def _enqueued_evolution_proposal(
     project_id: str, proposal_id: str
 ) -> dict[str, Any] | None:
     with sessions()() as db:
         row = db.get(CorrectionProposal, proposal_id)
+        if row is None:
+            row = db.get(CorrectionProposal, _split_proposal_id(proposal_id))
         if row is None or row.project_id != project_id or row.source != "evolution":
             return None
-        return _already_enqueued(row)
+        return {
+            **_submission_result(db, ProposalView.model_validate(row)),
+            "already_enqueued": True,
+        }
 
 
 def _already_enqueued(row: CorrectionProposal) -> dict[str, Any]:
@@ -428,6 +450,314 @@ def _legacy_evolution_document(
             ):
                 return _already_enqueued(row)
     return None
+
+
+def _ontology_patch(kind: TargetKind, patch: dict[str, Any] | None) -> bool:
+    return bool(
+        kind == "override"
+        and patch
+        and patch.get("concepts")
+        and not any(
+            patch.get(section)
+            for section in ("tables", "fields", "relationships", "metrics")
+        )
+    )
+
+
+def _ontology_origin_allowed(target: str, evidence: Mapping[str, Any]) -> bool:
+    return not target.startswith("document:") and not _markdown_origin(evidence)
+
+
+def _markdown_origin(metadata: Mapping[str, Any]) -> bool:
+    return (
+        metadata.get("source") in ("markdown", "document")
+        or bool(metadata.get("chunk_ref"))
+        or bool(metadata.get("document_ref"))
+        or any(
+            str(path).lower().endswith((".md", ".markdown"))
+            for path in (
+                metadata.get("source_file"),
+                metadata.get("source_path"),
+                metadata.get("source_key"),
+                *(metadata.get("source_files") or ()),
+            )
+        )
+    )
+
+
+def _published_concepts(project_id: str) -> dict[str, dict[str, Any]] | None:
+    # Runners can bind a generation for synthesis. Approval compares with the
+    # project's current generation and overlays writes still waiting for a build.
+    try:
+        with sessions()() as db:
+            values = project_context.normalize_values(
+                project_context._read_settings(db, project_id)
+            )
+        rows = knowledge.execute(
+            knowledge.read_graph(values),
+            """
+            MATCH (c:SDAConcept {generation:$generation})
+            OPTIONAL MATCH (c)-[m:MAPS_TO]->(target:SDAEntity {generation:$generation})
+            RETURN properties(c) AS concept,
+              collect(CASE WHEN target IS NOT NULL THEN m{.*, ref: target.ref} END) AS mappings
+            """,
+            {"generation": values[project_context.GENERATION_KEY]},
+        )
+    except (KeyError, knowledge.StorageUnavailable, ValueError, RuntimeError, OSError):
+        logger.warning(
+            "Could not read current concepts for approval in project %s", project_id
+        )
+        return None
+    return {
+        row["concept"]["ref"].removeprefix("concept:"): {
+            **row["concept"],
+            "maps_to": row["mappings"],
+        }
+        for row in rows
+    }
+
+
+def _concept_terms(slug: str, entry: Mapping[str, Any]) -> set[str]:
+    return {
+        value.strip().casefold()
+        for value in (slug, entry.get("name", ""), *(entry.get("synonyms") or ()))
+        if value and value.strip()
+    }
+
+
+def _ontology_mapping_schema(project_id, patch, base, published) -> _SchemaIndex | None:
+    if published is not None and any(
+        entry.get("maps_to")
+        for slug in patch.get("concepts", {})
+        for entry in (
+            patch["concepts"][slug],
+            published.get(slug, {}),
+            base.get("concepts", {}).get(slug, {}),
+        )
+    ):
+        return _current_schema_index(project_id)[0]
+    return None
+
+
+def _mapping_targets(
+    schema: _SchemaIndex | None, refs: set[str]
+) -> set[tuple[str, ...]] | None:
+    if not refs:
+        return set()
+    if schema is None:
+        return None
+    targets: set[tuple[str, ...]] = set()
+    for ref in refs:
+        parsed = proposal_suppression.concept_mapping_target(ref)
+        if parsed is None:
+            return None
+        kind, catalog, _, _, _ = parsed
+        table_parts = ref.partition(":")[2].split(".")
+        field = table_parts.pop() if kind == "field" else None
+        database, table = table_parts[-2:]
+        matches = [
+            key
+            for key in schema.by_db_table.get((database, table), ())
+            if (catalog is None or key[0].casefold() == catalog)
+            and (field is None or field in schema.tables[key])
+        ]
+        if len(matches) != 1:
+            return None
+        if ref != f"{kind}:" + ".".join(part for part in (*matches[0], field) if part):
+            return None
+        targets.add((kind, *matches[0], field or ""))
+    return targets
+
+
+def _pure_ontology_addition(
+    patch: dict[str, Any],
+    base: dict[str, Any],
+    published: dict[str, dict[str, Any]] | None,
+    schema: _SchemaIndex | None,
+) -> bool:
+    # Target provenance × operation (after L1, cooldown, project switch/freeze).
+    #                         Create     Append synonym/mapping     Edit/remove
+    # Markdown                manual     manual                     manual
+    # Other/override          auto*      auto*                      manual
+    # Unknown effective state manual     manual                     manual
+    # * Only for an unambiguous ontology delta within quota. Semantic metrics,
+    # relationships, documents, and other overrides always use human approval.
+    if published is None:
+        return False
+    effective = {slug: dict(entry) for slug, entry in published.items()}
+    for slug, entry in base.get("concepts", {}).items():
+        effective.setdefault(slug, {}).update(entry)
+    merged = dict(effective)
+    has_addition = False
+    for slug, delta in patch["concepts"].items():
+        before = effective.get(slug)
+        if before is None:
+            if not delta.get("name"):
+                return False
+            merged[slug] = delta
+            has_addition = True
+            continue
+        if _markdown_origin(before):
+            return False
+        if not before.get("name") and not delta.get("name"):
+            return False
+        for key, value in delta.items():
+            previous = before.get(key)
+            if key in {"synonyms", "maps_to"}:
+                remaining = iter(value)
+                if any(
+                    not any(old == item for item in remaining)
+                    for old in (previous or ())
+                ):
+                    return False
+                has_addition |= any(item not in (previous or ()) for item in value)
+            elif key == "references":
+                # Published references are edges. Do not replace them automatically.
+                if value != previous:
+                    return False
+            elif value != previous:
+                return False
+        merged[slug] = {**before, **delta}
+
+    terms_by_slug = {
+        slug: _concept_terms(slug, entry) for slug, entry in merged.items()
+    }
+    for slug in patch["concepts"]:
+        entry = merged[slug]
+        if any(
+            terms_by_slug[slug] & terms
+            for other, terms in terms_by_slug.items()
+            if other != slug
+        ):
+            return False
+        refs = [mapping["ref"] for mapping in entry.get("maps_to") or ()]
+        targets = _mapping_targets(schema, set(refs))
+        if targets is None or len(targets) > 1 or len(refs) != len(set(refs)):
+            return False
+    return has_addition
+
+
+def _ontology_route_enabled(db, project_id: str) -> bool:
+    return not project_context.project_is_frozen(
+        project_id, db
+    ) and project_context.ontology_auto_apply_enabled(db, project_id)
+
+
+def _within_ontology_quota(
+    db,
+    project_id: str,
+    source: ProposalSource,
+    evidence: Mapping[str, Any],
+    concept_count: int,
+) -> bool:
+    limit = project_context.ontology_auto_apply_batch_limit(db)
+    if concept_count > limit:
+        return False
+    run_key = {"discovery": "discovery_run_id", "evolution": "evolution_run_id"}.get(
+        source
+    )
+    run_id = evidence.get(run_key) if run_key else None
+    reserved = db.query(CorrectionProposal).filter_by(
+        project_id=project_id, approval_tier="auto"
+    )
+    if isinstance(run_id, str) and run_id:
+        report = CorrectionProposal.gate_report
+        safe_report = case((func.json_valid(report), report), else_="{}")
+        reserved = reserved.filter(
+            CorrectionProposal.source == source,
+            func.json_extract(safe_report, f"$.evidence.trigger_evidence.{run_key}")
+            == run_id,
+        )
+    else:
+        pending = db.get(ProjectPendingBuild, project_id)
+        if pending is None or pending.correction_batch_id is None:
+            return True
+        reserved = reserved.filter_by(batch_id=pending.correction_batch_id)
+    used = 0
+    for (stored_patch,) in reserved.with_entities(CorrectionProposal.structured_patch):
+        used += len(json.loads(stored_patch)["concepts"])
+        if used + concept_count > limit:
+            return False
+    return True
+
+
+def _split_correction_inputs(
+    kind: TargetKind, target: str, patch_text: str, patch: dict[str, Any] | None
+) -> list[tuple[str, str, dict[str, Any] | None]]:
+    original = [(target, patch_text, patch)]
+    if (
+        kind != "override"
+        or not patch
+        or not patch.get("concepts")
+        or _ontology_patch(kind, patch)
+    ):
+        return original
+    try:
+        normalized = normalize_structured_patch(patch)
+    except ValueError:
+        # Keep the invalid original intact for L1 schema validation.
+        return original
+    ontology = {"version": 1, "concepts": normalized["concepts"]}
+    remaining = {**normalized, "concepts": {}}
+    ordered = (
+        (ontology, remaining)
+        if target.startswith("concept:")
+        else (remaining, ontology)
+    )
+    result: list[tuple[str, str, dict[str, Any] | None]] = []
+    for part in ordered:
+        part_target = _derive_override_target(part)
+        assert part_target is not None
+        result.append((part_target, dump_overrides_yaml(part), part))
+    return result
+
+
+def _submission_gate_payload(
+    report: GateReport,
+    extra: dict[str, Any] | None,
+    eval_candidate: dict[str, Any] | None,
+) -> dict[str, Any]:
+    payload = report.to_dict()
+    for key, value in (extra or {}).items():
+        if key in {"checks", "errors"} and isinstance(value, list):
+            payload[key] = [*payload.get(key, []), *value]
+        elif key != "passed":
+            payload[key] = value
+    cleaned = {
+        key: value for key, value in (eval_candidate or {}).items() if value is not None
+    }
+    if cleaned:
+        payload["eval_candidate"] = cleaned
+    return payload
+
+
+def _feedback_withdrawal_allows_retry(
+    project_id: str,
+    requester_id: str,
+    conversation_id: str | None,
+    evidence: Mapping[str, Any],
+) -> bool:
+    """A user withdrawing their own pending feedback may submit that turn again."""
+    turn_id = evidence.get("turn_id")
+    if conversation_id is None or not isinstance(turn_id, int):
+        return False
+    with sessions()() as db:
+        rows = (
+            db.query(CorrectionProposal)
+            .filter_by(
+                project_id=project_id,
+                conversation_id=conversation_id,
+                source="feedback",
+                status="rejected",
+                reviewer_id=requester_id,
+            )
+            .all()
+        )
+        return any(
+            proposal_suppression.trigger_evidence(row.gate_report).get("turn_id")
+            == turn_id
+            for row in rows
+        )
 
 
 def propose_in_project(
@@ -610,28 +940,42 @@ def propose_in_project(
         if existing is not None:
             return existing
 
-    gate_report = run_l1_gate(
-        target=target,
-        patch=patch_text,
-        reason=reason,
-        structured_patch=parsed_patch,
-        target_kind=resolved_kind,
-        project_id=project_id,
-        resolved_path=doc_source_path,
-        is_new_file=is_new_file,
-    )
-    if not gate_report.passed:
-        raise GateValidationError(gate_report)
+    proposal_id = proposal_id or uuid.uuid4().hex
+    inputs = _split_correction_inputs(resolved_kind, target, patch_text, parsed_patch)
+    rejected_parts: list[tuple[str, ValueError]] = []
+    validated = []
+    for index, (part_target, part_text, part_patch) in enumerate(inputs):
+        gate_report = run_l1_gate(
+            target=part_target,
+            patch=part_text,
+            reason=reason,
+            structured_patch=part_patch,
+            target_kind=resolved_kind,
+            project_id=project_id,
+            resolved_path=doc_source_path,
+            is_new_file=is_new_file,
+        )
+        if not gate_report.passed:
+            rejected_parts.append((part_target, GateValidationError(gate_report)))
+            continue
+        gate_payload = _submission_gate_payload(
+            gate_report,
+            extra_gate_report,
+            None
+            if len(inputs) > 1 and _ontology_patch(resolved_kind, part_patch)
+            else eval_candidate,
+        )
+        part_id = proposal_id if index == 0 else _split_proposal_id(proposal_id)
+        validated.append((part_id, part_target, part_text, part_patch, gate_payload))
+    if not validated:
+        raise rejected_parts[0][1]
 
-    stored_structured_patch: dict[str, Any] | None = None
+    base_doc: dict[str, Any] = {}
     if parsed_patch is not None:
         if not project.source_directory_value:
             raise ValueError(
                 "Structured overrides require a configured source_directory"
             )
-        stored_structured_patch = normalize_structured_patch(parsed_patch)
-        if not patch_text.strip():
-            patch_text = dump_overrides_yaml(stored_structured_patch)
         src_root = Path(project.source_directory_value)
         yaml_path = override_file_path(src_root)
         if yaml_path.is_file():
@@ -641,109 +985,184 @@ def propose_in_project(
             if src_root.is_dir()
             else ({"version": 1}, None)
         )
-        merged_doc = merge_overrides_doc(base_doc, stored_structured_patch)
-        diff = _unified_diff(
-            OVERRIDE_RELATIVE_PATH, original, dump_overrides_yaml(merged_doc)
-        )
-        if not diff or (target.startswith("concept:") and merged_doc == base_doc):
-            raise ValueError("Correction does not change semantic_overrides.yaml")
-    else:
-        if resolved_kind == "ossie" and not project.source_directory_value:
-            raise ValueError(
-                "Structured overrides require a configured source_directory"
-            )
-        if resolved_kind in {"override", "ossie"}:
-            stored_structured_patch = legacy_target_to_patch(target, patch_text)
-        if is_new_file and doc_source_path:
-            diff = unified_diff_text(doc_source_path, "", patch_text, is_new_file=True)
-        else:
-            diff = _unified_diff(target, original, patch_text)
-        if not diff:
-            raise ValueError("Correction does not change the target")
+    elif resolved_kind == "ossie" and not project.source_directory_value:
+        raise ValueError("Structured overrides require a configured source_directory")
 
-    policy = project_context.evolution_policy(project_id)
-    if source in {"discovery", "evolution", "feedback"} or knowledge_gap_id is not None:
-        # Discovery, evolution, feedback tickets, and confirmed-gap proposals MUST enter human review.
-        require_review = True
-    else:
-        require_review = policy["correction_require_review"]
-    if not require_review:
-        with sessions()() as db:
-            submitter_name = _token_name(db, requester.id)
-        author = _validate_git_author(submitter_name)
-    else:
-        author = None
-
-    gate_payload = gate_report.to_dict()
-    if extra_gate_report:
-        for key, value in extra_gate_report.items():
-            if key == "checks" and isinstance(value, list):
-                gate_payload["checks"] = [*gate_payload.get("checks", []), *value]
-            elif key == "errors" and isinstance(value, list):
-                gate_payload["errors"] = [*gate_payload.get("errors", []), *value]
-            elif key not in {"passed"}:
-                gate_payload[key] = value
-    if eval_candidate:
-        cleaned_candidate = {
-            key: value for key, value in eval_candidate.items() if value is not None
-        }
-        if cleaned_candidate:
-            gate_payload["eval_candidate"] = cleaned_candidate
-
+    gate_extra = extra_gate_report or {}
     trigger_evidence: dict[str, Any] = {}
     if isinstance(evidence, dict):
         trigger_evidence.update(evidence)
-    elif isinstance(gate_payload.get("discovery_evidence"), dict):
-        trigger_evidence.update(gate_payload["discovery_evidence"])
-    elif isinstance(gate_payload.get("provenance"), dict):
-        trigger_evidence.update(gate_payload["provenance"])
+    elif isinstance(gate_extra.get("discovery_evidence"), dict):
+        trigger_evidence.update(gate_extra["discovery_evidence"])
+    elif isinstance(gate_extra.get("provenance"), dict):
+        trigger_evidence.update(gate_extra["provenance"])
     if knowledge_gap_id and "knowledge_gap_id" not in trigger_evidence:
         trigger_evidence["knowledge_gap_id"] = knowledge_gap_id
     if resolved_conversation_id and "conversation_id" not in trigger_evidence:
         trigger_evidence["conversation_id"] = resolved_conversation_id
-    gate_payload["evidence"] = {
-        "source_type": source,
-        "summary_reason": reason,
-        "trigger_evidence": trigger_evidence,
-    }
+    with sessions()() as db:
+        read_ontology = (
+            any(_ontology_patch(resolved_kind, part) for _, _, _, part, _ in validated)
+            and _ontology_route_enabled(db, project_id)
+            and _ontology_origin_allowed(target, trigger_evidence)
+        )
+    published = _published_concepts(project_id) if read_ontology else None
+    ontology = next(
+        (
+            part
+            for _, _, _, part, _ in validated
+            if _ontology_patch(resolved_kind, part)
+        ),
+        {},
+    )
+    schema = _ontology_mapping_schema(project_id, ontology, base_doc, published)
 
-    proposal_id = proposal_id or uuid.uuid4().hex
+    parts = []
+    for part_id, part_target, part_text, part, part_report in validated:
+        if part is not None:
+            part = normalize_structured_patch(part)
+            if not part_text.strip():
+                part_text = dump_overrides_yaml(part)
+            merged_doc = merge_overrides_doc(base_doc, part)
+            part_diff = _unified_diff(
+                OVERRIDE_RELATIVE_PATH, original, dump_overrides_yaml(merged_doc)
+            )
+            if not part_diff or merged_doc == base_doc:
+                rejected_parts.append(
+                    (
+                        part_target,
+                        ValueError(
+                            "Correction does not change semantic_overrides.yaml"
+                        ),
+                    )
+                )
+                continue
+        elif is_new_file and doc_source_path:
+            part_diff = unified_diff_text(
+                doc_source_path, "", part_text, is_new_file=True
+            )
+        else:
+            part_diff = _unified_diff(part_target, original, part_text)
+            if not part_diff:
+                rejected_parts.append(
+                    (part_target, ValueError("Correction does not change the target"))
+                )
+                continue
+            if resolved_kind in {"override", "ossie"}:
+                part = legacy_target_to_patch(part_target, part_text)
+        part_report["evidence"] = {
+            "source_type": source,
+            "summary_reason": reason,
+            "trigger_evidence": trigger_evidence,
+        }
+        parts.append((part_id, part_target, part, part_text, part_diff, part_report))
+
+    auto_ids: list[str] = []
+    created_ids: list[str] = []
     try:
         with sessions().begin() as db:
-            row = CorrectionProposal(
-                id=proposal_id,
-                project_id=project_id,
-                owner_id=requester.id,
-                conversation_id=resolved_conversation_id,
-                knowledge_gap_id=knowledge_gap_id,
-                target=target,
-                patch=patch_text,
-                original_patch=patch_text,
-                original=original,
-                diff=diff,
-                reason=reason,
-                status="pending",
-                source=source,
-                target_kind=resolved_kind,
-                source_path=(
-                    doc_source_path
-                    if resolved_kind == "document"
-                    else (
-                        OVERRIDE_RELATIVE_PATH
-                        if resolved_kind == "override"
-                        and project.source_directory_value
-                        else None
+            db.execute(text("BEGIN IMMEDIATE"))
+            if evolution_idempotent:
+                existing = _enqueued_evolution_proposal(project_id, proposal_id)
+                if existing is not None:
+                    return existing
+            author = _token_name(db, requester.id)
+            for part_id, part_target, part, part_text, part_diff, part_report in parts:
+                if part is not None and resolved_kind == "override":
+                    blocker = correction_retry_blocker(
+                        db, project_id, part, trigger_evidence
                     )
-                ),
-                structured_patch=(
-                    json.dumps(stored_structured_patch, ensure_ascii=False)
-                    if stored_structured_patch is not None
-                    else None
-                ),
-                gate_report=json.dumps(gate_payload, ensure_ascii=False),
-            )
-            db.add(row)
-            db.flush()
+                    if blocker is not None:
+                        rejected_parts.append(
+                            (
+                                part_target,
+                                ValueError(
+                                    f"Correction duplicates or is in cooldown from proposal {blocker}"
+                                ),
+                            )
+                        )
+                        continue
+                elif resolved_kind == "document" and not (
+                    source == "feedback"
+                    and _feedback_withdrawal_allows_retry(
+                        project_id,
+                        requester.id,
+                        resolved_conversation_id,
+                        trigger_evidence,
+                    )
+                ):
+                    duplicate = check_duplicate_candidate(
+                        project_id,
+                        target=part_target,
+                        target_kind=resolved_kind,
+                        resolved_path=doc_source_path or "",
+                        patch=part_text,
+                        structured_patch=None,
+                        reason=reason,
+                        original=original,
+                        is_new_file=is_new_file,
+                        raw_evidence=trigger_evidence,
+                    )
+                    if duplicate.is_duplicate:
+                        rejected_parts.append(
+                            (
+                                part_target,
+                                ValueError(duplicate.reason or "Duplicate correction"),
+                            )
+                        )
+                        continue
+                batch_id = None
+                if (
+                    part is not None
+                    and _ontology_patch(resolved_kind, part)
+                    and knowledge_gap_id is None
+                    and _ontology_route_enabled(db, project_id)
+                    and _pure_ontology_addition(part, base_doc, published, schema)
+                    and _within_ontology_quota(
+                        db, project_id, source, trigger_evidence, len(part["concepts"])
+                    )
+                ):
+                    author = _validate_git_author(author)
+                    batch_id = auto_build.reserve_correction_batch(
+                        db, project_id, author
+                    )
+                    auto_ids.append(part_id)
+                row = CorrectionProposal(
+                    id=part_id,
+                    project_id=project_id,
+                    owner_id=requester.id,
+                    conversation_id=resolved_conversation_id,
+                    knowledge_gap_id=knowledge_gap_id,
+                    target=part_target,
+                    patch=part_text,
+                    original_patch=part_text,
+                    original=original,
+                    diff=part_diff,
+                    reason=reason,
+                    status="pending",
+                    approval_tier="auto" if batch_id else "manual",
+                    batch_id=batch_id,
+                    source=source,
+                    target_kind=resolved_kind,
+                    source_path=(
+                        doc_source_path
+                        if resolved_kind == "document"
+                        else (
+                            OVERRIDE_RELATIVE_PATH
+                            if resolved_kind == "override"
+                            and project.source_directory_value
+                            else None
+                        )
+                    ),
+                    structured_patch=(
+                        json.dumps(part, ensure_ascii=False)
+                        if part is not None
+                        else None
+                    ),
+                    gate_report=json.dumps(part_report, ensure_ascii=False),
+                )
+                db.add(row)
+                created_ids.append(part_id)
     except IntegrityError:
         if evolution_idempotent:
             existing = _enqueued_evolution_proposal(project_id, proposal_id)
@@ -751,22 +1170,23 @@ def propose_in_project(
                 return existing
         raise
 
-    if not require_review:
-        assert author is not None
-        view = _apply_proposal(
-            proposal_id,
-            reviewer_id=None,
-            reviewer_name=None,
-            author_name=author,
-            patch_override=None,
-            structured_override=None,
-            auto_apply=True,
-        )
-        return {**view.model_dump(mode="json"), "proposal_id": proposal_id}
-
+    if not created_ids:
+        if evolution_idempotent:
+            existing = _enqueued_evolution_proposal(project_id, proposal_id)
+            if existing is not None:
+                return existing
+        raise rejected_parts[0][1]
+    for auto_id in auto_ids:
+        _apply_auto_proposal(auto_id, author)
     with sessions()() as db:
-        view = ProposalView.model_validate(db.get(CorrectionProposal, proposal_id))
-    return {**view.model_dump(mode="json"), "proposal_id": proposal_id}
+        view = ProposalView.model_validate(db.get(CorrectionProposal, created_ids[0]))
+        result = _submission_result(db, view)
+    if rejected_parts:
+        result["rejected_parts"] = [
+            {"target": rejected_target, "detail": str(error)}
+            for rejected_target, error in rejected_parts
+        ]
+    return result
 
 
 router = APIRouter()
@@ -785,6 +1205,10 @@ class ProposalView(BaseModel):
     diff: str
     reason: str
     status: str
+    approval_tier: Literal["auto", "manual"] = "manual"
+    auto_applied: bool = False
+    approval_origin: Literal["human", "auto_l1"] | None = None
+    batch_id: str | None = None
     source: str = "manual"
     target_kind: str = "document"
     destination_kind: DestinationKind = "knowledge_doc"
@@ -1022,10 +1446,18 @@ def _finalize(proposal_id: str, commit_sha: str) -> ProposalView:
         is_human_review = row.reviewer_id is not None
         row.commit_sha = commit_sha
         row.status = "approved" if is_human_review else "auto_applied"
+        row.auto_applied = not is_human_review
         if is_human_review:
             row.reviewed_at = datetime.now(UTC)
+            row.approval_origin = "human"
         triggered_by = row.reviewer_name or _token_name(db, row.owner_id)
-        if active_build(db, row.project_id, correction_proposal_id=row.id) is None:
+        batch_id = row.batch_id
+        if batch_id is not None:
+            row.approval_origin = "auto_l1"
+            auto_build.finish_correction_batch_member(
+                db, row.project_id, batch_id, triggered_by
+            )
+        elif active_build(db, row.project_id, correction_proposal_id=row.id) is None:
             add_queued_build(
                 db,
                 "incremental",
@@ -1037,7 +1469,10 @@ def _finalize(proposal_id: str, commit_sha: str) -> ProposalView:
         result = ProposalView.model_validate(row)
     if source_dir_val:
         _remove_journal(Path(source_dir_val), proposal_id)
-    project_context.wake_build_queue()
+    if batch_id is not None:
+        auto_build.pending_build_scheduler.wake()
+    else:
+        project_context.wake_build_queue()
     return result
 
 
@@ -1073,6 +1508,7 @@ class _ApplyingSnapshot:
     patch: str
     target_kind: str
     reviewer_id: str | None
+    batch_id: str | None
 
 
 def _recover_git_applying_row(row_snapshot: _ApplyingSnapshot) -> None:
@@ -1086,6 +1522,8 @@ def _recover_git_applying_row(row_snapshot: _ApplyingSnapshot) -> None:
     with repository(directory) as root:
         journal = _read_journal(root, proposal_id)
         if journal is not None:
+            if "batch_id" in journal and journal["batch_id"] != row_snapshot.batch_id:
+                raise ValueError("Correction journal batch does not match proposal")
             source_path = journal["source_path"]
             before_existed = bool(journal["before_existed"])
             before_content = str(journal["before_content"])
@@ -1184,6 +1622,7 @@ def recover_applying(only_id: str | None = None):
                 patch=r.patch,
                 target_kind=r.target_kind or "document",
                 reviewer_id=r.reviewer_id,
+                batch_id=r.batch_id,
             )
             for r in query.all()
         ]
@@ -1192,6 +1631,23 @@ def recover_applying(only_id: str | None = None):
             _recover_git_applying_row(snap)
         except Exception:
             logger.exception("Could not recover correction %s", snap.id)
+    if only_id is None:
+        # A proposal and its reservation may be durable before the Git journal
+        # was written, or restored to pending after a pre-commit interruption.
+        with sessions()() as db:
+            pending = [
+                (row.id, _token_name(db, row.owner_id))
+                for row in db.query(CorrectionProposal)
+                .filter_by(status="pending", approval_tier="auto")
+                .order_by(CorrectionProposal.created_at, CorrectionProposal.id)
+            ]
+        for proposal_id, author in pending:
+            try:
+                _apply_auto_proposal(proposal_id, author)
+            except Exception:
+                logger.exception(
+                    "Could not resume automatic correction %s", proposal_id
+                )
 
 
 def _load_structured_from_row(
@@ -1426,6 +1882,27 @@ def _check_approval_snapshot(
         raise HTTPException(409, "提案内容已更新，请重新加载后审批")
 
 
+def _apply_auto_proposal(proposal_id: str, author: str) -> None:
+    try:
+        _apply_proposal(
+            proposal_id,
+            reviewer_id=None,
+            reviewer_name=None,
+            author_name=_validate_git_author(author),
+            patch_override=None,
+            structured_override=None,
+            auto_apply=True,
+        )
+    except (ValueError, HTTPException) as exc:
+        with sessions().begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            row = db.get(CorrectionProposal, proposal_id)
+            if row is not None and row.status == "pending":
+                row.approval_tier = "manual"
+                row.batch_id = None
+        logger.info("Automatic correction %s requires review: %s", proposal_id, exc)
+
+
 def _apply_proposal(
     proposal_id: str,
     *,
@@ -1441,6 +1918,8 @@ def _apply_proposal(
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = _pending(db, proposal_id, project_id)
+        if auto_apply and (row.approval_tier != "auto" or row.batch_id is None):
+            raise HTTPException(409, "Proposal no longer qualifies for auto-approval")
         approval_snapshot = (row.patch, row.structured_patch, row.reason)
         effective_patch = patch_override if patch_override is not None else row.patch
         try:
@@ -1518,6 +1997,8 @@ def _apply_proposal(
                 row.gate_report, gate_report, approval_eval
             )
             row.status = "auto_applied" if auto_apply else "approved"
+            row.auto_applied = auto_apply
+            row.approval_origin = "auto_l1" if auto_apply else "human"
             row.reviewer_id = reviewer_id
             row.reviewer_name = reviewer_name
             if not auto_apply:
@@ -1591,6 +2072,23 @@ def _apply_proposal(
         db.execute(text("BEGIN IMMEDIATE"))
         row = _pending(db, proposal_id, project_id)
         _check_approval_snapshot(row, approval_snapshot)
+        if auto_apply:
+            if (
+                row.approval_tier != "auto"
+                or row.batch_id is None
+                or row.knowledge_gap_id is not None
+                or not _ontology_route_enabled(db, row_project_id)
+                or not _ontology_patch(row_kind, effective_structured)
+                or not _ontology_origin_allowed(
+                    row_target, proposal_suppression.trigger_evidence(row.gate_report)
+                )
+            ):
+                raise HTTPException(
+                    409, "Proposal no longer qualifies for auto-approval"
+                )
+        else:
+            row.approval_tier = "manual"
+            row.batch_id = None
         row.source_directory = project.source_directory_value
         row.source_path = (
             doc_source_file if doc_source_file is not None else OVERRIDE_RELATIVE_PATH
@@ -1611,9 +2109,17 @@ def _apply_proposal(
         src_dir = row.source_directory
         src_path = row.source_path
         expected_original = row.original
+        batch_id = row.batch_id
 
     attempted_write = False
     try:
+        published = _published_concepts(row_project_id) if auto_apply else None
+        schema = None
+        if auto_apply and src_dir and effective_structured is not None:
+            prior_doc, _ = load_overrides_file(Path(src_dir))
+            schema = _ontology_mapping_schema(
+                row_project_id, effective_structured, prior_doc, published
+            )
         with repository(src_dir) as root:
             path = safe(root, relative(src_path))
             if git(root, "diff", "--cached", "--name-only"):
@@ -1637,6 +2143,10 @@ def _apply_proposal(
                     path.read_text(encoding="utf-8") if before_existed else ""
                 )
                 base_doc, _ = load_overrides_file(root)
+                if auto_apply and not _pure_ontology_addition(
+                    effective_structured, base_doc, published, schema
+                ):
+                    raise ValueError("The effective ontology now requires human review")
                 merged_doc = merge_overrides_doc(base_doc, effective_structured)
                 new_content = dump_overrides_yaml(merged_doc)
                 if new_content == before_content or (
@@ -1652,11 +2162,18 @@ def _apply_proposal(
                         row.patch = new_content
                         row.diff = _unified_diff(src_path, before_content, new_content)
 
+            if auto_apply:
+                with sessions()() as db:
+                    if not _ontology_route_enabled(db, row_project_id):
+                        raise ValueError(
+                            "Project no longer allows automatic correction"
+                        )
             _write_journal(
                 root,
                 proposal_id,
                 {
                     "proposal_id": proposal_id,
+                    "batch_id": batch_id,
                     "source_path": src_path,
                     "before_existed": before_existed,
                     "before_content": before_content,
@@ -1769,6 +2286,8 @@ def _finalize_revert(
         row.status = "reverted"
         row.revert_commit_sha = revert_sha
         row.reverted_at = datetime.now(UTC)
+        # Both Git and the structured revert (#596) can finalize here. The
+        # reverted row participates in proposal_suppression's cooldown pool.
         if (
             active_build(db, row.project_id, correction_proposal_id=f"revert:{row.id}")
             is None

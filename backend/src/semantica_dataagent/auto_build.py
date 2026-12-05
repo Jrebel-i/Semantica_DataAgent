@@ -6,13 +6,22 @@ import logging
 import math
 import os
 import threading
+import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, text
+from sqlalchemy import func, select, text
 
 from . import project_context
 from .build_queue import active_build, has_successful_full_build
-from .db import Build, ProjectPendingBuild, ProjectSetting, Setting, sessions
+from .db import (
+    Build,
+    CorrectionBatchBuild,
+    CorrectionProposal,
+    ProjectPendingBuild,
+    ProjectSetting,
+    Setting,
+    sessions,
+)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -68,40 +77,88 @@ def request_upload_build(project_id: str, requested_by: str) -> bool:
     The request lives in the database, so a restart inside the window still
     builds once the deadline passes.
     """
-    if project_context.project_is_frozen(project_id):
-        return False
-    now = datetime.now(UTC)
     with sessions().begin() as db:
-        if not auto_build_enabled(project_id, db):
+        db.execute(text("BEGIN IMMEDIATE"))
+        if project_context.project_is_frozen(project_id, db) or not auto_build_enabled(
+            project_id, db
+        ):
             return False
-        due = now + timedelta(seconds=debounce_seconds(db))
-        row = db.get(ProjectPendingBuild, project_id)
-        if row is None:
-            db.add(
-                ProjectPendingBuild(
-                    project_id=project_id,
-                    due_at=due.isoformat(),
-                    requested_by=requested_by,
-                    requested_at=now.isoformat(),
-                )
-            )
-        else:
-            row.due_at = due.isoformat()
-            row.requested_by = requested_by
-            row.requested_at = now.isoformat()
+        row = _extend_window(db, project_id, requested_by)
+        row.upload_requested = True
     pending_build_scheduler.wake()
     return True
 
 
+def _extend_window(db, project_id: str, requested_by: str) -> ProjectPendingBuild:
+    now = datetime.now(UTC)
+    due = now + timedelta(seconds=debounce_seconds(db))
+    row = db.get(ProjectPendingBuild, project_id)
+    if row is None:
+        row = ProjectPendingBuild(project_id=project_id, upload_requested=False)
+        db.add(row)
+    row.due_at = due.isoformat()
+    row.requested_by = requested_by
+    row.requested_at = now.isoformat()
+    return row
+
+
+def reserve_correction_batch(db, project_id: str, requested_by: str) -> str:
+    """Reserve in the same write transaction that makes the proposal durable."""
+    row = _extend_window(db, project_id, requested_by)
+    if row.correction_batch_id is None:
+        row.correction_batch_id = uuid.uuid4().hex
+    return row.correction_batch_id
+
+
+def finish_correction_batch_member(
+    db, project_id: str, batch_id: str, requested_by: str
+) -> None:
+    row = _extend_window(db, project_id, requested_by)
+    if row.correction_batch_id not in (None, batch_id):
+        raise ValueError("Correction batch changed while auto-applying")
+    row.correction_batch_id = batch_id
+
+
 def discard_pending_builds(project_id: str, db=None) -> None:
-    """Drop this project's not-yet-due request, optionally in a caller's transaction."""
+    """Drop this project's upload request, retaining committed corrections."""
     if db is None:
         with sessions().begin() as own:
             discard_pending_builds(project_id, own)
         return
-    db.query(ProjectPendingBuild).filter(
-        ProjectPendingBuild.project_id == project_id
-    ).delete(synchronize_session=False)
+    row = db.get(ProjectPendingBuild, project_id)
+    if row is not None:
+        if row.correction_batch_id is None:
+            db.delete(row)
+        else:
+            row.upload_requested = False
+
+
+def _retry_correction_builds(db) -> list[str]:
+    # These are the existing queue's restart/archive reasons. Build execution
+    # failures need operator review and must not loop in the scheduler.
+    builds = (
+        db.query(Build)
+        .filter(
+            Build.status.in_(("failed", "cancelled")),
+            Build.error.in_(
+                (
+                    "Build interrupted by application shutdown",
+                    "Build cancelled because the project was archived",
+                    "Build cancelled because the project is archived",
+                )
+            ),
+            Build.id.in_(select(CorrectionBatchBuild.build_id)),
+        )
+        .all()
+    )
+    projects = []
+    for build in builds:
+        if not project_context.project_is_frozen(build.project_id, db):
+            build.status = "queued"
+            build.finished_at = None
+            build.error = None
+            projects.append(build.project_id)
+    return projects
 
 
 def process_due_pending_builds(now: datetime | None = None) -> list[str]:
@@ -113,9 +170,9 @@ def process_due_pending_builds(now: datetime | None = None) -> list[str]:
     """
     now = now or datetime.now(UTC)
     stamp = now.isoformat()
-    processed: list[str] = []
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
+        processed = _retry_correction_builds(db)
         rows = (
             db.query(ProjectPendingBuild)
             .filter(ProjectPendingBuild.due_at <= stamp)
@@ -124,10 +181,29 @@ def process_due_pending_builds(now: datetime | None = None) -> list[str]:
         )
         for row in rows:
             project_id = row.project_id
-            db.delete(row)
-            if project_context.project_is_frozen(project_id):
+            batch_id = row.correction_batch_id
+            if project_context.project_is_frozen(project_id, db):
+                if batch_id is None:
+                    db.delete(row)
                 continue
-            if not auto_build_enabled(project_id, db):
+            proposal_ids: list[str] = []
+            if batch_id is not None:
+                members = (
+                    db.query(CorrectionProposal)
+                    .filter_by(project_id=project_id, batch_id=batch_id)
+                    .order_by(CorrectionProposal.created_at, CorrectionProposal.id)
+                    .all()
+                )
+                if any(
+                    member.status in {"pending", "applying", "reverting"}
+                    for member in members
+                ):
+                    continue
+                proposal_ids = [member.id for member in members if member.auto_applied]
+            db.delete(row)
+            if not proposal_ids and not (
+                row.upload_requested and auto_build_enabled(project_id, db)
+            ):
                 continue
             queued = active_build(db, project_id, status="queued")
             if queued is None:
@@ -136,10 +212,25 @@ def process_due_pending_builds(now: datetime | None = None) -> list[str]:
                     if has_successful_full_build(db, project_id)
                     else "full"
                 )
-                project_context.add_queued_build(
-                    db, build_type, "upload", project_id=project_id
+                build_id = project_context.add_queued_build(
+                    db,
+                    build_type,
+                    row.requested_by if proposal_ids else "upload",
+                    correction_proposal_id=proposal_ids[0] if proposal_ids else None,
+                    project_id=project_id,
                 )
                 processed.append(project_id)
+            else:
+                build_id = queued.id
+                # Keep a correction-backed queued build eligible for restart recovery.
+                if proposal_ids and queued.correction_proposal_id is None:
+                    queued.correction_proposal_id = proposal_ids[0]
+            if batch_id is not None and proposal_ids:
+                db.merge(
+                    CorrectionBatchBuild(
+                        batch_id=batch_id, build_id=build_id, proposal_ids=proposal_ids
+                    )
+                )
     if processed:
         project_context.wake_build_queue()
     return processed
@@ -179,7 +270,7 @@ def source_status(project_id: str) -> dict[str, object]:
         )
         queued = builds.filter(Build.status == "queued").first() is not None
         enabled = auto_build_enabled(project_id, db)
-        if not enabled:
+        if not enabled and pending is not None and pending.correction_batch_id is None:
             pending = None
         remaining = _due_seconds(pending.due_at if pending else None, now)
         source_commit = latest_success.source_commit if latest_success else None

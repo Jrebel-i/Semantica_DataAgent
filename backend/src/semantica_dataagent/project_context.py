@@ -74,6 +74,9 @@ PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY = "proposal_suppression_cooldown_days"
 DEFAULT_PROPOSAL_SUPPRESSION_COOLDOWN_DAYS = 30
 GENERATION_PREFIX_KEY = "generation_prefix"
 CORRECTION_REQUIRE_REVIEW_KEY = "correction_require_review"
+ONTOLOGY_AUTO_APPLY_ENABLED_KEY = "ontology_auto_apply_enabled"
+ONTOLOGY_AUTO_APPLY_BATCH_LIMIT_KEY = "ontology_auto_apply_batch_limit"
+DEFAULT_ONTOLOGY_AUTO_APPLY_BATCH_LIMIT = 50
 RERANK_ENABLED_KEY = "rerank_enabled"
 
 AUTO_EVOLVE_ENABLED_KEY = "evolution_auto_enabled"
@@ -645,6 +648,7 @@ PROJECT_SETTING_KEYS = frozenset(
         SCHEDULE_UPDATED_AT_KEY,
         DIMENSION_VALUE_LIMIT_KEY,
         PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY,
+        ONTOLOGY_AUTO_APPLY_ENABLED_KEY,
     }
 )
 
@@ -983,19 +987,21 @@ def current_project(
     )
 
 
-def project_status(project_id: str = DEFAULT_PROJECT_ID) -> str:
-    """Return a project's lifecycle status; the implicit default is active."""
-    with sessions()() as db:
-        project = db.get(Project, project_id)
-        if project is None:
-            raise ProjectNotFound(project_id)
-        return project.status
+def project_status(project_id: str = DEFAULT_PROJECT_ID, db=None) -> str:
+    """Return a project's lifecycle status."""
+    if db is None:
+        with sessions()() as own:
+            return project_status(project_id, own)
+    project = db.get(Project, project_id)
+    if project is None:
+        raise ProjectNotFound(project_id)
+    return project.status
 
 
-def project_is_frozen(project_id: str = DEFAULT_PROJECT_ID) -> bool:
+def project_is_frozen(project_id: str = DEFAULT_PROJECT_ID, db=None) -> bool:
     """Archived and deleting projects reject project-scoped work."""
     try:
-        return project_status(project_id) in FROZEN_STATUSES
+        return project_status(project_id, db) in FROZEN_STATUSES
     except ProjectNotFound:
         return True
 
@@ -1423,6 +1429,35 @@ def read_project_setting_value(db, project_id: str, key: str) -> str | None:
     else:
         row = db.get(ProjectSetting, (project_id, key))
     return row.value if row is not None else None
+
+
+def ontology_auto_apply_enabled(db, project_id: str) -> bool:
+    row = db.get(ProjectSetting, (project_id, ONTOLOGY_AUTO_APPLY_ENABLED_KEY))
+    raw = (
+        row.value
+        if row is not None
+        else read_project_setting_value(db, project_id, ONTOLOGY_AUTO_APPLY_ENABLED_KEY)
+    )
+    return (
+        raw is None
+        or not raw.strip()
+        or raw.strip().lower() in {"true", "1", "on", "yes"}
+    )
+
+
+def ontology_auto_apply_batch_limit(db) -> int:
+    row = db.get(Setting, ONTOLOGY_AUTO_APPLY_BATCH_LIMIT_KEY)
+    raw = (
+        row.value
+        if row is not None
+        else os.environ.get("DATAAGENT_ONTOLOGY_AUTO_APPLY_BATCH_LIMIT")
+    )
+    if raw is None or not raw.strip():
+        return DEFAULT_ONTOLOGY_AUTO_APPLY_BATCH_LIMIT
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
 
 
 def write_project_setting_value(

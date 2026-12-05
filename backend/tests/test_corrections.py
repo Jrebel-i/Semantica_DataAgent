@@ -858,7 +858,12 @@ def test_concept_proposal_approves_and_round_trips_through_overrides(
     configured = c.put(
         "/api/v1/settings",
         headers=headers,
-        json={"values": {"source_directory": str(root)}},
+        json={
+            "values": {
+                "source_directory": str(root),
+                "ontology_auto_apply_enabled": "false",
+            }
+        },
     )
     assert configured.status_code == 200, configured.text
     entry = {"name": "已完成退款", "synonyms": ["退款完成"]}
@@ -898,7 +903,12 @@ def test_concept_proposal_rejects_formatting_only_override_change(client, tmp_pa
     configured = c.put(
         "/api/v1/settings",
         headers=headers,
-        json={"values": {"source_directory": str(root)}},
+        json={
+            "values": {
+                "source_directory": str(root),
+                "ontology_auto_apply_enabled": "false",
+            }
+        },
     )
     assert configured.status_code == 200, configured.text
     payload = {

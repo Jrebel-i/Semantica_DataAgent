@@ -1,0 +1,597 @@
+"""Approval routing at the proposal boundary and persisted batch publication."""
+
+import os
+import signal
+import sqlite3
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from alembic import command
+from alembic.script import ScriptDirectory
+from fastapi.testclient import TestClient
+from test_auto_build import configure
+from test_clarification import _requester, bound
+
+from semantica_dataagent import auto_build, corrections, knowledge, project_context
+from semantica_dataagent.build_queue import recover_interrupted_builds
+from semantica_dataagent.cli import _migration_config
+from semantica_dataagent.db import (
+    Build,
+    CorrectionBatchBuild,
+    CorrectionProposal,
+    KnowledgeGap,
+    Project,
+    ProjectPendingBuild,
+    ProjectSetting,
+    Setting,
+    sessions,
+)
+from semantica_dataagent.semantic_overrides import load_overrides_file
+from semantica_dataagent.source_directory import git
+
+
+@pytest.fixture
+def approval(tmp_path, monkeypatch):
+    token = configure(tmp_path, monkeypatch)
+    root = tmp_path / "source"
+    set_project_switch(project_context.SOURCE_DIRECTORY_KEY, str(root))
+    monkeypatch.setattr(
+        knowledge,
+        "describe",
+        lambda **kw: [
+            {
+                "database": "shop",
+                "name": "refunds",
+                "fields": [{"name": "amount"}, {"name": "total"}, {"name": "order_id"}],
+            },
+            {
+                "database": "shop",
+                "name": "orders",
+                "fields": [{"name": "id"}],
+            },
+        ],
+    )
+    return root, _requester(token="ontology-submitter"), token
+
+
+def set_project_switch(key, value, project_id="default"):
+    with sessions().begin() as db:
+        project_context.write_project_setting_value(db, project_id, key, value)
+
+
+def set_limit(value):
+    with sessions().begin() as db:
+        db.merge(
+            Setting(
+                key=project_context.ONTOLOGY_AUTO_APPLY_BATCH_LIMIT_KEY,
+                value=str(value),
+            )
+        )
+
+
+def propose(requester, slug="completed_refund", entry=None, **kwargs):
+    with bound(requester):
+        return corrections.propose_in_project(
+            "default",
+            f"concept:{slug}",
+            reason="新增退款口径术语",
+            structured_patch={
+                "version": 1,
+                "concepts": {slug: entry if entry is not None else {"name": slug}},
+            },
+            **kwargs,
+        )
+
+
+def assert_manual(created):
+    assert created["status"] == "pending"
+    assert created["approval_origin"] is None
+    assert created["approval_tier"] == "manual"
+    assert created["auto_applied"] is False
+    assert created["batch_id"] is None
+
+
+def test_new_concept_is_committed_without_human_approval(approval):
+    root, requester, _ = approval
+    created = propose(requester, entry={"name": "已完成退款", "synonyms": ["退款完成"]})
+    assert created["status"] == "auto_applied"
+    assert created["approval_origin"] == "auto_l1"
+    assert created["approval_tier"] == "auto"
+    assert created["auto_applied"] is True
+    assert created["batch_id"]
+    assert git(root, "rev-parse", "HEAD").decode().strip() == created["commit_sha"]
+
+
+@pytest.mark.parametrize("guard", ["disabled", "archived", "deleting"])
+def test_project_guard_routes_valid_ontology_to_manual(approval, guard):
+    _, requester, _ = approval
+    if guard == "disabled":
+        set_project_switch(project_context.ONTOLOGY_AUTO_APPLY_ENABLED_KEY, "false")
+    else:
+        with sessions().begin() as db:
+            db.get(Project, "default").status = guard
+    assert_manual(propose(requester))
+    with pytest.raises(corrections.GateValidationError):
+        propose(requester, entry={"name": ""})
+
+
+def test_confirmed_knowledge_gap_always_requires_review(approval):
+    _, requester, _ = approval
+    with sessions().begin() as db:
+        gap = KnowledgeGap(
+            project_id="default",
+            owner_id=requester.id,
+            question="退款口径是什么",
+            missing="退款概念",
+            status="confirmed",
+        )
+        db.add(gap)
+        db.flush()
+        gap_id = gap.id
+    assert_manual(propose(requester, knowledge_gap_id=gap_id))
+
+
+def test_switch_is_project_scoped_and_global_limit_defaults_to_fifty(approval):
+    set_project_switch(project_context.ONTOLOGY_AUTO_APPLY_ENABLED_KEY, "false")
+    with sessions().begin() as db:
+        db.add(
+            ProjectSetting(
+                project_id="another",
+                key=project_context.ONTOLOGY_AUTO_APPLY_ENABLED_KEY,
+                value="true",
+            )
+        )
+        assert not project_context.ontology_auto_apply_enabled(db, "default")
+        assert project_context.ontology_auto_apply_enabled(db, "another")
+        assert project_context.ontology_auto_apply_batch_limit(db) == 50
+
+
+METRIC = {
+    "version": 1,
+    "metrics": {
+        "daily_refund": {
+            "name": "daily_refund",
+            "expression": "SUM(refunds.amount)",
+            "tables": ["shop.refunds"],
+        }
+    },
+}
+RELATIONSHIP = {
+    "version": 1,
+    "relationships": {
+        "refund_order": {
+            "name": "refund_order",
+            "from_database": "shop",
+            "from_table": "refunds",
+            "from_columns": ["order_id"],
+            "to_database": "shop",
+            "to_table": "orders",
+            "to_columns": ["id"],
+        }
+    },
+}
+
+
+def test_metric_markdown_and_foreign_key_always_require_human_approval(approval):
+    _, requester, _ = approval
+    with sessions().begin() as db:
+        db.add(
+            ProjectSetting(
+                project_id="default",
+                key=project_context.CORRECTION_REQUIRE_REVIEW_KEY,
+                value="false",
+            )
+        )
+    with bound(requester):
+        for target, patch in [
+            ("metric:daily_refund", METRIC),
+            ("relationship:refund_order", RELATIONSHIP),
+        ]:
+            assert_manual(
+                corrections.propose_in_project(
+                    "default", target, reason="新增退款口径", structured_patch=patch
+                )
+            )
+        assert_manual(
+            corrections.propose_in_project(
+                "default",
+                "document:knowledge/rules/refund.md",
+                "# 退款口径\n",
+                "补充退款文档",
+            )
+        )
+    assert_manual(
+        propose(requester, evidence={"chunk_ref": "document:rules/refund.md#1"})
+    )
+
+
+@pytest.mark.parametrize(
+    "source_file", ["knowledge/rules/refund.md", "ossie/refunds.yaml"]
+)
+def test_synonym_append_uses_effective_concept_operation_and_provenance(
+    approval, monkeypatch, source_file
+):
+    root, requester, _ = approval
+
+    def execute(_store, query, _params):
+        assert "SDAConcept" in query
+        return [
+            {
+                "concept": {
+                    "ref": "concept:completed_refund",
+                    "source": "overrides",
+                    "source_files": ["overrides/semantic_overrides.yaml", source_file],
+                    "name": "已完成退款",
+                    "synonyms": ["退款完成"],
+                },
+                "mappings": [],
+            }
+        ]
+
+    monkeypatch.setattr(knowledge, "execute", execute)
+    appended = propose(requester, entry={"synonyms": ["退款完成", "成功退款"]})
+    if source_file.endswith(".md"):
+        assert_manual(appended)
+        assert not root.exists()
+    else:
+        assert appended["status"] == "auto_applied"
+        doc, _ = load_overrides_file(root)
+        assert doc["concepts"]["completed_refund"]["synonyms"] == [
+            "退款完成",
+            "成功退款",
+        ]
+
+
+def test_approved_definition_edit_and_removal_require_review(approval):
+    _, requester, _ = approval
+    propose(
+        requester, entry={"name": "已完成退款", "synonyms": ["退款完成", "成功退款"]}
+    )
+    assert_manual(propose(requester, entry={"name": "退款已到账"}))
+    assert_manual(propose(requester, entry={"synonyms": []}))
+    assert_manual(
+        propose(requester, entry={"synonyms": ["成功退款", "退款完成", "退款到账"]})
+    )
+
+
+def test_mapping_requires_one_known_endpoint_and_no_conflicting_term(approval):
+    _, requester, _ = approval
+    amount = {"ref": "field:shop.refunds.amount"}
+    total = {"ref": "field:shop.refunds.total"}
+    assert (
+        propose(requester, entry={"name": "退款额", "maps_to": [amount]})["status"]
+        == "auto_applied"
+    )
+    for slug, entry in [
+        (
+            "other_refund",
+            {"name": "其他指标", "synonyms": ["退款额"], "maps_to": [total]},
+        ),
+        ("multiple", {"name": "营销退款", "maps_to": [amount, total]}),
+        (
+            "unknown",
+            {"name": "客户补偿", "maps_to": [{"ref": "field:shop.refunds.missing"}]},
+        ),
+    ]:
+        assert_manual(propose(requester, slug, entry))
+
+
+def test_mapping_conflict_across_catalogs_requires_review(approval, monkeypatch):
+    _, requester, _ = approval
+    monkeypatch.setattr(
+        knowledge,
+        "describe",
+        lambda **kw: [
+            {
+                "catalog": catalog,
+                "database": "shop",
+                "name": "refunds",
+                "fields": [{"name": "amount"}],
+            }
+            for catalog in ("warehouse", "archive")
+        ],
+    )
+    assert_manual(
+        propose(
+            requester,
+            entry={"name": "退款额", "maps_to": [{"ref": "field:shop.refunds.amount"}]},
+        )
+    )
+    assert (
+        propose(
+            requester,
+            "approved_amount",
+            {
+                "name": "已审核退款额",
+                "maps_to": [{"ref": "field:warehouse.shop.refunds.amount"}],
+            },
+        )["status"]
+        == "auto_applied"
+    )
+
+
+def test_split_mixed_patch_stores_independently_reviewable_proposals(approval):
+    from semantica_dataagent.app import app
+
+    root, _, token = approval
+    body = {
+        "target": "metric:daily_refund",
+        "reason": "补充退款概念及指标",
+        "structured_patch": {
+            **METRIC,
+            "concepts": {"completed_refund": {"name": "已完成退款"}},
+        },
+        "reference_sql": "SELECT SUM(amount) FROM shop.refunds",
+    }
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    response = client.post("/api/v1/corrections", json=body)
+    assert response.status_code == 201, response.text
+    metric_id, concept_id = response.json()["proposal_ids"]
+    assert metric_id == response.json()["proposal_id"]
+    metric = client.get(f"/api/v1/corrections/{metric_id}").json()
+    concept = client.get(f"/api/v1/corrections/{concept_id}").json()
+    assert_manual(metric)
+    assert (
+        metric["structured_patch"]["metrics"]
+        and not metric["structured_patch"]["concepts"]
+    )
+    assert concept["status"] == "auto_applied"
+    assert (
+        concept["structured_patch"]["concepts"]
+        and not concept["structured_patch"]["metrics"]
+    )
+    assert "eval_candidate" not in concept["gate_report"]
+    doc, _ = load_overrides_file(root)
+    assert doc["concepts"] and not doc["metrics"]
+    reviewed = client.post(f"/api/v1/corrections/{metric_id}/approve")
+    assert reviewed.status_code == 200, reviewed.text
+    assert reviewed.json()["approval_origin"] == "human"
+    assert not reviewed.json()["auto_applied"]
+
+
+def test_split_accepts_concepts_when_metric_fails_l1(approval, monkeypatch):
+    root, requester, _ = approval
+    monkeypatch.setattr(knowledge, "describe", lambda **kw: [])
+    with bound(requester):
+        result = corrections.propose_in_project(
+            "default",
+            "metric:daily_refund",
+            reason="补充退款概念及指标",
+            structured_patch={
+                **METRIC,
+                "concepts": {"completed_refund": {"name": "已完成退款"}},
+            },
+        )
+    assert result["status"] == "auto_applied"
+    assert result["target"] == "concept:completed_refund"
+    assert [part["target"] for part in result["rejected_parts"]] == [
+        "metric:daily_refund"
+    ]
+    assert (
+        load_overrides_file(root)[0]["concepts"]["completed_refund"]["name"]
+        == "已完成退款"
+    )
+    with sessions()() as db:
+        assert db.query(CorrectionProposal).count() == 1
+
+
+def test_dupes_l1_and_cooldown_reject_without_creating_rows(approval):
+    from semantica_dataagent.app import app
+
+    _, requester, token = approval
+    with pytest.raises(corrections.GateValidationError):
+        propose(requester, entry={"name": ""})
+    original = propose(requester)
+    with pytest.raises(ValueError, match="does not change"):
+        propose(requester)
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    reverted = client.post(f"/api/v1/corrections/{original['id']}/revert")
+    assert reverted.status_code == 200, reverted.text
+    assert reverted.json()["status"] == "reverted"
+    assert reverted.json()["approval_origin"] == "auto_l1"
+    with pytest.raises(ValueError, match="cooldown"):
+        propose(requester)
+    set_project_switch(project_context.ONTOLOGY_AUTO_APPLY_ENABLED_KEY, "false")
+    assert_manual(propose(requester, "refund_pending"))
+    with pytest.raises(ValueError, match="duplicates"):
+        propose(requester, "refund_pending")
+    with sessions()() as db:
+        assert db.query(CorrectionProposal).count() == 2
+
+
+def test_rejected_proposal_with_new_markdown_evidence_can_be_retried(approval):
+    from semantica_dataagent.app import app
+
+    _, requester, token = approval
+    evidence = {"chunk_ref": "document:rules/refund.md#1", "chunk_sha256": "original"}
+    first = propose(requester, evidence=evidence)
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    assert client.post(f"/api/v1/corrections/{first['id']}/reject").status_code == 200
+    with pytest.raises(ValueError, match="cooldown"):
+        propose(requester, evidence=evidence)
+    assert_manual(propose(requester, evidence={**evidence, "chunk_sha256": "updated"}))
+
+
+def test_quota_survives_debounce_window_for_the_same_discovery_run(approval):
+    _, requester, _ = approval
+    set_limit(1)
+    now = datetime.now(UTC) + timedelta(minutes=2)
+    with corrections.trusted_discovery_source():
+        first = propose(
+            requester, source="discovery", evidence={"discovery_run_id": "run-1"}
+        )
+        assert first["status"] == "auto_applied"
+        assert auto_build.process_due_pending_builds(now) == ["default"]
+        assert_manual(
+            propose(
+                requester,
+                "second",
+                source="discovery",
+                evidence={"discovery_run_id": "run-1"},
+            )
+        )
+        assert (
+            propose(
+                requester,
+                "third",
+                source="discovery",
+                evidence={"discovery_run_id": "run-2"},
+            )["status"]
+            == "auto_applied"
+        )
+
+
+def test_single_patch_cannot_exceed_concept_quota(approval):
+    _, requester, _ = approval
+    set_limit(1)
+    with bound(requester):
+        result = corrections.propose_in_project(
+            "default",
+            "concept:refund",
+            reason="多个退款概念",
+            structured_patch={
+                "version": 1,
+                "concepts": {
+                    "total_refund": {"name": "退款总额"},
+                    "completed_refund": {"name": "已完成退款"},
+                },
+            },
+        )
+    assert_manual(result)
+
+
+def test_thirty_automatic_corrections_share_one_persisted_build(approval):
+    root, requester, _ = approval
+    created = [propose(requester, f"refund_{n}") for n in range(30)]
+    (batch_id,) = {item["batch_id"] for item in created}
+    assert batch_id is not None
+    now = datetime.now(UTC)
+    with sessions()() as db:
+        assert db.query(CorrectionBatchBuild).count() == db.query(Build).count() == 0
+        assert db.get(ProjectPendingBuild, "default").correction_batch_id == batch_id
+    assert auto_build.process_due_pending_builds(now) == []
+    assert auto_build.process_due_pending_builds(now + timedelta(minutes=2)) == [
+        "default"
+    ]
+    assert auto_build.process_due_pending_builds(now + timedelta(minutes=2)) == []
+    with sessions()() as db:
+        (association,) = db.query(CorrectionBatchBuild).all()
+        (build,) = db.query(Build).all()
+        assert association.batch_id == batch_id
+        assert association.build_id == build.id
+        assert association.proposal_ids == [item["id"] for item in created]
+        assert build.build_type == "full"
+    assert len(git(root, "log", "--format=%H").splitlines()) == 30
+
+
+@pytest.mark.parametrize(
+    "checkpoint", ["proposal", "write", "add", "commit", "finalize"]
+)
+def test_auto_apply_recovers_same_batch_across_process_death(approval, checkpoint):
+    root, requester, _ = approval
+    pid = os.fork()
+    if pid == 0:
+
+        def kill_after(operation):
+            def checked(*args, **kwargs):
+                operation(*args, **kwargs)
+                os.kill(os.getpid(), signal.SIGKILL)
+
+            return checked
+
+        if checkpoint == "proposal":
+            corrections._apply_auto_proposal = kill_after(lambda *_: None)
+        elif checkpoint == "write":
+            corrections._atomic_write = kill_after(corrections._atomic_write)
+        elif checkpoint == "finalize":
+            corrections._finalize = kill_after(corrections._finalize)
+        else:
+            real_git = corrections.git
+
+            def crashing_git(root, *args, **kwargs):
+                if args[0] == checkpoint:
+                    return kill_after(real_git)(root, *args, **kwargs)
+                return real_git(root, *args, **kwargs)
+
+            corrections.git = crashing_git
+        propose(requester)
+        os._exit(2)
+    _, status = os.waitpid(pid, 0)
+    assert os.WIFSIGNALED(status) and os.WTERMSIG(status) == signal.SIGKILL
+    with sessions()() as db:
+        (proposal,) = db.query(CorrectionProposal).all()
+        batch_id = proposal.batch_id
+        proposal_id = proposal.id
+    assert batch_id
+    later = datetime.now(UTC) + timedelta(minutes=2)
+    if checkpoint != "finalize":
+        assert auto_build.process_due_pending_builds(later) == []
+    corrections.recover_applying()
+    corrections.recover_applying()
+    auto_build.process_due_pending_builds(later)
+    auto_build.process_due_pending_builds(later)
+    with sessions()() as db:
+        proposal = db.get(CorrectionProposal, proposal_id)
+        assert proposal.status == "auto_applied"
+        assert proposal.batch_id == batch_id
+        association = db.get(CorrectionBatchBuild, batch_id)
+        assert association.proposal_ids == [proposal_id]
+        assert db.query(Build).count() == 1
+    assert git(root, "log", "--format=%s").decode().splitlines() == [
+        f"Auto-apply correction {proposal_id}"
+    ]
+
+
+def test_interrupted_build_reuses_association_and_build_id(approval):
+    _, requester, _ = approval
+    created = propose(requester)
+    later = datetime.now(UTC) + timedelta(minutes=2)
+    auto_build.process_due_pending_builds(later)
+    with sessions().begin() as db:
+        link = db.get(CorrectionBatchBuild, created["batch_id"])
+        build_id = link.build_id
+        db.get(Build, build_id).status = "running"
+    recover_interrupted_builds()
+    assert auto_build.process_due_pending_builds(later) == ["default"]
+    recover_interrupted_builds()
+    assert auto_build.process_due_pending_builds(later) == []
+    with sessions()() as db:
+        assert db.get(Build, build_id).status == "queued"
+        assert db.get(Build, build_id).error is None
+        assert db.query(Build).count() == 1
+        assert db.get(CorrectionBatchBuild, created["batch_id"]).build_id == build_id
+
+
+def test_migration_preserves_history_and_has_one_head(tmp_path, monkeypatch):
+    db_path = tmp_path / "app.db"
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(db_path))
+    config = _migration_config()
+    assert ScriptDirectory.from_config(config).get_heads() == ["0066"]
+    command.upgrade(config, "0063")
+    with sqlite3.connect(db_path) as db:
+        db.executemany(
+            """INSERT INTO correction_proposals
+            (id, owner_id, target, patch, original, diff, reason, status, created_at)
+            VALUES (?, 'owner', 'document:historical', 'new', 'old', 'diff', 'reason', ?, '2026-12-01')""",
+            [
+                ("legacy-approved", "approved"),
+                ("legacy-auto", "auto_applied"),
+                ("legacy-pending", "pending"),
+            ],
+        )
+    command.upgrade(config, "head")
+    with sessions()() as db:
+        history = {
+            row.id: corrections.ProposalView.model_validate(row)
+            for row in db.query(CorrectionProposal)
+        }
+        assert {row.approval_origin for row in history.values()} == {None}
+        assert history["legacy-approved"].status == "approved"
+        assert history["legacy-auto"].auto_applied
+        assert history["legacy-auto"].approval_tier == "auto"
+        assert history["legacy-pending"].batch_id is None
+        assert db.query(CorrectionBatchBuild).count() == 0
+    with sqlite3.connect(db_path) as db:
+        assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
+            ("0066",)
+        ]

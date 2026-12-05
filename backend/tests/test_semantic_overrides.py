@@ -2110,14 +2110,14 @@ def test_l1_static_gate_rejects_invalid_and_unsafe_proposals(client, monkeypatch
     )
 
 
-def test_review_required_approve_and_auto_apply_when_policy_disabled(
+def test_metric_and_foreign_key_require_approval_even_when_legacy_policy_disabled(
     client, monkeypatch
 ):
     import asyncio
     import time
 
     from semantica_dataagent import app as app_module
-    from semantica_dataagent import mcp_context, source_directory
+    from semantica_dataagent import mcp_context
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import Build, User, sessions
@@ -2240,7 +2240,7 @@ def test_review_required_approve_and_auto_apply_when_policy_disabled(
         == 200
     )
 
-    # Member REST submission auto-applies immediately
+    # Member REST submission containing a foreign key remains pending
     auto_rest = c.post(
         "/api/v1/corrections",
         headers=mheaders,
@@ -2276,20 +2276,22 @@ def test_review_required_approve_and_auto_apply_when_policy_disabled(
     )
     assert auto_rest.status_code == 201, auto_rest.text
     p2 = auto_rest.json()
-    assert p2["status"] == "auto_applied"
+    assert p2["status"] == "pending"
     assert p2["source"] == "manual"
     assert p2["target_kind"] == "override"
-    assert p2["commit_sha"]
+    assert p2["commit_sha"] is None
     assert p2["reviewer_id"] is None
     assert (
-        source_directory.git(src, "show", "-s", "--format=%an", p2["commit_sha"])
-        .decode()
-        .strip()
-        == "alice-member"
+        c.post(
+            f"/api/v1/corrections/{p2['id']}/approve",
+            headers=headers,
+            params={"project": proj_id},
+        ).status_code
+        == 200
     )
     wait_for_build(p2["id"], min_builds=2)
 
-    # MCP submission auto-applies too and tags source='mcp'
+    # An MCP metric also requires a human decision.
     mcp_server = create_mcp()
 
     async def _call_mcp_auto():
@@ -2338,18 +2340,26 @@ def test_review_required_approve_and_auto_apply_when_policy_disabled(
     mcp_auto = asyncio.run(_call_mcp_auto()).root
     assert not mcp_auto.isError, mcp_auto.structuredContent
     p3_id = mcp_auto.structuredContent["proposal_id"]
-    assert mcp_auto.structuredContent["status"] == "auto_applied"
+    assert mcp_auto.structuredContent["status"] == "pending"
     p3 = c.get(
         f"/api/v1/corrections/{p3_id}",
         headers=headers,
         params={"project": proj_id},
     ).json()
     assert p3["source"] == "mcp"
-    assert p3["status"] == "auto_applied"
-    assert p3["commit_sha"]
+    assert p3["status"] == "pending"
+    assert p3["commit_sha"] is None
+    assert (
+        c.post(
+            f"/api/v1/corrections/{p3_id}/approve",
+            headers=headers,
+            params={"project": proj_id},
+        ).status_code
+        == 200
+    )
     wait_for_build(p3_id, min_builds=3)
 
-    # Incremental build reflected all auto-applied entities via describe, search, and join path
+    # Incremental builds reflect the approved entities via describe, search, and join path
     with mcp_context.bind_mcp_context(
         Requester(id="admin", role="admin", token=admin, project_id=proj_id),
         project_id=proj_id,
@@ -2714,13 +2724,20 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
     import os
     import signal
     import subprocess
+    from datetime import UTC, datetime, timedelta
 
     import yaml
-    from semantica_dataagent import corrections, knowledge, mcp_context, project_context
+    from semantica_dataagent import (
+        auto_build,
+        corrections,
+        mcp_context,
+        project_context,
+    )
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.cli import initialize
     from semantica_dataagent.db import (
         Build,
+        CorrectionBatchBuild,
         CorrectionProposal,
         Project,
         ProjectMember,
@@ -2759,41 +2776,15 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
         db.add(
             ProjectMember(project_id="proj-unborn", token_id=member_id, role="member")
         )
-        db.add(
-            ProjectSetting(
-                project_id="proj-unborn",
-                key="correction_require_review",
-                value="false",
-            )
-        )
 
-    # Fresh Git repo with NO HEAD commit yet
     root.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
     assert not (root / "overrides").exists()
-
-    monkeypatch.setattr(
-        knowledge,
-        "describe",
-        lambda summary=False, project_id=None: [
-            {
-                "database": "shop",
-                "name": "orders",
-                "fields": [{"name": "amount"}],
-            }
-        ],
-    )
     monkeypatch.setattr(project_context, "wake_build_queue", lambda: None)
 
     patch_dict = {
         "version": 1,
-        "tables": {
-            "shop.orders": {
-                "database": "shop",
-                "name": "orders",
-                "comment": "免审直通表注释",
-            }
-        },
+        "concepts": {"orders": {"name": "业务订单"}},
     }
 
     pid = os.fork()
@@ -2836,7 +2827,7 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
         ):
             corrections.propose_in_project(
                 "proj-unborn",
-                "table:shop.orders",
+                "concept:orders",
                 "",
                 "自动生效测试",
                 source="manual",
@@ -2851,44 +2842,32 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
     corrections.recover_applying()
     corrections.recover_applying()
 
-    expected = "auto_applied" if crash_at in {"commit", "finalize"} else "pending"
+    auto_build.process_due_pending_builds(datetime.now(UTC) + timedelta(minutes=2))
     with sessions()() as db:
-        rows = db.query(CorrectionProposal).filter_by(project_id="proj-unborn").all()
-        assert len(rows) == 1
-        row = rows[0]
-        assert row.status == expected
-        assert db.query(Build).filter_by(
-            project_id="proj-unborn", build_type="incremental"
-        ).count() == (1 if expected == "auto_applied" else 0)
-
-    if expected == "auto_applied":
-        commits = subprocess.check_output(
-            ["git", "-C", str(root), "log", "--format=%s"], text=True
+        row = db.query(CorrectionProposal).filter_by(project_id="proj-unborn").one()
+        assert row.status == "auto_applied"
+        assert row.approval_origin == "auto_l1"
+        build = (
+            db.query(Build).filter_by(project_id="proj-unborn", build_type="full").one()
         )
-        assert commits.count("Auto-apply correction " + row.id) == 1
-        current_yaml = yaml.safe_load(
-            (root / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-        )
-        assert current_yaml["tables"]["shop.orders"]["comment"] == "免审直通表注释"
-    else:
-        assert not (root / "overrides" / "semantic_overrides.yaml").exists()
-        assert (
-            subprocess.run(
-                ["git", "-C", str(root), "rev-parse", "--verify", "HEAD"],
-                capture_output=True,
-                check=False,
-            ).returncode
-            != 0
-        )
+        association = db.get(CorrectionBatchBuild, row.batch_id)
+        assert association.build_id == build.id
+        assert association.proposal_ids == [row.id]
+    commits = subprocess.check_output(
+        ["git", "-C", str(root), "log", "--format=%s"], text=True
+    )
+    assert commits.splitlines() == ["Auto-apply correction " + row.id]
+    current_yaml = yaml.safe_load(
+        (root / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
+    )
+    assert current_yaml["concepts"]["orders"]["name"] == "业务订单"
     assert not subprocess.check_output(
         ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
         text=True,
     ).strip()
 
 
-def test_revert_approved_and_auto_applied_proposals_with_git_conflict_abort(
-    client, monkeypatch
-):
+def test_revert_approved_proposals_with_git_conflict_abort(client, monkeypatch):
     import subprocess
     import time
 
@@ -2929,7 +2908,7 @@ def test_revert_approved_and_auto_applied_proposals_with_git_conflict_abort(
             time.sleep(0.02)
         raise AssertionError("Timed out waiting for incremental build")
 
-    # Enable auto-apply
+    # Even with the legacy review switch off, table and field edits need approval.
     assert (
         c.put(
             f"/api/v1/projects/{proj_id}/evolution-policy",
@@ -2939,7 +2918,7 @@ def test_revert_approved_and_auto_applied_proposals_with_git_conflict_abort(
         == 200
     )
 
-    # Proposal A: auto-applied table override (v1)
+    # Proposal A: approved table override (v1)
     pa = c.post(
         "/api/v1/corrections",
         headers=_headers(member_tok),
@@ -2960,10 +2939,18 @@ def test_revert_approved_and_auto_applied_proposals_with_git_conflict_abort(
             },
         },
     ).json()
-    assert pa["status"] == "auto_applied"
+    assert pa["status"] == "pending"
+    assert (
+        c.post(
+            f"/api/v1/corrections/{pa['id']}/approve",
+            headers=headers,
+            params={"project": proj_id},
+        ).status_code
+        == 200
+    )
     wait_inc(1)
 
-    # Proposal B: auto-applied field override in separate section
+    # Proposal B: approved field override in separate section
     pb = c.post(
         "/api/v1/corrections",
         headers=_headers(member_tok),
@@ -2985,7 +2972,15 @@ def test_revert_approved_and_auto_applied_proposals_with_git_conflict_abort(
             },
         },
     ).json()
-    assert pb["status"] == "auto_applied"
+    assert pb["status"] == "pending"
+    assert (
+        c.post(
+            f"/api/v1/corrections/{pb['id']}/approve",
+            headers=headers,
+            params={"project": proj_id},
+        ).status_code
+        == 200
+    )
     wait_inc(2)
 
     # Scope enforcement: member 403, outsider 404
@@ -3122,7 +3117,7 @@ def test_revert_approved_and_auto_applied_proposals_with_git_conflict_abort(
         headers=headers,
         params={"project": proj_id},
     ).json()
-    assert pa_after["status"] == "auto_applied"
+    assert pa_after["status"] == "approved"
     assert pa_after["revert_commit_sha"] is None
     assert pa_after["reverted_at"] is None
 
@@ -3186,7 +3181,15 @@ def test_revert_approved_and_auto_applied_proposals_with_git_conflict_abort(
             },
         },
     ).json()
-    assert pr["status"] == "auto_applied"
+    assert pr["status"] == "pending"
+    assert (
+        c.post(
+            f"/api/v1/corrections/{pr['id']}/approve",
+            headers=headers,
+            params={"project": proj_root_id},
+        ).status_code
+        == 200
+    )
     rev_root = c.post(
         f"/api/v1/corrections/{pr['id']}/revert",
         headers=headers,
@@ -3233,6 +3236,15 @@ def test_review_regression_checks(client, monkeypatch):
         },
     )
     assert metric_resp.status_code == 201, metric_resp.text
+    assert metric_resp.json()["status"] == "pending"
+    assert (
+        c.post(
+            f"/api/v1/corrections/{metric_resp.json()['id']}/approve",
+            headers=headers,
+            params={"project": proj_id},
+        ).status_code
+        == 200
+    )
     deadline = time.monotonic() + 3.0
     while time.monotonic() < deadline:
         builds = c.get(
@@ -3340,17 +3352,11 @@ def test_review_regression_checks(client, monkeypatch):
         headers=_headers(bad_tok),
         params={"project": proj_id},
         json={
-            "target": "table:shop.orders",
+            "target": "concept:orders",
             "reason": "作者不合法测试",
             "structured_patch": {
                 "version": 1,
-                "tables": {
-                    "shop.orders": {
-                        "database": "shop",
-                        "name": "orders",
-                        "comment": "不应留存",
-                    }
-                },
+                "concepts": {"orders": {"name": "业务订单"}},
             },
         },
     )
