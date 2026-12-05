@@ -373,3 +373,42 @@ def test_concept_detail_uses_ref_for_unnamed_metric(api, monkeypatch):
         DETAIL["metrics"][0],
         {**metric, "name": "metric:unnamed", "grain": None},
     ]
+
+
+@pytest.mark.parametrize(
+    "grain",
+    [
+        {"entity_keys": [], "time": None},
+        {
+            "entity_keys": [],
+            "time": {
+                "field_ref": "field:shop.orders.paid_at",
+                "unit": "day",
+                "timezone": "UTC",
+            },
+        },
+        {"description": "order", "legacy_unstructured": True},
+    ],
+)
+def test_concept_detail_reads_structured_grain_from_graph(api, monkeypatch, grain):
+    import json
+
+    from semantica_dataagent import knowledge
+
+    http, headers = api
+
+    def execute(_store, query, _params):
+        assert ".grain_json" in query
+        return [
+            {
+                "concept": {"ref": ORDERS, "name": "Orders"},
+                "mappings": [],
+                "metrics": [{**DETAIL["metrics"][0], "grain_json": json.dumps(grain)}],
+                "documents": [],
+            }
+        ]
+
+    monkeypatch.setattr(knowledge, "execute", execute)
+    response = http.get(f"{CONCEPTS}/{ORDERS}", headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["metrics"][0]["grain"] == grain

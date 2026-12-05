@@ -10,7 +10,7 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -325,9 +325,7 @@ def _write_ambiguities(patch: dict[str, Any], index: _SchemaIndex) -> list[str]:
                 entry[f"{side}_table"],
             )
     for key, entry in patch["metrics"].items():
-        refs = ([entry["table"]] if entry.get("table") else []) + list(
-            entry.get("tables") or []
-        )
+        refs = _metric_table_names(entry)
         for ref in refs:
             parts = str(ref).split(".")
             if len(parts) == 1:
@@ -664,15 +662,9 @@ def _validate_metric_entry(
     if dialect not in _DIALECT_MAP:
         return [f"metric '{key}': unsupported dialect '{dialect}'"]
 
-    declared_refs: list[str] = []
-    if entry.get("table"):
-        declared_refs.append(str(entry["table"]))
-    for ref in entry.get("tables") or ():
-        declared_refs.append(str(ref))
-
     scope_tables: list[tuple[str, str, str]] = []
     if check_schema:
-        for ref in declared_refs:
+        for ref in _metric_table_names(entry):
             matched = schema_index.resolve_table_ref(ref)
             if not matched:
                 errors.append(
@@ -864,6 +856,40 @@ def _legacy_key_variants(catalog: str | None, *parts: str) -> tuple[str, ...]:
     return (f"{cat}.{plain}", plain) if cat else (plain,)
 
 
+def _metric_table_names(entry: Mapping[str, Any]) -> list[str]:
+    return ([entry["table"]] if entry.get("table") else []) + list(
+        entry.get("tables") or ()
+    )
+
+
+def metric_definition_version(
+    definition: Mapping[str, Any], *, table_refs: Iterable[str] | None = None
+) -> str:
+    """Hash a validated definition's calculation inputs using canonical JSON."""
+    grain = definition.get("grain")
+    if isinstance(grain, str):
+        grain = {"description": grain, "legacy_unstructured": True}
+    elif grain is not None and not grain.get("legacy_unstructured"):
+        grain = {
+            "entity_keys": sorted(set(grain["entity_keys"])),
+            "time": grain["time"],
+        }
+    if table_refs is None:
+        table_refs = definition.get("dependencies", {}).get("table_refs", ())
+    payload = {
+        "expression": definition["expression"],
+        "dialect": definition["dialect"],
+        "filters": sorted(set(definition.get("filters", ()))),
+        "grain": grain,
+        "table_refs": sorted(set(table_refs)),
+        "concept_ref": definition.get("concept_ref"),
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
+    return f"mv1:{hashlib.sha256(encoded).hexdigest()[:12]}"
+
+
 def _render_metrics_markdown(metrics: dict[str, dict[str, Any]]) -> str:
     lines = ["# 已确认业务指标（语义覆盖层）", ""]
     for key, metric in metrics.items():
@@ -874,10 +900,7 @@ def _render_metrics_markdown(metrics: dict[str, dict[str, Any]]) -> str:
         lines.append(f"- 计算表达式：`{metric['expression']}`")
         if metric.get("dialect"):
             lines.append(f"- 方言：{metric['dialect']}")
-        refs = []
-        if metric.get("table"):
-            refs.append(str(metric["table"]))
-        refs.extend(str(t) for t in (metric.get("tables") or ()))
+        refs = _metric_table_names(metric)
         if refs:
             lines.append("- 关联物理表：" + ", ".join(f"`{r}`" for r in refs))
         if metric.get("filters"):
@@ -888,8 +911,14 @@ def _render_metrics_markdown(metrics: dict[str, dict[str, Any]]) -> str:
             lines.append("- 同义词：" + "、".join(str(s) for s in metric["synonyms"]))
         if metric.get("instructions"):
             lines.append(f"- 使用约束：{metric['instructions']}")
-        if metric.get("grain"):
-            lines.append(f"- 粒度：{metric['grain']}")
+        grain = metric.get("grain")
+        if isinstance(grain, dict):
+            if grain.get("legacy_unstructured"):
+                grain = grain["description"]
+            else:
+                grain = json.dumps(grain, ensure_ascii=False, sort_keys=True)
+        if grain:
+            lines.append(f"- 粒度：{grain}")
         lines.append("")
     return "\n".join(lines).strip() + "\n"
 
@@ -1163,6 +1192,8 @@ def apply_overrides_detailed(
             continue
         applied_count += 1
 
+    from .knowledge import reference
+
     for key, entry in valid_metrics.items():
         if "concept_ref" not in entry:
             continue
@@ -1177,7 +1208,7 @@ def apply_overrides_detailed(
         if reason:
             stale_overrides.append({"kind": "metric", "key": key, "reason": reason})
             continue
-        metric_data = {
+        metric_data: dict[str, Any] = {
             attr: entry[attr]
             for attr in ("name", "expression", "dialect", "filters", "grain")
             if attr in entry
@@ -1185,6 +1216,27 @@ def apply_overrides_detailed(
         ref = f"metric:{key}"
         metric_data.update(ref=ref, concept_ref=concept_ref, source="overrides")
         existing = metrics_by_ref.get(ref)
+        if existing is not None:
+            metric_data = {**existing.data, **metric_data}
+        table_refs = None
+        if "table" in entry or "tables" in entry:
+            table_refs = sorted(
+                {
+                    reference(
+                        "table", {"catalog": catalog, "database": db, "name": name}
+                    )
+                    for declared in _metric_table_names(entry)
+                    for catalog, db, name in schema_index.resolve_table_ref(declared)
+                }
+            )
+            if "dependencies" in metric_data:
+                metric_data["dependencies"] = {
+                    **metric_data["dependencies"],
+                    "table_refs": table_refs,
+                }
+        metric_data["definition_version"] = metric_definition_version(
+            metric_data, table_refs=table_refs
+        )
         if existing is not None:
             existing.data.update(metric_data)
             _attach_override_source(existing)

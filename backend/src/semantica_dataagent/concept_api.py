@@ -1,6 +1,7 @@
 """Read-only ontology endpoints for warehouse projects."""
 
-from typing import Annotated, Literal
+import json
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -45,7 +46,7 @@ class ConceptMetric(BaseModel):
     name: str
     expression: str
     dialect: str
-    grain: str | None = None
+    grain: str | dict[str, Any] | None = None
 
 
 class ConceptDocument(BaseModel):
@@ -104,7 +105,7 @@ WITH c, collect(CASE WHEN target IS NOT NULL THEN {
     edge: properties(edge)
 } END) AS mappings
 OPTIONAL MATCH (c)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
-WITH c, mappings, collect(metric {.ref, .name, .expression, .dialect, .grain}) AS metrics
+WITH c, mappings, collect(metric {.ref, .name, .expression, .dialect, .grain, .grain_json}) AS metrics
 OPTIONAL MATCH (c)-[:REFERENCED_BY]->(doc:SDADocument {generation: $generation})
 RETURN c {.ref, .name, .description, .synonyms, .source} AS concept, mappings, metrics,
        collect(DISTINCT doc {.ref, name: coalesce(doc.path, doc.ref)}) AS documents
@@ -173,7 +174,11 @@ def concept_detail(
             name=metric["ref"] if metric.get("name") is None else metric["name"],
             expression=metric["expression"],
             dialect=metric["dialect"],
-            grain=metric.get("grain"),
+            grain=(
+                json.loads(metric["grain_json"])
+                if metric.get("grain_json") is not None
+                else metric.get("grain")
+            ),
         )
         for metric in row["metrics"]
     ]
