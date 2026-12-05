@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
@@ -38,6 +38,8 @@ _TASK_CHANGES = frozenset(
 )
 _TIER2_CHANGES = _BREAKING | _TASK_CHANGES
 _UNKNOWN = "snapshot_unavailable"
+_RESTORABLE_DELETIONS = {"field_added": "field_deleted", "table_added": "table_deleted"}
+_RENAME_REPAIR_REASONS = (*_RESTORABLE_DELETIONS.values(), "suspected_rename")
 _ACKNOWLEDGEABLE = frozenset({"task_logic_changed", "schema_drift"})
 _TIER3_RUNNING_STALE_SECONDS = 600
 
@@ -79,7 +81,11 @@ def trace_impacts(
 
     for row in dependencies:
         concept = row["concept_ref"]
+        if concept is None:
+            continue
         metrics[concept].update(row["metric_refs"])
+        if output := row.get("output_ref"):
+            table_concepts[output].add(concept)
         for ref in row["target_refs"]:
             direct[ref].add(concept)
             table = field_tables.get(ref, ref)
@@ -212,17 +218,6 @@ def _pinned_lineage(project, generation, changes, depth):
     breaking = [change.ref for change in changes if change.kind in _BREAKING]
     if not tasks and not breaking:
         return dependencies, producers, table_edges, direct_metrics, None
-    if not generation or not project_context.generation_is_readable(
-        project.project_id, generation
-    ):
-        return (
-            dependencies,
-            producers,
-            table_edges,
-            direct_metrics,
-            "pinned_lineage_unavailable",
-        )
-
     try:
         graph = knowledge.read_graph(
             project_context.with_generation(project.values, generation)
@@ -257,7 +252,7 @@ def _pinned_lineage(project, generation, changes, depth):
                 } - seen
             if seen:
                 dependencies = [dict(row) for row in query(_TABLE_BINDINGS, seen)]
-    except Exception:  # Neo4j is supplemental to the saved pre-change snapshot.
+    except Exception:
         LOGGER.exception(
             "Pinned graph lineage is unavailable for project %s", project.project_id
         )
@@ -269,7 +264,15 @@ def _dependency_refs(rows: list[dict] | None) -> set[str]:
     return {
         ref
         for row in rows or []
-        for ref in (row["concept_ref"], *row["target_refs"], *row["metric_refs"])
+        for ref in (
+            row["concept_ref"],
+            *row["target_refs"],
+            *row["metric_refs"],
+            row.get("task_ref"),
+            row.get("output_ref"),
+            *(item["metric_ref"] for item in row.get("metric_dependencies", ())),
+        )
+        if ref is not None
     }
 
 
@@ -312,14 +315,17 @@ def _run_context(db: Session, run_id: int):
     ):
         return None
     previous = db.scalar(
-        earlier.where(ChangeImpactRun.status == "completed")
+        earlier.where(
+            ChangeImpactRun.status == "completed",
+            ChangeImpactRun.analysis_result["snapshot_unavailable"]
+            .as_boolean()
+            .is_not(True),
+        )
         .order_by(ChangeImpactRun.id.desc())
         .limit(1)
     )
     base = run.base_commit
-    if previous is not None and not (previous.analysis_result or {}).get(
-        "snapshot_unavailable"
-    ):
+    if previous is not None:
         base = previous.head_commit
     directory = db.scalar(
         select(PullRecord.source_directory)
@@ -372,7 +378,12 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
     warnings: list[str] = []
     changes: list[Change] = []
     impacts: list[Impact] = []
-    unavailable = dependencies is None or not run.pre_change_snapshot_ref
+    generation = run.pre_change_snapshot_ref or ""
+    unavailable = dependencies is None or not generation
+    if not unavailable:
+        unavailable = not project_context.generation_is_readable(
+            run.project_id, generation
+        )
     try:
         root = Path(directory) if directory else project.source_directory
         old = read_snapshot(root, base, run.instance_id)
@@ -382,26 +393,42 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
         warnings.append(f"artifact_unavailable:{type(exc).__name__}")
     else:
         changes = diff_snapshots(old, new)
-        if unavailable:
-            # Keep positive observations, withholding destructive claims without the saved snapshot.
-            changes = [
-                change for change in changes if not change.kind.endswith("_deleted")
-            ]
-        else:
+        if not unavailable:
             extra, producers, edges, direct, warning = _pinned_lineage(
-                project, run.pre_change_snapshot_ref, changes, depth
+                project, generation, changes, depth
             )
             if warning:
                 warnings.append(warning)
-            impacts = trace_impacts(
-                changes,
-                [*(dependencies or []), *extra],
-                old.field_tables() | new.field_tables(),
-                depth=depth,
-                table_edges=edges,
-                producers=producers,
-                direct_metrics=direct,
+            # Pruning can claim the old generation while the graph is being read.
+            unavailable = bool(warning) or not project_context.generation_is_readable(
+                run.project_id, generation
             )
+            if not unavailable:
+                field_tables = old.field_tables() | new.field_tables()
+                for row in dependencies or []:
+                    task = row.get("task_ref")
+                    output = row.get("output_ref")
+                    if task and output:
+                        producers[task].add(output)
+                    for target in row["target_refs"]:
+                        for dependency in row.get("metric_dependencies", ()):
+                            metric = dependency["metric_ref"]
+                            direct[target].add(metric)
+                            if table := output or field_tables.get(target):
+                                direct[table].add(metric)
+                impacts = trace_impacts(
+                    changes,
+                    [*(dependencies or []), *extra],
+                    field_tables,
+                    depth=depth,
+                    table_edges=edges,
+                    producers=producers,
+                    direct_metrics=direct,
+                )
+        if unavailable:
+            changes = [
+                change for change in changes if not change.kind.endswith("_deleted")
+            ]
     if unavailable:
         warnings.append(_UNKNOWN)
         impacts = [
@@ -505,6 +532,90 @@ def _pending_for_run(db: Session, run: ChangeImpactRun) -> dict[str, int]:
     return pending
 
 
+def _clear_restored_reasons(
+    db: Session, run: ChangeImpactRun, changes: list[dict]
+) -> set[str]:
+    restored = {
+        change["ref"]: _RESTORABLE_DELETIONS[change["kind"]]
+        for change in changes
+        if change["kind"] in _RESTORABLE_DELETIONS
+    }
+    affected: set[str] = set()
+    if not restored:
+        return affected
+    instance = db.get(ProjectPullInstance, (run.project_id, run.instance_id))
+    if instance is None:
+        return affected
+    history = (
+        select(ChangeImpactRun)
+        .filter_by(
+            project_id=run.project_id, instance_id=run.instance_id, status="completed"
+        )
+        .where(
+            ChangeImpactRun.id < run.id,
+            ChangeImpactRun.created_at >= instance.created_at,
+        )
+    )
+    reasons = (
+        history.with_only_columns(
+            EntityHealthStaleReason.broken_ref, func.min(ChangeImpactRun.id)
+        )
+        .join(
+            EntityHealthStaleReason,
+            (EntityHealthStaleReason.project_id == ChangeImpactRun.project_id)
+            & (EntityHealthStaleReason.impact_run_id == ChangeImpactRun.id),
+        )
+        .where(EntityHealthStaleReason.reason_type.in_(_RENAME_REPAIR_REASONS))
+        .group_by(EntityHealthStaleReason.broken_ref)
+    )
+    candidates: dict[str, int] = {}
+    for batch in batched(restored, 500):
+        candidates.update(
+            db.execute(
+                reasons.where(EntityHealthStaleReason.broken_ref.in_(batch))
+            ).all()
+        )
+    if not candidates:
+        return affected
+    restored = {ref: restored[ref] for ref in candidates}
+    prior_runs = db.scalars(
+        history.where(ChangeImpactRun.id >= min(candidates.values())).order_by(
+            ChangeImpactRun.id.desc()
+        )
+    )
+    # The latest known add/delete event identifies the deletion being reversed.
+    for prior in prior_runs:
+        result = prior.analysis_result or {}
+        if result.get("snapshot_unavailable"):
+            continue
+        for change in result.get("changes", ()):
+            ref, kind = change["ref"], change["kind"]
+            if ref not in restored:
+                continue
+            if kind in _RESTORABLE_DELETIONS:
+                restored.pop(ref)
+                continue
+            if kind != restored[ref]:
+                continue
+            restored.pop(ref)
+            types = [kind]
+            if change.get("candidates"):
+                types.append("suspected_rename")
+            for reason in db.scalars(
+                select(EntityHealthStaleReason)
+                .filter_by(
+                    project_id=run.project_id, impact_run_id=prior.id, broken_ref=ref
+                )
+                .where(EntityHealthStaleReason.reason_type.in_(types))
+            ).all():
+                affected.add(reason.entity_ref)
+                db.delete(reason)
+        if not restored:
+            break
+    db.flush()
+    return affected
+
+
 def _apply_health(db: Session, run: ChangeImpactRun, result: dict) -> None:
     pending = _pending_for_run(db, run)
     health = {
@@ -546,22 +657,8 @@ def _apply_health(db: Session, run: ChangeImpactRun, result: dict) -> None:
             new_reasons.add((ref, "suspected_rename", broken_ref))
         refs.add(ref)
 
-    # A later pull that re-adds a removed table/field resolves old reasons for that ref.
-    restored = {
-        change["ref"]
-        for change in result["changes"]
-        if change["kind"].endswith("_added")
-    }
-    if restored:
-        for batch in batched(sorted(restored), 500):
-            for reason in db.scalars(
-                select(EntityHealthStaleReason)
-                .filter_by(project_id=run.project_id)
-                .where(EntityHealthStaleReason.broken_ref.in_(batch))
-            ).all():
-                refs.add(reason.entity_ref)
-                db.delete(reason)
-        db.flush()
+    if not result["snapshot_unavailable"]:
+        refs.update(_clear_restored_reasons(db, run, result["changes"]))
 
     if new_reasons:
         db.flush()
@@ -674,18 +771,22 @@ def _repair_entries(
         for entry in (run.analysis_result or {}).get("tier3", {}).get("proposals", ()):
             if entry.get("entity_ref") != entity_ref:
                 continue
+            broken_ref = entry.get("broken_ref") or ""
+            deletion_type = broken_ref.partition(":")[0] + "_deleted"
+            if deletion_type not in _RESTORABLE_DELETIONS.values():
+                continue
+            if str(entry.get("impact_run_id", run.id)) != str(run.id):
+                continue
             proposal_id = str(entry.get("proposal_id") or "")
             if not proposal_id or proposal_id in seen:
                 continue
             seen.add(proposal_id)
-            impact_run_id = entry.get("impact_run_id")
             entries.append(
                 {
                     "proposal_id": proposal_id,
-                    "impact_run_id": (
-                        int(impact_run_id) if impact_run_id is not None else run.id
-                    ),
-                    "broken_ref": entry.get("broken_ref"),
+                    "impact_run_id": run.id,
+                    "broken_ref": broken_ref,
+                    "reason_types": (deletion_type, "suspected_rename"),
                 }
             )
     return entries
@@ -710,6 +811,7 @@ def recover_repaired_entities() -> int:
     """Restore entities whose repair proposal was approved and built successfully."""
     recovered = 0
     with sessions().begin() as db:
+        db.connection().exec_driver_sql("BEGIN IMMEDIATE")
         rows = db.scalars(
             select(EntityHealthStatus).where(
                 EntityHealthStatus.repair_proposal_id.is_not(None)
@@ -747,16 +849,22 @@ def recover_repaired_entities() -> int:
                     EntityHealthStaleReason.project_id == row.project_id,
                     EntityHealthStaleReason.entity_ref == row.entity_ref,
                     EntityHealthStaleReason.impact_run_id == entry["impact_run_id"],
+                    EntityHealthStaleReason.broken_ref == entry["broken_ref"],
+                    EntityHealthStaleReason.reason_type.in_(entry["reason_types"]),
                 )
-                if entry["broken_ref"]:
-                    statement = statement.where(
-                        EntityHealthStaleReason.broken_ref == entry["broken_ref"]
-                    )
                 result = db.execute(statement)
                 cleared = cleared or bool(result.rowcount)
                 db.flush()
             if cleared:
-                _reconcile_health(db, row.project_id, row.entity_ref, clear_repair=True)
+                _reconcile_health(
+                    db,
+                    row.project_id,
+                    row.entity_ref,
+                    pending_run_id=row.impact_run_id
+                    if row.status == "pending_analysis"
+                    else None,
+                    clear_repair=True,
+                )
                 recovered += row.status == "active"
             remaining = db.scalars(
                 select(EntityHealthStaleReason).filter_by(
@@ -767,10 +875,8 @@ def recover_repaired_entities() -> int:
             for entry in entries:
                 if not any(
                     reason.impact_run_id == entry["impact_run_id"]
-                    and (
-                        not entry["broken_ref"]
-                        or reason.broken_ref == entry["broken_ref"]
-                    )
+                    and reason.broken_ref == entry["broken_ref"]
+                    and reason.reason_type in entry["reason_types"]
                     for reason in remaining
                 ):
                     continue

@@ -11,6 +11,7 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+
 from semantica_dataagent import (
     change_impact_service as impact,
 )
@@ -18,6 +19,7 @@ from semantica_dataagent import (
     corrections,
     knowledge,
     knowledge_synthesizer,
+    project_context,
     query_api,
 )
 from semantica_dataagent import (
@@ -130,6 +132,7 @@ def warehouse(env, monkeypatch):
         "/api/v1/projects", json={"name": "Disposition", "type": "warehouse"}
     ).json()["id"]
     monkeypatch.setattr(knowledge, "read_graph", lambda _values: _Graph())
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
     response = client.post(
         f"/api/v1/projects/{project}/pull-instances",
         json={
@@ -236,18 +239,27 @@ def test_tier1_formatting_and_added_column_stay_silent(warehouse):
     pull([("total", "Integer")])
     pull([("total", "Integer")], "insert into lake.sales.orders\nselect 1")
     formatted = _analyze_next(project)
-    assert formatted.analysis_result["changes"] == []
+    assert [c["kind"] for c in formatted.analysis_result["changes"]] == [
+        "formatting_only"
+    ]
     assert formatted.analysis_result["tier_counts"] == {
-        "tier1": 0,
+        "tier1": 1,
         "tier2": 0,
         "tier3": 0,
     }
     assert _health(project).status == "active"
 
-    pull([("total", "Integer"), ("note", "String")])
+    pull(
+        [("total", "Integer"), ("note", "String")],
+        "INSERT INTO lake.sales.orders SELECT 1 /* unchanged */",
+    )
     added = _analyze_next(project)
+    assert {c["kind"] for c in added.analysis_result["changes"]} == {
+        "field_added",
+        "comment_only",
+    }
     assert added.analysis_result["tier_counts"] == {
-        "tier1": 1,
+        "tier1": 2,
         "tier2": 0,
         "tier3": 0,
     }
@@ -787,3 +799,99 @@ def test_0067_downgrade_removes_acknowledge_and_reupgrade_is_idempotent(tmp_path
     command.upgrade(config, "0067")
     for role_id in ACKNOWLEDGE_ROLES:
         assert _role_permissions(db_path)[role_id].count(IMPACT_ACKNOWLEDGE) == 1
+
+
+def test_field_restoration_scopes_reasons_and_preserves_new_pull_barrier(warehouse):
+    _, project, pull, _ = warehouse
+    total, amount = ("total", "Integer"), ("amount", "Integer")
+    pull([total])
+    pull([amount])
+    deleted = _analyze_next(project)
+    with sessions()() as db:
+        earlier = (
+            db.query(ChangeImpactRun.id)
+            .filter_by(project_id=project)
+            .order_by(ChangeImpactRun.id)
+            .first()[0]
+        )
+    other = _complete_run(project, 101)
+    with sessions().begin() as db:
+        db.get(ChangeImpactRun, other).instance_id = "other"
+    survivors = {
+        (earlier, "field_deleted"),
+        (deleted.id, "schema_drift"),
+        (other, "field_deleted"),
+    }
+    _seed_reasons(project, [(run_id, kind, FIELD) for run_id, kind in survivors])
+    pull([total, amount])
+    restoring = _pending_run(project)
+    pull([("amount", "Decimal")])
+    with sessions()() as db:
+        newer = (
+            db.query(ChangeImpactRun)
+            .filter_by(status="pending")
+            .order_by(ChangeImpactRun.id.desc())
+            .first()
+        )
+    assert impact.analyze_run(restoring.id)
+    with sessions()() as db:
+        remaining = db.query(EntityHealthStaleReason).filter_by(
+            project_id=project, entity_ref=METRIC, broken_ref=FIELD
+        )
+        assert {
+            (reason.impact_run_id, reason.reason_type) for reason in remaining
+        } == survivors
+    row = _health(project)
+    assert (row.status, row.impact_run_id) == ("pending_analysis", newer.id)
+    assert impact.analyze_run(newer.id)
+    row = _health(project)
+    assert (row.status, row.impact_run_id, row.stale_reason) == (
+        "stale",
+        newer.id,
+        "field_deleted",
+    )
+
+
+def test_successful_repair_during_pending_pull_preserves_barrier(warehouse):
+    _, project, pull, _ = warehouse
+    pull([("total", "Integer")])
+    pull([("amount", "Integer")])
+    deleted = _analyze_next(project)
+    _seed_reasons(project, [(deleted.id, "schema_drift", FIELD)])
+    with sessions().begin() as db:
+        run = db.get(ChangeImpactRun, deleted.id)
+        run.analysis_result = run.analysis_result | {
+            "tier3": {
+                "proposals": [
+                    {
+                        "proposal_id": "repair-before-next-analysis",
+                        "impact_run_id": run.id,
+                        "entity_ref": METRIC,
+                        "broken_ref": FIELD,
+                    }
+                ]
+            }
+        }
+        db.get(
+            EntityHealthStatus, (project, METRIC)
+        ).repair_proposal_id = "repair-before-next-analysis"
+        db.add(
+            Build(
+                project_id=project,
+                status="succeeded",
+                started_at=datetime.now(UTC).isoformat(),
+                counts="{}",
+                correction_proposal_id="repair-before-next-analysis",
+            )
+        )
+    pull([("amount", "Integer")], "INSERT INTO lake.sales.orders SELECT 2")
+    pending = _pending_run(project)
+    assert impact.recover_repaired_entities() == 0
+    row = _health(project)
+    assert (row.status, row.impact_run_id) == ("pending_analysis", pending.id)
+    assert _reason_types(project) == {"schema_drift"}
+    assert impact.analyze_run(pending.id)
+    assert (_health(project).status, _health(project).stale_reason) == (
+        "stale",
+        "task_logic_changed",
+    )

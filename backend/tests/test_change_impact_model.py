@@ -13,8 +13,14 @@ from alembic.config import Config
 from alembic.script import ScriptDirectory
 from sqlalchemy import create_engine, inspect, text
 
+# Initialize the app import order before importing pull routes and services.
+from semantica_dataagent import (
+    app,  # noqa: F401
+    knowledge,
+    project_context,
+    pull_service,
+)
 from semantica_dataagent import db as models
-from semantica_dataagent import knowledge, project_context, pull_service
 from semantica_dataagent.db import (
     Build,
     Project,
@@ -163,7 +169,10 @@ def pulls(env, monkeypatch):
     class Graph:
         def execute_query(self, query, params):
             graph_calls.append(params)
-            return {"success": True, "records": DEPENDENCIES}
+            return {
+                "success": True,
+                "records": DEPENDENCIES if "ossie_prefix" in params else [],
+            }
 
     monkeypatch.setattr(knowledge, "read_graph", lambda _values: Graph())
 
@@ -337,7 +346,7 @@ def test_git_commit_recovery_rolls_back_entire_sql_write_and_retries_once(
     script = """
 import json, os, signal, sys
 from types import SimpleNamespace
-from semantica_dataagent import knowledge, pull_service
+from semantica_dataagent import app, knowledge, pull_service
 from semantica_dataagent.plugins import PullArtifact
 
 project, dependencies = sys.argv[1:]

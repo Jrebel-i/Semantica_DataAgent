@@ -200,14 +200,41 @@ def _carry_forward_failed_dimensions(
 
 
 _PULL_DEPENDENCIES = """
-MATCH (concept:SDAConcept {generation: $generation})
-      -[:MAPS_TO]->(target:SDAEntity {generation: $generation})
-WHERE (target:SDAField OR target:SDATable)
-  AND (target.source_file STARTS WITH $ossie_prefix
-       OR any(path IN coalesce(target.source_files, []) WHERE path STARTS WITH $ossie_prefix))
-WITH concept, collect(DISTINCT target.ref) AS target_refs
+CALL () {
+    MATCH (target:SDAEntity {generation: $generation})
+    WHERE (target:SDAField OR target:SDATable)
+      AND (target.source_file STARTS WITH $ossie_prefix
+           OR any(path IN coalesce(target.source_files, []) WHERE path STARTS WITH $ossie_prefix))
+    RETURN target, null AS task_ref, null AS output_ref
+    UNION ALL
+    MATCH (task:SDATask {generation: $generation})
+          -[:PRODUCES]->(output:SDATable {generation: $generation})
+    WHERE task.source_file STARTS WITH $task_prefix
+       OR any(path IN coalesce(task.source_files, []) WHERE path STARTS WITH $task_prefix)
+    CALL (output) {
+        RETURN output AS target
+        UNION ALL
+        MATCH (output)-[:HAS_FIELD]->(field:SDAField {generation: $generation})
+        WHERE $depth >= 2
+        RETURN field AS target
+    }
+    RETURN target, task.ref AS task_ref, output.ref AS output_ref
+}
+CALL (target, task_ref) {
+    OPTIONAL MATCH (direct:SDAMetricDefinition {generation: $generation})
+                   -[dependency:DEPENDS_ON|MAPS_TO]->(target)
+    WHERE task_ref IS NULL OR $depth >= 2
+    RETURN collect(DISTINCT CASE WHEN direct IS NOT NULL
+                   THEN {metric_ref: direct.ref, role: dependency.role} END) AS metric_dependencies
+}
+OPTIONAL MATCH (concept:SDAConcept {generation: $generation})-[:MAPS_TO]->(target)
+WHERE task_ref IS NULL OR $depth >= 2
 OPTIONAL MATCH (concept)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
-RETURN concept.ref AS concept_ref, target_refs, collect(DISTINCT metric.ref) AS metric_refs
+WITH target, task_ref, output_ref, concept, metric_dependencies,
+     collect(DISTINCT metric.ref) AS metric_refs
+WHERE concept IS NOT NULL OR size(metric_dependencies) > 0 OR task_ref IS NOT NULL
+RETURN concept.ref AS concept_ref, [target.ref] AS target_refs, metric_refs,
+       metric_dependencies, task_ref, output_ref
 """
 
 
@@ -228,6 +255,11 @@ def _capture_pull_dependencies(
         last_analyzed = db.scalar(
             runs.with_only_columns(ChangeImpactRun.head_commit)
             .filter_by(status="completed")
+            .where(
+                ChangeImpactRun.analysis_result["snapshot_unavailable"]
+                .as_boolean()
+                .is_not(True)
+            )
             .order_by(ChangeImpactRun.id.desc())
             .limit(1)
         )
@@ -262,7 +294,12 @@ def _capture_pull_dependencies(
     dependencies = knowledge.execute(
         knowledge.read_graph(project.values),
         _PULL_DEPENDENCIES,
-        {"generation": project.generation, "ossie_prefix": f"ossie/{instance_id}/"},
+        {
+            "generation": project.generation,
+            "ossie_prefix": f"ossie/{instance_id}/",
+            "task_prefix": f"pulls/{instance_id}/",
+            "depth": project_context.impact_lineage_max_depth(project.values),
+        },
     )
     if project_context.current_project(project_id).generation != project.generation:
         raise ValueError("知识代在拉取依赖快照期间切换，请重试拉取")
@@ -311,11 +348,9 @@ def _register_change_impact(
     if baseline or run_id is None:
         return
 
-    refs = set()
-    for dependency in snapshot["dependencies"]:
-        refs.add(dependency["concept_ref"])
-        refs.update(dependency["target_refs"])
-        refs.update(dependency["metric_refs"])
+    from .change_impact_service import _dependency_refs
+
+    refs = _dependency_refs(snapshot["dependencies"])
     if refs:
         health = insert(EntityHealthStatus)
         db.execute(
