@@ -36,6 +36,7 @@ _LEGACY_COMPAT_ROLES = [
             "discovery.manage",
             "evolution.manage",
             "executor.manage",
+            "impact.acknowledge",
             "knowledge.edit",
             "knowledge.publish",
             "result.download",

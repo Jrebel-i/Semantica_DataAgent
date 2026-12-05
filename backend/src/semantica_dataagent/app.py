@@ -18,11 +18,17 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from mcp.server.fastmcp import FastMCP
 from neo4j import AsyncGraphDatabase
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from pymilvus import MilvusClient
 from sqlalchemy import and_, text, update
 
-from . import auto_build, knowledge, project_context, rerank_config
+from . import (
+    auto_build,
+    change_impact_service,
+    knowledge,
+    project_context,
+    rerank_config,
+)
 from .api_time import UtcDatetime
 from .attachments import MAX_REQUEST_BYTES
 from .auth import (
@@ -1100,6 +1106,29 @@ def build_detail(
         if row is None or (row.project_id or "default") != scope.project_id:
             raise HTTPException(status_code=404, detail="Build not found")
         return build_view(row)
+
+
+class ImpactAcknowledge(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    impact_run_id: int = Field(gt=0)
+    reason_type: Literal["task_logic_changed", "schema_drift"]
+
+
+@app.post("/api/v1/impact/entities/{entity_ref}/acknowledge")
+def acknowledge_impact(
+    entity_ref: str,
+    body: ImpactAcknowledge,
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("impact.acknowledge"))
+    ],
+):
+    return change_impact_service.acknowledge_stale_reason(
+        scope.project_id,
+        entity_ref,
+        body.impact_run_id,
+        body.reason_type,
+    )
 
 
 from . import table_api

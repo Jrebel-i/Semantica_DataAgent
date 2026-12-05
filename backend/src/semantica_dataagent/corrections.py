@@ -1473,7 +1473,20 @@ def _finalize(proposal_id: str, commit_sha: str) -> ProposalView:
         auto_build.pending_build_scheduler.wake()
     else:
         project_context.wake_build_queue()
+    _wake_impact_recovery()
     return result
+
+
+def _wake_impact_recovery() -> None:
+    """Let the existing impact scheduler observe repairs without adding a queue."""
+    try:
+        from . import change_impact_service
+        from .scheduler import instance_pull_scheduler
+
+        change_impact_service.recover_repaired_entities()
+        instance_pull_scheduler.wake()
+    except Exception:  # recovery is eventually retried by the scheduler
+        logger.exception("Could not wake change-impact recovery")
 
 
 def _rollback_applying_row(proposal_id: str) -> None:

@@ -635,6 +635,9 @@ async def _create_plan(
     plugin, config = _call_config(resolved_project_id)
     estimate = await plugin.bind(config, "").estimate(body.sql)
     query_id = uuid.uuid4().hex
+    from .change_impact_service import stale_query_warnings
+
+    warnings = stale_query_warnings(resolved_project_id, tables, body.sql)
     plan_data = {
         "id": query_id,
         "sql": body.sql,
@@ -646,6 +649,8 @@ async def _create_plan(
         "execution_limit": config.get("download_limit", 100000),
         "project_id": resolved_project_id,
     }
+    if warnings:
+        plan_data["warnings"] = warnings
     if latest_partition:
         plan_data["partition_selection"] = "latest_at_runtime"
     if source:
@@ -851,7 +856,7 @@ async def _execute(
         stage = "validate_sql"
         tree = _validate_sql(sql)
         stage = "table_catalog"
-        _tables_and_partitions(tree, project_id=project_id)
+        tables = _tables_and_partitions(tree, project_id=project_id)
         cap = min(
             config.get("download_limit", 100000),
             saved_plan.get("execution_limit", config.get("download_limit", 100000)),
@@ -875,7 +880,9 @@ async def _execute(
         ):
             raise ExecutorError("执行器返回无效结果或超过下载上限")
         status = "succeeded"
-        return {
+        from .change_impact_service import stale_query_warnings
+
+        payload = {
             "id": query_id,
             "columns": names,
             "rows": rows[:limit],
@@ -883,6 +890,10 @@ async def _execute(
             "possibly_truncated": len(rows) >= min(limit, cap),
             **query_engine_details(result),
         }
+        warnings = stale_query_warnings(project_id, tables, sql)
+        if warnings:
+            payload["warnings"] = warnings
+        return payload
     except ExecutorAuthenticationError as exc:
         category = "authentication"
         executor_stage = getattr(exc, "failure_stage", None)
