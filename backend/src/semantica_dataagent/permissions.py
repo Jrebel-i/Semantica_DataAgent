@@ -32,6 +32,7 @@ WAREHOUSE = "warehouse"
 SCHEDULED_DISCOVERY_PRINCIPAL_ID = "discovery-scheduler"
 SCHEDULED_EVOLUTION_PRINCIPAL_ID = "evolution-scheduler"
 
+QUERY_PROVENANCE_PERMISSION = "history.read_own"
 DOCUMENT_EXTRACTION_VIEW_PERMISSION = "knowledge.read"
 DOCUMENT_EXTRACTION_RECOVER_PERMISSION = "knowledge.publish"
 

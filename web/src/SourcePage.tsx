@@ -7,6 +7,8 @@ import { Markdown } from "./Markdown";
 import { safeDecodePath } from "./paths";
 import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
 
+import { UploadProgress } from "./UploadProgress";
+
 type Version = components["schemas"]["SourceHistory"];
 type SourceStatus = components["schemas"]["ProjectSourceStatus"];
 type AutoBuildView = components["schemas"]["AutoBuildView"];
@@ -350,6 +352,11 @@ function ProjectSourcePage({
   const [diff, setDiff] = useState("");
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
+  const [documentUpload, setDocumentUpload] = useState<{
+    paths: string[];
+    truncated: boolean;
+  } | null>(null);
+  const [uploadSequence, setUploadSequence] = useState(0);
   const [buildNotice, setBuildNotice] = useState("");
   const [status, setStatus] = useState<SourceStatus | null>(null);
   const [autoBuild, setAutoBuild] = useState<boolean | null>(null);
@@ -555,6 +562,17 @@ function ProjectSourcePage({
         body: approved.body,
       })) as { commit: string };
       setError("");
+      const markdown = [
+        ...preview.added,
+        ...preview.overwritten,
+        ...preview.unchanged,
+      ].filter((path) => path.endsWith(".md"));
+      setDocumentUpload(
+        markdown.length || preview.truncated
+          ? { paths: markdown, truncated: preview.truncated }
+          : null,
+      );
+      setUploadSequence((value) => value + 1);
       setSuccess(result.commit);
       setPreview(null);
       approvedPreview.current = null;
@@ -703,6 +721,19 @@ function ProjectSourcePage({
       {error && <Alert type="error" title={error} />}
       {buildNotice && <Alert type="success" title={buildNotice} />}
       {success && <Alert type="success" title={`${t.uploaded}: ${success}`} />}
+      {success && documentUpload && (
+        <UploadProgress
+          key={uploadSequence}
+          commit={success}
+          paths={documentUpload.paths}
+          truncated={documentUpload.truncated}
+          project={project}
+          token={token}
+          status={status}
+          autoBuild={autoBuild}
+          t={t}
+        />
+      )}
 
       <div className="source-layout">
         <section className="card section-card source-tree-card">
