@@ -388,6 +388,69 @@ test("SharedConversationPage 无鉴权头渲染附件、SQL、结果表与只读
   ]);
 });
 
+test("SharedConversationPage 对历史多 SQL turn 只显示最后一条", async () => {
+  const messages = getMessages("zh");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input) === "/api/v1/shared/pub-token-multi-sql") {
+        return json({
+          share_id: "pub-token-multi-sql",
+          conversation_id: "conv-public-multi-sql",
+          title: "多 SQL 历史",
+          project_name: "核心数仓",
+          model: "claude-sonnet-4",
+          created_at: "2026-11-30T00:00:00Z",
+          updated_at: "2026-11-30T00:05:00Z",
+          shared_at: "2026-11-30T02:00:00Z",
+          turns: [
+            {
+              id: 11,
+              sequence: 1,
+              question: "统计订单量",
+              skill_name: null,
+              attachments: [],
+              status: "completed",
+              answer: "请确认口径。",
+              sql: [
+                { sql: "SELECT 1 FROM shop.orders", dialect: "doris" },
+                { sql: "SELECT 2 FROM shop.orders", dialect: "doris" },
+                { sql: "SELECT 3 FROM shop.orders", dialect: "doris" },
+              ],
+              citations: [],
+              error: null,
+              started_at: "2026-11-30T00:00:00Z",
+              finished_at: "2026-11-30T00:01:00Z",
+              events: [],
+            },
+          ],
+        });
+      }
+      return new Response("", { status: 404 });
+    }),
+  );
+
+  const { container } = render(
+    <SharedConversationPage
+      shareId="pub-token-multi-sql"
+      messages={messages}
+      language="zh"
+      isDark={false}
+      loggedIn={false}
+      onChangeLanguage={vi.fn()}
+      onToggleTheme={vi.fn()}
+      onBackToWorkbench={vi.fn()}
+    />,
+  );
+
+  expect(await screen.findByText("请确认口径。")).toBeTruthy();
+  const blocks = container.querySelectorAll(".sql-block");
+  expect(blocks).toHaveLength(1);
+  expect(blocks[0].textContent).toContain("SELECT 3 FROM shop.orders");
+  expect(container.textContent).not.toContain("SELECT 1 FROM shop.orders");
+  expect(container.textContent).not.toContain("SELECT 2 FROM shop.orders");
+});
+
 test("SharedConversationPage 在 404 时显示失效页面并支持已登录返回工作台", async () => {
   const messages = getMessages("zh");
   const onBackToWorkbench = vi.fn();

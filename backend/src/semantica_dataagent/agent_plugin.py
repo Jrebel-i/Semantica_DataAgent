@@ -591,7 +591,9 @@ class EventParser:
     stop_reason: str | None = None
     error_overrides_text: bool = True
     tool_args: dict = field(default_factory=dict)
-    validated_sql: list[dict] = field(default_factory=list)
+    validated_sql: dict | None = None
+    propose_attempted: bool = False
+    proposed_sql: dict | None = None
 
     def emit_text(self, text: str, *, emit_empty: bool = False) -> list[AgentEvent]:
         if not text and not emit_empty:
@@ -618,20 +620,31 @@ class EventParser:
         duration_ms=_MISSING,
     ) -> AgentEvent:
         _, args = self.tool_args.pop(ident, (name, None))
+        short_name = name.split("__")[-1]
+        sql_arg = args.get("sql") if isinstance(args, dict) else None
         if (
             not is_error
-            and name.split("__")[-1] == "validate_sql"
-            and isinstance(args, dict)
-            and isinstance(args.get("sql"), str)
-            and args["sql"].strip()
+            and short_name == "validate_sql"
+            and isinstance(sql_arg, str)
+            and sql_arg.strip()
             and "status=pass" in summary
         ):
-            block = {
-                "sql": args["sql"].strip(),
+            self.validated_sql = {
+                "sql": sql_arg.strip(),
                 "dialect": str(args.get("dialect") or "hive"),
             }
-            if block not in self.validated_sql:
-                self.validated_sql.append(block)
+        elif short_name == "propose_query":
+            self.propose_attempted = True
+            if (
+                not is_error
+                and summary.startswith("plan=")
+                and isinstance(sql_arg, str)
+                and sql_arg.strip()
+            ):
+                self.proposed_sql = {
+                    "sql": sql_arg.strip(),
+                    "dialect": str(args.get("dialect") or "doris"),
+                }
         return tool_end_event(
             ident, name, is_error=is_error, summary=summary, duration_ms=duration_ms
         )
@@ -646,8 +659,12 @@ class EventParser:
         )
         self.add_refs(text)
         event = done_event(text, self.stop_reason)
-        if not event.data["sql"] and self.validated_sql:
-            event.data["sql"] = [dict(block) for block in self.validated_sql]
+        if not event.data["sql"]:
+            fallback = self.proposed_sql
+            if fallback is None and not self.propose_attempted:
+                fallback = self.validated_sql
+            if fallback is not None:
+                event.data["sql"] = [dict(fallback)]
         return event
 
 
