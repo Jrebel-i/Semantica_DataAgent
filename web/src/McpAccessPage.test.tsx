@@ -114,7 +114,7 @@ test("renders masked token, copies secrets, and updates both client examples", a
   );
 }, 15_000);
 
-test("prompts manual copying when a token write cannot be verified", async () => {
+test("reports a token copy as successful when the fallback copy command succeeds", async () => {
   const execCommand = copyEventExecCommand();
   Object.defineProperty(document, "execCommand", {
     configurable: true,
@@ -123,10 +123,10 @@ test("prompts manual copying when a token write cannot be verified", async () =>
   render(<McpAccessPage token="fallback-token" messages={getMessages("en")} />);
   fireEvent.click(screen.getByRole("button", { name: "Copy token" }));
   await waitFor(() => expect(execCommand).toHaveBeenCalledWith("copy"));
+  expect(await screen.findByText("Token copied")).toBeTruthy();
   expect(
-    await screen.findByText("Could not verify copying. Please copy manually."),
-  ).toBeTruthy();
-  expect(screen.queryByText("Token copied")).toBeNull();
+    screen.queryByText("Could not verify copying. Please copy manually."),
+  ).toBeNull();
 });
 
 test("shows a copy failure in the textarea fallback", async () => {

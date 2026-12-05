@@ -1,7 +1,7 @@
 /// <reference types="node" />
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { getMessages } from "../i18n";
 import { ShareModal } from "./ShareModal";
@@ -9,6 +9,93 @@ import { SharedConversationPage } from "./SharedConversationPage";
 import { json, setupChatTestEnv } from "./testUtils";
 
 setupChatTestEnv();
+
+const originalExecCommand = Object.getOwnPropertyDescriptor(
+  document,
+  "execCommand",
+);
+
+function installCopyEventFallback(result = true) {
+  const execCommand = vi.fn(() => {
+    const data = new Map<string, string>();
+    const event = new Event("copy", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: {
+        setData: (type: string, value: string) => data.set(type, value),
+        getData: (type: string) => data.get(type) ?? "",
+      },
+    });
+    document.dispatchEvent(event);
+    return result;
+  });
+  Object.defineProperty(document, "execCommand", {
+    configurable: true,
+    value: execCommand,
+  });
+  return execCommand;
+}
+
+afterEach(() => {
+  if (originalExecCommand) {
+    Object.defineProperty(document, "execCommand", originalExecCommand);
+  } else {
+    delete (document as unknown as Record<string, unknown>).execCommand;
+  }
+});
+
+async function renderSharedCopyPage(messages: ReturnType<typeof getMessages>) {
+  const conversationId = "conv-public-copy-987654321";
+  const detail = {
+    share_id: "pub-copy-token-1234567890",
+    conversation_id: conversationId,
+    title: "HTTP 复制体验",
+    project_name: "核心数仓",
+    model: "claude-sonnet-4",
+    created_at: "2026-11-30T00:00:00Z",
+    updated_at: "2026-11-30T00:05:00Z",
+    shared_at: "2026-11-30T02:00:00Z",
+    turns: [
+      {
+        id: 1,
+        sequence: 1,
+        question: "查看昨日订单总额",
+        skill_name: null,
+        attachments: [],
+        status: "completed",
+        answer: "昨日订单总额为 100 万元。",
+        sql: [
+          {
+            sql: "SELECT SUM(amount) FROM shop.orders",
+            dialect: "hive",
+          },
+        ],
+        citations: [],
+        error: null,
+        started_at: "2026-11-30T00:00:00Z",
+        finished_at: "2026-11-30T00:01:00Z",
+        events: [],
+      },
+    ],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => json(detail)),
+  );
+  render(
+    <SharedConversationPage
+      shareId={detail.share_id}
+      messages={messages}
+      language="zh"
+      isDark={false}
+      loggedIn={false}
+      onChangeLanguage={vi.fn()}
+      onToggleTheme={vi.fn()}
+      onBackToWorkbench={vi.fn()}
+    />,
+  );
+  expect(await screen.findByText(detail.title)).toBeTruthy();
+  return detail;
+}
 
 test("ShareModal 支持复制会话 ID、生成链接、复制链接、打开预览和取消分享", async () => {
   const messages = getMessages("zh");
@@ -415,6 +502,50 @@ test("SharedConversationPage 在 404 时显示失效页面并支持已登录返�
     screen.getAllByRole("button", { name: messages.backToWorkbench })[0],
   );
   expect(onBackToWorkbench).toHaveBeenCalledTimes(1);
+});
+
+test("SharedConversationPage 在 HTTP 降级复制成功时提示已复制", async () => {
+  const messages = getMessages("zh");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: undefined,
+  });
+  const execCommand = installCopyEventFallback();
+  await renderSharedCopyPage(messages);
+
+  fireEvent.click(screen.getByRole("button", { name: messages.copySql }));
+
+  expect(
+    await screen.findByRole("button", { name: messages.sqlCopied }),
+  ).toBeTruthy();
+  expect(screen.queryByText(messages.copyUnverified)).toBeNull();
+  expect(execCommand).toHaveBeenCalledWith("copy");
+});
+
+test("SharedConversationPage 在 HTTP 降级复制失败时提示手动复制", async () => {
+  const messages = getMessages("zh");
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: undefined,
+  });
+  installCopyEventFallback(false);
+  await renderSharedCopyPage(messages);
+
+  fireEvent.click(screen.getByRole("button", { name: messages.copySql }));
+
+  expect(await screen.findByText(messages.copyError)).toBeTruthy();
+  expect(screen.queryByText(messages.sqlCopied)).toBeNull();
+});
+
+test("SharedConversationPage 在 HTTPS 复制读回不一致时提示失败", async () => {
+  const messages = getMessages("zh");
+  vi.spyOn(navigator.clipboard, "readText").mockResolvedValue("different");
+  await renderSharedCopyPage(messages);
+
+  fireEvent.click(screen.getByRole("button", { name: messages.copySql }));
+
+  expect(await screen.findByText(messages.copyError)).toBeTruthy();
+  expect(screen.queryByText(messages.sqlCopied)).toBeNull();
 });
 
 test("新增桌面端 CSS 规则全部位于 @media (max-width: 768px) 之前", () => {

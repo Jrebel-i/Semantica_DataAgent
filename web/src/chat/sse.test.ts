@@ -78,10 +78,10 @@ describe("copyText", () => {
     );
   });
 
-  test("reports the textarea fallback as unverified when the clipboard API is unavailable", async () => {
+  test("reports the textarea fallback as success when the clipboard API is unavailable", async () => {
     const { clipboardData, execCommand, wasReadOnly } = installFallbackCopy();
     await expect(copyText("fallback value")).resolves.toEqual({
-      verified: false,
+      verified: true,
     });
     expect(execCommand).toHaveBeenCalledWith("copy");
     expect(clipboardData.getData("text/plain")).toBe("fallback value");
@@ -131,7 +131,21 @@ describe("copyText", () => {
     expect(readText).toHaveBeenCalled();
   });
 
-  test("reports an unverified result when reading the clipboard is denied", async () => {
+  test("reports an unverified result when an async write succeeds but reading the clipboard is denied", async () => {
+    const writeText = vi.fn(async () => {
+      return undefined;
+    });
+    const readText = vi.fn(async () => {
+      throw new Error("read denied");
+    });
+    setClipboard({ writeText, readText });
+    await expect(copyText("expected value")).resolves.toEqual({
+      verified: false,
+    });
+    expect(writeText).toHaveBeenCalledWith("expected value");
+  });
+
+  test("reports a fallback copy as success when reading the clipboard is denied", async () => {
     const writeText = vi.fn(async () => {
       throw new Error("denied");
     });
@@ -139,9 +153,20 @@ describe("copyText", () => {
       throw new Error("read denied");
     });
     setClipboard({ writeText, readText });
-    installFallbackCopy();
+    const { execCommand } = installFallbackCopy();
     await expect(copyText("expected value")).resolves.toEqual({
-      verified: false,
+      verified: true,
     });
+    expect(execCommand).toHaveBeenCalledWith("copy");
+  });
+
+  test("rejects when the copy command throws", async () => {
+    Object.defineProperty(document, "execCommand", {
+      configurable: true,
+      value: vi.fn(() => {
+        throw new Error("exec denied");
+      }),
+    });
+    await expect(copyText("value")).rejects.toThrow("exec denied");
   });
 });
