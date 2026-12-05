@@ -177,6 +177,8 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_discovery_probing_and_runs.py::test_alembic_0041_single_head_upgrade_downgrade_and_partial_unique_index` | 迁移头写死 `0054`，修复前为 `assert ['0058'] == ['0054']`；已由本票修复 | #535 |
 | `backend/tests/test_discovery_probing_and_runs.py::test_alembic_0052_discovery_audit_round_trip[False/True]` | 迁移头写死 `0054`，修复前为 `assert ['0058'] == ['0054']`；已由本票修复 | #535 |
 | `backend/tests/test_discovery_probing_and_runs.py::test_discovery_schedule_migration_round_trip[False/True]` | 迁移头写死 `0054`，修复前为 `assert ['0058'] == ['0054']`；已由本票修复 | #535 |
+| `backend/tests/test_semantic_overrides.py::test_evolution_policy_defaults_when_unset_or_blank_and_enforces_scope` | `assert 403 == 422`；测试令牌 fixture 缺 `evolution.manage` 授权（#560 附近权限改动相关），待修复 | #610 |
+| `web` 全量 vitest 套件约 10 个测试文件（`AgentSettings`、`App`、`DiscoveryPanel`、sidebar 等） | 5 秒超时与跨文件全局桩泄漏；单跑通过、全量失败；待修复 | #611 |
 
 ## 从 LESSONS 升级的规则
 
@@ -256,6 +258,21 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 - spec #333：#346、#348、#353 的三项变异在单测里没变红，只有 e2e 抓到；#357 D2 的静态守护测试覆盖 84 条 Cypher。
 - spec #433：#441 文档查询的 generation 限定，mock 抓不到，留到 #442 用真实图才变红。
 - spec #434：#531 把私钥检查写进 Cypher（`NOT (d.content =~ $pattern)` 加 `WITH … ORDER BY … LIMIT`），测试任务书补只读探针：50 个文档节点 `document_safe` 全为真、无 `null`，最长文档 61.5 万字符耗时 1.4 秒。
+
+### 存量失败要当票登记到基线表并开 issue
+
+规则：
+
+1. 任何一方（开发、测试、review）发现 master 上的存量测试失败时，**第一次发现就开 issue**，并登记到上方「存量失败基线」表（测试、失败摘要、issue 号）。
+2. 后续票的测试任务书写「差分比对只对照基线表」，不再逐票用 `git archive` 重建基线副本重新证明「失败与本票无关」。
+3. 修复存量失败的票，把「更新基线表对应行」列进验收；并行票指定一张统一改表，或由协调者合并后补。
+4. 基线表为空不是「没有存量失败」的证据，只说明还没登记。
+
+证据：
+
+- spec #421：#423 起 4 个增量构建测试在 master 稳定失败（issue #470），#424–#428 的 agy 每票重建基线副本，基线表一直为空，每票多花约 10 分钟。
+- spec #434：#447 rebase 后 6 个失败全是 master 基线（迁移头写死 `0054`）；#535、#536 修掉三组基线失败但只有 #535 同步了基线表。
+- spec #590–#599：`test_evolution_policy_defaults` 断言 403==422 在 #590/#595/#597 三票反复触发差分（每票独立复现一次），全量前端套件约 10 个文件既有失败在 #599 差分；两处都到复盘才开票（#610、#611）。
 
 ## 语言与框架规则
 
