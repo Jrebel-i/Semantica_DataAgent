@@ -466,6 +466,14 @@ def test_ossie_reads_tpcds_official_example_and_generates_derived_docs(tmp_path:
     assert "CLV" in model_doc.data["content"]
     assert "MoM sales" in model_doc.data["content"]
 
+    records_by_ref = {r.data["ref"]: r.data for r in result.records if "ref" in r.data}
+    doc_ref = "document:ossie/tpcds_retail_model.md"
+    sales = records_by_ref["concept:tpcds_retail_model__store_sales"]
+    quantity = records_by_ref["metric:tpcds_retail_model__store_sales__total_quantity"]
+    assert sales["references"] == [doc_ref]
+    assert sales["evidence"] == [{"attribute": "description", "doc_ref": doc_ref}]
+    assert quantity["evidence"] == [{"attribute": "expression", "doc_ref": doc_ref}]
+
     index_doc = docs["index.md"]
     assert index_doc.data["generated"] is True
     assert index_doc.source_key in result.hashes

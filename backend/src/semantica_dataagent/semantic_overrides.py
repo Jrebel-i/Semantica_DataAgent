@@ -478,6 +478,15 @@ def merge_overrides_doc(base: dict[str, Any], patch: dict[str, Any]) -> dict[str
         for key, entry in patch_norm[section].items():
             if section in {"tables", "fields", "concepts"} and key in merged[section]:
                 merged[section][key].update(entry)
+            elif (
+                section == "metrics"
+                and "evidence" not in entry
+                and "evidence" in merged[section].get(key, {})
+            ):
+                merged[section][key] = {
+                    **entry,
+                    "evidence": merged[section][key]["evidence"],
+                }
             else:
                 merged[section][key] = dict(entry)
     return normalize_override_document(merged)
@@ -1132,7 +1141,7 @@ def apply_overrides_detailed(
     # Overlay confirmed metrics as a searchable document linked to tables
     valid_metrics: dict[str, dict[str, Any]] = {}
     for key, entry in doc["metrics"].items():
-        if "concept_ref" in entry and "dialect" not in entry:
+        if ("concept_ref" in entry or "evidence" in entry) and "dialect" not in entry:
             existing = metrics_by_ref.get(f"metric:{key}")
             if existing is not None:
                 entry = {**entry, "dialect": existing.data["dialect"]}
@@ -1195,7 +1204,12 @@ def apply_overrides_detailed(
     from .knowledge import reference
 
     for key, entry in valid_metrics.items():
+        ref = f"metric:{key}"
+        existing = metrics_by_ref.get(ref)
         if "concept_ref" not in entry:
+            if existing is not None and "evidence" in entry:
+                existing.data.update(evidence=entry["evidence"], source="overrides")
+                _attach_override_source(existing)
             continue
         concept_ref = f"concept:{entry['concept_ref']}"
         reason = None
@@ -1210,12 +1224,17 @@ def apply_overrides_detailed(
             continue
         metric_data: dict[str, Any] = {
             attr: entry[attr]
-            for attr in ("name", "expression", "dialect", "filters", "grain")
+            for attr in (
+                "name",
+                "expression",
+                "dialect",
+                "filters",
+                "grain",
+                "evidence",
+            )
             if attr in entry
         }
-        ref = f"metric:{key}"
         metric_data.update(ref=ref, concept_ref=concept_ref, source="overrides")
-        existing = metrics_by_ref.get(ref)
         if existing is not None:
             metric_data = {**existing.data, **metric_data}
         if "table" in entry or "tables" in entry:

@@ -42,12 +42,31 @@ class ConceptMapping(BaseModel):
     is_primary: bool = False
 
 
+class EvidenceDeclaration(BaseModel):
+    owner_kind: Literal["concept", "metric_definition"]
+    owner_ref: str
+    attribute: str
+    doc_ref: str
+    category: str
+    project_id: str
+    generation: str
+    section_ref: str | None = None
+    section_path: list[str] | None = None
+    line_start: int | None = None
+    line_end: int | None = None
+    anchor_sha256: str | None = None
+    status: Literal["fresh", "drifted", "missing"]
+
+
 class ConceptMetric(BaseModel):
     ref: str
     name: str
     expression: str
     dialect: str
     grain: str | dict[str, Any] | None = None
+    evidence: list[EvidenceDeclaration] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 def _metric_grain(metric: dict[str, Any]) -> str | dict[str, Any] | None:
@@ -73,6 +92,9 @@ class ConceptDetail(ConceptIdentity):
     maps_to: list[ConceptMapping]
     metrics: list[ConceptMetric]
     documents: list[ConceptDocument]
+    evidence: list[EvidenceDeclaration] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
 
 
 def _warehouse_scope(
@@ -119,9 +141,13 @@ WITH c, collect(CASE WHEN target IS NOT NULL THEN {
     edge: properties(edge)
 } END) AS mappings
 OPTIONAL MATCH (c)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
-WITH c, mappings, collect(metric {.ref, .name, .expression, .dialect, .grain, .grain_json}) AS metrics
+WITH c, mappings, collect(metric {.ref, .name, .expression, .dialect, .grain, .grain_json,
+    evidence: [(metric)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]
+}) AS metrics
 OPTIONAL MATCH (c)-[:REFERENCED_BY]->(doc:SDADocument {generation: $generation})
-RETURN c {.ref, .name, .description, .synonyms, .source} AS concept, mappings, metrics,
+RETURN c {.ref, .name, .description, .synonyms, .source,
+    evidence: [(c)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]
+} AS concept, mappings, metrics,
        collect(DISTINCT doc {.ref, name: coalesce(doc.path, doc.ref)}) AS documents
 """
 
@@ -168,6 +194,13 @@ def _mapping(row: dict) -> ConceptMapping:
     return ConceptMapping(ref=target["ref"], name=name, **edge)
 
 
+def _evidence(owner: dict) -> list[EvidenceDeclaration]:
+    return sorted(
+        (EvidenceDeclaration.model_validate(row) for row in owner.get("evidence", ())),
+        key=lambda row: (row.attribute, row.doc_ref, row.section_ref or ""),
+    )
+
+
 @router.get("/api/v1/concepts/{ref}", response_model=ConceptDetail)
 def concept_detail(
     _: Annotated[str, Depends(current_user)],
@@ -189,6 +222,7 @@ def concept_detail(
             expression=metric["expression"],
             dialect=metric["dialect"],
             grain=_metric_grain(metric),
+            evidence=_evidence(metric),
         )
         for metric in row["metrics"]
     ]
@@ -198,6 +232,7 @@ def concept_detail(
         description=concept.get("description"),
         synonyms=concept.get("synonyms") or [],
         source=concept.get("source"),
+        evidence=_evidence(concept),
         maps_to=sorted(
             (_mapping(mapping) for mapping in row["mappings"]),
             key=lambda mapping: (not mapping.is_primary, mapping.ref),

@@ -8,6 +8,8 @@ import pytest
 import yaml
 from cryptography.fernet import Fernet
 from jsonschema import Draft202012Validator
+from test_semantic_overrides import _headers, _setup_override_project, client  # noqa: F401
+
 from semantica_dataagent import (
     knowledge,
     source_directory,
@@ -17,7 +19,6 @@ from semantica_dataagent import (
 )
 from semantica_dataagent.canonical import Record, _load_schema_and_validator
 from semantica_dataagent.db import CorrectionProposal, MetadataOverride, sessions
-from test_semantic_overrides import _headers, _setup_override_project, client  # noqa: F401
 
 SLUG = "flights__booking"
 REF = f"concept:{SLUG}"
@@ -781,3 +782,94 @@ def test_canonical_and_override_schemas_reject_invalid_document_references(refer
     data = {"name": "航班预订", "references": references}
     assert overrides.validate_override_document({"concepts": {SLUG: data}})
     assert not _load_schema_and_validator("concept")[1].is_valid({"ref": REF, **data})
+
+
+@pytest.mark.parametrize("mode", ["omit", "clear", "replace"])
+def test_evidence_overlays_ossie_records_and_preserves_coarse_references(source, mode):
+    model_doc = "document:ossie/flights.md"
+    inherited = {
+        "concept": [{"attribute": "description", "doc_ref": model_doc}],
+        "metric_definition": [{"attribute": "expression", "doc_ref": model_doc}],
+    }
+    replacement = {
+        kind: [{**items[0], "doc_ref": "document:rules/review.md"}]
+        for kind, items in inherited.items()
+    }
+    expected = {
+        "omit": inherited,
+        "clear": {key: [] for key in inherited},
+        "replace": replacement,
+    }[mode]
+    records = [
+        Record(
+            "concept",
+            {
+                "ref": REF,
+                "name": "预订",
+                "source": "ossie",
+                "references": [model_doc],
+                "evidence": inherited["concept"],
+            },
+        ),
+        Record(
+            "metric_definition",
+            {
+                "ref": METRIC_REF,
+                **METRIC,
+                "concept_ref": REF,
+                "source": "ossie",
+                "evidence": inherited["metric_definition"],
+            },
+        ),
+    ]
+    concept_patch = {"name": "已审核预订"}
+    metric_patch = {**METRIC, "concept_ref": SLUG}
+    if mode != "omit":
+        concept_patch["evidence"] = expected["concept"]
+        metric_patch["evidence"] = expected["metric_definition"]
+    patch = {"concepts": {SLUG: concept_patch}, "metrics": {METRIC_KEY: metric_patch}}
+    result = apply(source, patch, records)
+    assert result.stale_overrides == []
+    effective = {record.kind: record.data for record in result.records}
+    assert effective["concept"]["references"] == [model_doc]
+    for kind, entries in expected.items():
+        assert effective[kind]["evidence"] == entries
+        assert effective[kind]["source"] == "overrides"
+    for record in records:
+        assert record.data["evidence"] == inherited[record.kind]
+        assert record.data["source"] == "ossie"
+
+    base = {
+        "concepts": {SLUG: {"evidence": inherited["concept"]}},
+        "metrics": {METRIC_KEY: {**METRIC, "evidence": inherited["metric_definition"]}},
+    }
+    merged = overrides.merge_overrides_doc(base, patch)
+    assert merged["concepts"][SLUG]["evidence"] == expected["concept"]
+    assert merged["metrics"][METRIC_KEY]["evidence"] == expected["metric_definition"]
+
+
+def test_existing_metric_evidence_patch_uses_existing_dialect_and_link(source):
+    metric = Record(
+        "metric_definition", {"ref": METRIC_REF, **METRIC, "concept_ref": REF}
+    )
+    patch = {
+        "metrics": {
+            METRIC_KEY: {
+                "name": METRIC["name"],
+                "expression": METRIC["expression"],
+                "evidence": [
+                    {"attribute": "expression", "doc_ref": "document:rules/booking.md"}
+                ],
+            }
+        }
+    }
+    result = apply(source, patch, [metric])
+    assert result.stale_overrides == []
+    (effective,) = [
+        record.data for record in result.records if record.kind == "metric_definition"
+    ]
+    assert effective == {
+        **metric.data,
+        "source": "overrides",
+        "evidence": patch["metrics"][METRIC_KEY]["evidence"],
+    }

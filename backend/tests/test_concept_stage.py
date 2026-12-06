@@ -25,9 +25,11 @@ class RecordingStorage:
     build_id = 17
     generation = "old_generation"
     is_incremental = False
+    previous_generation = None
     all_records = None
 
     def __init__(self, endpoints=()):
+        self._settings = {}
         self.endpoints = set(endpoints)
         self.calls = []
         self.vectors = []
@@ -449,3 +451,55 @@ def test_missing_document_refs_are_counted_and_diagnostics_are_bounded():
     assert len(result.warnings) == 21
     assert CONCEPT in result.warnings[0] and refs[0] in result.warnings[0]
     assert result.warnings[-1] == "concept references 另有 10 条"
+
+
+def test_evidence_rows_preserve_distinct_keys_and_keep_first_duplicate():
+    storage = RecordingStorage()
+    storage._settings = {"_project_id": "warehouse"}
+    doc = "document:rules%20archive/orders.md"
+    evidence = [{"attribute": "description", "doc_ref": doc}]
+    concept = Record(
+        "concept",
+        {
+            "ref": CONCEPT,
+            "name": "Orders",
+            "evidence": evidence * 2,
+            "references": [doc],
+        },
+        "concept.json",
+    )
+    metric = Record(
+        "metric_definition",
+        {
+            "ref": METRIC,
+            "expression": "COUNT(*)",
+            "dialect": "hive",
+            "evidence": [{"attribute": "expression", "doc_ref": doc}],
+        },
+        "metric.json",
+    )
+    _stage()([concept, metric], GENERATION, storage)
+    rows = storage.params_for(":HAS_EVIDENCE")["rows"]
+    assert [
+        (
+            row["owner_ref"],
+            row["attribute"],
+            row["doc_ref"],
+            row["category"],
+            row["project_id"],
+        )
+        for row in rows
+    ] == [
+        (CONCEPT, "description", doc, "rules archive", "warehouse"),
+        (CONCEPT, "references", doc, "rules archive", "warehouse"),
+        (METRIC, "expression", doc, "rules archive", "warehouse"),
+    ]
+    assert len({row["ref"] for row in rows}) == 3
+    assert (
+        "evidence"
+        not in storage.params_for("CREATE (n:SDAEntity:SDAConcept)")["rows"][0]
+    )
+    assert (
+        "evidence"
+        not in storage.params_for("CREATE (n:SDAEntity:SDAMetricDefinition)")["rows"][0]
+    )
