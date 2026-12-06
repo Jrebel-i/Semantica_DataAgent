@@ -313,6 +313,8 @@ class Build(Base):
     affected_files: Mapped[str | None]
     dimension_tables: Mapped[str | None]
     generated_files: Mapped[str | None]
+    source_manifest: Mapped[str | None]
+    document_changes: Mapped[str | None]
     stale_overrides: Mapped[str] = mapped_column(default="[]", server_default="[]")
     entity_hashes: Mapped[str | None]
     fallback_reason: Mapped[str | None]
@@ -961,17 +963,22 @@ class DiscoveryCandidate(Base):
 class DocumentExtractionJob(Base):
     __tablename__ = "document_extraction_jobs"
     __table_args__ = (
-        UniqueConstraint("project_id", "source_commit", "doc_path"),
+        UniqueConstraint("project_id", "event_key", "doc_path"),
         CheckConstraint(
             "status IN ('pending','queued','running','succeeded','failed','skipped')"
         ),
+        CheckConstraint("change_type IN ('A','M','R','D')"),
         Index("ix_document_extraction_jobs_status_project", "status", "project_id"),
     )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[str]
-    source_commit: Mapped[str]
+    source_commit: Mapped[str | None]
+    build_id: Mapped[int | None]
+    event_key: Mapped[str]
     doc_path: Mapped[str]
+    change_type: Mapped[str] = mapped_column(default="A", server_default="A")
+    old_doc_path: Mapped[str | None]
     document_sha256: Mapped[str]
     status: Mapped[str]
     requester_id: Mapped[str]

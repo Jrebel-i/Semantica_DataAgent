@@ -4413,6 +4413,13 @@ export interface components {
         JobView: {
             /** Batch Id */
             batch_id: string | null;
+            /** Build Id */
+            build_id: number | null;
+            /**
+             * Change Type
+             * @enum {string}
+             */
+            change_type: "A" | "M" | "R" | "D";
             /**
              * Created At
              * Format: date-time
@@ -4426,8 +4433,10 @@ export interface components {
             id: number;
             /** Message */
             message: string | null;
+            /** Old Doc Path */
+            old_doc_path: string | null;
             /** Source Commit */
-            source_commit: string;
+            source_commit: string | null;
             /**
              * Stage
              * @enum {string}

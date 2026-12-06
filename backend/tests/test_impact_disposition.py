@@ -744,11 +744,13 @@ def test_0067_grants_acknowledge_on_empty_upgrade_to_single_head(tmp_path):
 
     command.upgrade(config, "head")
 
+    head = ScriptDirectory.from_config(config).get_current_head()
+    assert head is not None
     with sqlite3.connect(db_path) as conn:
         assert conn.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0071",)
+            (head,)
         ]
-    assert ScriptDirectory.from_config(config).get_heads() == ["0071"]
+    assert ScriptDirectory.from_config(config).get_heads() == [head]
     roles = _role_permissions(db_path)
     for role_id in ACKNOWLEDGE_ROLES[:-1]:
         assert roles[role_id].count(IMPACT_ACKNOWLEDGE) == 1

@@ -639,7 +639,8 @@ def test_migration_preserves_history_and_has_one_head(tmp_path, monkeypatch):
     db_path = tmp_path / "app.db"
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(db_path))
     config = _migration_config()
-    assert ScriptDirectory.from_config(config).get_heads() == ["0071"]
+    head = ScriptDirectory.from_config(config).get_current_head()
+    assert head is not None
     command.upgrade(config, "0063")
     with sqlite3.connect(db_path) as db:
         db.executemany(
@@ -666,5 +667,5 @@ def test_migration_preserves_history_and_has_one_head(tmp_path, monkeypatch):
         assert db.query(CorrectionBatchBuild).count() == 0
     with sqlite3.connect(db_path) as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0071",)
+            (head,)
         ]

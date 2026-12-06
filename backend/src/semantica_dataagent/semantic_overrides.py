@@ -1227,8 +1227,18 @@ def apply_overrides_detailed(
             and existing is not None
             and "concept_ref" in existing.data
         ):
-            if "evidence" in entry:
-                existing.data.update(evidence=entry["evidence"], source="overrides")
+            updates = {
+                attr: entry[attr]
+                for attr in (
+                    "evidence",
+                    "deprecated",
+                    "deprecated_reason",
+                    "replaced_by",
+                )
+                if attr in entry
+            }
+            if updates:
+                existing.data.update(updates, source="overrides")
                 _attach_override_source(existing)
             continue
         concept_ref = (
@@ -1262,6 +1272,9 @@ def apply_overrides_detailed(
                 "filters",
                 "grain",
                 "evidence",
+                "deprecated",
+                "deprecated_reason",
+                "replaced_by",
             )
             if attr in entry
         }

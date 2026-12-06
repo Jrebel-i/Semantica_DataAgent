@@ -25,7 +25,9 @@ from .db import (
     CorrectionBatchBuild,
     KnowledgeGeneration,
     Project,
+    ProjectMember,
     Setting,
+    User,
     generation_pointer,
     sessions,
 )
@@ -50,8 +52,11 @@ class JobView(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    source_commit: str
+    source_commit: str | None
+    build_id: int | None
     doc_path: str
+    change_type: Literal["A", "M", "R", "D"]
+    old_doc_path: str | None
     status: Literal["pending", "queued", "running", "succeeded", "failed", "skipped"]
     generation: str | None
     batch_id: str | None
@@ -98,13 +103,17 @@ def _record_hashes(
             raise ValueError("Project is frozen")
         db.execute(
             insert(Job).on_conflict_do_nothing(
-                index_elements=["project_id", "source_commit", "doc_path"]
+                index_elements=["project_id", "event_key", "doc_path"]
             ),
             [
                 {
                     "project_id": project_id,
                     "source_commit": commit,
+                    "build_id": None,
+                    "event_key": f"commit:{commit}",
                     "doc_path": path,
+                    "change_type": "A",
+                    "old_doc_path": None,
                     "document_sha256": digest,
                     "requester_id": requester_id,
                     "status": "pending",
@@ -114,6 +123,141 @@ def _record_hashes(
                 for path, digest in documents.items()
             ],
         )
+
+
+def resolve_event_requester(db, project_id: str, triggered_by: str | None) -> str:
+    """Resolve the durable initiator for a build-discovered source change."""
+    if triggered_by:
+        user = db.get(User, triggered_by)
+        if user is not None and user.status == "active":
+            return user.id
+    members = db.scalars(
+        select(User)
+        .join(ProjectMember, ProjectMember.token_id == User.id)
+        .where(
+            ProjectMember.project_id == project_id,
+            User.status == "active",
+        )
+        .order_by((User.role == "admin").desc(), User.id)
+    ).all()
+    if members:
+        return members[0].id
+    admin = db.scalar(
+        select(User)
+        .where(User.role == "admin", User.status == "active")
+        .order_by(User.id)
+        .limit(1)
+    )
+    return admin.id if admin is not None else "system"
+
+
+def register_manifest_changes(
+    db,
+    *,
+    project_id: str,
+    build_id: int,
+    changes: dict,
+    requester_id: str | None = None,
+) -> int:
+    """Register one durable extraction or metadata event per published change."""
+    build = db.get(Build, build_id)
+    if build is None or build.project_id != project_id:
+        raise ValueError("Published build not found in project")
+    actor = requester_id or resolve_event_requester(db, project_id, build.triggered_by)
+    event_key = f"build:{build_id}"
+    now = datetime.now(UTC)
+    events = [
+        *changes.get("added", ()),
+        *changes.get("modified", ()),
+        *changes.get("renamed", ()),
+        *changes.get("deleted", ()),
+    ]
+    created = 0
+    for event in events:
+        doc_path = event["source_file"]
+        existing = db.scalar(
+            select(Job).where(
+                Job.project_id == project_id,
+                Job.event_key == event_key,
+                Job.doc_path == doc_path,
+            )
+        )
+        if existing is not None:
+            continue
+        change_type = event["change_type"]
+        old_doc_path = (
+            (event.get("old_source_file") if change_type == "R" else doc_path)
+            if change_type in {"R", "D"}
+            else None
+        )
+        affected_paths = {doc_path}
+        if old_doc_path:
+            affected_paths.add(old_doc_path)
+        for pending in db.scalars(
+            select(Job).where(
+                Job.project_id == project_id,
+                Job.doc_path.in_(affected_paths),
+                Job.status == "pending",
+                Job.event_key != event_key,
+            )
+        ).all():
+            pending.status = "skipped"
+            pending.message = "superseded by a later published change"
+            pending.updated_at = now
+        candidates = db.scalars(
+            select(Job)
+            .where(
+                Job.project_id == project_id,
+                Job.doc_path == doc_path,
+                Job.document_sha256 == event["sha256"],
+                Job.build_id.is_(None),
+                Job.source_commit.is_not(None),
+                Job.event_key != event_key,
+            )
+            .order_by(Job.id.desc())
+        ).all()
+        row = candidates[0] if candidates and change_type in {"A", "M"} else None
+        if row is None:
+            row = Job(
+                project_id=project_id,
+                source_commit=build.source_commit,
+                build_id=build_id,
+                event_key=event_key,
+                doc_path=doc_path,
+                change_type=change_type,
+                old_doc_path=old_doc_path,
+                document_sha256=event["sha256"],
+                status="pending" if change_type in {"A", "M"} else "skipped",
+                requester_id=actor,
+                build_requested=False,
+                generation=build.generation,
+                model_batches={},
+                created_at=now,
+                updated_at=now,
+                message=(
+                    None
+                    if change_type in {"A", "M"}
+                    else "document metadata change handled without extraction"
+                ),
+            )
+            db.add(row)
+        else:
+            row.source_commit = row.source_commit or build.source_commit
+            row.build_id = build_id
+            row.event_key = event_key
+            row.change_type = change_type
+            row.old_doc_path = old_doc_path
+            row.generation = build.generation
+            row.build_requested = False
+            row.updated_at = now
+            if change_type in {"A", "M"}:
+                row.status = "pending" if row.status == "skipped" else row.status
+                row.message = None
+            else:
+                row.status = "skipped"
+                row.message = "document metadata change handled without extraction"
+        created += 1
+    return created
 
 
 def prepare_upload(
