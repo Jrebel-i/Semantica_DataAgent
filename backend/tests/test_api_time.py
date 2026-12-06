@@ -528,6 +528,13 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         provenance.json()["plan_bindings"][0]["metric_version_snapshot"]["expression"]
         == "SUM(total)"
     )
+    changed = c.put(
+        "/api/v1/projects/default/retrieval",
+        headers=headers,
+        json={"knowledge_retrieval_mode": "docs"},
+    )
+    assert changed.status_code == 200, changed.text
+
     payloads = {
         "query_provenance": provenance.json(),
         "admin_roles": c.get("/api/v1/admin/roles", headers=headers).json(),
@@ -583,6 +590,9 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         ).json(),
         "shared_conversation": c.get("/api/v1/shared/time-share-token-01").json(),
         "projects": c.get("/api/v1/projects", headers=headers).json(),
+        "retrieval_history": c.get(
+            "/api/v1/projects/default/retrieval/history", headers=headers
+        ).json(),
         "project_audit": c.get(
             "/api/v1/projects/default/audit", headers=headers
         ).json(),

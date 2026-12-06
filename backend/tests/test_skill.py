@@ -38,7 +38,27 @@ def test_skill_download_requires_authentication_and_is_an_attachment(client):
     assert response.text == read_skill()
 
 
-def test_skill_download_selects_by_project_type(client):
+@pytest.fixture
+def approved_rollout(monkeypatch):
+    from semantica_dataagent import coverage, project_context
+
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
+    monkeypatch.setattr(
+        coverage,
+        "read_report",
+        lambda project, _: coverage.CoverageReport(
+            project_id=project.project_id,
+            generation=project.generation,
+            categories={
+                "operations": coverage.CategoryCoverage(
+                    denominator=1, counts=coverage.Counts(expressed=1)
+                )
+            },
+        ),
+    )
+
+
+def test_skill_download_selects_by_project_type(client, approved_rollout):
     from semantica_dataagent.skill import read_skill
 
     c, token = client
@@ -86,7 +106,7 @@ def test_skill_download_selects_by_project_type(client):
     assert warehouse.text == read_skill("warehouse")
 
 
-def test_mcp_prompt_and_capabilities_expose_the_same_skill(client):
+def test_mcp_prompt_and_capabilities_expose_the_same_skill(client, approved_rollout):
     from fastapi.security import HTTPAuthorizationCredentials
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import _authenticated

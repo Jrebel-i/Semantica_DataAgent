@@ -1763,6 +1763,48 @@
         "title": "CategoryCoverage",
         "type": "object"
       },
+      "CategoryDecision": {
+        "properties": {
+          "admitted": {
+            "title": "Admitted",
+            "type": "boolean"
+          },
+          "coverage_ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Ratio"
+          },
+          "denominator": {
+            "title": "Denominator",
+            "type": "integer"
+          },
+          "health": {
+            "$ref": "#/components/schemas/Health"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "admitted",
+          "reasons",
+          "denominator",
+          "coverage_ratio",
+          "health"
+        ],
+        "title": "CategoryDecision",
+        "type": "object"
+      },
       "CategoryView": {
         "properties": {
           "description": {
@@ -6303,6 +6345,43 @@
         "title": "GapView",
         "type": "object"
       },
+      "GateSnapshot": {
+        "properties": {
+          "categories": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CategoryDecision"
+            },
+            "title": "Categories",
+            "type": "object"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "read_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Read Error"
+          },
+          "threshold": {
+            "title": "Threshold",
+            "type": "number"
+          }
+        },
+        "required": [
+          "generation",
+          "threshold",
+          "categories"
+        ],
+        "title": "GateSnapshot",
+        "type": "object"
+      },
       "GenerationView": {
         "properties": {
           "counts": {
@@ -9695,6 +9774,105 @@
           "to_columns"
         ],
         "title": "RelationshipLink",
+        "type": "object"
+      },
+      "RetrievalSettingsView": {
+        "properties": {
+          "assessment": {
+            "$ref": "#/components/schemas/GateSnapshot"
+          },
+          "effective_mode": {
+            "enum": [
+              "docs",
+              "hybrid",
+              "structured"
+            ],
+            "title": "Effective Mode",
+            "type": "string"
+          },
+          "settings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Settings",
+            "type": "object"
+          },
+          "verified": {
+            "title": "Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "settings",
+          "effective_mode",
+          "assessment",
+          "verified"
+        ],
+        "title": "RetrievalSettingsView",
+        "type": "object"
+      },
+      "RetrievalVersion": {
+        "properties": {
+          "actor_id": {
+            "title": "Actor Id",
+            "type": "string"
+          },
+          "assessment": {
+            "$ref": "#/components/schemas/GateSnapshot"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "effective_mode": {
+            "enum": [
+              "docs",
+              "hybrid",
+              "structured"
+            ],
+            "title": "Effective Mode",
+            "type": "string"
+          },
+          "fingerprint": {
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "integer"
+          },
+          "previous_settings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Previous Settings",
+            "type": "object"
+          },
+          "settings": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Settings",
+            "type": "object"
+          },
+          "verified": {
+            "title": "Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "settings",
+          "effective_mode",
+          "assessment",
+          "verified",
+          "id",
+          "actor_id",
+          "created_at",
+          "fingerprint",
+          "previous_settings"
+        ],
+        "title": "RetrievalVersion",
         "type": "object"
       },
       "RoleCatalog": {
@@ -18348,6 +18526,184 @@
           }
         ],
         "summary": "Restore Project Route"
+      }
+    },
+    "/api/v1/projects/{project_id}/retrieval": {
+      "get": {
+        "operationId": "get_retrieval_settings_api_v1_projects__project_id__retrieval_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrievalSettingsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Retrieval Settings"
+      },
+      "put": {
+        "operationId": "put_retrieval_settings_api_v1_projects__project_id__retrieval_put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "title": "Values",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RetrievalSettingsView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Put Retrieval Settings"
+      }
+    },
+    "/api/v1/projects/{project_id}/retrieval/history": {
+      "get": {
+        "operationId": "list_retrieval_history_api_v1_projects__project_id__retrieval_history_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 50,
+              "maximum": 200,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "offset",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "title": "Offset",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/RetrievalVersion"
+                  },
+                  "title": "Response List Retrieval History Api V1 Projects  Project Id  Retrieval History Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Retrieval History"
       }
     },
     "/api/v1/projects/{project_id}/schedule": {

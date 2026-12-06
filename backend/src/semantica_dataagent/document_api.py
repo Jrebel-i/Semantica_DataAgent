@@ -116,7 +116,7 @@ def read_document(
             project, subject, doc_id, section_ref, evidence_token
         )
     )
-    rollout = sorted(project.structured_categories) if structured else []
+    rollout = sorted(project.active_structured_categories) if structured else []
     if (
         structured
         and not allowed_evidence

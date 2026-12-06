@@ -1,10 +1,36 @@
 """Project retrieval mode behavior at the shared search boundary."""
 
 import pytest
-from semantica_dataagent import knowledge, project_context
+
+from semantica_dataagent import coverage, knowledge, project_context
 
 
-def test_structured_rejects_docs_before_loading_storage(monkeypatch):
+@pytest.fixture
+def scanned_categories(monkeypatch):
+    def seed(*categories):
+        monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
+        monkeypatch.setattr(
+            coverage,
+            "read_report",
+            lambda project, _: coverage.CoverageReport(
+                project_id=project.project_id,
+                generation=project.generation,
+                categories={
+                    category: coverage.CategoryCoverage(
+                        denominator=1, counts=coverage.Counts(expressed=1)
+                    )
+                    for category in categories
+                },
+            ),
+        )
+
+    return seed
+
+
+def test_structured_rejects_docs_before_loading_storage(
+    monkeypatch, scanned_categories
+):
+    scanned_categories("in")
     monkeypatch.setattr(
         knowledge,
         "_project_settings",
@@ -13,13 +39,16 @@ def test_structured_rejects_docs_before_loading_storage(monkeypatch):
             "knowledge_generation": "test",
         },
     )
-    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: False)
     with pytest.raises(ValueError, match="retrieval_mode_forbidden"):
         knowledge._search_with_meta("orders", "docs", 5)
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_structured_docs_rejection_never_calls_rerank(monkeypatch, enabled):
+def test_structured_docs_rejection_never_calls_rerank(
+    monkeypatch, enabled, scanned_categories
+):
+    scanned_categories("in")
+
     def unexpected(*_args, **_kwargs):
         pytest.fail("Structured document search forwarded candidates to reranking")
 
@@ -43,8 +72,8 @@ def test_structured_docs_rejection_never_calls_rerank(monkeypatch, enabled):
     ("configured", "requested", "category", "effective"),
     [
         ("hybrid", None, None, "hybrid"),
-        ("hybrid", "structured", "in", "structured"),
-        ("hybrid", "docs", "out", "docs"),
+        ("hybrid", "structured", "in", "hybrid"),
+        ("hybrid", "docs", "out", "hybrid"),
         ("docs", "structured", None, "docs"),
         ("structured", "docs", "in", "structured"),
         ("structured", "hybrid", "out", "hybrid"),
@@ -52,10 +81,12 @@ def test_structured_docs_rejection_never_calls_rerank(monkeypatch, enabled):
     ],
 )
 def test_project_mode_and_category_resolution(
-    configured, requested, category, effective
+    configured, requested, category, effective, scanned_categories
 ):
+    scanned_categories("in", "out")
     project = project_context.from_values(
         {
+            "knowledge_generation": "test",
             "knowledge_retrieval_mode": configured,
             "structured_categories": '["in"]',
         }
@@ -63,9 +94,11 @@ def test_project_mode_and_category_resolution(
     assert project.resolve_retrieval_mode(requested, category) == effective
 
 
-def test_cross_category_evidence_rolls_back_as_a_unit():
+def test_cross_category_evidence_rolls_back_as_a_unit(scanned_categories):
+    scanned_categories("in", "out")
     project = project_context.from_values(
         {
+            "knowledge_generation": "test",
             "knowledge_retrieval_mode": "structured",
             "structured_categories": '["in"]',
         }
@@ -119,21 +152,28 @@ def test_evidence_token_binds_project_generation_subject_document_and_section(
     )
 
 
-def test_chunk_seed_cannot_introduce_table_in_structured(monkeypatch):
+def test_chunk_seed_cannot_introduce_table_in_structured(
+    monkeypatch, scanned_categories
+):
+    scanned_categories("operations")
     values = {"knowledge_generation": "test"}
     doc = {
         "ref": "document:operations/dictionaries/shop.orders.md#chunk-2",
         "doc_id": "document:operations/dictionaries/shop.orders.md",
         "type": "document",
+        "category": "operations",
         "content": "Paid orders",
     }
     table = {"ref": "table:shop.orders", "type": "table"}
 
     def graph(_store, query, params):
+        if "WHERE d.category IN $rollout" in query:
+            return []
         if "queryNodes" in query:
             return (
                 [{"source": "fulltext", "item": doc}]
                 if "docs" in params["scopes"]
+                and doc["category"] not in params["rollout"]
                 else []
             )
         assert params["seeds"] == [doc["ref"]]

@@ -1556,6 +1556,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/retrieval": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Retrieval Settings */
+        get: operations["get_retrieval_settings_api_v1_projects__project_id__retrieval_get"];
+        /** Put Retrieval Settings */
+        put: operations["put_retrieval_settings_api_v1_projects__project_id__retrieval_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/retrieval/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Retrieval History */
+        get: operations["list_retrieval_history_api_v1_projects__project_id__retrieval_history_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/schedule": {
         parameters: {
             query?: never;
@@ -2843,6 +2878,18 @@ export interface components {
             health?: components["schemas"]["Health"];
             /** Reconciled Statement Ratio */
             reconciled_statement_ratio?: number | null;
+        };
+        /** CategoryDecision */
+        CategoryDecision: {
+            /** Admitted */
+            admitted: boolean;
+            /** Coverage Ratio */
+            coverage_ratio: number | null;
+            /** Denominator */
+            denominator: number;
+            health: components["schemas"]["Health"];
+            /** Reasons */
+            reasons: string[];
         };
         /** CategoryView */
         CategoryView: {
@@ -4422,6 +4469,19 @@ export interface components {
             /** Status */
             status: string;
         };
+        /** GateSnapshot */
+        GateSnapshot: {
+            /** Categories */
+            categories: {
+                [key: string]: components["schemas"]["CategoryDecision"];
+            };
+            /** Generation */
+            generation: string;
+            /** Read Error */
+            read_error?: string | null;
+            /** Threshold */
+            threshold: number;
+        };
         /** GenerationView */
         GenerationView: {
             /** Counts */
@@ -5585,6 +5645,51 @@ export interface components {
             to_columns: string[];
             /** To Table */
             to_table: string;
+        };
+        /** RetrievalSettingsView */
+        RetrievalSettingsView: {
+            assessment: components["schemas"]["GateSnapshot"];
+            /**
+             * Effective Mode
+             * @enum {string}
+             */
+            effective_mode: "docs" | "hybrid" | "structured";
+            /** Settings */
+            settings: {
+                [key: string]: string;
+            };
+            /** Verified */
+            verified: boolean;
+        };
+        /** RetrievalVersion */
+        RetrievalVersion: {
+            /** Actor Id */
+            actor_id: string;
+            assessment: components["schemas"]["GateSnapshot"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Effective Mode
+             * @enum {string}
+             */
+            effective_mode: "docs" | "hybrid" | "structured";
+            /** Fingerprint */
+            fingerprint: string;
+            /** Id */
+            id: number;
+            /** Previous Settings */
+            previous_settings: {
+                [key: string]: string;
+            };
+            /** Settings */
+            settings: {
+                [key: string]: string;
+            };
+            /** Verified */
+            verified: boolean;
         };
         /** RoleCatalog */
         RoleCatalog: {
@@ -10312,6 +10417,108 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProjectView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_retrieval_settings_api_v1_projects__project_id__retrieval_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetrievalSettingsView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    put_retrieval_settings_api_v1_projects__project_id__retrieval_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    [key: string]: string | null;
+                };
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetrievalSettingsView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_retrieval_history_api_v1_projects__project_id__retrieval_history_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RetrievalVersion"][];
                 };
             };
             /** @description Validation Error */

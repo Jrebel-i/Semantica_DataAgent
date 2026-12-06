@@ -62,6 +62,7 @@ from .permissions import (
 from .project_api import (
     project_permission_scope,
     project_scope,
+    record_retrieval_change,
     resolve_project_scope,
 )
 from .project_context import ProjectContext
@@ -635,9 +636,21 @@ def put_settings(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    from . import retrieval_history
+
+    retrieval_updates = body.values.keys() & project_context.RETRIEVAL_SETTING_KEYS
+    change = None
+    if project is not None or retrieval_updates:
+        scope = resolve_project_scope(
+            project or project_context.DEFAULT_PROJECT_ID, requester
+        )
+        if retrieval_updates:
+            change = retrieval_history.prepare(scope, body.values)
     if project is not None:
-        scope = resolve_project_scope(project, requester)
         with sessions().begin() as db:
+            if retrieval_updates:
+                db.execute(text("BEGIN IMMEDIATE"))
+                record_retrieval_change(db, scope.project_id, change, requester)
             for key, value in body.values.items():
                 project_context.write_project_setting_value(
                     db,
@@ -776,7 +789,8 @@ def put_settings(
     cipher = Fernet(os.environ["DATAAGENT_ENCRYPTION_KEY"].encode())
     with sessions().begin() as db:
         if (
-            expected_rerank_snapshot is not None
+            retrieval_updates
+            or expected_rerank_snapshot is not None
             or project_context.GENERATION_KEY in body.values
         ):
             db.execute(text("BEGIN IMMEDIATE"))
@@ -807,6 +821,10 @@ def put_settings(
                     status_code=409,
                     detail="平台重排配置已并发变更，请重试",
                 )
+        if retrieval_updates:
+            record_retrieval_change(
+                db, project_context.DEFAULT_PROJECT_ID, change, requester
+            )
         for key, value in body.values.items():
             if key in project_context.RETRIEVAL_SETTING_KEYS:
                 project_context.write_project_setting_value(
@@ -1367,7 +1385,10 @@ def search_knowledge(
     category: str | None = None,
     mode: project_context.RetrievalMode | None = None,
 ) -> list[dict]:
-    """Search one project's tables, fields, tasks, concepts, metrics and documents."""
+    """Search one project's tables, fields, tasks, concepts, metrics and documents.
+
+    The optional mode selects a sample in authenticated read-only evaluation.
+    """
     from .mcp_context import record_search_meta
     from .mcp_contract import ToolInvalidInput
 
