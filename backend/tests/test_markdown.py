@@ -181,3 +181,46 @@ def test_existing_chunk_labels_still_round_trip_through_legacy_title_lookup():
     for chunk in chunks(source):
         first, last = section_range(lines, " / ".join(chunk["section"]))
         assert first < chunk["start_line"] <= chunk["end_line"] <= last
+
+
+def test_section_instances_cover_the_original_lines_of_a_split_table():
+    from hashlib import sha256
+
+    from semantica_dataagent.markdown import (
+        SectionInstance,
+        section_body,
+        section_instances,
+    )
+
+    ref = "document:metrics/long-table.md"
+    before = "# 背景\n数据口径\n"
+    table = "## 字段表\n| 字段 | 描述 |\n| --- | --- |\n" + "".join(
+        f"| 字段{i} | {'说明' * 30} |\n" for i in range(100)
+    )
+    after = "# 附注\n统计截至昨日\n"
+    source = before + table + after
+    lines = source.splitlines()
+    table_chunks = [
+        part for part in chunks(source) if part["start_line"] in range(4, 106)
+    ]
+    assert len(table_chunks) > 1
+
+    sections = section_instances(ref, source)
+    assert sections == [
+        SectionInstance(ref, ("背景",), 1, 1, 2, sha256(before.encode()).hexdigest()),
+        SectionInstance(
+            ref, ("背景", "字段表"), 1, 3, 105, sha256(table.encode()).hexdigest()
+        ),
+        SectionInstance(
+            ref, ("附注",), 1, 106, 107, sha256(after.encode()).hexdigest()
+        ),
+    ]
+    assert [
+        line
+        for section in sections
+        for line in range(section.line_start, section.line_end + 1)
+    ] == list(range(1, len(lines) + 1))
+    assert [
+        section_body(lines, section.line_start, section.line_end) + "\n"
+        for section in sections
+    ] == [before, table, after]

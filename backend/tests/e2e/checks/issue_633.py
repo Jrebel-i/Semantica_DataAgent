@@ -1,6 +1,7 @@
 """Exercise section publication and reading on disposable Markdown sources."""
 
 from dataclasses import asdict
+from hashlib import sha256
 
 from checks.issue_423 import _build
 from checks.issue_426 import _current_generation
@@ -54,9 +55,15 @@ def _assert_document(ctx, driver, generation, name, content):
     payload = [{key: row[key] for key in expected[0]} for row in stored]
     response = _read(ctx, ref)
     response.raise_for_status()
+    document = response.json()
     ctx.require(
-        response.json()["sections"] == payload == expected,
+        document["sections"] == payload == expected,
         f"section listing mismatch for {name}",
+    )
+    ctx.require(
+        (document["content"], document["start_line"], document["end_line"])
+        == (content.removesuffix("\n"), 1, len(source_lines(content))),
+        f"whole document read mismatch for {name}",
     )
     for row in expected:
         response = _read(ctx, ref, section_ref=row["ref"])
@@ -140,6 +147,27 @@ def check_section_snapshots(ctx):
                 "the child-only edit changed another section anchor",
             )
             ctx.require(
+                [
+                    (
+                        new["ref"],
+                        new["section_ordinal"],
+                        new["line_start"],
+                        new["line_end"],
+                    )
+                    for new in after
+                ]
+                == [
+                    (
+                        old["ref"],
+                        old["section_ordinal"],
+                        old["line_start"],
+                        old["line_end"],
+                    )
+                    for old in before["duplicate.md"]
+                ],
+                "same-length child edit changed section identities or line ranges",
+            )
+            ctx.require(
                 _stored_sections(driver, first, ref) == before["duplicate.md"],
                 "incremental publication changed the previous generation",
             )
@@ -160,6 +188,18 @@ def check_section_snapshots(ctx):
             ctx.require(
                 _read(ctx, ref).status_code == 404, "deleted document is still readable"
             )
+            ctx.rest.post(f"/api/v1/generations/{second}/switch").raise_for_status()
+            try:
+                ctx.require(
+                    _assert_document(ctx, driver, second, "duplicate.md", changed)
+                    == after,
+                    "retained snapshot changed after deleting the document",
+                )
+            finally:
+                ctx.rest.post(f"/api/v1/generations/{third}/switch").raise_for_status()
+            ctx.require(
+                _read(ctx, ref).status_code == 404, "deleted snapshot was not restored"
+            )
             (path / "duplicate.md").write_text(SOURCE, encoding="utf-8")
             rebuilt = _observe_publish(ctx, third)
             fourth = _current_generation(ctx)
@@ -176,7 +216,73 @@ def check_section_snapshots(ctx):
                 == 404,
                 "section selector matched an instance of a different document",
             )
-        return {"full": first, "edited": second, "deleted": third, "recreated": fourth}
+            inserted = SOURCE.replace("序言\n", "序言\n# 指标 / A\n新章节\n", 1)
+            (path / "duplicate.md").write_text(inserted, encoding="utf-8")
+            _observe_publish(ctx, fourth)
+            fifth = _current_generation(ctx)
+            inserted_rows = _assert_document(
+                ctx, driver, fifth, "duplicate.md", inserted
+            )
+            duplicates = [
+                row for row in inserted_rows if row["section_path"] == ["指标 / A"]
+            ]
+            ctx.require(
+                [
+                    (
+                        row["section_ordinal"],
+                        row["line_start"],
+                        row["line_end"],
+                        row["anchor_sha256"],
+                    )
+                    for row in duplicates
+                ]
+                == [
+                    (1, 2, 3, sha256("# 指标 / A\n新章节\n".encode()).hexdigest()),
+                    (
+                        2,
+                        rows[1]["line_start"] + 2,
+                        rows[1]["line_end"] + 2,
+                        rows[1]["anchor_sha256"],
+                    ),
+                    (
+                        3,
+                        rows[3]["line_start"] + 2,
+                        rows[3]["line_end"] + 2,
+                        rows[3]["anchor_sha256"],
+                    ),
+                ]
+                and [row["ref"] for row in duplicates[:2]]
+                == [rows[1]["ref"], rows[3]["ref"]],
+                "duplicate ordinals must be reassigned in source order after insertion",
+            )
+            docs["duplicate.md"] = inserted
+            before_full = {
+                name: _assert_document(ctx, driver, fifth, name, content)
+                for name, content in docs.items()
+            }
+            second_full = _build(ctx, "full")
+            sixth = _current_generation(ctx)
+            ctx.require(
+                sixth != fifth, "full rebuild did not publish a fresh generation"
+            )
+            for name, content in docs.items():
+                full_rows = _assert_document(ctx, driver, sixth, name, content)
+                ctx.require(
+                    full_rows
+                    == [
+                        {**row, "generation": sixth, "build_id": second_full["id"]}
+                        for row in before_full[name]
+                    ],
+                    f"full rebuild changed section properties or kept stale build IDs for {name}",
+                )
+        return {
+            "full": first,
+            "edited": second,
+            "deleted": third,
+            "recreated": fourth,
+            "inserted": fifth,
+            "second_full": sixth,
+        }
     finally:
         for name in docs:
             (path / name).unlink(missing_ok=True)
