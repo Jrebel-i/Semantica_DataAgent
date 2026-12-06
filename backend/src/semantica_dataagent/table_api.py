@@ -134,7 +134,7 @@ def tables(
     if context.project_id != DEFAULT_PROJECT_ID:
         arguments["project_id"] = context.project_id
     if context.retrieval_mode == "structured":
-        arguments["subject"] = f"{requester.credential_type}:{requester.id}"
+        arguments["subject"] = project_context.evidence_subject(requester)
     return knowledge.describe(**arguments)
 
 
@@ -152,7 +152,7 @@ def table_detail(
     if context.project_id != DEFAULT_PROJECT_ID:
         arguments["project_id"] = context.project_id
     if context.retrieval_mode == "structured":
-        arguments["subject"] = f"{requester.credential_type}:{requester.id}"
+        arguments["subject"] = project_context.evidence_subject(requester)
     rows = knowledge.describe(**arguments)
     matches = [
         row
@@ -336,7 +336,7 @@ def search_route(
     category: Annotated[
         str | None,
         Query(
-            description="Valid with effective docs or all scope. With all, metrics match categories of fresh direct document evidence."
+            description="Valid with effective docs or all scope. In structured mode selects the rollout policy while structural recall remains category-independent. In hybrid all, metrics match categories of fresh direct evidence."
         ),
     ] = None,
     mode: project_context.RetrievalMode | None = None,
@@ -349,7 +349,7 @@ def search_route(
             category,
             project_id=context.project_id,
             mode=mode,
-            subject=f"{requester.credential_type}:{requester.id}",
+            subject=project_context.evidence_subject(requester),
         ).hits
     except project_context.RetrievalForbidden:
         raise

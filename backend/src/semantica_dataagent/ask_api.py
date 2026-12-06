@@ -30,7 +30,7 @@ from .conversation_api import (
 from .db import Conversation, Provider, Setting, Turn, sessions
 from .mcp_context import current_requester
 from .mcp_contract import ToolInvalidInput, ToolUnavailable
-from .project_context import current_project
+from .project_context import project_type, read_retrieval_mode
 from .provider_api import provider_config
 
 logger = logging.getLogger(__name__)
@@ -229,7 +229,7 @@ async def _runner_events(
 
 
 async def _run_turn(context: dict, question: str, timeout: float) -> dict:
-    project = current_project(context["project_id"])
+    project_id = context["project_id"]
     request = AgentTurnRequest(
         conversation_id=context["conversation_id"],
         prompt=question.strip(),
@@ -245,8 +245,8 @@ async def _run_turn(context: dict, question: str, timeout: float) -> dict:
             project_id=context["project_id"],
         ),
         turn_id=context["turn_id"],
-        project_type=project.project_type,
-        knowledge_retrieval_mode=project.retrieval_mode,
+        project_type=project_type(project_id),
+        knowledge_retrieval_mode=read_retrieval_mode(project_id),
     )
     seq = 0
     terminal = False

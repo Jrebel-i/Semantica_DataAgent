@@ -237,7 +237,7 @@ def document_route(
             scope.project_id,
             section_ref=section_ref,
             evidence_token=evidence_token,
-            subject=f"{requester.credential_type}:{requester.id}",
+            subject=project_context.evidence_subject(requester),
         )
     except project_context.RetrievalForbidden:
         raise

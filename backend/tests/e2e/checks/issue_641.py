@@ -1,5 +1,6 @@
 """Exercise retrieval modes and section evidence through real REST and MCP."""
 
+import base64
 import json
 
 from checks.issue_423 import _build
@@ -128,6 +129,16 @@ def check_retrieval_modes(ctx):
         hits = _search(ctx, TERM, scope)
         assert hits and {hit["type"] for hit in hits} == {"document"}, hits
 
+    paged_args = {"query": TERM, "scope": "tables", "top_k": 100}
+    page = ctx.mcp_call("search_knowledge", paged_args, raw=True).structuredContent
+    assert page["truncated"]
+    cursor = page["next_cursor"]
+    payload = json.loads(base64.urlsafe_b64decode(cursor))
+    assert payload["v"] == 2 and payload["generation"] != ctx.generation
+    assert not ctx.mcp_call(
+        "search_knowledge", {**paged_args, "cursor": cursor}, raw=True
+    ).isError
+
     derived = _search(ctx, metric_name, "docs", category=OVERRIDE_METRICS_CATEGORY)
     assert derived and all(
         hit["source_key"] == OVERRIDE_METRICS_SOURCE_KEY for hit in derived
@@ -209,6 +220,17 @@ def check_retrieval_modes(ctx):
         "operations",
     }
     assert all(hit.get("category") != CATEGORY for hit in _search(ctx, TERM, top_k=20))
+    scoped = _search(ctx, "shop.orders", category=CATEGORY)
+    assert any(
+        "exact" in h["sources"] and h["ref"] == "table:shop.orders" for h in scoped
+    ), scoped
+    scoped = _search(ctx, "蓝鲸概念", category=CATEGORY)
+    assert any(h["ref"] == CONCEPT and "alias" in h["sources"] for h in scoped), scoped
+    cross_tables = _search(ctx, TERM, "tables", top_k=10)
+    assert any(
+        h["ref"] == "table:shop.orders" and "graph" in h["sources"]
+        for h in cross_tables
+    ), cross_tables
     _settings(ctx, "structured")
 
     sql = (
@@ -227,6 +249,22 @@ def check_retrieval_modes(ctx):
         for step in path["steps"]
         for proof in step["evidence"]
     ), path
+
+    rejected = ctx.mcp_call(
+        "propose_query",
+        {"sql": sql.replace("o.id = c.id", "o.id = c.created_at")},
+        allow_error=True,
+        raw=True,
+    )
+    assert (
+        rejected.isError
+        and "SQL validation did not pass" in rejected.structuredContent["message"]
+    )
+    accepted = ctx.mcp_call("propose_query", {"sql": sql}, allow_error=True, raw=True)
+    assert (
+        not accepted.isError
+        or "SQL validation did not pass" not in accepted.structuredContent["message"]
+    )
 
     _build(ctx, "full")
     _denied(ctx, "read_document", args)

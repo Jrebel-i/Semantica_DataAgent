@@ -3237,14 +3237,15 @@ def _search_with_meta(
         raise project_context.RetrievalForbidden("Document search is disabled")
     if category is not None and scope not in ("docs", "all"):
         raise ValueError("category requires docs or all scope")
-    # A category-less search during rollout spans both policies. Suppress
-    # chunks in the structured categories before any channel uses its budget.
+    # In structured mode a category selects the rollout policy. Physical
+    # structure has no intrinsic document category, so this must not disable
+    # exact recall or make a category-less entity invisible.
     rollout = (
-        sorted(project.structured_categories)
-        if effective_mode == "structured" and category is None
-        else []
+        sorted(project.structured_categories) if effective_mode == "structured" else []
     )
-    hide_docs = effective_mode == "structured" and not rollout
+    hide_docs = effective_mode == "structured" and (category is not None or not rollout)
+    if effective_mode == "structured":
+        category = None
     from .semantic_overrides import OVERRIDE_METRICS_SOURCE_KEY
 
     excluded_source = None if effective_mode == "docs" else OVERRIDE_METRICS_SOURCE_KEY
@@ -3278,6 +3279,25 @@ def _search_with_meta(
     search_scopes = (
         ["tables", "fields", "docs", "concepts"] if scope == "tables" else scopes
     )
+    # A table linked to both rollout and non-rollout documents is hybrid as
+    # a whole. Its rollout documents can seed that table without exposing the
+    # chunk in the final document channel.
+    seed_only_docs = []
+    if rollout and not hide_docs and scope in {"tables", "all"}:
+        seed_only_docs = [
+            row["ref"]
+            for row in execute(
+                read_graph(values),
+                """MATCH (d:SDADocument {generation:$generation})<-[:HAS_DOCUMENT]-(t:SDATable {generation:$generation})
+                WHERE d.category IN $rollout
+                  AND EXISTS {
+                    MATCH (t)-[:HAS_DOCUMENT]->(linked:SDADocument {generation:$generation})
+                    WHERE linked.category IS NOT NULL AND NOT linked.category IN $rollout
+                  }
+                RETURN DISTINCT d.ref AS ref ORDER BY ref""",
+                {"generation": generation, "rollout": rollout},
+            )
+        ]
     if hide_docs:
         scopes = [name for name in scopes if name != "docs"]
         search_scopes = [name for name in search_scopes if name != "docs"]
@@ -3301,6 +3321,7 @@ def _search_with_meta(
         "rollout": rollout,
         "hide_docs": hide_docs,
         "excluded_source": excluded_source,
+        "seed_only_docs": seed_only_docs,
     }
 
     def lexical():
@@ -3344,7 +3365,8 @@ def _search_with_meta(
             AND ($category IS NULL OR node.category = $category
               OR (node:SDAMetricDefinition AND $category IN coalesce(node.evidence_categories, [])))
             AND (NOT node:SDAChunk OR (
-              NOT coalesce(node.category, '') IN $rollout
+              (node.doc_id IN $seed_only_docs OR
+                (NOT $hide_docs AND NOT coalesce(node.category, '') IN $rollout))
               AND ($excluded_source IS NULL OR coalesce(node.source_key, '') <> $excluded_source)
             ))
           RETURN 'fulltext' AS source, properties(node) AS item ORDER BY score DESC LIMIT $limit
@@ -3375,10 +3397,16 @@ def _search_with_meta(
         if "docs" in search_scopes and (rollout or excluded_source):
             doc_filters = []
             if rollout:
-                doc_filters.append(
+                allowed = [
                     'metadata["category"] not in '
                     + json.dumps(rollout, ensure_ascii=False)
-                )
+                ]
+                if seed_only_docs:
+                    allowed.append(
+                        'metadata["doc_id"] in '
+                        + json.dumps(seed_only_docs, ensure_ascii=False)
+                    )
+                doc_filters.append("(" + " or ".join(allowed) + ")")
             if excluded_source:
                 doc_filters.append(
                     '(not exists metadata["source_key"] or metadata["source_key"] != '
@@ -3494,9 +3522,9 @@ def _search_with_meta(
               WITH seed
               MATCH (seed:SDAChunk)<-[:HAS_CHUNK]-(:SDADocument {generation:$generation})<-[:HAS_DOCUMENT]-(n:SDATable {generation:$generation})
               WHERE NOT $hide_docs AND (size($rollout) = 0 OR EXISTS {
-                MATCH (n)-[:HAS_DOCUMENT]->(linked:SDADocument {generation:$generation})
-                WHERE linked.category IS NOT NULL AND NOT linked.category IN $rollout
-              })
+                  MATCH (n)-[:HAS_DOCUMENT]->(linked:SDADocument {generation:$generation})
+                  WHERE linked.category IS NOT NULL AND NOT linked.category IN $rollout
+                })
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
@@ -3634,6 +3662,12 @@ def _search_with_meta(
         for source in ("exact", "alias", "fulltext", "vector"):
             sources[source] = [
                 item for item in sources[source] if _item_in_scopes(item, scopes)
+            ]
+    if seed_only_docs and scope == "all":
+        hidden_docs = set(seed_only_docs)
+        for source, items in sources.items():
+            sources[source] = [
+                item for item in items if item.get("doc_id") not in hidden_docs
             ]
     weights = {**SOURCE_WEIGHTS, "graph": 1.5} if scope == "tables" else SOURCE_WEIGHTS
     fusion_limit = (

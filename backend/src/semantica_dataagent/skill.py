@@ -49,11 +49,18 @@ def read_skill(
     text = _read_source(project_type)
     start_marker = "<!-- discovery:start -->\n"
     end_marker = "<!-- discovery:end -->\n"
-    if mode == "hybrid" or (mode == "docs" and project_type == DOCUMENT):
-        return text.replace(start_marker, "").replace(end_marker, "")
-    if mode == "docs":
-        instructions = read_skill(DOCUMENT).partition("\n# ")[2]
-        return text.partition("\n# ")[0] + "\n# " + instructions
+    if mode != "structured":
+        original = text.replace(start_marker, "").replace(end_marker, "")
+        if mode == "docs" and project_type == WAREHOUSE:
+            heading = "## Retrieval order\n"
+            return original.replace(
+                heading,
+                heading
+                + "\nThis project returns document matches for every `search_knowledge` scope. "
+                "Use `docs` for document discovery and the table and SQL tools below to verify structure.\n",
+                1,
+            )
+        return original
     start = text.index(start_marker)
     end = text.index(end_marker, start) + len(end_marker)
     instructions = (

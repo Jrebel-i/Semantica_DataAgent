@@ -31,7 +31,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, get_args
+from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from cryptography.fernet import Fernet
 from sqlalchemy import or_
@@ -644,6 +644,38 @@ RETRIEVAL_MODE_KEY = "knowledge_retrieval_mode"
 STRUCTURED_CATEGORIES_KEY = "structured_categories"
 RETRIEVAL_SETTING_KEYS = frozenset({RETRIEVAL_MODE_KEY, STRUCTURED_CATEGORIES_KEY})
 
+if TYPE_CHECKING:
+    from .auth import Requester
+
+
+def _parse_retrieval_mode(raw: str | None) -> RetrievalMode:
+    mode = raw or "hybrid"
+    if mode not in get_args(RetrievalMode):
+        raise ValueError("Invalid knowledge_retrieval_mode")
+    return mode
+
+
+def read_retrieval_mode(project_id: str) -> RetrievalMode:
+    with sessions()() as db:
+        return _parse_retrieval_mode(
+            read_project_setting_value(db, project_id, RETRIEVAL_MODE_KEY)
+        )
+
+
+def select_retrieval_mode(
+    configured: RetrievalMode,
+    requested: RetrievalMode | None,
+) -> RetrievalMode:
+    return (
+        _parse_retrieval_mode(requested)
+        if configured == "hybrid" and requested is not None
+        else configured
+    )
+
+
+def evidence_subject(requester: Requester) -> str:
+    return f"{requester.credential_type}:{requester.id}"
+
 
 class RetrievalForbidden(ValueError):
     """The requested operation is unavailable under the project's retrieval policy."""
@@ -674,7 +706,7 @@ def mcp_retrieval_subject() -> str | None:
         requester = current_requester()
     except RuntimeError:
         return None
-    return f"{requester.credential_type}:{requester.id}"
+    return evidence_subject(requester)
 
 
 def evidence_token(
@@ -688,7 +720,10 @@ def evidence_token(
     if expires is None:
         expires = int(time.time()) + EVIDENCE_TTL_SECONDS
     configured_key = os.environ.get("DATAAGENT_ENCRYPTION_KEY")
-    key = configured_key.encode() if configured_key else _evidence_fallback_key
+    root_key = configured_key.encode() if configured_key else _evidence_fallback_key
+    key = hmac.digest(
+        root_key, b"dataagent/retrieval-evidence/signing-key/v1", "sha256"
+    )
     payload = json.dumps(
         [
             "retrieval-evidence-v1",
@@ -922,10 +957,7 @@ class ProjectContext:
 
     @property
     def retrieval_mode(self) -> RetrievalMode:
-        mode = self._values.get(RETRIEVAL_MODE_KEY) or "hybrid"
-        if mode not in get_args(RetrievalMode):
-            raise ValueError("Invalid knowledge_retrieval_mode")
-        return mode
+        return _parse_retrieval_mode(self._values.get(RETRIEVAL_MODE_KEY))
 
     @property
     def structured_categories(self) -> frozenset[str]:
@@ -934,11 +966,7 @@ class ProjectContext:
     def resolve_retrieval_mode(
         self, requested: RetrievalMode | None = None, category: str | None = None
     ) -> RetrievalMode:
-        mode = self.retrieval_mode
-        if mode == "hybrid" and requested is not None:
-            if requested not in get_args(RetrievalMode):
-                raise ValueError("Invalid knowledge_retrieval_mode")
-            mode = requested
+        mode = select_retrieval_mode(self.retrieval_mode, requested)
         if (
             mode == "structured"
             and self.structured_categories

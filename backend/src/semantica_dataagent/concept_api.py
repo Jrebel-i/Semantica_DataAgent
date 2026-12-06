@@ -310,7 +310,7 @@ def concept_detail(
 ) -> ConceptDetail:
     try:
         return get_concept_detail(
-            scope, ref, subject=f"{requester.credential_type}:{requester.id}"
+            scope, ref, subject=project_context.evidence_subject(requester)
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

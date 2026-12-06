@@ -1533,7 +1533,7 @@ def propose_correction(
         structured_patch=structured_patch,
     )
 
-    if project_context.current_project(project_id).retrieval_mode == "structured":
+    if project_context.read_retrieval_mode(project_id) == "structured":
         return {
             key: result[key]
             for key in ("proposal_id", "proposal_ids", "status")

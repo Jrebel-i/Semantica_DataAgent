@@ -19155,7 +19155,7 @@
             }
           },
           {
-            "description": "Valid with effective docs or all scope. With all, metrics match categories of fresh direct document evidence.",
+            "description": "Valid with effective docs or all scope. In structured mode selects the rollout policy while structural recall remains category-independent. In hybrid all, metrics match categories of fresh direct evidence.",
             "in": "query",
             "name": "category",
             "required": false,
@@ -19168,7 +19168,7 @@
                   "type": "null"
                 }
               ],
-              "description": "Valid with effective docs or all scope. With all, metrics match categories of fresh direct document evidence.",
+              "description": "Valid with effective docs or all scope. In structured mode selects the rollout policy while structural recall remains category-independent. In hybrid all, metrics match categories of fresh direct evidence.",
               "title": "Category"
             }
           },

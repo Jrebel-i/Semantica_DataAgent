@@ -10847,7 +10847,7 @@ export interface operations {
                 query: string;
                 scope?: "tables" | "fields" | "docs" | "tasks" | "concepts" | "metrics" | "all";
                 top_k?: number;
-                /** @description Valid with effective docs or all scope. With all, metrics match categories of fresh direct document evidence. */
+                /** @description Valid with effective docs or all scope. In structured mode selects the rollout policy while structural recall remains category-independent. In hybrid all, metrics match categories of fresh direct evidence. */
                 category?: string | null;
                 mode?: ("docs" | "hybrid" | "structured") | null;
                 project?: string | null;

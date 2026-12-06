@@ -74,7 +74,7 @@ from .project_context import (
     ARCHIVED_DETAIL,
     DEFAULT_PROJECT_ID,
     FROZEN_STATUSES,
-    current_project,
+    read_retrieval_mode,
 )
 from .provider_api import EFFORT_LEVELS, EffortLevel, provider_config
 from .query_api import query_requester
@@ -1435,7 +1435,7 @@ async def _start_turn(
             turn_id=turn_id,
             effort=body.effort,
             project_type=project_type,
-            knowledge_retrieval_mode=current_project(project_id).retrieval_mode,
+            knowledge_retrieval_mode=read_retrieval_mode(project_id),
             attachments=tuple(attachments),
             skill=skill_snapshot,
             mounted_skills=mounted_skills,
@@ -1716,9 +1716,7 @@ async def confirm_query(
         turn_id=turn_id,
         effort=effort,
         project_type=conversation_project_type,
-        knowledge_retrieval_mode=current_project(
-            conversation_project_id
-        ).retrieval_mode,
+        knowledge_retrieval_mode=read_retrieval_mode(conversation_project_id),
     )
 
     cleanup_stack = contextlib.ExitStack()
