@@ -2727,7 +2727,7 @@ def _search_with_meta(
           WHERE ((n:SDATable AND 'tables' IN $exact_scopes) OR (n:SDAField AND 'fields' IN $exact_scopes) OR (n:SDATask AND 'tasks' IN $exact_scopes))
             AND (toLower(n.name) = toLower($query) OR toLower(coalesce(n.database,'') + '.' + n.name) = toLower($query) OR (n:SDATable AND n.catalog IS NOT NULL AND toLower(n.catalog + '.' + n.database + '.' + n.name) = toLower($query)))
             AND $category IS NULL
-          RETURN 'exact' AS source, properties(n) AS item LIMIT $limit
+          RETURN 'exact' AS source, properties(n) AS item ORDER BY n.ref LIMIT $limit
           UNION ALL
           MATCH (n:SDAMetricDefinition {{generation:$generation}})
           WHERE 'metrics' IN $scopes AND $alias_term <> ''
@@ -2827,11 +2827,19 @@ def _search_with_meta(
     # Whole metric identifiers are authoritative; keep them above incidental
     # multi-channel hits even when this generation has no metric vectors yet.
     sources["alias"].extend(metric_aliases)
-    exact_refs = {item["ref"] for item in sources["exact"]}
-    sources["exact"][:0] = [
-        item for item in metric_aliases if item["ref"] not in exact_refs
-    ]
-    seeds = [x["ref"] for x in fuse(sources, max(10, top_k))]
+    if scope == "metrics":
+        exact_refs = {item["ref"] for item in sources["exact"]}
+        sources["exact"][:0] = [
+            item for item in metric_aliases if item["ref"] not in exact_refs
+        ]
+    fused_seeds = [x["ref"] for x in fuse(sources, max(10, top_k))]
+    # Exact fields are graph seeds in metrics scope even when generic names
+    # (for example created_at on many tables) exhaust the fused seed budget.
+    seeds = (
+        list(dict.fromkeys([x["ref"] for x in sources["exact"]] + fused_seeds))
+        if scope == "metrics"
+        else fused_seeds
+    )
     graph_matches = {}
     mapped_targets = {}
     mapped_tables = {}

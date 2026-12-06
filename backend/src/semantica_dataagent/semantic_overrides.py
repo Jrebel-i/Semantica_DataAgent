@@ -1219,10 +1219,14 @@ def apply_overrides_detailed(
         ref = (
             f"metric:{key}"
             if _SLUG_PATTERN.fullmatch(key)
-            else ("metric:legacy:" + hashlib.sha256(key.encode()).hexdigest())
+            else ("metric:legacy-" + hashlib.sha256(key.encode()).hexdigest())
         )
         existing = metrics_by_ref.get(ref)
-        if "concept_ref" not in entry and existing is not None:
+        if (
+            "concept_ref" not in entry
+            and existing is not None
+            and "concept_ref" in existing.data
+        ):
             if "evidence" in entry:
                 existing.data.update(evidence=entry["evidence"], source="overrides")
                 _attach_override_source(existing)
@@ -1230,17 +1234,23 @@ def apply_overrides_detailed(
         concept_ref = (
             f"concept:{entry['concept_ref']}" if "concept_ref" in entry else None
         )
-        reason = None
-        if not _SLUG_PATTERN.fullmatch(key):
-            reason = f"Metric key '{key}' must be an ASCII slug"
-        elif entry.get("dialect") not in _METRIC_DEFINITION_DIALECTS:
+        if entry.get("dialect") not in _METRIC_DEFINITION_DIALECTS:
             reason = "方言暂不支持生成指标定义"
-        elif concept_ref and concept_ref not in concepts_by_ref:
-            reason = f"Concept {concept_ref} not found"
-        if reason and existing is not None:
             stale_overrides.append({"kind": "metric", "key": key, "reason": reason})
             continue
-        if existing is None and (reason or not concept_ref):
+        orphaned = bool(concept_ref and concept_ref not in concepts_by_ref)
+        if orphaned and existing is not None:
+            stale_overrides.append(
+                {
+                    "kind": "metric",
+                    "key": key,
+                    "reason": f"Concept {concept_ref} not found",
+                }
+            )
+            continue
+        if existing is None and (
+            orphaned or not concept_ref or not _SLUG_PATTERN.fullmatch(key)
+        ):
             materialized_metrics[key] = ref
         metric_data: dict[str, Any] = {
             attr: entry[attr]
@@ -1255,11 +1265,7 @@ def apply_overrides_detailed(
             )
             if attr in entry
         }
-        # Keep the legacy source dialect, including an unspecified dialect.
-        # Inventing an engine dialect would change the meaning of an approved expression.
-        metric_data.update(
-            ref=ref, dialect=entry.get("dialect") or "", source="overrides"
-        )
+        metric_data.update(ref=ref, dialect=entry["dialect"], source="overrides")
         if concept_ref:
             metric_data["concept_ref"] = concept_ref
         if not _SLUG_PATTERN.fullmatch(key):

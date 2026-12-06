@@ -351,6 +351,25 @@ def test_metric_scope_rejects_category(stores):
     assert stores.queries == []
 
 
+def test_metric_alias_does_not_masquerade_as_exact_in_all_scope(stores):
+    metric = {"ref": "metric:orders", "name": "orders"}
+    stores.exact = [TABLE]
+    stores.metric_alias = [metric]
+
+    hits = table_api.search_knowledge("orders", "all")
+    assert [hit["ref"] for hit in hits] == [TABLE["ref"], metric["ref"]]
+    by_ref = {hit["ref"]: hit for hit in hits}
+    assert by_ref[TABLE["ref"]]["sources"] == ["exact"]
+    assert by_ref[metric["ref"]]["sources"] == ["alias"]
+
+
+def test_exact_branch_orders_before_limit(stores):
+    knowledge.search("orders", "all", 5)
+    lexical = stores.queries[0][0]
+    exact_branch = lexical.split("UNION ALL", 1)[0]
+    assert exact_branch.index("ORDER BY n.ref") < exact_branch.index("LIMIT")
+
+
 def test_category_all_filters_metric_vectors_by_evidence(stores):
     knowledge.search("booking", "all", 5, category="规则")
     assert 'metadata["scope"] == "metrics"' in stores.vector_filter

@@ -425,9 +425,6 @@ def test_metric_with_invalid_sql_cannot_generate_definition_or_markdown(source):
 @pytest.mark.parametrize(
     ("key", "dialect", "concepts"),
     [
-        (METRIC_KEY, "ANSI_SQL", {SLUG: {"name": "航班预订"}}),
-        (METRIC_KEY, "OSSIE_SQL_2026", {SLUG: {"name": "航班预订"}}),
-        (METRIC_KEY, None, {SLUG: {"name": "航班预订"}}),
         (METRIC_KEY, "hive", {}),
         ("Booking count", "hive", {SLUG: {"name": "航班预订"}}),
     ],
@@ -447,17 +444,61 @@ def test_legacy_document_metric_is_materialized_and_markdown_is_preserved(
     assert result.stale_overrides == []
     assert result.materialized_metrics == {key: metric["ref"]}
     assert metric["expression"] == entry["expression"]
-    assert metric["dialect"] == (dialect or "")
+    assert metric["dialect"] == dialect
     if key == "Booking count":
-        assert metric["ref"].startswith("metric:legacy:")
+        assert metric["ref"].startswith("metric:legacy-")
         assert metric["legacy_key"] == key
     else:
         assert metric["ref"] == METRIC_REF
+    (document,) = (r for r in result.records if r.kind == "document")
+    expected = LEGACY_MARKDOWN
+    assert document.data["content"].encode() == expected.encode()
+
+
+@pytest.mark.parametrize(
+    "dialect",
+    ["ANSI_SQL", "OSSIE_SQL_2026", None],
+    ids=["ansi", "spark-alias", "missing"],
+)
+def test_unsupported_metric_dialect_keeps_searchable_markdown(source, dialect):
+    entry = {
+        "name": METRIC["name"],
+        "expression": METRIC["expression"],
+        "concept_ref": SLUG,
+    }
+    if dialect is not None:
+        entry["dialect"] = dialect
+    result = apply(
+        source,
+        {
+            "concepts": {SLUG: {"name": "航班预订"}},
+            "metrics": {METRIC_KEY: entry},
+        },
+    )
+    assert all(r.kind != "metric_definition" for r in result.records)
+    (stale,) = result.stale_overrides
+    assert stale["kind"] == "metric" and stale["key"] == METRIC_KEY
+    assert "方言" in stale["reason"]
+    assert result.materialized_metrics == {}
     (document,) = (r for r in result.records if r.kind == "document")
     expected = LEGACY_MARKDOWN.replace(
         "- 方言：hive\n", f"- 方言：{dialect}\n" if dialect else ""
     )
     assert document.data["content"].encode() == expected.encode()
+
+
+def test_existing_document_metric_without_concept_ref_is_updated(source):
+    existing = Record(
+        "metric_definition", {"ref": METRIC_REF, **METRIC, "source": "overrides"}
+    )
+    entry = {**METRIC, "name": "新的预订数", "expression": "SUM(1)"}
+    result = apply(source, {"metrics": {METRIC_KEY: entry}}, [existing])
+    (metric,) = (r.data for r in result.records if r.kind == "metric_definition")
+    assert metric["name"] == "新的预订数"
+    assert metric["expression"] == "SUM(1)"
+    assert "concept_ref" not in metric
+    assert result.materialized_metrics == {}
+    assert result.stale_overrides == []
 
 
 def test_legacy_overrides_match_baseline_records_counts_and_markdown(source):
