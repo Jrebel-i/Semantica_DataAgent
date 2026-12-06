@@ -185,6 +185,7 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_semantic_overrides_concepts.py::test_plain_comment_edit_cannot_discard_concepts`（约 :636） | `assert 200 == 422`：纯文本 patch 期望 422 拒绝、实际 200 创建并 approved（gate 四项检查全过）；`3180791` 归档副本复现，确认存量，待裁定测试预期过时还是 gate 输入形态校验缺口 | #650 |
 | `backend/tests/test_discovery_probing_and_runs.py` 重试/证据范围 7 项（`test_discovery_rejected_concept_retries_only_on_real_new_evidence`、`test_discovery_tableless_chinese_concept_retries_only_with_related_growth[5 参数]`、`test_discovery_tableless_concept_evidence_stays_scoped`） | `assert 0 == 1`（重试/增长场景 `proposals_created` 未达预期）；`5e8c10e` 归档副本复现，确认存量，与演化重试语义（#528–#530 后续）相关，待裁定测试预期同步还是重试判定回归 | #652 |
 | `backend/tests/test_cli_migrate.py::test_migrate_creates_pending_builds_table`、`::test_migrate_0045_preserves_existing_records_and_exposes_catalog` | 列集断言与迁移链终态不一致（实际多出 `correction_batch_id`、`upload_requested` 等）；`686c180` 归档副本同 venv 复现，确认存量；迁移功能正常（单头测试绿），属 #535 同类的断言漂移 | #655 |
+| `backend/tests/test_upload_extraction.py::test_worker_pages_and_replays_after_process_exit`、`::test_failed_page_can_be_recovered_without_reupload` | fake `knowledge.execute` 的 `source_file:$doc_path` 断言被 #635 `discovery_context.backfill_state` 的新查询（`SDAReconciliationBackfill`）触发失败；`686c180` 归档副本复现，确认存量；假对象过严校验（断言漂移类，同 #655 形态） | #656 |
 
 ## 从 LESSONS 升级的规则
 
