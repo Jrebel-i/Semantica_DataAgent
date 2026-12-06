@@ -57,15 +57,35 @@ def _expected_detail(driver, generation):
                 }
             )
         elif row["kind"] == "HAS_METRIC":
+            grain = target.get("grain")
+            stored = target.get("grain_json")
+            if isinstance(stored, str):
+                try:
+                    grain = json.loads(stored)
+                except json.JSONDecodeError:
+                    pass
             metrics.append(
                 {
-                    key: target.get(key)
-                    for key in ("ref", "name", "expression", "dialect", "grain")
+                    "ref": target.get("ref"),
+                    "name": target.get("name"),
+                    "expression": target.get("expression"),
+                    "dialect": target.get("dialect"),
+                    "grain": grain,
                 }
             )
     mappings.sort(key=lambda item: (not item["is_primary"], item["ref"]))
     metrics.sort(key=lambda item: (item["name"], item["ref"]))
-    return mappings, metrics
+    rows, _, _ = driver.execute_query(
+        """MATCH (c:SDAConcept {generation:$generation, ref:$ref})-[:REFERENCED_BY]->(d:SDADocument {generation:$generation})
+        RETURN DISTINCT d.ref AS ref, coalesce(d.path, d.ref) AS name""",
+        generation=generation,
+        ref=CONCEPT,
+    )
+    documents = sorted(
+        ({"ref": row["ref"], "name": row["name"]} for row in rows),
+        key=lambda item: (item["name"], item["ref"]),
+    )
+    return mappings, metrics, documents
 
 
 def _check_documents(ctx):
@@ -146,7 +166,7 @@ def _check_ontology(ctx, driver):
 
         detail_path = f"{CONCEPTS}/{quote(CONCEPT, safe='')}"
         detail = _get(ctx, detail_path)
-        mappings, metrics = _expected_detail(driver, generation)
+        mappings, metrics, documents = _expected_detail(driver, generation)
         ctx.require(
             {item["ref"] for item in mappings}
             == {"field:retail.dw.orders.id", "table:retail.ops.orders", THIRD_MAPPING}
@@ -163,6 +183,7 @@ def _check_ontology(ctx, driver):
                 "description": concept["description"],
                 "maps_to": mappings,
                 "metrics": metrics,
+                "documents": documents,
             }
             and MISSING not in {mapping["ref"] for mapping in detail["maps_to"]},
             f"REST detail does not match stored endpoints and edges: {detail}",
@@ -183,7 +204,7 @@ def _check_ontology(ctx, driver):
             "incremental build did not publish a new generation",
         )
         ctx.require(
-            _expected_detail(driver, generation) == (mappings, metrics),
+            _expected_detail(driver, generation) == (mappings, metrics, documents),
             "retain the prior generation to exercise generation isolation",
         )
         actual = _get(ctx, detail_path)
@@ -252,6 +273,7 @@ def _check_canonical(ctx):
                 "description": None,
                 "maps_to": [],
                 "metrics": [{**metric, "name": metric["ref"], "grain": None}],
+                "documents": [],
             },
             f"canonical detail with an unnamed metric must remain readable: {detail}",
         )

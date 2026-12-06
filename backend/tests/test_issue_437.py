@@ -17,17 +17,18 @@ from semantica_dataagent.stage_contract import StorageHandles
 
 V1 = "sda_knowledge"
 V2 = "sda_knowledge_v2"
+V3 = "sda_knowledge_v3"
 TABLE = Record("table", {"database": "shop", "name": "orders", "comment": "refund"})
 
 
 class Graph:
     def __init__(self, crash=None):
         self.indexes = {V1: "ONLINE"}
-        self.route = None
+        self.routes = set()
+        self.drain_pending = False
         self.crash = crash
         self.read_indexes = []
-        self.dropped = []
-        self.create_v2 = ""
+        self.ddl = {}
         self.legacy_transactions = []
         self.draining = []
 
@@ -35,42 +36,39 @@ class Graph:
         rows = []
         if query.startswith("CREATE FULLTEXT INDEX"):
             index = query.split()[3]
-            if index == V2:
-                self.create_v2 = query
+            self.ddl[index] = query
             if "IF NOT EXISTS" not in query and index in self.indexes:
                 raise AssertionError(f"index {index} already exists")
             self.indexes.setdefault(index, "POPULATING")
         elif query.startswith("CALL db.awaitIndex"):
-            self._interrupt("await")
             index = params.get("index") or re.search(r"'([^']+)'", query)[1]
+            if index == V3:
+                self._interrupt("await")
             assert index in self.indexes, f"cannot await missing index {index}"
             self.indexes[index] = "ONLINE"
         elif query.startswith("MERGE"):
-            self._interrupt("switch")
-            assert self.indexes[V2] == "ONLINE"
-            self.route = V2
-        elif query.startswith("SHOW FULLTEXT INDEXES"):
-            rows = [
-                {"name": name, "state": state}
-                for name, state in self.indexes.items()
-                if name == V1
-            ]
+            index = params["index"]
+            assert self.indexes[index] == "ONLINE"
+            if index == V3:
+                self._interrupt("switch")
+                if V3 not in self.routes:
+                    self.drain_pending = True
+                rows = [{"drain_pending": self.drain_pending}]
+            self.routes.add(index)
         elif query.startswith("SHOW TRANSACTIONS"):
+            self._interrupt("drain")
             if "currentQuery" in query:
                 rows = [{"transactionId": tx} for tx in self.legacy_transactions]
             else:
                 self.draining.extend(params["pending"])
                 self.legacy_transactions.clear()
+        elif "REMOVE route.drain_pending" in query:
+            assert not self.legacy_transactions
+            self.drain_pending = False
         elif query.startswith("DROP INDEX"):
-            self._interrupt("drop")
-            assert not self.legacy_transactions, "V1 dropped with an active reader"
-            index = query.split()[2]
-            self.dropped.append(index)
-            self.indexes.pop(index, None)
+            pytest.fail(f"upgrade must preserve the compatibility window: {query}")
         elif "db.index.fulltext.queryNodes" in query:
-            index = params.get("knowledge_v1", V1)
-            if "SDAKnowledgeIndex" in query and self.route == params["knowledge_v2"]:
-                index = self.route
+            index = next((name for name in (V3, V2) if name in self.routes), V1)
             self.read_indexes.append(index)
             assert self.indexes.get(index) == "ONLINE", f"{index} is unavailable"
             rows = [{"source": "fulltext", "item": {"ref": "table:shop.orders"}}]
@@ -116,50 +114,52 @@ def test_build_upgrades_shared_fulltext_index(stores):
 
     _build(stores)
 
-    assert graph.indexes == {V2: "ONLINE"}
-    assert "SDAConcept" in graph.create_v2
-    assert "n.synonyms" in graph.create_v2
-    assert "n.section" in graph.create_v2
-    _assert_search(graph, V2)
+    assert graph.indexes == {V1: "ONLINE", V2: "ONLINE", V3: "ONLINE"}
+    assert "SDAMetricDefinition" not in graph.ddl[V2]
+    assert "SDAConcept" in graph.ddl[V3]
+    assert "SDAMetricDefinition" in graph.ddl[V3]
+    assert "n.expression" in graph.ddl[V3]
+    assert "n.synonyms" in graph.ddl[V3]
+    assert "n.section" in graph.ddl[V3]
+    _assert_search(graph, V3)
 
 
-def test_new_store_builds_v2_directly(stores):
+def test_new_store_builds_both_online_routes(stores):
     graph, _ = stores
     graph.indexes.clear()
 
     _build(stores)
 
-    assert graph.indexes == {V2: "ONLINE"}
-    assert graph.dropped == []
-    _assert_search(graph, V2)
+    assert graph.indexes == {V2: "ONLINE", V3: "ONLINE"}
+    _assert_search(graph, V3)
 
 
-def test_upgraded_store_builds_again_without_deleting_any_index(stores):
+def test_upgraded_store_keeps_previous_routes_available(stores):
     graph, _ = stores
     _build(stores)
-
     _build(stores)
 
-    assert graph.indexes == {V2: "ONLINE"}
-    assert graph.dropped == [V1]
+    assert graph.indexes == {V1: "ONLINE", V2: "ONLINE", V3: "ONLINE"}
+    assert graph.routes == {V2, V3}
+    graph.routes.remove(V3)
     _assert_search(graph, V2)
 
 
-def test_drop_waits_for_queries_that_could_have_selected_v1(stores):
+def test_cutover_drains_old_readers(stores):
     graph, _ = stores
     graph.legacy_transactions = ["neo4j-transaction-1"]
 
     _build(stores)
 
     assert graph.draining == ["neo4j-transaction-1"]
-    assert graph.dropped == [V1]
-    _assert_search(graph, V2)
+    assert not graph.drain_pending
+    _assert_search(graph, V3)
 
 
 @pytest.mark.parametrize(
     ("interrupt_before", "state", "read_index"),
-    [("await", "POPULATING", V1), ("switch", "ONLINE", V1), ("drop", "ONLINE", V2)],
-    ids=["created-v2", "v2-online-before-switch", "switched-before-drop"],
+    [("await", "POPULATING", V2), ("switch", "ONLINE", V2), ("drain", "ONLINE", V3)],
+    ids=["created-v3", "v3-online-before-switch", "switched-before-drain"],
 )
 def test_restart_finishes_upgrade(
     stores, tmp_path, interrupt_before, state, read_index
@@ -176,14 +176,16 @@ def test_restart_finishes_upgrade(
     assert result.returncode == -signal.SIGKILL, (
         result.stderr or "build missed crash point"
     )
-    graph.indexes, graph.route = json.loads(committed.read_text())
-    assert graph.indexes == {V1: "ONLINE", V2: state}
+    graph.indexes, routes, graph.drain_pending = json.loads(committed.read_text())
+    graph.routes = set(routes)
+    assert graph.indexes == {V1: "ONLINE", V2: "ONLINE", V3: state}
     _assert_search(graph, read_index)
 
     _build(stores)
 
-    assert graph.indexes == {V2: "ONLINE"}
-    _assert_search(graph, V2)
+    assert graph.indexes == {V1: "ONLINE", V2: "ONLINE", V3: "ONLINE"}
+    assert not graph.drain_pending
+    _assert_search(graph, V3)
 
 
 if __name__ == "__main__":
@@ -192,7 +194,9 @@ if __name__ == "__main__":
 
     def crash(step, graph):
         if step == crash_point:
-            committed_path.write_text(json.dumps([graph.indexes, graph.route]))
+            committed_path.write_text(
+                json.dumps([graph.indexes, sorted(graph.routes), graph.drain_pending])
+            )
             os.kill(os.getpid(), signal.SIGKILL)
 
     knowledge.embed = lambda *_: [[1.0, 0.0]]

@@ -28,6 +28,7 @@ from pymilvus import MilvusClient
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"
 RENAMED = "销售订单新版"
+LEGACY_METRIC = "metric:legacy-order-ids"
 QUERIES = ("零售订单数", "零售订单", "retail.dw.orders")
 OSSIE_METRICS = {
     "metric:ops__orders__count": "concept:ops__orders",
@@ -144,16 +145,17 @@ def _search(ctx):
     hits = {}
     for query in QUERIES:
         rows = _get(ctx, "/api/v1/search", query=query, scope="all", top_k=100)
-        # Phase two adds Concept hits to "all". Compare the legacy entities
-        # whose retrieval should survive the metric overlay.
+        # Compare the legacy entities across ontology updates.
         hits[query] = {
-            (row["ref"], row["type"]) for row in rows if row["type"] != "concept"
+            (row["ref"], row["type"])
+            for row in rows
+            if row["type"] not in {"concept", "metric"}
         }
         ctx.require(
             hits[query]
             and all(
                 not ref.startswith(("concept:", "metric:"))
-                and kind not in {"concept", "metric_definition"}
+                and kind not in {"concept", "metric"}
                 for ref, kind in hits[query]
             ),
             f"unexpected search hits for {query}: {hits[query]}",
@@ -195,11 +197,15 @@ def _assert_concept_vectors(ctx, driver, generation, scopes):
     metrics = {
         props["ref"] for labels, props in nodes if "SDAMetricDefinition" in labels
     }
+    actual_metrics = {ref for ref, scope in scopes.items() if scope == "metrics"}
+    ctx.require(
+        actual_metrics == metrics,
+        f"wrong metric vectors in {generation}: expected={metrics}, actual={actual_metrics}",
+    )
     unexpected = {
         ref
         for ref in scopes
-        if ref in metrics
-        or ref.startswith("metric:")
+        if (ref.startswith("metric:") and ref not in actual_metrics)
         or (ref.startswith("concept:") and ref not in actual)
     }
     ctx.require(
@@ -210,7 +216,10 @@ def _assert_concept_vectors(ctx, driver, generation, scopes):
 
 def _legacy_vector_ids(ctx, driver, generation):
     scopes = _vector_scopes(ctx, generation)
-    return scopes.keys() - _assert_concept_vectors(ctx, driver, generation, scopes)
+    _assert_concept_vectors(ctx, driver, generation, scopes)
+    return {
+        ref for ref, scope in scopes.items() if scope not in {"concepts", "metrics"}
+    }
 
 
 def _assert_same_vectors(ctx, driver, generation, baseline_ids):
@@ -263,7 +272,7 @@ def _assert_api(ctx, driver, generation, graph_concepts):
         f"concept listing differs from {generation}: {listing}",
     )
     detail = _get(ctx, f"{CONCEPTS}/{CONCEPT}")
-    mappings, metrics = _expected_detail(driver, generation)
+    mappings, metrics, documents = _expected_detail(driver, generation)
     props = graph_concepts[CONCEPT]
     ctx.require(
         mappings
@@ -276,6 +285,7 @@ def _assert_api(ctx, driver, generation, graph_concepts):
             },
             "maps_to": mappings,
             "metrics": metrics,
+            "documents": documents,
         },
         f"concept detail differs from {generation}: {detail}",
     )
@@ -333,17 +343,6 @@ def _assert_deletion(ctx, driver, build, generation):
     _assert_metrics(ctx, driver, generation, OSSIE_METRICS)
     diagnostic = f"metric_definition {METRIC} concept_ref 指向不存在的概念 {CONCEPT}"
     metric = props.get(METRIC)
-    warnings = build["stale_overrides"]
-    stale = {
-        "kind": "metric",
-        "key": "retail-order-count",
-        "reason": f"Concept {CONCEPT} not found",
-    }
-    # #424 drops unresolved override metrics before #426's L2 stage can keep them.
-    if metric is None and stale in warnings:
-        reason = f"{METRIC} removed before L2 in {generation}: {stale['reason']}"
-        ctx.logger.line(f"issue_429 known behavior (#424): {reason}")
-        return reason
     ctx.require(
         (metric or {}).get("concept_ref") == CONCEPT
         and any(
@@ -351,9 +350,8 @@ def _assert_deletion(ctx, driver, build, generation):
             for log in build["logs"]
         ),
         f"orphan metric must remain with a diagnostic in {generation}: "
-        f"metric={metric}, stale_overrides={warnings}",
+        f"metric={metric}, stale_overrides={build['stale_overrides']}",
     )
-    return None
 
 
 def check_ontology_phase1(ctx):
@@ -388,7 +386,10 @@ def check_ontology_phase1(ctx):
             _legacy_vector_ids(ctx, driver, ctx.generation)
             baseline, base_gen = _edit(ctx, path, baseline_overrides)
             _assert_metric_nodes(
-                ctx, _nodes(driver, base_gen), base_gen, OSSIE_METRICS.keys()
+                ctx,
+                _nodes(driver, base_gen),
+                base_gen,
+                {*OSSIE_METRICS, METRIC, LEGACY_METRIC},
             )
             baseline_search = _search(ctx)
             baseline_ids = _legacy_vector_ids(ctx, driver, base_gen)
@@ -437,7 +438,9 @@ def check_ontology_phase1(ctx):
             }
             _assert_maps(ctx, driver, merged_gen, maps)
             _assert_metrics(ctx, driver, merged_gen, {**OSSIE_METRICS, METRIC: CONCEPT})
-            _assert_metric_nodes(ctx, nodes, merged_gen, {*OSSIE_METRICS, METRIC})
+            _assert_metric_nodes(
+                ctx, nodes, merged_gen, {*OSSIE_METRICS, METRIC, LEGACY_METRIC}
+            )
             ctx.require(
                 any(
                     log["stage"] == "concept"
@@ -506,7 +509,7 @@ def check_ontology_phase1(ctx):
 
             del overrides["concepts"]["retail-orders"]
             deleted, deleted_gen = _edit(ctx, path, overrides)
-            orphan_xfail = _assert_deletion(ctx, driver, deleted, deleted_gen)
+            _assert_deletion(ctx, driver, deleted, deleted_gen)
             _assert_same_vectors(ctx, driver, deleted_gen, baseline_ids)
             ctx.require(
                 _metric_document(ctx, *doc) == actual_doc,
@@ -528,7 +531,6 @@ def check_ontology_phase1(ctx):
                 },
                 "vector_ids": len(baseline_ids),
                 "embedding_inputs": merged["counts"]["embedding_inputs"],
-                "orphan_metric_xfail": orphan_xfail,
             }
     finally:
         path.unlink(missing_ok=True)

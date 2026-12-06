@@ -50,6 +50,7 @@ def check_cross_project_fulltext(ctx):
                    YIELD node RETURN node.generation AS generation""",
                 knowledge_v1=knowledge_fulltext.INDEX_V1,
                 knowledge_v2=knowledge_fulltext.INDEX_V2,
+                knowledge_v3=knowledge_fulltext.INDEX_V3,
                 term=term,
             )
             ctx.require(

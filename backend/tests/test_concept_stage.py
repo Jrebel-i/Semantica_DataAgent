@@ -309,7 +309,15 @@ def test_long_refs_match_the_bounded_refs_used_by_the_graph():
     )
     assert [
         (ref, text, meta["scope"], meta["ref"]) for ref, text, meta in storage.vectors
-    ] == [(bounded_ref(concept_ref), "订单", "concepts", bounded_ref(concept_ref))]
+    ] == [
+        (
+            bounded_ref(metric_ref),
+            f"{metric_ref} COUNT(*)",
+            "metrics",
+            bounded_ref(metric_ref),
+        ),
+        (bounded_ref(concept_ref), "订单", "concepts", bounded_ref(concept_ref)),
+    ]
     assert storage.params_for("CREATE (c)-[r:MAPS_TO]")["rows"] == [
         {
             "concept_ref": bounded_ref(concept_ref),
@@ -364,7 +372,7 @@ def test_concept_embedding_text_is_deterministic(synonyms):
     assert [text for _, text, _ in storage.vectors] == ["订单 零售订单 交易 贸易"]
 
 
-def test_incremental_precompute_matches_full_concept_snapshot():
+def test_incremental_precompute_matches_full_ontology_snapshot():
     changed = Record("concept", {"ref": CONCEPT, "name": "订单", "synonyms": ["交易"]})
     unchanged = Record("concept", {"ref": "concept:returns", "name": "退货"})
     metric = Record(
@@ -380,11 +388,11 @@ def test_incremental_precompute_matches_full_concept_snapshot():
     _stage()(selected, GENERATION, storage)
 
     budget = _precompute_texts_for_selected(selected, records)
-    assert budget == ["orders", "订单 交易", "退货"]
-    assert budget[1:] == [text for _, text, _ in storage.vectors]
+    assert budget == ["orders", "订单 交易", "订单数 COUNT(*)", "退货"]
+    assert sorted(budget[1:]) == sorted(text for _, text, _ in storage.vectors)
 
 
-def test_precompute_without_concepts_keeps_legacy_texts():
+def test_precompute_includes_metric_without_concept():
     table = Record("table", {"name": "orders", "comment": "Retail orders"})
     metric = Record(
         "metric_definition",
@@ -392,10 +400,17 @@ def test_precompute_without_concepts_keeps_legacy_texts():
     )
     records = [table, metric]
 
-    assert _precompute_texts_for_selected(records, records) == ["orders Retail orders"]
+    assert _precompute_texts_for_selected(records, records) == [
+        "orders Retail orders",
+        "订单数 COUNT(*)",
+    ]
     storage = RecordingStorage()
     _stage()(records, GENERATION, storage)
-    assert storage.vectors == []
+    assert [
+        (ref, text, metadata["scope"]) for ref, text, metadata in storage.vectors
+    ] == [
+        (METRIC, "订单数 COUNT(*)", "metrics"),
+    ]
 
 
 def test_incremental_concept_snapshot_writes_bounded_document_links():

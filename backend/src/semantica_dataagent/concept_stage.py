@@ -1,4 +1,4 @@
-"""Write ontology nodes, relationships and Concept vectors for one generation."""
+"""Write ontology nodes, relationships and vectors for one generation."""
 
 import json
 from hashlib import sha256
@@ -102,8 +102,19 @@ def vector_text(item: dict) -> str:
     return " ".join(part for part in parts if part).strip()
 
 
+def _metric_vector_text(item: dict) -> str:
+    name = (item.get("name") or "").strip() or item.get("legacy_key") or item["ref"]
+    return " ".join(filter(None, (name, item.get("description"), item["expression"])))
+
+
 def vector_texts(records) -> list[str]:
-    return [vector_text(record.data) for record in records if record.kind == "concept"]
+    return [
+        vector_text(record.data)
+        if record.kind == "concept"
+        else _metric_vector_text(record.data)
+        for record in records
+        if record.kind in {"concept", "metric_definition"}
+    ]
 
 
 def _mapping_rows(mappings, generation, storage):
@@ -209,7 +220,7 @@ def _write_references(references, generation, storage):
 
 def _write_evidence(declarations, generation, storage):
     if not declarations:
-        return
+        return []
 
     from .project_context import from_values
 
@@ -236,7 +247,7 @@ def _write_evidence(declarations, generation, storage):
             "project_id": project_id,
         }
 
-    storage.execute(
+    return storage.execute(
         """UNWIND $rows AS row
         MATCH (owner:SDAEntity {generation:$generation, ref:row.owner_ref})
         WHERE owner:SDAConcept OR owner:SDAMetricDefinition
@@ -251,7 +262,10 @@ def _write_evidence(declarations, generation, storage):
                 WHEN s IS NULL THEN 'missing'
                 WHEN s.anchor_sha256 = row.anchor_sha256 THEN 'fresh'
                 ELSE 'drifted'
-            END""",
+            END
+        WITH owner, e
+        WHERE owner:SDAMetricDefinition AND e.status = 'fresh'
+        RETURN DISTINCT owner.ref AS ref, e.category AS category""",
         {
             "generation": generation,
             "rows": [
@@ -375,7 +389,37 @@ def write(records, generation, storage):
         _write_references(references, generation, storage)
     )
     warnings.extend(reference_warnings)
-    _write_evidence(evidence, generation, storage)
+    evidence_categories = {}
+    for resolved in _write_evidence(evidence, generation, storage):
+        evidence_categories.setdefault(resolved["ref"], set()).add(resolved["category"])
+    if evidence_categories:
+        storage.execute(
+            """UNWIND $rows AS row
+            MATCH (m:SDAMetricDefinition {generation:$generation, ref:row.ref})
+            SET m.evidence_categories = row.categories""",
+            {
+                "generation": generation,
+                "rows": [
+                    {"ref": ref, "categories": sorted(categories)}
+                    for ref, categories in evidence_categories.items()
+                ],
+            },
+        )
+    if metrics:
+        storage.add_vectors(
+            [row["ref"] for row in metrics.values()],
+            [_metric_vector_text({**row, "ref": ref}) for ref, row in metrics.items()],
+            [
+                {
+                    **row,
+                    "scope": "metrics",
+                    "evidence_categories": sorted(
+                        evidence_categories.get(row["ref"], ())
+                    ),
+                }
+                for row in metrics.values()
+            ],
+        )
     if concepts:
         storage.add_vectors(
             [row["ref"] for row in concepts.values()],

@@ -198,7 +198,7 @@ def search_knowledge_with_meta(
     if not query or not 1 <= top_k <= 100:
         raise ValueError("Invalid query or top_k")
     if category is not None and scope not in ("docs", "all"):
-        raise ValueError("category requires docs scope")
+        raise ValueError("category requires docs or all scope")
     if knowledge.search is not knowledge._DEFAULT_SEARCH:
         hits = (
             knowledge.search(query, scope, top_k, category)
@@ -313,7 +313,12 @@ def search_route(
     query: Annotated[str, Query(min_length=1)],
     scope: knowledge.SearchScope = "all",
     top_k: Annotated[int, Query(ge=1, le=100)] = 5,
-    category: str | None = None,
+    category: Annotated[
+        str | None,
+        Query(
+            description="Valid with docs or all. With all, metrics match categories of fresh direct document evidence."
+        ),
+    ] = None,
 ):
     try:
         return search_knowledge(
