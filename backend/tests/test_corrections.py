@@ -350,6 +350,13 @@ def test_interrupted_approval_recovers_without_duplicate_commits(
         db.add(
             CorrectionProposal(
                 id="recovery-" + crash_at,
+                source_directory=str(root),
+                expected_digest=corrections._definition_digest(
+                    project_context.current_project().generation,
+                    "knowledge/metrics/sales.md",
+                    None,
+                    "before\n",
+                ),
                 owner_id=requester.id,
                 target="document:metrics/sales.md",
                 patch="after\n",
@@ -948,8 +955,9 @@ def test_concept_proposal_rejects_formatting_only_override_change(client, tmp_pa
 
     approve_url = f"/api/v1/corrections/{pending.json()['id']}/approve"
     approval = c.post(approve_url, headers=headers)
-    assert approval.status_code == 409, approval.text
-    assert "does not change semantic_overrides.yaml" in approval.json()["detail"]
+    assert approval.status_code == 200, approval.text
+    assert approval.json()["status"] == "needs_review"
+    assert approval.json()["gate_report"]["approval_conflict"]
     assert path.read_text(encoding="utf-8") == content
 
     duplicate = c.post("/api/v1/corrections", headers=headers, json=payload)

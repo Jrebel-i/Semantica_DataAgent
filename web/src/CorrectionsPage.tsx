@@ -221,6 +221,8 @@ function statusMeta(
   t: Messages,
 ): { label: string; color: string } {
   if (status === "pending") return { label: t.statusPending, color: "gold" };
+  if (status === "needs_review")
+    return { label: t.statusNeedsReview, color: "gold" };
   if (status === "approved") return { label: t.statusApproved, color: "green" };
   if (status === "auto_applied")
     return { label: t.statusAutoApplied, color: "cyan" };
@@ -983,6 +985,15 @@ export function CorrectionsPage({
         throw new Error(
           await readErrorDetail(response, t.correctionReviewError),
         );
+      }
+      if (action === "approve") {
+        const result = (await response.json()) as { status?: string };
+        if (result.status === "needs_review") {
+          await refresh();
+          setSelected(null);
+          setError(t.correctionNeedsReview);
+          return;
+        }
       }
       setSelected(null);
       setError("");

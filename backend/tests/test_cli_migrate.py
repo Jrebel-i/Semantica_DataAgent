@@ -1589,3 +1589,36 @@ def test_coverage_migration_round_trip(database):
             assert db.execute(
                 "SELECT value FROM settings WHERE key = 'coverage-fixture'"
             ).fetchone() == ("kept",)
+
+
+def test_correction_digest_migration_round_trip(database):
+    config = _config(database)
+    command.upgrade(config, "0074")
+    with sqlite3.connect(database) as db:
+        db.execute(
+            """INSERT INTO correction_proposals
+               (id, owner_id, target, patch, original, diff, reason, status, created_at)
+               VALUES ('old', 'owner', 'concept:old', 'patch', '', '', 'reason',
+                       'pending', '2026-01-01')"""
+        )
+    command.upgrade(config, "0075")
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT status, expected_digest FROM correction_proposals WHERE id='old'"
+        ).fetchone() == ("pending", None)
+        db.execute(
+            "UPDATE correction_proposals SET expected_digest='{}' WHERE id='old'"
+        )
+    command.downgrade(config, "0074")
+    with sqlite3.connect(database) as db:
+        assert "expected_digest" not in {
+            row[1] for row in db.execute("PRAGMA table_info(correction_proposals)")
+        }
+        assert db.execute("SELECT status FROM correction_proposals").fetchone() == (
+            "pending",
+        )
+    command.upgrade(config, "head")
+    with sqlite3.connect(database) as db:
+        assert db.execute(
+            "SELECT expected_digest FROM correction_proposals"
+        ).fetchone() == (None,)
