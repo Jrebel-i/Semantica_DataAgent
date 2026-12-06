@@ -961,6 +961,13 @@ def _metric_table_names(entry: Mapping[str, Any]) -> list[str]:
     )
 
 
+def override_metric_ref(key: str) -> str:
+    """Resolve the stable ref used for canonical and legacy override keys."""
+    if _SLUG_PATTERN.fullmatch(key):
+        return f"metric:{key}"
+    return "metric:legacy-" + hashlib.sha256(key.encode()).hexdigest()
+
+
 def metric_definition_version(definition: Mapping[str, Any]) -> str:
     """Hash a validated definition's calculation inputs using canonical JSON."""
     grain = definition.get("grain")
@@ -1525,11 +1532,7 @@ def apply_overrides_detailed(
     for key, entry in valid_metrics.items():
         # Legacy keys may be arbitrary display text. Escape them into a stable
         # ref outside the canonical slug namespace and retain the key for recall.
-        ref = (
-            f"metric:{key}"
-            if _SLUG_PATTERN.fullmatch(key)
-            else ("metric:legacy-" + hashlib.sha256(key.encode()).hexdigest())
-        )
+        ref = override_metric_ref(key)
         existing = metrics_by_ref.get(ref)
         if (
             "concept_ref" not in entry

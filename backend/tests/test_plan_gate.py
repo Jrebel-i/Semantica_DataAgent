@@ -692,3 +692,15 @@ def test_snapshot_migration_preserves_existing_binding_and_index(client, publish
         assert "ix_query_plan_bindings_metric_version" in {
             index[1] for index in db.execute("PRAGMA index_list(query_plan_bindings)")
         }
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_deprecated_metrics_are_not_selected_for_new_plans(client, published, explicit):
+    metrics, _, _ = published
+    metrics[0]["deprecated"] = True
+    metrics[0]["replaced_by"] = "replacement"
+    body = {"metric_refs": [SEMANTIC_ORDERS_REF]} if explicit else {}
+    response = _plan(client, **body)
+    assert response.status_code == 422, response.text
+    if explicit:
+        assert response.json()["detail"]["replaced_by"] == "metric:replacement"
