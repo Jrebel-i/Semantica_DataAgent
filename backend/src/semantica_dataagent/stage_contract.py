@@ -54,6 +54,8 @@ class StorageHandles:
     rebuilt_task_names: set[str] = field(default_factory=set)
     _precomputed_vectors: dict[str, list[float]] = field(default_factory=dict)
 
+    previous_generation: str | None = None
+
     def execute(self, query, parameters):
         from .knowledge import execute
 
