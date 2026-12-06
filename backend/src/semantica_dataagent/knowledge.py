@@ -2436,7 +2436,7 @@ SOURCE_WEIGHTS = {
     "graph": 0.5,
 }
 MAPPING_EXPANSION_LIMIT = 200
-SearchScope = Literal["tables", "fields", "docs", "tasks", "concepts", "all"]
+SearchScope = Literal["tables", "fields", "docs", "tasks", "concepts", "metrics", "all"]
 
 
 def fuse(sources, limit, weights=None):
@@ -2665,6 +2665,8 @@ def _search_with_meta(
 ) -> SearchResult:
     if scope not in get_args(SearchScope):
         raise ValueError("Invalid search scope")
+    if scope == "metrics" and category is not None:
+        raise ValueError("category requires docs or all scope")
     values = _project_settings(project_id)
     project = project_context.from_values(values)
     if not project_context.generation_is_readable(
@@ -2690,12 +2692,17 @@ def _search_with_meta(
     candidate_limit = top_k * 3
     graph_limit = max(50, top_k)
     scopes = {
-        "all": ["tables", "fields", "tasks", "docs", "concepts"],
+        "all": ["tables", "fields", "tasks", "docs", "concepts", "metrics"],
         "fields": ["fields", "concepts"],
     }.get(scope, [scope])
     # Fields, documents and Concepts can all seed graph recall of a table.
     search_scopes = (
         ["tables", "fields", "docs", "concepts"] if scope == "tables" else scopes
+    )
+    # In metrics scope, concept aliases and exact field names can seed graph
+    # recall without consuming the metric fulltext or vector candidate budget.
+    exact_scopes = (
+        ["fields", "concepts", "metrics"] if scope == "metrics" else search_scopes
     )
     alias_term = query.strip().lower()
     mapping_terms = [alias_term] if alias_term else []
@@ -2707,6 +2714,7 @@ def _search_with_meta(
         "alias_term": alias_term,
         "limit": candidate_limit,
         "scopes": search_scopes,
+        "exact_scopes": exact_scopes,
         "category": category,
     }
 
@@ -2716,13 +2724,26 @@ def _search_with_meta(
         read_index = knowledge_fulltext.read_index_clause()
         lexical_query = f"""CALL {{
           MATCH (n:SDAEntity {{generation:$generation}})
-          WHERE ((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes))
+          WHERE ((n:SDATable AND 'tables' IN $exact_scopes) OR (n:SDAField AND 'fields' IN $exact_scopes) OR (n:SDATask AND 'tasks' IN $exact_scopes))
             AND (toLower(n.name) = toLower($query) OR toLower(coalesce(n.database,'') + '.' + n.name) = toLower($query) OR (n:SDATable AND n.catalog IS NOT NULL AND toLower(n.catalog + '.' + n.database + '.' + n.name) = toLower($query)))
             AND $category IS NULL
           RETURN 'exact' AS source, properties(n) AS item LIMIT $limit
           UNION ALL
+          MATCH (n:SDAMetricDefinition {{generation:$generation}})
+          WHERE 'metrics' IN $scopes AND $alias_term <> ''
+            AND toLower(trim(n.name)) = $alias_term
+            AND ($category IS NULL OR $category IN coalesce(n.evidence_categories, []))
+          RETURN 'exact' AS source, properties(n) AS item ORDER BY n.ref LIMIT $limit
+          UNION ALL
+          MATCH (n:SDAMetricDefinition {{generation:$generation}})
+          WHERE 'metrics' IN $scopes AND $alias_term <> ''
+            AND $alias_term IN [toLower(n.ref), toLower(n.canonical_ref),
+                toLower(substring(coalesce(n.canonical_ref, n.ref), 7)), toLower(trim(n.legacy_key))]
+            AND ($category IS NULL OR $category IN coalesce(n.evidence_categories, []))
+          RETURN 'metric_alias' AS source, properties(n) AS item ORDER BY n.ref LIMIT $limit
+          UNION ALL
           MATCH (n:SDAConcept {{generation:$generation}})
-          WHERE 'concepts' IN $scopes AND $category IS NULL AND $alias_term <> ''
+          WHERE 'concepts' IN $exact_scopes AND $category IS NULL AND $alias_term <> ''
             AND (toLower(trim(n.name)) = $alias_term
               OR any(s IN coalesce(n.synonyms, []) WHERE toLower(trim(s)) = $alias_term))
           WITH n ORDER BY n.ref
@@ -2734,8 +2755,9 @@ def _search_with_meta(
           UNION ALL
           {read_index}
           CALL db.index.fulltext.queryNodes(knowledgeIndex, $term) YIELD node, score
-          WHERE node.generation = $generation AND ((node:SDATable AND 'tables' IN $scopes) OR (node:SDAField AND 'fields' IN $scopes) OR (node:SDATask AND 'tasks' IN $scopes) OR (node:SDAChunk AND 'docs' IN $scopes) OR (node:SDAConcept AND 'concepts' IN $scopes))
-            AND ($category IS NULL OR node.category = $category)
+          WHERE node.generation = $generation AND ((node:SDATable AND 'tables' IN $scopes) OR (node:SDAField AND 'fields' IN $scopes) OR (node:SDATask AND 'tasks' IN $scopes) OR (node:SDAChunk AND 'docs' IN $scopes) OR (node:SDAConcept AND 'concepts' IN $scopes) OR (node:SDAMetricDefinition AND 'metrics' IN $scopes))
+            AND ($category IS NULL OR node.category = $category
+              OR (node:SDAMetricDefinition AND $category IN coalesce(node.evidence_categories, [])))
           RETURN 'fulltext' AS source, properties(node) AS item ORDER BY score DESC LIMIT $limit
         }} RETURN source, item"""
         return execute(
@@ -2745,6 +2767,7 @@ def _search_with_meta(
                 **params,
                 "knowledge_v1": knowledge_fulltext.INDEX_V1,
                 "knowledge_v2": knowledge_fulltext.INDEX_V2,
+                "knowledge_v3": knowledge_fulltext.INDEX_V3,
             },
         )
 
@@ -2752,9 +2775,14 @@ def _search_with_meta(
         predicate = 'metadata["generation"] == ' + json.dumps(generation)
         predicate += ' and metadata["scope"] in ' + json.dumps(search_scopes)
         if category is not None:
-            predicate += ' and metadata["category"] == ' + json.dumps(
-                category, ensure_ascii=False
-            )
+            category_literal = json.dumps(category, ensure_ascii=False)
+            category_predicate = 'metadata["category"] == ' + category_literal
+            if scope == "all":
+                category_predicate += (
+                    ' or (metadata["scope"] == "metrics" and '
+                    f'json_contains(metadata["evidence_categories"], {category_literal}))'
+                )
+            predicate += f" and ({category_predicate})"
         try:
             client = read_vectors(values)
             _count_round_trip("milvus")
@@ -2786,13 +2814,23 @@ def _search_with_meta(
         rows, vectors = a.result(), b.result()
     sources = {"exact": [], "alias": [], "fulltext": [], "vector": vectors, "graph": []}
     alias_refs = set()
+    metric_aliases = []
     for row in rows:
         source, item = row["source"], row["item"]
         if source == "alias":
             sources["alias"] = item["hits"]
             alias_refs.update(item["refs"])
+        elif source == "metric_alias":
+            metric_aliases.append(item)
         else:
             sources[source].append(item)
+    # Whole metric identifiers are authoritative; keep them above incidental
+    # multi-channel hits even when this generation has no metric vectors yet.
+    sources["alias"].extend(metric_aliases)
+    exact_refs = {item["ref"] for item in sources["exact"]}
+    sources["exact"][:0] = [
+        item for item in metric_aliases if item["ref"] not in exact_refs
+    ]
     seeds = [x["ref"] for x in fuse(sources, max(10, top_k))]
     graph_matches = {}
     mapped_targets = {}
@@ -2811,12 +2849,17 @@ def _search_with_meta(
             MATCH (seed:SDAEntity {generation:$generation}) WHERE seed.ref IN $seeds
             CALL {
               WITH seed
-              MATCH (seed)-[:HAS_FIELD|PRODUCES|DEPENDS_ON]-(n:SDAEntity {generation:$generation})
+              MATCH (seed)-[:HAS_FIELD|PRODUCES|DEPENDS_ON|HAS_METRIC]-(n:SDAEntity {generation:$generation})
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
                 null AS mapping_target, 'structural' AS row_kind,
-                (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)) AS visible
+                (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes)
+                  OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)
+                  OR (n:SDAMetricDefinition AND 'metrics' IN $scopes)
+                  OR (n:SDAConcept AND seed:SDAMetricDefinition AND 'concepts' IN $scopes))
+                  AND ($category IS NULL OR n.category = $category
+                    OR (n:SDAMetricDefinition AND $category IN coalesce(n.evidence_categories, [])))) AS visible
               UNION
               WITH seed
               MATCH (seed:SDATable)-[:HAS_DOCUMENT]->(:SDADocument {generation:$generation})-[:HAS_CHUNK]->(n:SDAChunk {generation:$generation})
@@ -2824,7 +2867,7 @@ def _search_with_meta(
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
                 null AS mapping_target, 'structural' AS row_kind,
-                (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)) AS visible
+                ('docs' IN $scopes AND ($category IS NULL OR n.category = $category)) AS visible
               UNION
               WITH seed
               MATCH (seed:SDAChunk)<-[:HAS_CHUNK]-(:SDADocument {generation:$generation})<-[:HAS_DOCUMENT]-(n:SDATable {generation:$generation})
@@ -2832,7 +2875,7 @@ def _search_with_meta(
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
                 null AS mapping_target, 'structural' AS row_kind,
-                (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes) OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)) AND ($category IS NULL OR n.category = $category)) AS visible
+                ('tables' IN $scopes AND ($category IS NULL OR n.category = $category)) AS visible
               UNION
               WITH seed
               MATCH (seed:SDAConcept {generation:$generation})-[m:MAPS_TO]->(n:SDAEntity {generation:$generation})
@@ -2961,10 +3004,10 @@ def _search_with_meta(
             {**item, "concept_matches": graph_matches.get(item["ref"], [])}
             for _, item in sorted(candidates.values(), key=lambda pair: pair[0])
         ]
-    if scope == "tables":
+    if scope in {"tables", "metrics"}:
         for source in ("exact", "alias", "fulltext", "vector"):
             sources[source] = [
-                item for item in sources[source] if item["ref"].startswith("table:")
+                item for item in sources[source] if _item_in_scopes(item, scopes)
             ]
     weights = {**SOURCE_WEIGHTS, "graph": 1.5} if scope == "tables" else SOURCE_WEIGHTS
     fusion_limit = (
@@ -3044,6 +3087,12 @@ def _search_with_meta(
         outcome, project_id=project.project_id, scope=scope
     )
     final_hits = mark_ambiguity(results, query)[:top_k]
+    for hit in final_hits:
+        if hit["type"] == "metric" and isinstance(hit.get("grain_json"), str):
+            try:
+                hit["grain"] = json.loads(hit["grain_json"])
+            except json.JSONDecodeError:
+                logger.warning("Invalid metric grain JSON for %s", hit["ref"])
     return SearchResult(
         hits=final_hits,
         project_id=project.project_id,

@@ -187,6 +187,7 @@ class OverrideApplyResult:
     records: list[Record]
     stale_overrides: list[dict[str, str]] = field(default_factory=list)
     applied_count: int = 0
+    materialized_metrics: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1211,29 +1212,41 @@ def apply_overrides_detailed(
 
     from .knowledge import reference
 
+    materialized_metrics = {}
     for key, entry in valid_metrics.items():
-        ref = f"metric:{key}"
+        # Legacy keys may be arbitrary display text. Escape them into a stable
+        # ref outside the canonical slug namespace and retain the key for recall.
+        ref = (
+            f"metric:{key}"
+            if _SLUG_PATTERN.fullmatch(key)
+            else ("metric:legacy:" + hashlib.sha256(key.encode()).hexdigest())
+        )
         existing = metrics_by_ref.get(ref)
-        if "concept_ref" not in entry:
-            if existing is not None and "evidence" in entry:
+        if "concept_ref" not in entry and existing is not None:
+            if "evidence" in entry:
                 existing.data.update(evidence=entry["evidence"], source="overrides")
                 _attach_override_source(existing)
             continue
-        concept_ref = f"concept:{entry['concept_ref']}"
+        concept_ref = (
+            f"concept:{entry['concept_ref']}" if "concept_ref" in entry else None
+        )
         reason = None
         if not _SLUG_PATTERN.fullmatch(key):
             reason = f"Metric key '{key}' must be an ASCII slug"
         elif entry.get("dialect") not in _METRIC_DEFINITION_DIALECTS:
             reason = "方言暂不支持生成指标定义"
-        elif concept_ref not in concepts_by_ref:
+        elif concept_ref and concept_ref not in concepts_by_ref:
             reason = f"Concept {concept_ref} not found"
-        if reason:
+        if reason and existing is not None:
             stale_overrides.append({"kind": "metric", "key": key, "reason": reason})
             continue
+        if existing is None and (reason or not concept_ref):
+            materialized_metrics[key] = ref
         metric_data: dict[str, Any] = {
             attr: entry[attr]
             for attr in (
                 "name",
+                "description",
                 "expression",
                 "dialect",
                 "filters",
@@ -1242,7 +1255,15 @@ def apply_overrides_detailed(
             )
             if attr in entry
         }
-        metric_data.update(ref=ref, concept_ref=concept_ref, source="overrides")
+        # Keep the legacy source dialect, including an unspecified dialect.
+        # Inventing an engine dialect would change the meaning of an approved expression.
+        metric_data.update(
+            ref=ref, dialect=entry.get("dialect") or "", source="overrides"
+        )
+        if concept_ref:
+            metric_data["concept_ref"] = concept_ref
+        if not _SLUG_PATTERN.fullmatch(key):
+            metric_data["legacy_key"] = key
         if existing is not None:
             metric_data = {**existing.data, **metric_data}
         if "table" in entry or "tables" in entry:
@@ -1287,10 +1308,17 @@ def apply_overrides_detailed(
             )
         )
 
+    if materialized_metrics:
+        logger.info(
+            "Materialized document-only metrics project=%s inventory=%s",
+            project_id,
+            json.dumps(materialized_metrics, ensure_ascii=False, sort_keys=True),
+        )
     return OverrideApplyResult(
         records=copied,
         stale_overrides=stale_overrides,
         applied_count=applied_count,
+        materialized_metrics=materialized_metrics,
     )
 
 

@@ -10525,8 +10525,9 @@ export interface operations {
         parameters: {
             query: {
                 query: string;
-                scope?: "tables" | "fields" | "docs" | "tasks" | "concepts" | "all";
+                scope?: "tables" | "fields" | "docs" | "tasks" | "concepts" | "metrics" | "all";
                 top_k?: number;
+                /** @description Valid with docs or all. With all, metrics match categories of fresh direct document evidence. */
                 category?: string | null;
                 project?: string | null;
             };
