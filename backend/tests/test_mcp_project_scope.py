@@ -19,6 +19,8 @@ TOOL_ARGUMENTS = {
     "list_categories": {},
     "read_category_index": {"category": "metrics"},
     "read_document": {"doc_id": "document:metrics/sales.md"},
+    "read_concept": {"ref": "concept:orders"},
+    "read_metric": {"ref": "metric:order-count"},
     "get_lineage": {"table": "shop.orders", "direction": "up", "depth": 1},
     "read_task_sql": {"task_id": "task-1"},
     "validate_sql": {"sql": "SELECT 1"},

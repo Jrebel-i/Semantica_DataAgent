@@ -116,6 +116,8 @@ def test_skill_source_is_a_valid_agent_skill():
         "read_category_index",
         "search_knowledge",
         "read_document",
+        "read_concept",
+        "read_metric",
         "describe_tables",
         "sample_table_data",
         "propose_query",

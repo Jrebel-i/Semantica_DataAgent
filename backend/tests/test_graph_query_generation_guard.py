@@ -91,6 +91,10 @@ WHITELIST = (
         reason="全文索引读指针按索引名全局共享，与知识代无关。",
     ),
     Exemption(
+        query="MATCH (route:{} {name:$knowledge_v3}) REMOVE route.drain_pending",
+        reason="共享全文索引切读后的排空标记，与知识代无关。",
+    ),
+    Exemption(
         query="MERGE (route:{} {name:$index})",
         reason="全文索引升级发布全局读指针，与知识代无关。",
     ),

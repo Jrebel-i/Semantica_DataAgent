@@ -28,6 +28,8 @@ WAREHOUSE_TOOLS = {
     "list_categories",
     "read_category_index",
     "read_document",
+    "read_concept",
+    "read_metric",
     "get_lineage",
     "read_task_sql",
     "validate_sql",

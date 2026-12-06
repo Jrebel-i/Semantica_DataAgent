@@ -69,6 +69,22 @@ class ConceptMetric(BaseModel):
     )
 
 
+class MetricDetail(BaseModel):
+    ref: str
+    name: str
+    description: str | None = None
+    concept_ref: str | None = None
+    expression: str
+    dialect: str
+    grain: str | dict[str, Any] | None = None
+    dependencies: dict[str, Any] | None = None
+    table_refs: list[str] = Field(default_factory=list)
+    fields: list[str] = Field(default_factory=list)
+    evidence: list[EvidenceDeclaration] = Field(
+        default_factory=list, exclude_if=lambda value: not value
+    )
+
+
 def _metric_grain(metric: dict[str, Any]) -> str | dict[str, Any] | None:
     stored_json = metric.get("grain_json")
     if isinstance(stored_json, str):
@@ -80,6 +96,19 @@ def _metric_grain(metric: dict[str, Any]) -> str | dict[str, Any] | None:
         if validator.evolve(schema={"$ref": "#/$defs/GrainObject"}).is_valid(grain):
             return grain
     return metric.get("grain")
+
+
+def _metric_dependencies(metric: dict[str, Any]) -> dict[str, Any] | None:
+    stored_json = metric.get("dependencies_json")
+    if not isinstance(stored_json, str):
+        return None
+    try:
+        dependencies = json.loads(stored_json)
+    except json.JSONDecodeError as exc:
+        raise ValueError("Invalid metric dependencies") from exc
+    if not isinstance(dependencies, dict):
+        raise TypeError("Invalid metric dependencies")
+    return dependencies
 
 
 class ConceptDocument(BaseModel):
@@ -151,6 +180,14 @@ RETURN c {.ref, .name, .description, .synonyms, .source,
        collect(DISTINCT doc {.ref, name: coalesce(doc.path, doc.ref)}) AS documents
 """
 
+_METRIC_DETAIL = """
+MATCH (metric:SDAMetricDefinition {generation: $generation, ref: $ref})
+RETURN metric {.ref, .name, .description, .concept_ref, .expression, .dialect,
+    .grain, .grain_json, .dependencies_json, .table_refs,
+    evidence: [(metric)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]
+} AS metric
+"""
+
 
 @router.get("/api/v1/concepts", response_model=ConceptList)
 def list_concepts(
@@ -201,18 +238,13 @@ def _evidence(owner: dict) -> list[EvidenceDeclaration]:
     )
 
 
-@router.get("/api/v1/concepts/{ref}", response_model=ConceptDetail)
-def concept_detail(
-    _: Annotated[str, Depends(current_user)],
-    scope: Annotated[ProjectContext, Depends(_warehouse_scope)],
-    ref: str,
-) -> ConceptDetail:
+def get_concept_detail(scope: ProjectContext, ref: str) -> ConceptDetail:
     store = knowledge.read_graph(scope.values)
     rows = knowledge.execute(
         store, _CONCEPT_DETAIL, {"generation": scope.generation, "ref": ref}
     )
     if not rows:
-        raise HTTPException(status_code=404, detail="Concept not found")
+        raise LookupError("Concept not found")
     row = rows[0]
     concept = row["concept"]
     metrics = [
@@ -242,4 +274,60 @@ def concept_detail(
             (ConceptDocument.model_validate(doc) for doc in row["documents"]),
             key=lambda doc: (doc.name, doc.ref),
         ),
+    )
+
+
+@router.get("/api/v1/concepts/{ref}", response_model=ConceptDetail)
+def concept_detail(
+    _: Annotated[str, Depends(current_user)],
+    scope: Annotated[ProjectContext, Depends(_warehouse_scope)],
+    ref: str,
+) -> ConceptDetail:
+    try:
+        return get_concept_detail(scope, ref)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+def get_metric_detail(scope: ProjectContext, ref: str) -> MetricDetail:
+    store = knowledge.read_graph(scope.values)
+    rows = knowledge.execute(
+        store, _METRIC_DETAIL, {"generation": scope.generation, "ref": ref}
+    )
+    if not rows:
+        raise LookupError("Metric not found")
+    metric = rows[0]["metric"]
+    dependencies = _metric_dependencies(metric)
+    stored_table_refs = metric.get("table_refs")
+    table_refs = (
+        dependencies.get("table_refs")
+        if dependencies is not None
+        else stored_table_refs
+    )
+    if not table_refs:
+        table_refs = stored_table_refs
+    field_refs = dependencies.get("field_refs", {}) if dependencies else {}
+    fields = {
+        field_ref
+        for owner in field_refs.values()
+        if isinstance(owner, (list, tuple, set, frozenset))
+        for field_ref in owner
+        if isinstance(field_ref, str)
+    }
+    return MetricDetail(
+        ref=metric["ref"],
+        name=metric["ref"] if metric.get("name") is None else metric["name"],
+        description=metric.get("description"),
+        concept_ref=metric.get("concept_ref"),
+        expression=metric["expression"],
+        dialect=metric["dialect"],
+        grain=_metric_grain(metric),
+        dependencies=dependencies,
+        table_refs=sorted(
+            {ref for ref in table_refs if isinstance(ref, str)}
+            if isinstance(table_refs, (list, tuple, set, frozenset))
+            else set()
+        ),
+        fields=sorted(fields),
+        evidence=_evidence(metric),
     )

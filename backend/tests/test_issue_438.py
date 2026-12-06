@@ -18,6 +18,7 @@ def _one(hits):
 
 class Stores:
     def __init__(self):
+        self.metric_alias = []
         self.concepts = []
         self.fulltext = []
         self.vectors = []
@@ -65,6 +66,10 @@ class Stores:
                     },
                 }
             )
+        if "'metric_alias' AS source" in query and "metrics" in scopes:
+            rows.extend(
+                {"source": "metric_alias", "item": item} for item in self.metric_alias
+            )
         fulltext = query.split("YIELD node, score", 1)[1]
         rows.extend(
             {"source": "fulltext", "item": item}
@@ -81,6 +86,7 @@ class Stores:
         return item["ref"].split(":")[0] + "s" in scopes
 
     def search(self, **kwargs):
+        self.vector_filter = kwargs["filter"]
         return [
             [
                 {"entity": {"metadata": item}}
@@ -311,3 +317,62 @@ def test_every_scope_respects_the_round_trip_budget(stores, scope):
     knowledge.search("订单", scope, 5)
     after = knowledge.round_trip_counts()
     assert sum(after[kind] - count for kind, count in before.items()) <= 5
+
+
+def test_metric_search_uses_all_candidate_pools_with_generation_filter(stores):
+    metric = {
+        "ref": "metric:booking-count",
+        "grain_json": '{"entity_keys":[],"time":null}',
+    }
+    stores.exact = [metric]
+    stores.fulltext = [metric]
+    stores.vectors = [metric]
+    stores.neighbors = [{"item": metric, "seed_ref": metric["ref"]}]
+    stores.metric_alias = [metric]
+
+    hit = _one(table_api.search_knowledge("metric:booking-count", "metrics"))
+    assert hit["type"] == "metric"
+    assert hit["ref"] == metric["ref"]
+    assert hit["sources"] == ["exact", "alias", "fulltext", "vector", "graph"]
+    assert hit["grain"] == {"entity_keys": [], "time": None}
+
+    lexical, graph = (query for query, _ in stores.queries)
+    fulltext = lexical.split("YIELD node, score", 1)[1]
+    assert fulltext.index("node.generation = $generation") < fulltext.index("LIMIT")
+    assert fulltext.index("$category IN") < fulltext.index("LIMIT")
+    assert "node:SDAMetricDefinition" in fulltext
+    assert "HAS_METRIC" in graph and "DEPENDS_ON" in graph
+    assert 'metadata["generation"] == "g"' in stores.vector_filter
+
+
+def test_metric_scope_rejects_category(stores):
+    with pytest.raises(ValueError, match="category requires"):
+        knowledge.search("booking", "metrics", 5, category="rules")
+    assert stores.queries == []
+
+
+def test_metric_alias_does_not_masquerade_as_exact_in_all_scope(stores):
+    metric = {"ref": "metric:orders", "name": "orders"}
+    stores.exact = [TABLE]
+    stores.metric_alias = [metric]
+
+    hits = table_api.search_knowledge("orders", "all")
+    assert [hit["ref"] for hit in hits] == [TABLE["ref"], metric["ref"]]
+    by_ref = {hit["ref"]: hit for hit in hits}
+    assert by_ref[TABLE["ref"]]["sources"] == ["exact"]
+    assert by_ref[metric["ref"]]["sources"] == ["alias"]
+
+
+def test_exact_branch_orders_before_limit(stores):
+    knowledge.search("orders", "all", 5)
+    lexical = stores.queries[0][0]
+    exact_branch = lexical.split("UNION ALL", 1)[0]
+    assert exact_branch.index("ORDER BY n.ref") < exact_branch.index("LIMIT")
+
+
+def test_category_all_filters_metric_vectors_by_evidence(stores):
+    knowledge.search("booking", "all", 5, category="规则")
+    assert 'metadata["scope"] == "metrics"' in stores.vector_filter
+    assert (
+        'json_contains(metadata["evidence_categories"], "规则")' in stores.vector_filter
+    )

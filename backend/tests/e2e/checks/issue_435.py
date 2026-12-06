@@ -69,13 +69,17 @@ def check_concept_vectors(ctx):
                 f"wrong Concept vector inventory in {old}: {refs}",
             )
             ctx.require(
-                {ref: scope for ref, scope in before.items() if ref not in refs}
+                {
+                    ref: scope
+                    for ref, scope in before.items()
+                    if ref not in refs | {METRIC}
+                }
                 == baseline,
                 f"legacy vector IDs or scopes changed in {old}",
             )
             ctx.require(
-                full["counts"]["embedding_cache_misses"] == len(refs),
-                f"full build {full['id']} should embed only the new Concepts: {full['counts']}",
+                full["counts"]["embedding_cache_misses"] == len(refs) + 1,
+                f"full build {full['id']} should embed only the new ontology nodes: {full['counts']}",
             )
 
             _set_retention(ctx, 1)

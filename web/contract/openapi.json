@@ -18823,6 +18823,7 @@
                 "docs",
                 "tasks",
                 "concepts",
+                "metrics",
                 "all"
               ],
               "title": "Scope",
@@ -18842,6 +18843,7 @@
             }
           },
           {
+            "description": "Valid with docs or all. With all, metrics match categories of fresh direct document evidence.",
             "in": "query",
             "name": "category",
             "required": false,
@@ -18854,6 +18856,7 @@
                   "type": "null"
                 }
               ],
+              "description": "Valid with docs or all. With all, metrics match categories of fresh direct document evidence.",
               "title": "Category"
             }
           },

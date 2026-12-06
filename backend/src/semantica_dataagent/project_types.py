@@ -19,6 +19,8 @@ TOOL_PROJECT_TYPES: dict[str, tuple[str, ...]] = {
     "list_categories": (WAREHOUSE, DOCUMENT),
     "read_category_index": (WAREHOUSE, DOCUMENT),
     "read_document": (WAREHOUSE, DOCUMENT),
+    "read_concept": (WAREHOUSE,),
+    "read_metric": (WAREHOUSE,),
     "get_lineage": (WAREHOUSE,),
     "read_task_sql": (WAREHOUSE,),
     "validate_sql": (WAREHOUSE,),
