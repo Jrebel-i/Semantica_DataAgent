@@ -456,8 +456,9 @@ def test_empty_database_has_one_migration_head_and_unique_chunk_identity(
     from semantica_dataagent.cli import _migration_config
 
     configure(tmp_path, monkeypatch)
-    head = ScriptDirectory.from_config(_migration_config()).get_current_head()
-    assert head is not None
+    heads = ScriptDirectory.from_config(_migration_config()).get_heads()
+    assert len(heads) == 1, heads
+    (head,) = heads
     with sqlite3.connect(tmp_path / "app.db") as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
             (head,)

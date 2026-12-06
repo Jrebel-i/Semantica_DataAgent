@@ -83,7 +83,7 @@ class ContextItem(BaseModel):
 class PendingItem(BaseModel):
     id: str
     target_slug: str
-    action: Literal["create", "update"]
+    action: Literal["create", "update", "deprecate"]
 
 
 class ChunkCandidates(BaseModel):
@@ -144,6 +144,11 @@ def legacy_concepts(known_concepts, limit):
                 :128
             ],
             "name": scrub_document_model_text(item["name"])[:100],
+            **(
+                {"description": scrub_document_model_text(item["description"])[:500]}
+                if item.get("description")
+                else {}
+            ),
         }
         for item in known_concepts[:limit]
     ]
@@ -201,13 +206,15 @@ def _pending(project_id, doc_ref):
         if kind not in {"concept", "metric"} or not slug:
             continue
         original = yaml.safe_load(row.original) or {}
+        details = trigger.get("reconciliation")
+        action = details.get("action") if isinstance(details, dict) else None
+        if action not in ("create", "update", "deprecate"):
+            action = "update" if slug in (original.get(f"{kind}s") or {}) else "create"
         items.append(
             PendingItem(
                 id=row.id,
                 target_slug=scrub_document_model_text(slug)[:128],
-                action="update"
-                if slug in (original.get(f"{kind}s") or {})
-                else "create",
+                action=action,
             )
         )
     return items

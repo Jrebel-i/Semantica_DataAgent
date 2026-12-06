@@ -5221,6 +5221,12 @@ def document_discovery(env, monkeypatch):
     def execute(_store, query, params):
         if "SDAReconciliationBackfill" in query:
             return []
+        if "AS definition" in query:
+            if params["target"] == "concept:orders":
+                return [
+                    {"definition": {"name": "订单", "description": "按全部订单计数"}}
+                ]
+            return []
         if "SDAChunk" in query:
             assert params["generation"] == "doc_test"
             selected = [
@@ -5611,7 +5617,13 @@ def test_document_discovery_redacts_external_model_payload(
 
     assert _run_document_discovery(env, None)["status"] == "completed"
     (payload,) = document_model_payloads
-    assert payload.keys() == {"chunks", "sections", "concepts", "tables"}
+    assert payload.keys() == {
+        "chunks",
+        "sections",
+        "concepts",
+        "tables",
+        "evidence_locations",
+    }
     assert payload["chunks"][0].startswith("正文 ")
     assert payload["sections"][0].startswith("章节 ")
     assert payload["concepts"] and payload["tables"][0]["columns"]
@@ -6517,6 +6529,8 @@ def test_document_discovery_injects_full_context_per_document(
         assert params["generation"] == "doc_test"
         if "SDAReconciliationBackfill" in query:
             return [{"needs_reconciliation": 2}]
+        if "AS definition" in query and params["target"] == names[0]:
+            return [{"definition": {"description": "联系 owner@example.test"}}]
         if "OPTIONAL MATCH (owner:SDAEntity" in query:
             assert params["project_id"] == "default"
             if params["doc_ref"] != _DOC_REF:
@@ -6580,6 +6594,9 @@ def test_document_discovery_injects_full_context_per_document(
     (payload,) = payloads
     assert payload["concepts"] == []
     assert payload["chunk_refs"] == [row["chunk_ref"] for row in rows]
+    assert payload["effective_definitions"][names[0]] == {
+        "description": "联系 [REDACTED]"
+    }
     contexts = {part["doc_ref"]: part for part in payload["reconciliation_context"]}
     bound = contexts[_DOC_REF]
     assert {item["ref"] for item in bound["strong_bindings"]} == set(names)
@@ -6624,3 +6641,231 @@ def test_document_discovery_legacy_limit_preserves_full_slug_validation(
     assert len(payload["concepts"]) == 100
     assert all(item["slug"] != "legacy-100" for item in payload["concepts"])
     assert "reconciliation_context" not in payload
+
+
+def test_document_reconciliation_preserves_three_way_difference(document_discovery):
+    from semantica_dataagent.db import CorrectionProposal, sessions
+    from semantica_dataagent.proposal_suppression import trigger_evidence
+
+    env, rows = document_discovery
+    rows[0]["section_ref"] = f"{_DOC_REF}#section-2"
+    difference = {
+        "description": {
+            "document": "按已支付订单计数",
+            "current": "按全部订单计数",
+            "suggested": "按已支付订单计数",
+        }
+    }
+    result = _run_document_discovery(
+        env,
+        lambda _: {
+            "proposals": [
+                {
+                    "action": "update",
+                    "chunk_index": 0,
+                    "doc_ref": _DOC_REF,
+                    "section_ref": rows[0]["section_ref"],
+                    "statement": "按已支付订单计数",
+                    "difference": difference,
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {"orders": {"description": "按已支付订单计数"}},
+                    },
+                }
+            ]
+        },
+    )
+    with sessions()() as db:
+        proposal = db.query(CorrectionProposal).filter_by(target="concept:orders").one()
+        assert proposal.plan_id
+        assert trigger_evidence(proposal.gate_report)["reconciliation"] == {
+            "action": "update",
+            "statement": "按已支付订单计数",
+            "difference": difference,
+            "model_action": "update",
+            "definition_basis": "published",
+            "definition_version": trigger_evidence(proposal.gate_report)[
+                "reconciliation"
+            ]["definition_version"],
+        }
+    assert result["status"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("action", "slug", "section_matches", "route", "error"),
+    [
+        ("update", "missing", True, "ontology", "slug_not_found"),
+        ("update", "orders", False, "ontology", "evidence_not_locatable"),
+        ("create", "new", True, "md", "route_forbidden"),
+    ],
+)
+def test_document_reconciliation_records_rejection(
+    document_discovery, action, slug, section_matches, route, error
+):
+    from semantica_dataagent.db import (
+        CorrectionProposal,
+        DiscoveryPlanDecision,
+        sessions,
+    )
+
+    env, rows = document_discovery
+    rows[0]["section_ref"] = f"{_DOC_REF}#section-2"
+    _run_document_discovery(
+        env,
+        lambda _: {
+            "proposals": [
+                {
+                    "action": action,
+                    "chunk_index": 0,
+                    "doc_ref": _DOC_REF,
+                    "section_ref": rows[0]["section_ref"]
+                    if section_matches
+                    else "forged",
+                    "route": route,
+                    "statement": "按已支付订单计数",
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {slug: {"name": "已支付订单"}},
+                    },
+                }
+            ]
+        },
+    )
+    with sessions()() as db:
+        report = db.query(DiscoveryPlanDecision).one().gate_report
+        assert report["decision"] == "rejected"
+        assert report["errors"][0].startswith(error)
+        assert db.query(CorrectionProposal).count() == 0
+
+
+def test_document_reconciliation_groups_creation_noop_and_retained_text(
+    document_discovery,
+):
+    from semantica_dataagent.db import (
+        CorrectionProposal,
+        DiscoveryPlanDecision,
+        sessions,
+    )
+
+    env, rows = document_discovery
+    rows[0]["section_ref"] = f"{_DOC_REF}#section-2"
+
+    def llm(payload):
+        evidence = {
+            **payload["evidence_locations"][0],
+            "chunk_index": 0,
+            "statement": "按订单编号去重统计已创建订单",
+        }
+        return {
+            "proposals": [
+                {
+                    **evidence,
+                    "action": "create",
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {"new-orders": {"name": "新订单"}},
+                    },
+                },
+                {
+                    **evidence,
+                    "action": "create",
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {"any-orders": {"name": "全部订单"}},
+                    },
+                },
+                {**evidence, "action": "retain", "statement": "示例与说明"},
+            ]
+        }
+
+    def duplicated(payload):
+        output = llm(payload)
+        output["proposals"].append(output["proposals"][0])
+        return output
+
+    first = _run_document_discovery(env, duplicated)
+    repeat = _run_document_discovery(env, llm)
+    assert first["proposals_created"] == 2
+    assert len(set(first["proposal_ids"])) == len(first["proposal_ids"]) == 2
+    assert repeat["proposals_created"] == 0
+    with sessions()() as db:
+        proposals = db.query(CorrectionProposal).all()
+        assert {row.target for row in proposals} == {
+            "concept:new-orders",
+            "concept:any-orders",
+        }
+        (plan_id,) = {row.plan_id for row in proposals}
+        assert plan_id
+        reports = [row.gate_report for row in db.query(DiscoveryPlanDecision)]
+        retained = [
+            r
+            for r in reports
+            if r["evidence"]["reconciliation"].get("disposition")
+            == "retain_in_document"
+        ]
+        assert len(retained) == 2
+        assert all(r["proposal_id"] is None for r in retained)
+        noops = [
+            r for r in reports if r["evidence"]["reconciliation"]["action"] == "noop"
+        ]
+        assert len(noops) == 2
+        assert {
+            r["evidence"]["reconciliation"]["definition_version"] for r in noops
+        } == {f"proposal:{row.id}" for row in proposals}
+        assert all(
+            r["evidence"]["section_ref"] == rows[0]["section_ref"] for r in noops
+        )
+
+
+def test_document_reconciliation_records_invalid_metric_expression(
+    document_discovery, monkeypatch
+):
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.db import (
+        CorrectionProposal,
+        DiscoveryPlanDecision,
+        sessions,
+    )
+
+    env, rows = document_discovery
+    rows[0]["section_ref"] = f"{_DOC_REF}#section-2"
+    execute = knowledge.execute
+
+    def graph(store, query, params):
+        if "AS definition" in query and params["target"] == "metric:orders":
+            return [{"definition": _DOC_METRIC | {"concept_ref": "orders"}}]
+        return execute(store, query, params)
+
+    monkeypatch.setattr(knowledge, "execute", graph)
+    _run_document_discovery(
+        env,
+        lambda payload: {
+            "proposals": [
+                {
+                    **payload["evidence_locations"][0],
+                    "action": "update",
+                    "chunk_index": 0,
+                    "statement": "按订单编号去重统计已创建订单",
+                    "difference": {
+                        "expression": {
+                            "document": "COUNT(",
+                            "current": _DOC_METRIC["expression"],
+                            "suggested": "COUNT(",
+                        }
+                    },
+                    "structured_patch": {
+                        "version": 1,
+                        "metrics": {
+                            "orders": _DOC_METRIC
+                            | {"concept_ref": "orders", "expression": "COUNT("}
+                        },
+                    },
+                }
+            ]
+        },
+    )
+    with sessions()() as db:
+        report = db.query(DiscoveryPlanDecision).one().gate_report
+        assert report["decision"] == "rejected"
+        assert report["errors"][0].startswith("invalid_expression")
+        assert db.query(CorrectionProposal).count() == 0

@@ -1132,6 +1132,7 @@ def _submit_synthesized_proposal(
         if isinstance(c, Mapping) and c.get("name") == "anti_duplication"
     ]
     extra_gate = {
+        "routing": cand.gate_report.get("routing"),
         "checks": anti_dup_checks,
         "discovery_evidence": dict(trigger_evidence),
     }
@@ -1983,10 +1984,15 @@ async def _execute_discovery_run_async(
                 if "doc_llm_batches" in documents.counts
                 else None
             )
+        recorded_ids = set(proposal_ids)
         for draft in documents.drafts:
-            if draft.proposal_id:
+            if draft.proposal_id and draft.proposal_id not in recorded_ids:
+                recorded_ids.add(draft.proposal_id)
                 proposals_created += 1
                 proposal_ids.append(draft.proposal_id)
+            elif draft.proposal_id:
+                duplicates_skipped += 1
+                continue
             elif draft.decision == "deduplicated":
                 duplicates_skipped += 1
             elif draft.decision == "rejected":

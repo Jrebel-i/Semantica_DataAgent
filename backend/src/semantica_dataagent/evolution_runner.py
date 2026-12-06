@@ -525,6 +525,7 @@ def _persist_evolution_proposal(
         "llm_rationale": candidate.reason,
     }
     extra_gate = {
+        "routing": candidate.gate_report.get("routing"),
         "checks": [
             c
             for c in (candidate.gate_report.get("checks") or [])

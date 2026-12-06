@@ -301,6 +301,22 @@ def resolve_llm_provider(
         }
 
 
+def route_decision(
+    source_type: str, model_choice: str, destination: str, reason: str
+) -> dict[str, Any]:
+    """Apply the same destination constraint to all synthesis entry points."""
+    markdown_input = source_type in {"document_discovery", "markdown_upload"}
+    allowed = ["ontology"] if markdown_input else ["md", "ontology"]
+    return {
+        "source_type": source_type,
+        "model_choice": model_choice,
+        "destination": destination,
+        "allowed_destinations": allowed,
+        "allowed": destination in allowed,
+        "reason": scrub_untrusted_text(reason),
+    }
+
+
 def _build_system_prompt(allow_multi: bool) -> str:
     base = (
         "你是企业级数仓语义知识库演进与纠错专家。请根据输入的脱敏上下文（项目类型、表与字段元数据、"
@@ -1566,6 +1582,7 @@ def _build_single_candidate(
     description_hint: str,
 ) -> SynthesizedProposal:
     route = str(item.get("route") or "").strip().lower()
+    model_route = route
     raw_target = str(item.get("target") or explicit_target or "").strip()
     reason = (
         str(item.get("reason") or "").strip()
@@ -1803,6 +1820,16 @@ def _build_single_candidate(
         }
     )
 
+    routing = route_decision(
+        source_type,
+        model_route or route,
+        "ontology" if target_kind == "override" else "md",
+        reason,
+    )
+    gate_dict["routing"] = routing
+    if not routing["allowed"]:
+        gate_dict["passed"] = False
+        gate_dict.setdefault("errors", []).append("入口不允许写入选定目的地")
     evidence = {
         "source_type": source_type,
         "summary_reason": reason,
@@ -1870,6 +1897,7 @@ def _merge_synthesized_overrides(
         target_kind="override",
         project_id=project_id,
     ).to_dict()
+    gate["routing"] = previous.gate_report["routing"]
     if not gate["passed"]:
         return replace(candidate, gate_report=gate)
 
@@ -1904,17 +1932,19 @@ def _merge_synthesized_overrides(
     )
 
 
-def _scrub_json_value(value: Any) -> Any:
+def scrub_evidence(
+    value: Any, scrub_text: Callable[[str], str] = scrub_untrusted_text
+) -> Any:
     """Recursively scrub secrets and prompt-injection patterns across JSON-like values."""
     if isinstance(value, str):
-        return scrub_untrusted_text(value)
+        return scrub_text(value)
     if isinstance(value, Mapping):
-        return {str(k): _scrub_json_value(v) for k, v in value.items()}
+        return {str(k): scrub_evidence(v, scrub_text) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_scrub_json_value(item) for item in value]
+        return [scrub_evidence(item, scrub_text) for item in value]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return scrub_untrusted_text(str(value))
+    return scrub_text(str(value))
 
 
 def _check_intra_batch_duplicate(
@@ -2293,7 +2323,7 @@ def _synthesize_batch(
             "content": str(explicit_node.get("content") or ""),
         }
 
-    scrubbed_evidence = _scrub_json_value(raw_evidence)
+    scrubbed_evidence = scrub_evidence(raw_evidence)
     llm_context: dict[str, Any] = {
         "project_id": project_id,
         "project_type": ctx_bundle["project_type"],

@@ -513,8 +513,37 @@ class KnowledgeGap(Base):
     reviewer_name: Mapped[str | None]
 
 
+class DiscoveryPlan(Base):
+    __tablename__ = "discovery_plans"
+    __table_args__ = (
+        Index(
+            "ix_discovery_plans_project_document",
+            "project_id",
+            "document_ref",
+            "generation",
+        ),
+    )
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    event_id: Mapped[str]
+    generation: Mapped[str]
+    document_ref: Mapped[str]
+
+
+class DiscoveryPlanDecision(Base):
+    __tablename__ = "discovery_plan_decisions"
+    plan_id: Mapped[str] = mapped_column(
+        ForeignKey("discovery_plans.id", ondelete="CASCADE"), primary_key=True
+    )
+    id: Mapped[str] = mapped_column(primary_key=True)
+    gate_report: Mapped[dict] = mapped_column(JSON)
+
+
 class CorrectionProposal(Base):
     __tablename__ = "correction_proposals"
+    __table_args__ = (
+        Index("ix_correction_proposals_project_plan", "project_id", "plan_id"),
+    )
     id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid.uuid4().hex)
     project_id: Mapped[str] = mapped_column(default="default", server_default="default")
     owner_id: Mapped[str]
@@ -536,6 +565,7 @@ class CorrectionProposal(Base):
     auto_applied: Mapped[bool] = mapped_column(default=False, server_default="0")
     approval_origin: Mapped[str | None]
     batch_id: Mapped[str | None] = mapped_column(index=True)
+    plan_id: Mapped[str | None]
     original_patch: Mapped[str | None]
     structured_patch: Mapped[str | None]
     gate_report: Mapped[str | None]
