@@ -369,6 +369,7 @@ def _assert_mcp_role_matrix(client, tokens_by_role, project_id, monkeypatch):
         ListToolsRequest,
         TextContent,
     )
+
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.mcp_context import bind_mcp_context
@@ -380,6 +381,8 @@ def _assert_mcp_role_matrix(client, tokens_by_role, project_id, monkeypatch):
         "list_categories": {},
         "read_category_index": {"category": "metrics"},
         "read_document": {"doc_id": "document:metrics/orders.md"},
+        "read_concept": {"ref": "concept:orders"},
+        "read_metric": {"ref": "metric:order-count"},
         "get_lineage": {"table": "demo.orders"},
         "read_task_sql": {"task_id": "test"},
         "validate_sql": {"sql": "SELECT 1"},
