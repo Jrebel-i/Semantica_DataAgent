@@ -184,6 +184,7 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_project_context_guard.py::test_project_level_reads_only_use_the_context_entry` | `assert not ['task_stage.py:188/158: direct storage prefix '__sda_unqualified__'']`；`e47e8a4` 归档副本复跑同样失败，确认存量，待裁定是修复违规还是守护白名单放行 | #648 |
 | `backend/tests/test_semantic_overrides_concepts.py::test_plain_comment_edit_cannot_discard_concepts`（约 :636） | `assert 200 == 422`：纯文本 patch 期望 422 拒绝、实际 200 创建并 approved（gate 四项检查全过）；`3180791` 归档副本复现，确认存量，待裁定测试预期过时还是 gate 输入形态校验缺口 | #650 |
 | `backend/tests/test_discovery_probing_and_runs.py` 重试/证据范围 7 项（`test_discovery_rejected_concept_retries_only_on_real_new_evidence`、`test_discovery_tableless_chinese_concept_retries_only_with_related_growth[5 参数]`、`test_discovery_tableless_concept_evidence_stays_scoped`） | `assert 0 == 1`（重试/增长场景 `proposals_created` 未达预期）；`5e8c10e` 归档副本复现，确认存量，与演化重试语义（#528–#530 后续）相关，待裁定测试预期同步还是重试判定回归 | #652 |
+| `backend/tests/test_project_types.py::test_document_skill_contains_only_document_retrieval_guidance`、`::test_document_project_build_never_runs_ossie_even_when_globally_enabled` | 前者：文档型项目技能文本含 `propose_query`（疑 #624/#625 SKILL.md 融合引入）；后者：数仓 build 报 `Generation belongs to another project`（疑测试隔离残留）；`cfcae85` 归档副本复现，确认存量 | #657 |
 
 ## 从 LESSONS 升级的规则
 
