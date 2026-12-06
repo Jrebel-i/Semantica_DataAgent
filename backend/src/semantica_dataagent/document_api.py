@@ -124,18 +124,18 @@ def read_document(
         raise ValueError("Document not found")
     doc = rows[0]["doc"]
     sections = rows[0].get("sections", [])
+    if section is not None:
+        lines = doc["content"].splitlines()
+        start, last = section_range(lines, section)
+        first = start + 1
+    else:
+        lines = source_lines(doc["content"])
+        first, last = 1, len(lines)
     if section_ref is not None:
         if not sections:
             raise ValueError("Section instance not found")
         instance = sections[0]
         first, last = instance["line_start"], instance["line_end"]
-        lines = source_lines(doc["content"])
-    else:
-        lines = doc["content"].splitlines()
-        start, last = (
-            (0, len(lines)) if section is None else section_range(lines, section)
-        )
-        first = start + 1
     result = {
         "ref": doc["ref"],
         "category": doc["category"],

@@ -96,6 +96,7 @@ def _push_heading(stack, level, title):
     stack.append((level, title))
 
 
+_LEGACY_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
 _FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
 
 
@@ -142,7 +143,7 @@ def chunks(content, limit=900):
             result.append(
                 {
                     "content": "\n".join(pending),
-                    "section": [title for _, title in section],
+                    "section": section.copy(),
                     "start_line": start,
                     "end_line": end,
                 }
@@ -152,10 +153,11 @@ def chunks(content, limit=900):
     i = 0
     while i < len(lines):
         line = lines[i]
-        heading = _heading(line)
+        heading = _LEGACY_HEADING.match(line)
         if heading:
             flush(i)
-            _push_heading(section, *heading)
+            level = len(heading[1])
+            section = section[: level - 1] + [heading[2]]
         fence = _FENCE.match(line)
         if fence:
             flush(i)
@@ -297,7 +299,7 @@ def section_range(lines, section):
             continue
         if fence:
             continue
-        match = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
+        match = _LEGACY_HEADING.match(line)
         if not match:
             continue
         level = len(match.group(1))

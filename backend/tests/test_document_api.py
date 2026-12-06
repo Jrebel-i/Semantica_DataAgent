@@ -11,7 +11,7 @@ def test_read_section_instance_uses_parser_ranges_and_original_table(monkeypatch
     assert app.document_router is document_api.router
     ref = "document:test/table.md"
     table = "| 字段 | 描述 |\n| --- | --- |\n" + "\n".join(
-        f"| 字段{i} | {'说明' * 40} |" for i in range(35)
+        f"| 字段{i} | {'说明' * 40}\u2028备注 |" for i in range(35)
     )
     content = (
         f"# 指标 / A\r\n{table.replace(chr(10), chr(13) + chr(10))}\r\n# 指标 / A\r\n尾"
@@ -45,7 +45,13 @@ def test_read_section_instance_uses_parser_ranges_and_original_table(monkeypatch
     )
     monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
     monkeypatch.setattr(document_api.knowledge, "execute", execute)
-    assert document_api.read_document(ref).get("sections") == rows
+    full = document_api.read_document(ref)
+    assert full.get("sections") == rows
+    assert (full["content"], full["start_line"], full["end_line"]) == (
+        content.replace("\r\n", "\n"),
+        1,
+        instances[-1].line_end,
+    )
     for instance, row, body in zip(
         instances, rows, [f"# 指标 / A\n{table}", "# 指标 / A\n尾"], strict=True
     ):
@@ -62,4 +68,4 @@ def test_read_section_instance_uses_parser_ranges_and_original_table(monkeypatch
     with pytest.raises(ValueError, match="Section instance not found"):
         document_api.read_document(ref, section_ref="section:absent")
     legacy = document_api.read_document(ref, "指标 / A")
-    assert legacy["content"] == f"# 指标 / A\n{table}"
+    assert legacy["content"] == f"# 指标 / A\n{table}".replace("\u2028", "\n")

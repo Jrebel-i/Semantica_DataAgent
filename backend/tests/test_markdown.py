@@ -169,3 +169,15 @@ def test_joined_path_lookalikes_and_table_boundary_have_separate_instances():
         (["A"], 5, 5),
         (["A", "B | 比例"], 6, 7),
     ]
+
+
+def test_existing_chunk_labels_still_round_trip_through_legacy_title_lookup():
+    from semantica_dataagent.markdown import section_range
+
+    source = "# A\n### C#\n##### B\n## D\n正文"
+    lines = source.splitlines()
+    final_chunk = chunks(source)[-1]
+    assert final_chunk["section"] == ["A", "D"]
+    for chunk in chunks(source):
+        first, last = section_range(lines, " / ".join(chunk["section"]))
+        assert first < chunk["start_line"] <= chunk["end_line"] <= last
