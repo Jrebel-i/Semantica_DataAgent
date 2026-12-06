@@ -25,6 +25,15 @@
         "minLength": 1
       }
     },
+    "deprecated": {
+      "type": "boolean"
+    },
+    "deprecated_reason": {
+      "type": "string"
+    },
+    "replaced_by": {
+      "type": "string"
+    },
     "source": {
       "type": "string",
       "enum": ["overrides", "ossie", "discovery"]

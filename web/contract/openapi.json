@@ -6472,6 +6472,27 @@
             ],
             "title": "Batch Id"
           },
+          "build_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Id"
+          },
+          "change_type": {
+            "enum": [
+              "A",
+              "M",
+              "R",
+              "D"
+            ],
+            "title": "Change Type",
+            "type": "string"
+          },
           "created_at": {
             "format": "date-time",
             "title": "Created At",
@@ -6507,9 +6528,27 @@
             ],
             "title": "Message"
           },
+          "old_doc_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Old Doc Path"
+          },
           "source_commit": {
-            "title": "Source Commit",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Commit"
           },
           "stage": {
             "enum": [
@@ -6541,7 +6580,10 @@
         "required": [
           "id",
           "source_commit",
+          "build_id",
           "doc_path",
+          "change_type",
+          "old_doc_path",
           "status",
           "generation",
           "batch_id",

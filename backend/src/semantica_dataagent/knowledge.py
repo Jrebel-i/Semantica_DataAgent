@@ -101,6 +101,279 @@ def source_file_difference(previous, current, previous_generated, current_genera
     )
 
 
+def document_manifest(records, hashes, generated):
+    """Return the handwritten Markdown manifest for one successful read.
+
+    Generated indexes and adapter-owned derived documents are not source
+    documents. Only real ``.md`` files reported by the adapters participate.
+    """
+    manifest = {}
+    for record in records:
+        if record.kind != "document":
+            continue
+        source_file = record.source_file
+        source_key = record.source_key or source_file
+        if (
+            not source_file
+            or not source_file.lower().endswith(".md")
+            or source_key in generated
+            or record.data.get("generated")
+            or source_key.startswith("overrides/__derived__/")
+        ):
+            continue
+        digest = hashes.get(source_file)
+        if not digest:
+            continue
+        from .markdown import doc_ref
+
+        manifest[source_file] = {
+            "doc_ref": doc_ref(record.data["category"], record.data["path"]),
+            "sha256": digest,
+        }
+    return dict(sorted(manifest.items()))
+
+
+def legacy_document_manifest(hashes, generated, markdown_roots=()):
+    """Best-effort manifest for builds published before source_manifest existed."""
+    from .markdown import doc_ref
+
+    roots = sorted(
+        {
+            str(root).strip("/")
+            for root in markdown_roots
+            if isinstance(root, str) and str(root).strip("/")
+        },
+        key=len,
+        reverse=True,
+    )
+    manifest = {}
+    for source_file, digest in sorted(hashes.items()):
+        if (
+            not source_file.lower().endswith(".md")
+            or source_file in generated
+            or source_file.startswith("overrides/__derived__/")
+        ):
+            continue
+        relative = None
+        for root in roots:
+            prefix = root + "/"
+            if source_file.startswith(prefix):
+                relative = source_file[len(prefix) :]
+                break
+        if relative is None:
+            parts = source_file.split("/")
+            relative = "/".join(parts[1:]) if len(parts) > 1 else source_file
+        parts = relative.split("/")
+        if len(parts) < 2:
+            continue
+        category, path = parts[0], "/".join(parts[1:])
+        manifest[source_file] = {
+            "doc_ref": doc_ref(category, path),
+            "sha256": digest,
+        }
+    return manifest
+
+
+def markdown_roots_present(directory, plugins):
+    """Whether every enabled Markdown adapter root is still present.
+
+    A missing root is indistinguishable from "all documents deleted" once the
+    adapter returns an empty result, so deletion classification must not trust
+    it. Adapter read errors already abort the build before publication.
+    """
+    for category, plugin, enabled, parameters in plugins:
+        if category != "source" or not enabled:
+            continue
+        if getattr(plugin, "id", None) != "markdown":
+            continue
+        path = (parameters or {}).get("path", "knowledge")
+        if not (directory / path).is_dir():
+            return False
+    return True
+
+
+def _previous_document_manifest(previous, markdown_roots):
+    if previous is None:
+        return None
+    source_manifest = previous.get("source_manifest")
+    if source_manifest:
+        try:
+            parsed = json.loads(source_manifest)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            return parsed
+    hashes = {}
+    source_hashes = previous.get("source_hashes")
+    if source_hashes:
+        try:
+            hashes = json.loads(source_hashes)
+        except (TypeError, ValueError):
+            hashes = {}
+    generated = set()
+    generated_files = previous.get("generated_files")
+    if generated_files:
+        try:
+            generated = set(json.loads(generated_files))
+        except (TypeError, ValueError):
+            generated = set()
+    if not isinstance(hashes, dict):
+        hashes = {}
+    return legacy_document_manifest(hashes, generated, markdown_roots)
+
+
+def _manifest_event(
+    source_file, entry, change_type, *, old_source_file=None, old_entry=None
+):
+    event = {
+        "change_type": change_type,
+        "source_file": source_file,
+        "doc_ref": entry["doc_ref"],
+        "sha256": entry["sha256"],
+    }
+    if old_source_file is not None:
+        event["old_source_file"] = old_source_file
+        event["old_doc_ref"] = old_entry["doc_ref"]
+    return event
+
+
+def classify_document_changes(
+    previous, current, *, baseline=False, deletions_trusted=True
+):
+    """Classify adjacent published manifests into A/M/D/R events.
+
+    Rename is deliberately conservative: the content hash must occur exactly
+    once in both complete manifests, so copies and rename-plus-edit stay A/D.
+    """
+    previous = previous or {}
+    current = current or {}
+    changes = {
+        "baseline": bool(baseline),
+        "added": [],
+        "modified": [],
+        "deleted": [],
+        "renamed": [],
+        "pending_review": [],
+        "deletion_skip_reason": None,
+    }
+    if baseline:
+        changes["added"] = [
+            _manifest_event(path, entry, "A") for path, entry in sorted(current.items())
+        ]
+        changes["deletion_skip_reason"] = "baseline"
+        return changes
+
+    old_paths = set(previous)
+    new_paths = set(current)
+    added = new_paths - old_paths
+    deleted = old_paths - new_paths
+    modified = {
+        path
+        for path in old_paths & new_paths
+        if previous[path]["sha256"] != current[path]["sha256"]
+    }
+    changes["modified"] = [
+        _manifest_event(path, current[path], "M") for path in sorted(modified)
+    ]
+
+    if not deletions_trusted:
+        changes["added"] = [
+            _manifest_event(path, current[path], "A") for path in sorted(added)
+        ]
+        changes["deletion_skip_reason"] = "untrusted_reader_or_config"
+        return changes
+
+    old_by_hash = {}
+    new_by_hash = {}
+    for path, entry in previous.items():
+        old_by_hash.setdefault(entry["sha256"], []).append(path)
+    for path, entry in current.items():
+        new_by_hash.setdefault(entry["sha256"], []).append(path)
+
+    renamed_new = set()
+    renamed_old = set()
+    for digest in sorted(set(old_by_hash) & set(new_by_hash)):
+        old_group = old_by_hash[digest]
+        new_group = new_by_hash[digest]
+        old = old_group[0]
+        new = new_group[0]
+        if (
+            len(old_group) == 1
+            and len(new_group) == 1
+            and old in deleted
+            and new in added
+        ):
+            changes["renamed"].append(
+                _manifest_event(
+                    new,
+                    current[new],
+                    "R",
+                    old_source_file=old,
+                    old_entry=previous[old],
+                )
+            )
+            renamed_old.add(old)
+            renamed_new.add(new)
+        elif set(old_group) & deleted and set(new_group) & added:
+            changes["pending_review"].append(
+                {
+                    "sha256": digest,
+                    "deleted": sorted(set(old_group) & deleted),
+                    "added": sorted(set(new_group) & added),
+                }
+            )
+
+    changes["added"] = [
+        _manifest_event(path, current[path], "A")
+        for path in sorted(added - renamed_new)
+    ]
+    changes["deleted"] = [
+        _manifest_event(path, previous[path], "D")
+        for path in sorted(deleted - renamed_old)
+    ]
+    changes["renamed"].sort(key=lambda event: event["source_file"])
+    changes["pending_review"].sort(key=lambda item: item["sha256"])
+    return changes
+
+
+def rewrite_document_refs(records, aliases):
+    """Follow document rename aliases through concept references and evidence."""
+    if not aliases:
+        return records
+
+    def resolve(doc_ref):
+        seen = set()
+        while doc_ref in aliases and doc_ref not in seen:
+            seen.add(doc_ref)
+            doc_ref = aliases[doc_ref]
+        return doc_ref
+
+    rewritten = []
+    for record in records:
+        if record.kind not in _ONTOLOGY_KINDS:
+            rewritten.append(record)
+            continue
+        data = record.data
+        changed = False
+        if record.kind == "concept" and data.get("references"):
+            references = [resolve(ref) for ref in data["references"]]
+            if references != data["references"]:
+                data = {**data, "references": references}
+                changed = True
+        if data.get("evidence"):
+            evidence = [
+                {**entry, "doc_ref": resolve(entry["doc_ref"])}
+                if isinstance(entry, Mapping) and "doc_ref" in entry
+                else entry
+                for entry in data["evidence"]
+            ]
+            if evidence != data["evidence"]:
+                data = {**data, "evidence": evidence}
+                changed = True
+        rewritten.append(replace(record, data=data) if changed else record)
+    return rewritten
+
+
 DEFAULT_INCREMENTAL_FALLBACK_THRESHOLD = 0.20
 
 
@@ -729,6 +1002,52 @@ def execute(store, query, parameters):
     return result["records"]
 
 
+_EVIDENCE_OWNERS = """
+MATCH (e:SDAEvidence {generation:$generation, project_id:$project_id})
+WHERE e.doc_ref IN $doc_refs
+OPTIONAL MATCH (owner:SDAEntity {generation:$generation, project_id:$project_id})
+WHERE owner.ref = e.owner_ref
+RETURN DISTINCT e.owner_ref AS owner_ref, e.doc_ref AS doc_ref, owner.name AS name
+"""
+
+
+def evidence_owners(values, generation, project_id, doc_refs):
+    """Owners whose evidence declarations point at the given deleted documents."""
+    refs = [ref for ref in doc_refs if isinstance(ref, str) and ref]
+    if not refs:
+        return {}
+    store = graph(values)
+    try:
+        rows = execute(
+            store,
+            _EVIDENCE_OWNERS,
+            {
+                "generation": generation,
+                "project_id": project_id,
+                "doc_refs": refs,
+            },
+        )
+    finally:
+        store.close()
+    owners: dict[str, list[dict]] = {ref: [] for ref in refs}
+    for row in rows:
+        owner_ref = row.get("owner_ref")
+        doc_ref = row.get("doc_ref")
+        if not isinstance(owner_ref, str) or doc_ref not in owners:
+            continue
+        kind, _, slug = owner_ref.partition(":")
+        if kind not in {"concept", "metric"} or not slug:
+            continue
+        entry = {
+            "owner_ref": owner_ref,
+            "owner_kind": kind,
+            "name": row.get("name") or slug,
+        }
+        if entry not in owners[doc_ref]:
+            owners[doc_ref].append(entry)
+    return owners
+
+
 KnownCardinality = Literal["one_to_one", "one_to_many", "many_to_one", "many_to_many"]
 KNOWN_CARDINALITIES = get_args(KnownCardinality)
 
@@ -1350,6 +1669,42 @@ def _run_stages_and_reconcile(
     _record_log(build_id, logs, "relationships", "Reconciled relationships")
 
 
+def _register_published_document_changes(
+    project, values, generation, build_id, changes, logs
+):
+    from . import corrections, upload_extraction
+
+    with sessions().begin() as db:
+        build = db.get(Build, build_id)
+        requester_id = upload_extraction.resolve_event_requester(
+            db, project.project_id, build.triggered_by
+        )
+        upload_extraction.register_manifest_changes(
+            db,
+            project_id=project.project_id,
+            build_id=build_id,
+            changes=changes,
+            requester_id=requester_id,
+        )
+    deleted = changes.get("deleted") or []
+    if not deleted:
+        return
+    owners = evidence_owners(
+        values,
+        generation,
+        project.project_id,
+        [event["doc_ref"] for event in deleted],
+    )
+    corrections.record_source_deletions(
+        project_id=project.project_id,
+        build_id=build_id,
+        actor_id=requester_id,
+        deleted=[
+            {**event, "owners": owners.get(event["doc_ref"], [])} for event in deleted
+        ],
+    )
+
+
 def run_build(build_id):
     status, counts, error = "failed", {}, None
     failures = []
@@ -1426,6 +1781,108 @@ def run_build(build_id):
                 build.generation = generation
             build.config_hash = config_hash
         records, hashes, commit, adapter_stats = read_sources(values, plugins)
+        current_manifest = document_manifest(
+            records,
+            hashes,
+            {r.source_key for r in records if r.source_key and r.data.get("generated")},
+        )
+        with sessions()() as db:
+            previous_row = (
+                db.query(Build)
+                .filter(
+                    Build.id < build_id,
+                    Build.project_id == project.project_id,
+                    Build.status == "succeeded",
+                    Build.source_hashes.is_not(None),
+                )
+                .order_by(Build.id.desc())
+                .first()
+            )
+            previous_publication = (
+                {
+                    "source_manifest": previous_row.source_manifest,
+                    "source_hashes": previous_row.source_hashes,
+                    "generated_files": previous_row.generated_files,
+                    "config_hash": previous_row.config_hash,
+                }
+                if previous_row is not None
+                else None
+            )
+        markdown_roots = [
+            str((parameters or {}).get("path", "knowledge")).strip("/")
+            for category, plugin, enabled, parameters in plugins
+            if category == "source"
+            and enabled
+            and getattr(plugin, "id", None) == "markdown"
+        ]
+        previous_manifest = _previous_document_manifest(
+            previous_publication, markdown_roots
+        )
+        deletions_trusted = (
+            previous_publication is not None
+            and markdown_roots_present(project.source_directory, plugins)
+            and (
+                not previous_publication.get("config_hash")
+                or previous_publication["config_hash"] == config_hash
+            )
+        )
+        manifest_changes = classify_document_changes(
+            previous_manifest,
+            current_manifest,
+            baseline=previous_publication is None,
+            deletions_trusted=deletions_trusted,
+        )
+        with sessions()() as db:
+            earlier_changes = [
+                row[0]
+                for row in db.query(Build.document_changes)
+                .filter(
+                    Build.id < build_id,
+                    Build.project_id == project.project_id,
+                    Build.status == "succeeded",
+                    Build.document_changes.is_not(None),
+                )
+                .all()
+            ]
+        rename_aliases: dict[str, str] = {}
+        current_doc_refs = {entry["doc_ref"] for entry in current_manifest.values()}
+        for raw_changes in earlier_changes:
+            try:
+                earlier = json.loads(raw_changes)
+            except (TypeError, ValueError):
+                continue
+            for event in (
+                earlier.get("renamed", ()) if isinstance(earlier, dict) else ()
+            ):
+                old_ref = event.get("old_doc_ref")
+                new_ref = event.get("doc_ref")
+                if (
+                    isinstance(old_ref, str)
+                    and isinstance(new_ref, str)
+                    and old_ref not in current_doc_refs
+                ):
+                    rename_aliases[old_ref] = new_ref
+        rename_aliases.update(
+            {
+                event["old_doc_ref"]: event["doc_ref"]
+                for event in manifest_changes["renamed"]
+            }
+        )
+        _record_log(
+            build_id,
+            logs,
+            "manifest",
+            "Documents: "
+            f"{len(manifest_changes['added'])} added, "
+            f"{len(manifest_changes['modified'])} modified, "
+            f"{len(manifest_changes['renamed'])} renamed, "
+            f"{len(manifest_changes['deleted'])} deleted"
+            + (
+                f" (deletions skipped: {manifest_changes['deletion_skip_reason']})"
+                if manifest_changes["deletion_skip_reason"]
+                else ""
+            ),
+        )
         source_count = len(records)
         records, filtered_targets = filter_source_records(records, filters)
         filtered = source_count - len(records)
@@ -1443,6 +1900,7 @@ def run_build(build_id):
         else:
             records = table_stage.apply_overrides(records, project.project_id)
         records, filtered_ontology_count = filter_ontology(records, filtered_targets)
+        records = rewrite_document_refs(records, rename_aliases)
         filtered += filtered_ontology_count
         if stale_overrides:
             _record_log(
@@ -1479,6 +1937,12 @@ def run_build(build_id):
             build = db.get(Build, build_id)
             build.source_commit = commit
             build.source_hashes = json.dumps(hashes, sort_keys=True)
+            build.source_manifest = json.dumps(
+                current_manifest, sort_keys=True, ensure_ascii=False
+            )
+            build.document_changes = json.dumps(
+                manifest_changes, sort_keys=True, ensure_ascii=False
+            )
             build.entity_hashes = json.dumps(current_entity_hashes, sort_keys=True)
             build.dimension_tables = json.dumps(dimensions, sort_keys=True)
             build.generated_files = json.dumps(sorted(generated))
@@ -1916,6 +2380,23 @@ def run_build(build_id):
             published = True
             new_values = None
         if published:
+            try:
+                _register_published_document_changes(
+                    project,
+                    values,
+                    generation,
+                    build_id,
+                    manifest_changes,
+                    logs,
+                )
+            except Exception as exc:  # noqa: BLE001 - published snapshot stays valid
+                _record_log(
+                    build_id,
+                    logs,
+                    "manifest",
+                    f"Document change registration failed: {exc}",
+                    "error",
+                )
             try:
                 prune_generations(values)
             except Exception as exc:  # noqa: BLE001 - retain metadata for retry

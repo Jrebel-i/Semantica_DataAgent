@@ -47,6 +47,9 @@
       "type": "string"
     },
     "description": { "type": "string" },
+    "deprecated": { "type": "boolean" },
+    "deprecated_reason": { "type": "string" },
+    "replaced_by": { "type": "string" },
     "concept_ref": {
       "type": "string",
       "pattern": "^concept:[a-z0-9][a-z0-9_-]*$",

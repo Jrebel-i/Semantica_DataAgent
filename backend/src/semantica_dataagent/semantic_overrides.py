@@ -1215,8 +1215,18 @@ def apply_overrides_detailed(
         ref = f"metric:{key}"
         existing = metrics_by_ref.get(ref)
         if "concept_ref" not in entry:
-            if existing is not None and "evidence" in entry:
-                existing.data.update(evidence=entry["evidence"], source="overrides")
+            updates = {
+                attr: entry[attr]
+                for attr in (
+                    "evidence",
+                    "deprecated",
+                    "deprecated_reason",
+                    "replaced_by",
+                )
+                if attr in entry
+            }
+            if existing is not None and updates:
+                existing.data.update(updates, source="overrides")
                 _attach_override_source(existing)
             continue
         concept_ref = f"concept:{entry['concept_ref']}"
@@ -1239,6 +1249,9 @@ def apply_overrides_detailed(
                 "filters",
                 "grain",
                 "evidence",
+                "deprecated",
+                "deprecated_reason",
+                "replaced_by",
             )
             if attr in entry
         }

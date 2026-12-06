@@ -456,10 +456,11 @@ def test_empty_database_has_one_migration_head_and_unique_chunk_identity(
     from semantica_dataagent.cli import _migration_config
 
     configure(tmp_path, monkeypatch)
-    assert ScriptDirectory.from_config(_migration_config()).get_heads() == ["0071"]
+    head = ScriptDirectory.from_config(_migration_config()).get_current_head()
+    assert head is not None
     with sqlite3.connect(tmp_path / "app.db") as db:
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
-            ("0071",)
+            (head,)
         ]
         insert = """
             INSERT INTO document_extraction_watermarks
