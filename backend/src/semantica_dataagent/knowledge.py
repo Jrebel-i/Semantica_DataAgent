@@ -192,6 +192,9 @@ def markdown_roots_present(directory, plugins):
     return True
 
 
+_UNKNOWN_MANIFEST = object()
+
+
 def _previous_document_manifest(previous, markdown_roots):
     if previous is None:
         return None
@@ -209,16 +212,16 @@ def _previous_document_manifest(previous, markdown_roots):
         try:
             hashes = json.loads(source_hashes)
         except (TypeError, ValueError):
-            hashes = {}
+            return _UNKNOWN_MANIFEST
+    if not isinstance(hashes, dict):
+        return _UNKNOWN_MANIFEST
     generated = set()
     generated_files = previous.get("generated_files")
     if generated_files:
         try:
             generated = set(json.loads(generated_files))
         except (TypeError, ValueError):
-            generated = set()
-    if not isinstance(hashes, dict):
-        hashes = {}
+            return _UNKNOWN_MANIFEST
     return legacy_document_manifest(hashes, generated, markdown_roots)
 
 
@@ -238,7 +241,12 @@ def _manifest_event(
 
 
 def classify_document_changes(
-    previous, current, *, baseline=False, deletions_trusted=True
+    previous,
+    current,
+    *,
+    baseline=False,
+    deletions_trusted=True,
+    manifest_unknown=False,
 ):
     """Classify adjacent published manifests into A/M/D/R events.
 
@@ -261,6 +269,11 @@ def classify_document_changes(
             _manifest_event(path, entry, "A") for path, entry in sorted(current.items())
         ]
         changes["deletion_skip_reason"] = "baseline"
+        return changes
+    if manifest_unknown:
+        # A failed parse is unknown, not an empty manifest. Do not invent
+        # additions or deletions from data we could not reconstruct.
+        changes["deletion_skip_reason"] = "unreadable_previous_manifest"
         return changes
 
     old_paths = set(previous)
@@ -1669,39 +1682,31 @@ def _run_stages_and_reconcile(
     _record_log(build_id, logs, "relationships", "Reconciled relationships")
 
 
-def _register_published_document_changes(
-    project, values, generation, build_id, changes, logs
-):
+def _register_published_document_changes(db, project_id, build_id, changes, owners):
     from . import corrections, upload_extraction
 
-    with sessions().begin() as db:
-        build = db.get(Build, build_id)
-        requester_id = upload_extraction.resolve_event_requester(
-            db, project.project_id, build.triggered_by
-        )
-        upload_extraction.register_manifest_changes(
-            db,
-            project_id=project.project_id,
-            build_id=build_id,
-            changes=changes,
-            requester_id=requester_id,
-        )
+    build = db.get(Build, build_id)
+    requester_id = upload_extraction.resolve_event_requester(
+        db, project_id, build.triggered_by
+    )
+    upload_extraction.register_manifest_changes(
+        db,
+        project_id=project_id,
+        build_id=build_id,
+        changes=changes,
+        requester_id=requester_id,
+    )
     deleted = changes.get("deleted") or []
     if not deleted:
         return
-    owners = evidence_owners(
-        values,
-        generation,
-        project.project_id,
-        [event["doc_ref"] for event in deleted],
-    )
     corrections.record_source_deletions(
-        project_id=project.project_id,
+        project_id=project_id,
         build_id=build_id,
         actor_id=requester_id,
         deleted=[
             {**event, "owners": owners.get(event["doc_ref"], [])} for event in deleted
         ],
+        db=db,
     )
 
 
@@ -1818,8 +1823,10 @@ def run_build(build_id):
         previous_manifest = _previous_document_manifest(
             previous_publication, markdown_roots
         )
+        manifest_unknown = previous_manifest is _UNKNOWN_MANIFEST
         deletions_trusted = (
             previous_publication is not None
+            and not manifest_unknown
             and markdown_roots_present(project.source_directory, plugins)
             and (
                 not previous_publication.get("config_hash")
@@ -1827,10 +1834,11 @@ def run_build(build_id):
             )
         )
         manifest_changes = classify_document_changes(
-            previous_manifest,
+            None if manifest_unknown else previous_manifest,
             current_manifest,
             baseline=previous_publication is None,
             deletions_trusted=deletions_trusted,
+            manifest_unknown=manifest_unknown,
         )
         with sessions()() as db:
             earlier_changes = [
@@ -2348,6 +2356,15 @@ def run_build(build_id):
             allocate_snapshot()
             write_snapshot()
         _record_log(build_id, logs, "build", "Build succeeded")
+        owners = {}
+        deleted_events = manifest_changes.get("deleted") or []
+        if deleted_events:
+            owners = evidence_owners(
+                values,
+                generation,
+                project.project_id,
+                [event["doc_ref"] for event in deleted_events],
+            )
         if new_values is not None:
             with sessions().begin() as db:
                 db.add(
@@ -2377,26 +2394,19 @@ def run_build(build_id):
                 build.parse_failures = json.dumps(failures, ensure_ascii=False)
                 build.stale_overrides = json.dumps(stale_overrides, ensure_ascii=False)
                 build.finished_at = datetime.now(UTC).isoformat()
+                # The published manifest and the events derived from it must
+                # commit together: a crash must not leave a succeeded build
+                # without its extraction/deprecation records.
+                _register_published_document_changes(
+                    db,
+                    project.project_id,
+                    build_id,
+                    manifest_changes,
+                    owners,
+                )
             published = True
             new_values = None
         if published:
-            try:
-                _register_published_document_changes(
-                    project,
-                    values,
-                    generation,
-                    build_id,
-                    manifest_changes,
-                    logs,
-                )
-            except Exception as exc:  # noqa: BLE001 - published snapshot stays valid
-                _record_log(
-                    build_id,
-                    logs,
-                    "manifest",
-                    f"Document change registration failed: {exc}",
-                    "error",
-                )
             try:
                 prune_generations(values)
             except Exception as exc:  # noqa: BLE001 - retain metadata for retry

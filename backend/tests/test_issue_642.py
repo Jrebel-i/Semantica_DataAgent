@@ -126,6 +126,33 @@ def test_untrusted_deletions_and_renames_are_skipped():
     assert changes["deletion_skip_reason"] == "untrusted_reader_or_config"
 
 
+def test_unreadable_previous_manifest_is_unknown_not_empty():
+    from semantica_dataagent.knowledge import (
+        _UNKNOWN_MANIFEST,
+        _previous_document_manifest,
+        classify_document_changes,
+    )
+
+    previous = {
+        "source_hashes": json.dumps({"knowledge/cat/a.md": "a"}),
+        "generated_files": "not-json",
+    }
+
+    assert _previous_document_manifest(previous, []) is _UNKNOWN_MANIFEST
+
+    changes = classify_document_changes(
+        {},
+        {"knowledge/cat/a.md": _entry("document:cat/a.md", "a")},
+        deletions_trusted=False,
+        manifest_unknown=True,
+    )
+
+    assert changes["added"] == []
+    assert changes["deleted"] == []
+    assert changes["renamed"] == []
+    assert changes["deletion_skip_reason"] == "unreadable_previous_manifest"
+
+
 def test_manifest_ignores_generated_indexes_and_non_markdown():
     from semantica_dataagent import knowledge
     from semantica_dataagent.canonical import Record
@@ -511,6 +538,7 @@ def test_migration_0072_round_trips_existing_jobs(tmp_path, monkeypatch):
     import sqlite3
 
     from alembic import command
+    from alembic.script import ScriptDirectory
     from test_auto_build import configure
 
     from semantica_dataagent.cli import _migration_config
@@ -521,6 +549,35 @@ def test_migration_0072_round_trips_existing_jobs(tmp_path, monkeypatch):
     now = datetime.now(UTC).isoformat()
     with sqlite3.connect(tmp_path / "app.db") as db:
         db.execute(
+            """INSERT INTO conversations
+               (id, owner_id, title, agent, provider_id, model, created_at,
+                updated_at, project_id)
+               VALUES ('conv-642', 'owner', 'seed', 'agent', 'provider',
+                       'model', ?, ?, 'default')""",
+            (now, now),
+        )
+        db.execute(
+            """INSERT INTO correction_proposals
+               (id, owner_id, target, patch, original, diff, reason, status,
+                created_at, project_id)
+               VALUES ('proposal-642', 'owner', 'table:shop.orders', '', '',
+                       '', 'seed', 'pending', ?, 'default')""",
+            (now,),
+        )
+        db.execute(
+            """INSERT INTO builds
+               (status, started_at, counts, build_type, source_commit,
+                generation, source_hashes, project_id)
+               VALUES ('succeeded', ?, '{}', 'full', 'seed-commit',
+                       'seed-generation', '{}', 'default')""",
+            (now,),
+        )
+        db.execute("INSERT INTO settings (key, value) VALUES ('issue642.seed', '1')")
+        db.execute(
+            """INSERT INTO generation_pointer (project_id, generation)
+               VALUES ('default', 'seed-generation')"""
+        )
+        db.execute(
             """INSERT INTO document_extraction_jobs
                (id, project_id, source_commit, doc_path, document_sha256, status,
                 requester_id, build_requested, batch_id, generation, cursor,
@@ -530,7 +587,34 @@ def test_migration_0072_round_trips_existing_jobs(tmp_path, monkeypatch):
             (now, now),
         )
 
+    seeded_tables = (
+        "users",
+        "conversations",
+        "correction_proposals",
+        "builds",
+        "settings",
+        "generation_pointer",
+    )
+    with sqlite3.connect(tmp_path / "app.db") as db:
+        columns = {
+            table: [row[1] for row in db.execute(f"PRAGMA table_info({table})")]
+            for table in seeded_tables
+        }
+
+    def snapshot():
+        with sqlite3.connect(tmp_path / "app.db") as db:
+            return {
+                table: db.execute(
+                    f"SELECT {', '.join(cols)} FROM {table} ORDER BY rowid"
+                ).fetchall()
+                for table, cols in columns.items()
+            }
+
+    before = snapshot()
+    assert ScriptDirectory.from_config(config).get_heads() == ["0072"]
     command.upgrade(config, "head")
+    assert len(ScriptDirectory.from_config(config).get_heads()) == 1
+    assert snapshot() == before
     with sqlite3.connect(tmp_path / "app.db") as db:
         row = db.execute(
             """SELECT source_commit, build_id, event_key, change_type, old_doc_path
@@ -539,6 +623,7 @@ def test_migration_0072_round_trips_existing_jobs(tmp_path, monkeypatch):
     assert row == ("abc123", None, "commit:abc123", "A", None)
 
     command.downgrade(config, "0071")
+    assert snapshot() == before
     with sqlite3.connect(tmp_path / "app.db") as db:
         row = db.execute(
             """SELECT source_commit, doc_path FROM document_extraction_jobs

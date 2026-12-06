@@ -1227,6 +1227,7 @@ def record_source_deletions(
     build_id: int,
     actor_id: str,
     deleted: list[dict[str, Any]],
+    db=None,
 ) -> int:
     """React to deleted source documents without deleting structure.
 
@@ -1236,127 +1237,147 @@ def record_source_deletions(
     evidence declarations stay in place and are reported as missing by the
     normal evidence status rules.
     """
-    created = 0
-    with sessions().begin() as db:
-        actor = db.get(User, actor_id)
-        actor_name = actor.name if actor is not None else actor_id
-        audit_details: list[dict[str, Any]] = []
-        for item in deleted:
-            doc_ref = item.get("doc_ref")
-            source_file = item.get("source_file")
-            if not isinstance(doc_ref, str) or not doc_ref:
-                continue
-            cancelled = 0
-            for row in (
-                db.query(CorrectionProposal)
-                .filter_by(project_id=project_id, status="pending")
-                .all()
-            ):
-                if row.source == DEPRECATION_SOURCE:
-                    continue
-                trigger = proposal_suppression.trigger_evidence(row.gate_report)
-                if trigger.get("document_ref") != doc_ref:
-                    continue
-                row.status = "cancelled"
-                cancelled += 1
-            logger.info(
-                "source deletion %s cancelled %d in-flight proposal(s)",
-                doc_ref,
-                cancelled,
-            )
-            deprecations = 0
-            for owner in item.get("owners") or ():
-                owner_ref = owner.get("owner_ref")
-                if not isinstance(owner_ref, str):
-                    continue
-                kind, _, slug = owner_ref.partition(":")
-                if kind not in {"concept", "metric"} or not slug:
-                    continue
-                existing = (
-                    db.query(CorrectionProposal)
-                    .filter_by(
-                        project_id=project_id,
-                        status="pending",
-                        source=DEPRECATION_SOURCE,
-                        target=owner_ref,
-                    )
-                    .first()
-                )
-                if existing is None:
-                    section = "concepts" if kind == "concept" else "metrics"
-                    patch = {
-                        section: {
-                            slug: {
-                                "deprecated": True,
-                                "deprecated_reason": "source_doc_deleted",
-                            }
-                        }
-                    }
-                    trigger_evidence = {
-                        "document_ref": doc_ref,
-                        "source_file": source_file,
-                        "change_type": "D",
-                        "build_id": build_id,
-                    }
-                    gate_report = {
-                        "evidence": {
-                            "trigger_evidence": trigger_evidence,
-                        }
-                    }
-                    db.add(
-                        CorrectionProposal(
-                            id=uuid.uuid4().hex,
-                            project_id=project_id,
-                            owner_id=actor_id,
-                            source=DEPRECATION_SOURCE,
-                            target_kind="override",
-                            target=owner_ref,
-                            patch="",
-                            original="",
-                            diff="",
-                            reason="源文档已删除，建议软弃用",
-                            status="pending",
-                            approval_tier="manual",
-                            structured_patch=json.dumps(patch, ensure_ascii=False),
-                            gate_report=json.dumps(gate_report, ensure_ascii=False),
-                        )
-                    )
-                    created += 1
-                    deprecations += 1
-                health = db.get(EntityHealthStatus, (project_id, owner_ref))
-                if health is None:
-                    db.add(
-                        EntityHealthStatus(
-                            project_id=project_id,
-                            entity_ref=owner_ref,
-                            status="stale",
-                            stale_reason="source_doc_deleted",
-                        )
-                    )
-                else:
-                    health.status = "stale"
-                    health.stale_reason = "source_doc_deleted"
-            audit_details.append(
-                {
-                    "doc_ref": doc_ref,
-                    "source_file": source_file,
-                    "cancelled_proposals": cancelled,
-                    "deprecation_proposals": deprecations,
-                }
-            )
-        db.add(
-            ProjectAudit(
-                project_id=project_id,
-                actor_id=actor_id,
-                actor_name=actor_name,
-                action="source_document_deleted",
-                detail=json.dumps(
-                    {"build_id": build_id, "documents": audit_details},
-                    ensure_ascii=False,
-                    sort_keys=True,
-                ),
-            )
+    if db is not None:
+        return _record_source_deletions(
+            db,
+            project_id=project_id,
+            build_id=build_id,
+            actor_id=actor_id,
+            deleted=deleted,
         )
+    with sessions().begin() as own:
+        return _record_source_deletions(
+            own,
+            project_id=project_id,
+            build_id=build_id,
+            actor_id=actor_id,
+            deleted=deleted,
+        )
+
+
+def _record_source_deletions(
+    db, *, project_id: str, build_id: int, actor_id: str, deleted: list[dict[str, Any]]
+) -> int:
+    created = 0
+    actor = db.get(User, actor_id)
+    actor_name = actor.name if actor is not None else actor_id
+    audit_details: list[dict[str, Any]] = []
+    for item in deleted:
+        doc_ref = item.get("doc_ref")
+        source_file = item.get("source_file")
+        if not isinstance(doc_ref, str) or not doc_ref:
+            continue
+        cancelled = 0
+        for row in (
+            db.query(CorrectionProposal)
+            .filter_by(project_id=project_id, status="pending")
+            .all()
+        ):
+            if row.source == DEPRECATION_SOURCE:
+                continue
+            trigger = proposal_suppression.trigger_evidence(row.gate_report)
+            if trigger.get("document_ref") != doc_ref:
+                continue
+            row.status = "cancelled"
+            cancelled += 1
+        logger.info(
+            "source deletion %s cancelled %d in-flight proposal(s)",
+            doc_ref,
+            cancelled,
+        )
+        deprecations = 0
+        for owner in item.get("owners") or ():
+            owner_ref = owner.get("owner_ref")
+            if not isinstance(owner_ref, str):
+                continue
+            kind, _, slug = owner_ref.partition(":")
+            if kind not in {"concept", "metric"} or not slug:
+                continue
+            existing = (
+                db.query(CorrectionProposal)
+                .filter_by(
+                    project_id=project_id,
+                    status="pending",
+                    source=DEPRECATION_SOURCE,
+                    target=owner_ref,
+                )
+                .first()
+            )
+            if existing is None:
+                section = "concepts" if kind == "concept" else "metrics"
+                patch = {
+                    section: {
+                        slug: {
+                            "deprecated": True,
+                            "deprecated_reason": "source_doc_deleted",
+                        }
+                    }
+                }
+                trigger_evidence = {
+                    "document_ref": doc_ref,
+                    "source_file": source_file,
+                    "change_type": "D",
+                    "build_id": build_id,
+                }
+                gate_report = {
+                    "evidence": {
+                        "trigger_evidence": trigger_evidence,
+                    }
+                }
+                db.add(
+                    CorrectionProposal(
+                        id=uuid.uuid4().hex,
+                        project_id=project_id,
+                        owner_id=actor_id,
+                        source=DEPRECATION_SOURCE,
+                        target_kind="override",
+                        target=owner_ref,
+                        patch="",
+                        original="",
+                        diff="",
+                        reason="源文档已删除，建议软弃用",
+                        status="pending",
+                        approval_tier="manual",
+                        structured_patch=json.dumps(patch, ensure_ascii=False),
+                        gate_report=json.dumps(gate_report, ensure_ascii=False),
+                    )
+                )
+                created += 1
+                deprecations += 1
+            health = db.get(EntityHealthStatus, (project_id, owner_ref))
+            if health is None:
+                db.add(
+                    EntityHealthStatus(
+                        project_id=project_id,
+                        entity_ref=owner_ref,
+                        status="stale",
+                        stale_reason="source_doc_deleted",
+                    )
+                )
+            else:
+                health.status = "stale"
+                health.stale_reason = "source_doc_deleted"
+        audit_details.append(
+            {
+                "doc_ref": doc_ref,
+                "source_file": source_file,
+                "cancelled_proposals": cancelled,
+                "deprecation_proposals": deprecations,
+            }
+        )
+    db.add(
+        ProjectAudit(
+            project_id=project_id,
+            actor_id=actor_id,
+            actor_name=actor_name,
+            action="source_document_deleted",
+            detail=json.dumps(
+                {"build_id": build_id, "documents": audit_details},
+                ensure_ascii=False,
+                sort_keys=True,
+            ),
+        )
+    )
     return created
 
 
