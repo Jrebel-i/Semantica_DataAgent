@@ -71,6 +71,7 @@ from .semantic_overrides import (
     _current_schema_index,
     _SchemaIndex,
     approval_definition,
+    bind_override_review,
     dump_overrides_yaml,
     legacy_target_to_patch,
     load_overrides_file,
@@ -80,7 +81,9 @@ from .semantic_overrides import (
     normalize_structured_patch,
     override_file_path,
     run_l1_gate,
+    strip_review_metadata,
     validate_markdown_relpath,
+    validate_review_metadata,
 )
 from .source_directory import git, relative, repository, safe
 
@@ -943,6 +946,8 @@ def propose_in_project(
         )
 
     parsed_patch = _parse_structured_patch_arg(structured_patch)
+    if parsed_patch is not None:
+        validate_review_metadata(parsed_patch)
     resolved_kind = _resolve_target_kind(target, target_kind, parsed_patch)
     patch_text = str(patch or "")
 
@@ -1726,6 +1731,11 @@ def create_proposal(
                 if any(v is not None for v in eval_candidate.values())
                 else None,
             )
+    except GateValidationError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": str(exc), "gate_report": exc.report.to_dict()},
+        )
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from None
 
@@ -1858,6 +1868,15 @@ def _rollback_applying_row(proposal_id: str) -> None:
         if row is None or row.status != "applying":
             return
         row.status = "pending"
+        if row.structured_patch:
+            patch = json.loads(row.structured_patch)
+            for section in ("concepts", "metrics", "relationships"):
+                if section in patch:
+                    patch[section] = {
+                        key: strip_review_metadata(entry)
+                        for key, entry in patch[section].items()
+                    }
+            row.structured_patch = json.dumps(patch, ensure_ascii=False)
         if row.original_patch is not None:
             row.patch = row.original_patch
         is_new_doc = (row.target_kind or "document") == "document" and not row.original
@@ -2365,6 +2384,8 @@ def _apply_proposal(
             effective_structured = _load_structured_from_row(
                 row, effective_patch, structured_override
             )
+            if effective_structured is not None:
+                validate_review_metadata(effective_structured)
             if patch_override is None and structured_override is not None:
                 assert effective_structured is not None
                 effective_patch = dump_overrides_yaml(effective_structured)
@@ -2380,6 +2401,16 @@ def _apply_proposal(
         row_reason = row.reason
         row_project_id = row.project_id
         row_source = row.source or "manual"
+        if (
+            row_source == "manual"
+            or patch_override is not None
+            or structured_override is not None
+        ):
+            definition_origin = "human"
+        elif _markdown_origin(proposal_suppression.trigger_evidence(row.gate_report)):
+            definition_origin = "md"
+        else:
+            definition_origin = "llm"
         row_kind = row.target_kind or _resolve_target_kind(
             row_target, None, effective_structured
         )
@@ -2587,7 +2618,14 @@ def _apply_proposal(
                     effective_structured, base_doc, published, schema
                 ):
                     raise ValueError("The effective ontology now requires human review")
-                merged_doc = merge_overrides_doc(base_doc, effective_structured)
+                reviewed_patch = bind_override_review(
+                    effective_structured,
+                    root,
+                    row_project_id,
+                    origin=definition_origin,
+                    verified=not auto_apply,
+                )
+                merged_doc = merge_overrides_doc(base_doc, reviewed_patch)
                 new_content = dump_overrides_yaml(merged_doc)
             with sessions().begin() as db:
                 db.execute(text("BEGIN IMMEDIATE"))
@@ -2615,7 +2653,11 @@ def _apply_proposal(
                     raise ValueError("Project no longer allows automatic correction")
                 if base_doc is not None and (
                     new_content == before_content
-                    or (row_target.startswith("concept:") and merged_doc == base_doc)
+                    or (
+                        row_target.startswith("concept:")
+                        and merge_overrides_doc(base_doc, effective_structured)
+                        == base_doc
+                    )
                 ):
                     raise ValueError(
                         "Correction does not change semantic_overrides.yaml"
@@ -2624,7 +2666,7 @@ def _apply_proposal(
                 row.patch = new_content
                 if effective_structured is not None:
                     row.structured_patch = json.dumps(
-                        effective_structured, ensure_ascii=False
+                        reviewed_patch, ensure_ascii=False
                     )
                 row.gate_report = _merged_gate_report_json(
                     row.gate_report, gate_report, approval_eval

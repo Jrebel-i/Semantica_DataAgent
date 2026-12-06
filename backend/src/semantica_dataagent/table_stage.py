@@ -27,13 +27,14 @@ def vector_texts(records) -> list[str]:
 def write(records, generation, storage):
     from . import knowledge_fulltext
     from .knowledge import reference
+    from .semantic_overrides import structure_provenance
     from .stage_contract import StageResult
 
     truncations = {}
     knowledge_fulltext.upgrade(storage.execute)
     tables = [
         dict(
-            r.data,
+            {**r.data, **structure_provenance(r.kind, r.data)},
             ref=reference(r.kind, r.data, truncations),
             source_file=r.source_file,
             source_key=r.source_key or r.source_file,
@@ -45,7 +46,7 @@ def write(records, generation, storage):
     ]
     fields = [
         dict(
-            r.data,
+            {**r.data, **structure_provenance(r.kind, r.data)},
             ref=reference(r.kind, r.data, truncations),
             source_file=r.source_file,
             source_key=r.source_key or r.source_file,

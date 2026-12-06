@@ -4,6 +4,10 @@
   "title": "metric_definition",
   "type": "object",
   "properties": {
+    "class": {"const": 2},
+    "origin": {"enum": ["dtb", "md", "human", "llm"]},
+    "verified_by_human": {"type": "boolean"},
+    "dtb_baseline_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
     "ref": {
       "type": "string",
       "pattern": "^metric:[a-z0-9][a-z0-9_-]*$",

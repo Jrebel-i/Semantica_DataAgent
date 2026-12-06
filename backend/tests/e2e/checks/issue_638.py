@@ -1,0 +1,264 @@
+"""Exercise DTB arbitration using the REST server, source Git and real stores."""
+
+import os
+import shutil
+from pathlib import Path
+from unittest.mock import patch
+
+from semantica_dataagent import change_impact_service as impact
+from semantica_dataagent.db import (
+    ChangeImpactRun,
+    EntityHealthStatus,
+    ProjectPullInstance,
+    sessions,
+)
+from semantica_dataagent.semantic_overrides import load_overrides_file
+from semantica_dataagent.source_directory import git, repository
+
+METRIC = "metric:sales__orders__count"
+CONCEPT = "concept:sales__orders"
+
+
+def _submit(ctx, target, structured_patch):
+    return ctx.rest.post(
+        "/api/v1/corrections",
+        json={
+            "target": target,
+            "reason": "复核订单统计口径",
+            "structured_patch": structured_patch,
+        },
+    )
+
+
+def _approve(ctx, proposal):
+    response = ctx.rest.post(f"/api/v1/corrections/{proposal['id']}/approve")
+    response.raise_for_status()
+    assert response.json()["status"] == "approved", response.text
+    return response.json()
+
+
+def _get(ctx, link):
+    response = ctx.rest.get(link)
+    response.raise_for_status()
+    return response.json()
+
+
+def _snapshot_change(ctx, generation):
+    source_path = "ossie/orders/sales.yaml"
+    with repository(ctx.source_dir) as root:
+        base = git(root, "rev-parse", "HEAD").decode().strip()
+        path = root / source_path
+        path.write_text(
+            path.read_text().replace("sql: COUNT(*)", "sql: COUNT(DISTINCT id)")
+        )
+        git(root, "add", "--", source_path)
+        git(root, "commit", "--quiet", "-m", "DTB snapshot", author="DTB test")
+        head = git(root, "rev-parse", "HEAD").decode().strip()
+    server = ctx.runtime.server
+    assert server is not None
+    env = dict(
+        entry.split(b"=", 1)
+        for entry in Path(f"/proc/{server.pid}/environ").read_bytes().split(b"\0")
+        if b"=" in entry
+    )
+    with patch.dict(
+        os.environ,
+        {
+            "DATAAGENT_DB_PATH": str(ctx.runtime.db_path),
+            "DATAAGENT_ENCRYPTION_KEY": os.fsdecode(env[b"DATAAGENT_ENCRYPTION_KEY"]),
+        },
+    ):
+        with sessions().begin() as db:
+            db.add(
+                ProjectPullInstance(
+                    project_id="default",
+                    id="orders",
+                    plugin_id="dtb",
+                    display_name="Orders",
+                    enabled=False,
+                )
+            )
+            db.flush()
+            row = ChangeImpactRun(
+                project_id="default",
+                instance_id="orders",
+                base_commit=base,
+                head_commit=head,
+                pre_change_snapshot_ref=generation,
+                pre_change_dependencies=[],
+            )
+            db.add(row)
+            db.flush()
+            run_id = row.id
+        impact.analyze_run(run_id)
+        impact.process_tier3_proposals()
+        with sessions()() as db:
+            run = db.get(ChangeImpactRun, run_id)
+            assert run.status == "completed", run.status
+            health = db.get(EntityHealthStatus, ("default", METRIC))
+            assert health is not None and health.status == "stale", run.analysis_result
+            assert health.repair_proposal_id, run.analysis_result
+            return health.repair_proposal_id
+
+
+def _metric(ctx):
+    return next(
+        metric
+        for metric in _get(ctx, f"/api/v1/concepts/{CONCEPT}")["metrics"]
+        if metric["ref"] == METRIC
+    )
+
+
+def check_dtb_arbitration(ctx):
+    from checks.issue_423 import _build
+    from checks.issue_426 import _current_generation
+
+    initial = _metric(ctx)
+    assert initial["origin"] == "dtb" and initial["class"] == 2
+    assert not initial["verified_by_human"]
+    slug = METRIC.removeprefix("metric:")
+    candidate = _submit(
+        ctx,
+        METRIC,
+        {
+            "metrics": {
+                slug: {
+                    "name": initial["name"],
+                    "expression": "COUNT(id)",
+                    "dialect": "spark",
+                    "concept_ref": CONCEPT.removeprefix("concept:"),
+                }
+            }
+        },
+    )
+    candidate.raise_for_status()
+    assert candidate.json()["status"] == "pending"
+    assert _metric(ctx)["expression"] == "COUNT(*)"
+    _approve(ctx, candidate.json())
+    approved = load_overrides_file(ctx.source_dir)[0]["metrics"][slug]
+    assert len(approved["dtb_baseline_hash"]) == 64
+    assert approved["verified_by_human"] and approved["origin"] == "human"
+    _build(ctx, "incremental")
+    effective = _metric(ctx)
+    assert effective["expression"] == "COUNT(id)" and effective["verified_by_human"]
+
+    repair_id = _snapshot_change(ctx, _current_generation(ctx))
+    repair = _get(ctx, f"/api/v1/corrections/{repair_id}")
+    assert repair["target"] == METRIC and repair["status"] == "pending"
+    _build(ctx, "incremental")
+    effective = _metric(ctx)
+    assert (
+        effective["expression"] == "COUNT(DISTINCT id)" and effective["origin"] == "dtb"
+    )
+
+    denied = _submit(
+        ctx,
+        "table:retail.dw.orders",
+        {
+            "tables": {
+                "orders": {
+                    "catalog": "retail",
+                    "database": "dw",
+                    "name": "orders",
+                    "primary_key": ["id"],
+                }
+            }
+        },
+    )
+    assert denied.status_code == 422
+    assert "Class 1" in denied.json()["gate_report"]["errors"][0]
+    assert "primary_key" in denied.json()["gate_report"]["errors"][0]
+
+    manual = _submit(
+        ctx,
+        "relationship:order_events",
+        {
+            "relationships": {
+                "order_events": {
+                    "name": "order_events",
+                    "from_catalog": "retail",
+                    "from_database": "dw",
+                    "from_table": "orders",
+                    "from_columns": ["id"],
+                    "to_catalog": "retail",
+                    "to_database": "dw",
+                    "to_table": "order_events",
+                    "to_columns": ["amount"],
+                }
+            },
+            "tables": {
+                "orders": {
+                    "catalog": "retail",
+                    "database": "dw",
+                    "name": "orders",
+                    "display_name": "销售订单",
+                    "comment": "来源为销售明细",
+                }
+            },
+        },
+    )
+    manual.raise_for_status()
+    _approve(ctx, manual.json())
+
+    changed = _submit(
+        ctx,
+        CONCEPT,
+        {
+            "concepts": {
+                CONCEPT.removeprefix("concept:"): {
+                    "name": "审核后订单",
+                    "synonyms": ["销售单"],
+                    "description": "以订单明细为准",
+                }
+            }
+        },
+    )
+    changed.raise_for_status()
+    _approve(ctx, changed.json())
+    _build(ctx, "incremental")
+    concept = _get(ctx, f"/api/v1/concepts/{CONCEPT}")
+    assert concept["name"] == "审核后订单" and concept["synonyms"] == ["销售单"]
+    assert concept["description"] == "以订单明细为准" and concept["class"] == 3
+    assert concept["verified_by_human"] and concept["origin"] == "human"
+    table = _get(ctx, "/api/v1/tables/dw/orders?catalog=retail")
+    assert table["display_name"] == "销售订单" and table["class"] == 1
+    assert table["fields"][0]["origin"] == "dtb"
+    assert any(
+        relation["name"] == "order_events" and relation["verified_by_human"]
+        for relation in table["relationships"]
+    )
+
+
+def test_issue_638_real_storage(tmp_path, monkeypatch):
+    if not os.environ.get("ISSUE_638_NEO4J_PASSWORD"):
+        import pytest
+
+        pytest.skip("requires the dedicated Neo4j/Milvus e2e test stores")
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1]))
+    import harness
+
+    source = tmp_path / "source"
+    shutil.copytree(Path(__file__).parents[1] / "fixtures" / "issue_638", source)
+    with repository(source) as root:
+        git(root, "add", "--", "ossie")
+        git(root, "commit", "--quiet", "-m", "Initial DTB snapshot", author="DTB test")
+    assert (
+        harness.main(
+            [
+                "--source-dir",
+                str(source),
+                "--scratch",
+                str(tmp_path / "scratch"),
+                "--source",
+                "ossie",
+                "--no-builtin-checks",
+                "--neo4j-password-env",
+                "ISSUE_638_NEO4J_PASSWORD",
+                "--checks",
+                str(Path(__file__).resolve()),
+                "--generation-prefix",
+                "e2e_638_",
+            ]
+        )
+        == 0
+    )

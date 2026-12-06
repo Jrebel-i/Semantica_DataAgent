@@ -11,13 +11,27 @@ from .auth import Requester, current_requester, current_user
 from .canonical import _load_schema_and_validator
 from .project_api import project_scope, require_project_permission
 from .project_context import ProjectContext
+from .semantic_overrides import StructureProvenance
 
 router = APIRouter()
 
 ConceptSourceFilter = Literal["overrides", "ossie"]
 
 
-class ConceptIdentity(BaseModel):
+class MetricProvenance(StructureProvenance):
+    dtb_baseline_hash: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+def _provenance(node: dict) -> dict:
+    return {
+        key: node.get(key)
+        for key in ("class", "origin", "verified_by_human", "dtb_baseline_hash")
+    }
+
+
+class ConceptIdentity(StructureProvenance):
     ref: str
     name: str
     synonyms: list[str] = Field(default_factory=list)
@@ -61,7 +75,7 @@ class EvidenceDeclaration(BaseModel):
     )
 
 
-class ConceptMetric(BaseModel):
+class ConceptMetric(MetricProvenance):
     ref: str
     name: str
     expression: str
@@ -72,7 +86,7 @@ class ConceptMetric(BaseModel):
     )
 
 
-class MetricDetail(BaseModel):
+class MetricDetail(MetricProvenance):
     ref: str
     name: str
     description: str | None = None
@@ -159,7 +173,8 @@ WHERE target:SDAField OR target:SDATable
 WITH c, count(DISTINCT target) AS maps_to_count
 OPTIONAL MATCH (c)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
 RETURN c.ref AS ref, c.name AS name, coalesce(c.synonyms, []) AS synonyms,
-       c.source AS source, maps_to_count, count(DISTINCT metric) AS metric_count
+       c.source AS source, c.class AS class, c.origin AS origin,
+       c.verified_by_human AS verified_by_human, maps_to_count, count(DISTINCT metric) AS metric_count
 ORDER BY name, ref
 """
 )
@@ -174,10 +189,11 @@ WITH c, collect(CASE WHEN target IS NOT NULL THEN {
 } END) AS mappings
 OPTIONAL MATCH (c)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
 WITH c, mappings, collect(metric {.ref, .name, .expression, .dialect, .grain, .grain_json,
+    .class, .origin, .verified_by_human, .dtb_baseline_hash,
     evidence: [(metric)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]
 }) AS metrics
 OPTIONAL MATCH (c)-[:REFERENCED_BY]->(doc:SDADocument {generation: $generation})
-RETURN c {.ref, .name, .description, .synonyms, .source,
+RETURN c {.ref, .name, .description, .synonyms, .source, .class, .origin, .verified_by_human,
     evidence: [(c)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]
 } AS concept, mappings, metrics,
        collect(DISTINCT doc {.ref, name: coalesce(doc.path, doc.ref)}) AS documents
@@ -187,6 +203,7 @@ _METRIC_DETAIL = """
 MATCH (metric:SDAMetricDefinition {generation: $generation, ref: $ref})
 RETURN metric {.ref, .name, .description, .concept_ref, .expression, .dialect,
     .grain, .grain_json, .dependencies_json, .table_refs,
+    .class, .origin, .verified_by_human, .dtb_baseline_hash,
     evidence: [(metric)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]
 } AS metric
 """
@@ -268,6 +285,7 @@ def get_concept_detail(
     concept = row["concept"]
     metrics = [
         ConceptMetric(
+            **_provenance(metric),
             ref=metric["ref"],
             name=metric["ref"] if metric.get("name") is None else metric["name"],
             expression=metric["expression"],
@@ -287,6 +305,7 @@ def get_concept_detail(
         )
     )
     return ConceptDetail(
+        **_provenance(concept),
         ref=concept["ref"],
         name=concept["name"],
         description=concept.get("description"),
@@ -347,6 +366,7 @@ def get_metric_detail(
         if isinstance(field_ref, str)
     }
     return MetricDetail(
+        **_provenance(metric),
         ref=metric["ref"],
         name=metric["ref"] if metric.get("name") is None else metric["name"],
         description=metric.get("description"),

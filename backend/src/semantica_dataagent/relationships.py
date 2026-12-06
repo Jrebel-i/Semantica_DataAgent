@@ -113,6 +113,7 @@ def _reconcile_document_table_links(storage, records, generation):
 def _reconcile_foreign_keys(storage, records, generation):
     """Validate and reconcile explicit RELATES_TO edges against full records."""
     from .knowledge import reference
+    from .semantic_overrides import structure_provenance
 
     table_set = {
         (r.data.get("catalog") or "", r.data["database"], r.data["name"])
@@ -171,6 +172,7 @@ def _reconcile_foreign_keys(storage, records, generation):
                 "to_database": d["to_database"],
                 "to_table_name": d["to_table"],
                 "props": {
+                    **structure_provenance("relationship", d),
                     "name": d["name"],
                     "ref": rel_ref,
                     "from_table": from_full,

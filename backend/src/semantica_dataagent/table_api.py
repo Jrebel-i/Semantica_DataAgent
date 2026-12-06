@@ -16,12 +16,16 @@ from . import knowledge, project_context
 from .auth import Requester, current_requester
 from .project_api import project_permission_scope
 from .project_context import DEFAULT_PROJECT_ID, ProjectContext
+from .semantic_overrides import StructureProvenance
 
 router = APIRouter()
 
 
-class FieldView(BaseModel):
+class FieldView(StructureProvenance):
     name: str
+    display_name: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     type: str
     comment: str
     partition: bool
@@ -65,7 +69,7 @@ class DocumentEvidence(BaseModel):
     evidence_token: str | None = None
 
 
-class RelationshipLink(BaseModel):
+class RelationshipLink(StructureProvenance):
     name: str
     ref: str
     from_table: str
@@ -80,7 +84,7 @@ class RelationshipLink(BaseModel):
     )
 
 
-class TableSummary(_OmitOptionalResponseFields):
+class TableSummary(_OmitOptionalResponseFields, StructureProvenance):
     model_config = ConfigDict(exclude_none=True)
     omit_when_none = frozenset({"catalog"})
 
@@ -96,9 +100,13 @@ class TableSummary(_OmitOptionalResponseFields):
     has_partition: bool
 
 
-class TableView(_OmitOptionalResponseFields):
+class TableView(_OmitOptionalResponseFields, StructureProvenance):
     model_config = ConfigDict(exclude_none=True)
     omit_when_none = frozenset({"catalog", "relationships"})
+
+    display_name: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     catalog: str | None = None
     name: str

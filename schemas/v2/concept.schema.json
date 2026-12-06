@@ -4,6 +4,9 @@
   "title": "concept",
   "type": "object",
   "properties": {
+    "class": {"const": 3},
+    "origin": {"enum": ["dtb", "md", "human", "llm"]},
+    "verified_by_human": {"type": "boolean"},
     "ref": {
       "type": "string",
       "pattern": "^concept:[a-z0-9][a-z0-9_-]*$",

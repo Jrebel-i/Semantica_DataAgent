@@ -131,6 +131,9 @@ def test_writes_ontology_nodes_and_validated_edges_with_provenance():
             "description": "零售订单",
             "synonyms": ["交易"],
             "source": "ossie",
+            "class": 3,
+            "origin": "dtb",
+            "verified_by_human": False,
             "source_file": "ossie/sales.yaml",
             "source_key": "ossie/sales.yaml#orders",
             "source_files": ["ossie/sales.yaml"],
@@ -140,6 +143,9 @@ def test_writes_ontology_nodes_and_validated_edges_with_provenance():
     assert storage.params_for("CREATE (n:SDAEntity:SDAMetricDefinition)")["rows"] == [
         {
             **{key: value for key, value in metric.data.items() if key != "grain"},
+            "class": 2,
+            "origin": "human",
+            "verified_by_human": False,
             "grain_json": '{"description": "order", "legacy_unstructured": true}',
             "grain_is_structured": False,
             "source_file": metric.source_file,

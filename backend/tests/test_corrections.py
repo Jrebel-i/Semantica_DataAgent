@@ -908,7 +908,11 @@ def test_concept_proposal_approves_and_round_trips_through_overrides(
     assert approved.json()["status"] == "approved"
     assert approved.json()["commit_sha"]
     doc, _ = load_overrides_file(root)
-    assert doc["concepts"]["completed_refund"] == entry
+    assert doc["concepts"]["completed_refund"] == {
+        **entry,
+        "origin": "human",
+        "verified_by_human": True,
+    }
     (concept,) = apply_overrides_detailed([], source_dir=root).records
     assert concept.data["ref"] == "concept:completed_refund"
     assert concept.data["name"] == "已完成退款"

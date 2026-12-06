@@ -3018,6 +3018,11 @@ def describe(
                     else row["document_count"]
                 ),
                 "has_partition": bool(row["has_partition"]),
+                **{
+                    key: row["table"][key]
+                    for key in ("class", "origin", "verified_by_human")
+                    if key in row["table"]
+                },
             }
             if row["table"].get("catalog"):
                 item["catalog"] = row["table"]["catalog"]
@@ -3062,6 +3067,11 @@ def describe(
             entry = {
                 "name": rel.get("name", ""),
                 "ref": rel["ref"],
+                **{
+                    key: rel[key]
+                    for key in ("class", "origin", "verified_by_human")
+                    if key in rel
+                },
                 "from_table": rel.get("from_table", ""),
                 "from_columns": list(rel.get("from_columns") or []),
                 "to_table": rel.get("to_table", ""),

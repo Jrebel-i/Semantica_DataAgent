@@ -3598,9 +3598,13 @@ def test_rest_corrections_blocks_evolution_source_spoofing_and_top_level_docs(
 def test_edit_and_approve_non_table_field_structured_proposals(client, monkeypatch):
     import yaml
 
+    from semantica_dataagent import project_context
+
     c, admin = client
     headers = _headers(admin)
     proj_id, src = _setup_override_project(c, headers, monkeypatch, "Edit Struct Proj")
+    # Keep this edit test on the published generation. Approval/build races have separate tests.
+    monkeypatch.setattr(project_context, "wake_build_queue", lambda: None)
 
     # 1) Relationship structured proposal edited via YAML patch
     rel_patch = {
@@ -3771,6 +3775,7 @@ def test_edit_and_approve_non_table_field_structured_proposals(client, monkeypat
         json={"patch": edited_metric_yaml},
     )
     assert metric_app.status_code == 200, metric_app.text
+    assert metric_app.json()["status"] == "approved", metric_app.json()["gate_report"]
     assert (
         metric_app.json()["structured_patch"]["metrics"]["daily_gmv"]["description"]
         == "管理员编辑后指标描述"
@@ -4296,7 +4301,9 @@ def test_issue_341_metric_sql_qualified_columns_approval(
         assert "internal.shop.orders" in response.text
 
 
-def test_legacy_text_table_correction_approves_without_spurious_review(client, monkeypatch):
+def test_legacy_text_table_correction_approves_without_spurious_review(
+    client, monkeypatch
+):
     import yaml
 
     c, admin = client
