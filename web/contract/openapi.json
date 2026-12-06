@@ -10645,6 +10645,25 @@
           "commit": {
             "title": "Commit",
             "type": "string"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "skipped_generated": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped Generated",
+            "type": "array"
           }
         },
         "required": [

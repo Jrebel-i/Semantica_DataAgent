@@ -1,7 +1,7 @@
 """Persisted extraction from published Markdown uploads."""
 
 from fastapi.testclient import TestClient
-from test_auto_build import configure, configure_upload_window, headers, upload
+from test_auto_build import configure, configure_upload_window, headers, payload, upload
 
 
 def test_upload_is_pending_when_automatic_build_is_disabled(tmp_path, monkeypatch):
@@ -537,3 +537,170 @@ def test_failed_page_can_be_recovered_without_reupload(tmp_path, monkeypatch):
         assert _jobs(client)[path]["generation"] == "published_1"
         assert upload_extraction.work_once()
         assert _jobs(client)[path]["status"] == "succeeded"
+
+
+def _publish_generated(root, serial, content):
+    import json
+
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.canonical import Record
+    from semantica_dataagent.db import Build, sessions
+
+    generation = _publish(root, serial)
+    with sessions().begin() as db:
+        build = db.query(Build).filter_by(generation=generation).one()
+        record = Record(
+            "document",
+            {
+                "category": "auto",
+                "path": "metrics.md",
+                "content": content,
+                "generated": True,
+            },
+            "overrides/semantic_overrides.yaml",
+            "knowledge/auto/path/metrics.md/metrics.md",
+        )
+        build.generated_origin_manifest = json.dumps(
+            knowledge.generated_origin_manifest([record], build.id)
+        )
+    return generation
+
+
+def test_generated_copy_is_skipped_until_the_project_publishes_new_bytes(
+    tmp_path, monkeypatch, caplog
+):
+    from semantica_dataagent import knowledge, upload_extraction
+    from semantica_dataagent.db import Project, sessions
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        assert upload(client, auth, "default", "seed.md", "# Seed").status_code == 200
+        root = tmp_path / "sources"
+        generation = _publish_generated(root, 1, "# Generated\n")
+
+        with sessions().begin() as db:
+            db.add(Project(id="other", name="Other", type="warehouse"))
+        assert knowledge.published_generated_origins("other", generation) == {}
+        documents = {"knowledge/auto/copy.md": b"# Generated\n"}
+        assert upload_extraction.filter_generated_upload(
+            "other", documents, "owner"
+        ) == (
+            documents,
+            [],
+        )
+
+        response = upload(client, auth, "default", "copy.md", "# Generated\r\n")
+        assert response.status_code == 200
+        copy_path = "knowledge/auto/path/copy.md/copy.md"
+        assert response.json()["skipped_generated"] == [copy_path]
+        assert response.json()["message"] == "派生附件已跳过"
+        assert (root / copy_path).read_bytes() == b"# Generated\r\n"
+        assert set(_jobs(client)) == {"knowledge/auto/path/seed.md/seed.md"}
+
+        caplog.set_level("INFO", logger="semantica_dataagent.audit")
+        response = upload(client, auth, "default", "metrics.md", "# Edited\n")
+        assert response.status_code == 200
+        (audit,) = [
+            record.audit for record in caplog.records if hasattr(record, "audit")
+        ]
+        edited_path = "knowledge/auto/path/metrics.md/metrics.md"
+        assert audit["action"] == "generated_document_path_reused"
+        assert audit["target_id"] == "default"
+        assert audit["details"] == {"path": edited_path}
+        assert set(_jobs(client)) == {
+            "knowledge/auto/path/seed.md/seed.md",
+            edited_path,
+        }
+
+        _publish_generated(root, 2, "# Updated\n")
+        response = upload(client, auth, "default", "old.md", "# Generated\n")
+        assert response.status_code == 200
+        assert set(_jobs(client)) == {
+            "knowledge/auto/path/seed.md/seed.md",
+            edited_path,
+            "knowledge/auto/path/old.md/old.md",
+        }
+
+
+def test_legacy_journal_filters_verified_git_blobs(tmp_path, monkeypatch):
+    import hashlib
+    import json
+
+    from semantica_dataagent import source_directory, upload_extraction
+    from semantica_dataagent.db import User, sessions
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        assert upload(client, auth, "default", "seed.md", "# Seed").status_code == 200
+        root = tmp_path / "sources"
+        _publish_generated(root, 1, "# Generated\n")
+        with sessions()() as db:
+            user = db.query(User).filter_by(role="admin").one()
+            requester_id, author = user.id, user.name
+        target = "knowledge/auto"
+        files = {
+            "legacy-copy.md": b"\xef\xbb\xbf# Generated\r\n",
+            "manual.md": b"# Handwritten",
+        }
+        journal = root / ".git" / upload_extraction._UPLOAD_JOURNAL
+        journal.write_text(
+            json.dumps(
+                {
+                    "parent": source_directory.git(root, "rev-parse", "HEAD")
+                    .decode()
+                    .strip(),
+                    "project_id": "default",
+                    "requester_id": requester_id,
+                    "author": author,
+                    "subject_prefix": "上传知识类 auto：",
+                    "documents": {
+                        f"{target}/{name}": hashlib.sha256(content).hexdigest()
+                        for name, content in files.items()
+                    },
+                }
+            )
+        )
+        commit = source_directory.upload(root, target, files, False, author)
+
+        upload_extraction.reconcile_project("default")
+        upload_extraction.reconcile_project("default")
+        jobs = _jobs(client)
+        assert set(jobs) == {
+            "knowledge/auto/path/seed.md/seed.md",
+            f"{target}/manual.md",
+        }
+        assert jobs[f"{target}/manual.md"]["source_commit"] == commit
+        assert not journal.exists()
+
+
+def test_prepare_failure_fallback_uses_filtered_documents(tmp_path, monkeypatch):
+    from semantica_dataagent import upload_extraction
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        assert upload(client, auth, "default", "seed.md", "# Seed").status_code == 200
+        _publish_generated(tmp_path / "sources", 1, "# Generated\n")
+
+        def fail(*args):
+            raise OSError("journal write failed")
+
+        monkeypatch.setattr(upload_extraction, "prepare_upload", fail)
+        response = client.post(
+            "/api/v1/source/upload",
+            json={
+                "category": "auto",
+                "files": [
+                    {"path": "copy.md", "content_base64": payload("# Generated\n")},
+                    {"path": "manual.md", "content_base64": payload("# Handwritten")},
+                ],
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["skipped_generated"] == ["knowledge/auto/copy.md"]
+        assert set(_jobs(client)) == {
+            "knowledge/auto/path/seed.md/seed.md",
+            "knowledge/auto/manual.md",
+        }

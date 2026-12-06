@@ -5961,6 +5961,13 @@ export interface components {
         SourceCommit: {
             /** Commit */
             commit: string;
+            /** Message */
+            message?: string | null;
+            /**
+             * Skipped Generated
+             * @default []
+             */
+            skipped_generated: string[];
         };
         /** SourceContent */
         SourceContent: {

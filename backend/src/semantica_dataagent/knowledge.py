@@ -101,6 +101,75 @@ def source_file_difference(previous, current, previous_generated, current_genera
     )
 
 
+def canonical_markdown_hash(data: bytes) -> str:
+    """Hash UTF-8 Markdown bytes with a consistent BOM and newline policy."""
+    normalized = data.removeprefix(b"\xef\xbb\xbf").replace(b"\r\n", b"\n")
+    return hashlib.sha256(normalized.replace(b"\r", b"\n")).hexdigest()
+
+
+def generated_origin_manifest(records, build_id: int) -> dict:
+    from .markdown import doc_ref
+    from .semantic_overrides import OVERRIDE_METRICS_SOURCE_KEY
+
+    origins = {}
+    for record in records:
+        if (
+            record.kind != "document"
+            or not record.data.get("generated")
+            or not record.source_key
+        ):
+            continue
+        key = record.source_key
+        if key == OVERRIDE_METRICS_SOURCE_KEY:
+            kind = "semantic_override"
+        elif "/__derived__/" in key:
+            kind = "source_adapter"
+        else:
+            kind = "markdown_index"
+        origins[key] = {
+            "origin_kind": kind,
+            "origin_id": key,
+            "version": build_id,
+            "canonical_byte_hash": canonical_markdown_hash(
+                record.data["content"].encode("utf-8")
+            ),
+            "source_key": key,
+            "derived_path": record.data["path"],
+        }
+    hashes = {origin["canonical_byte_hash"] for origin in origins.values()}
+    excluded_refs = sorted(
+        {
+            doc_ref(record.data["category"], record.data["path"])
+            for record in records
+            if hashes
+            and record.kind == "document"
+            and not record.data.get("generated")
+            and canonical_markdown_hash(record.data["content"].encode("utf-8"))
+            in hashes
+        }
+    )
+    return {"origins": list(origins.values()), "excluded_document_refs": excluded_refs}
+
+
+def published_generated_origins(project_id: str, generation: str | None = None) -> dict:
+    """Read the provenance of the requested or active published generation."""
+    with sessions()() as db:
+        if generation is None:
+            pointer = generation_pointer(db, project_id)
+            generation = pointer.generation if pointer else None
+        if generation is None:
+            return {}
+        row = db.get(KnowledgeGeneration, generation)
+        if row is None or project_context.generation_access_error(row, project_id):
+            return {}
+        build = project_context.successful_generation_build(db, row)
+        return (
+            json.loads(build.generated_origin_manifest)
+            if (build and build.generated_origin_manifest)
+            else {}
+        )
+
+
 def document_manifest(records, hashes, generated):
     """Return the handwritten Markdown manifest for one successful read.
 
@@ -1689,11 +1758,27 @@ def _register_published_document_changes(db, project_id, build_id, changes, owne
     requester_id = upload_extraction.resolve_event_requester(
         db, project_id, build.triggered_by
     )
+    excluded_refs = set(
+        json.loads(build.generated_origin_manifest or "{}").get(
+            "excluded_document_refs", ()
+        )
+    )
+    extraction_changes = {
+        **changes,
+        **{
+            kind: [
+                event
+                for event in changes[kind]
+                if event["doc_ref"] not in excluded_refs
+            ]
+            for kind in ("added", "modified", "renamed")
+        },
+    }
     upload_extraction.register_manifest_changes(
         db,
         project_id=project_id,
         build_id=build_id,
-        changes=changes,
+        changes=extraction_changes,
         requester_id=requester_id,
     )
     deleted = changes.get("deleted") or []
@@ -1928,6 +2013,7 @@ def run_build(build_id):
                 "dimension",
                 f"WARNING: Ambiguous catalog for dimension values: {database}.{table}; values are not linked",
             )
+        origin_manifest = generated_origin_manifest(records, build_id)
         current_entity_hashes = compute_entity_hashes(records)
         _record_log(
             build_id,
@@ -2385,6 +2471,9 @@ def run_build(build_id):
                 else:
                     pointer.generation = generation
                 build = db.get(Build, build_id)
+                build.generated_origin_manifest = json.dumps(
+                    origin_manifest, sort_keys=True, ensure_ascii=False
+                )
                 build.status = "succeeded"
                 final_counts = {**counts, **stats.counts()}
                 if stale_overrides:

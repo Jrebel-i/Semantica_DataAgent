@@ -2140,6 +2140,8 @@ class SourceUpload(BaseModel):
 
 class SourceCommit(BaseModel):
     commit: str
+    skipped_generated: list[str] = []
+    message: str | None = None
 
 
 class SourcePreview(BaseModel):
@@ -2263,7 +2265,11 @@ def validate_source_gap(body, project_id):
             raise HTTPException(422, "Confirmed knowledge gap not found in project")
 
 
-@app.post("/api/v1/source/upload", response_model=SourceCommit)
+@app.post(
+    "/api/v1/source/upload",
+    response_model=SourceCommit,
+    response_model_exclude_unset=True,
+)
 def upload_sources(
     body: SourceUpload,
     scope: Annotated[
@@ -2305,6 +2311,9 @@ def upload_sources(
         if name.endswith(".md")
     }
     with source_repository(scope.project_id) as root:
+        documents, skipped_generated = upload_extraction.filter_generated_upload(
+            scope.project_id, documents, requester.id
+        )
         journal_prepared = False
         if documents:
             category_base = source.relative(category_root)
@@ -2353,6 +2362,12 @@ def upload_sources(
     except Exception:
         logging.getLogger(__name__).exception(
             "Could not register automatic build for project %s", scope.project_id
+        )
+    if skipped_generated:
+        return SourceCommit(
+            commit=commit,
+            skipped_generated=skipped_generated,
+            message="派生附件已跳过",
         )
     return SourceCommit(commit=commit)
 
