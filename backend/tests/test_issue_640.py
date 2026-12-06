@@ -12,6 +12,7 @@ from test_mcp_contract import call_registered
 
 CONCEPT = "concept:i640-orders"
 METRIC = "metric:i640-count"
+STANDALONE_METRIC = "metric:i640-standalone"
 DOC = "document:i640/rules.md"
 GRAIN = {
     "entity_keys": ["field:shop.orders.id"],
@@ -135,10 +136,12 @@ def _install_fake_graph(monkeypatch):
             return [
                 {
                     "metric": {
-                        "ref": METRIC,
+                        "ref": params["ref"],
                         "name": "订单数",
                         "description": None,
-                        "concept_ref": CONCEPT,
+                        "concept_ref": (
+                            None if params["ref"] == STANDALONE_METRIC else CONCEPT
+                        ),
                         "expression": "COUNT(*)",
                         "dialect": "doris",
                         "grain_json": json.dumps(GRAIN),
@@ -175,6 +178,19 @@ def test_search_knowledge_scope_exposes_concepts_and_metrics(client):
         "metrics",
         "all",
     ]
+
+
+def test_search_knowledge_passes_category_scope_error_through(client):
+    _client, _token = client
+
+    result = _call(
+        "search_knowledge",
+        {"query": "orders", "scope": "metrics", "category": "i640"},
+    )
+
+    assert result.isError
+    assert result.structuredContent["code"] == "invalid_input"
+    assert result.structuredContent["message"] == "category requires docs or all scope"
 
 
 def test_read_concept_returns_mapping_metric_and_evidence(client, monkeypatch):
@@ -226,6 +242,32 @@ def test_read_metric_returns_definition_dependencies_and_evidence(client, monkey
         "name": "订单数",
         "description": None,
         "concept_ref": CONCEPT,
+        "expression": "COUNT(*)",
+        "dialect": "doris",
+        "grain": GRAIN,
+        "dependencies": DEPENDENCIES,
+        "table_refs": ["table:shop.orders"],
+        "fields": [
+            "field:shop.orders.created_at",
+            "field:shop.orders.dt",
+            "field:shop.orders.id",
+        ],
+        "evidence": [METRIC_EVIDENCE],
+    }
+
+
+def test_read_standalone_metric_returns_definition_and_evidence(client, monkeypatch):
+    _client, _token = client
+    _install_fake_graph(monkeypatch)
+
+    result = _call("read_metric", {"ref": STANDALONE_METRIC})
+
+    assert not result.isError, result.structuredContent
+    assert result.structuredContent == {
+        "ref": STANDALONE_METRIC,
+        "name": "订单数",
+        "description": None,
+        "concept_ref": None,
         "expression": "COUNT(*)",
         "dialect": "doris",
         "grain": GRAIN,

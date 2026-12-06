@@ -1336,28 +1336,34 @@ def search_knowledge(
 ) -> list[dict]:
     """Search one project's tables, fields, tasks, concepts, metrics and documents."""
     from .mcp_context import record_search_meta
+    from .mcp_contract import ToolInvalidInput
 
     project_id = _mcp_project_arg()
-    if (
-        _search_knowledge is _DEFAULT_SEARCH_KNOWLEDGE
-        and table_api.search_knowledge is _DEFAULT_SEARCH_KNOWLEDGE
-    ):
-        result = table_api.search_knowledge_with_meta(
+    try:
+        if (
+            _search_knowledge is _DEFAULT_SEARCH_KNOWLEDGE
+            and table_api.search_knowledge is _DEFAULT_SEARCH_KNOWLEDGE
+        ):
+            result = table_api.search_knowledge_with_meta(
+                query,
+                scope,
+                top_k,
+                category,
+                project_id=project_id,
+            )
+            record_search_meta(result)
+            return result.hits
+        return _search_knowledge(
             query,
             scope,
             top_k,
             category,
             project_id=project_id,
         )
-        record_search_meta(result)
-        return result.hits
-    return _search_knowledge(
-        query,
-        scope,
-        top_k,
-        category,
-        project_id=project_id,
-    )
+    except ToolInvalidInput:
+        raise
+    except ValueError as exc:
+        raise ToolInvalidInput(str(exc)) from exc
 
 
 def lookup_dim_values(
