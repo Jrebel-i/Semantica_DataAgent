@@ -18,7 +18,12 @@ def _scope():
 
 def upgrade():
     op.execute("BEGIN IMMEDIATE")
-    op.create_table("coverage_scans", *_scope())
+    op.create_table(
+        "coverage_scans",
+        *_scope(),
+        sa.Column("observed_at_ns", sa.Integer(), nullable=False, server_default="0"),
+        sa.Column("complete", sa.Boolean(), nullable=False, server_default="1"),
+    )
     op.create_table(
         "coverage_statements",
         *_scope(),

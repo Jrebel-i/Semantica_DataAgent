@@ -17,10 +17,12 @@ from .db import (
     CorrectionProposal,
     CoverageScan,
     CoverageStatement,
+    KnowledgeGeneration,
     Project,
     sessions,
 )
 from .discovery_plans import identity
+from .proposal_suppression import trigger_evidence
 
 Disposition = Literal["expressed", "no_slot", "kept_in_doc", "conflict", "deferred"]
 
@@ -31,6 +33,7 @@ WHERE NOT coalesce(d.generated, false)
   AND NOT (d.path = 'metrics.md')
   AND ($doc_path IS NULL OR d.source_file = $doc_path)
   AND ($category IS NULL OR d.category = $category)
+  AND ($categories IS NULL OR d.category IN $categories)
 OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:SDAChunk {generation:$generation})
 OPTIONAL MATCH (d)-[:HAS_SECTION]->(s:SDASection {generation:$generation})
 WHERE d.is_index OR s.ref = c.section_ref
@@ -79,7 +82,7 @@ _DISPOSITION_PRIORITY = {
 
 def summarize(documents, scans) -> dict[str, CategoryCoverage]:
     categories: dict[str, CategoryCoverage] = defaultdict(CategoryCoverage)
-    # A statement duplicated across overlapping chunks counts once per document.
+    # A statement duplicated across overlapping chunks in the same section counts once.
     for doc_ref, (category, units) in documents.items():
         summary = categories[category]
         if not units or any((doc_ref, unit) not in scans for unit in units):
@@ -106,12 +109,22 @@ def summarize(documents, scans) -> dict[str, CategoryCoverage]:
 
 
 def record_batch(
-    project_id: str, generation: str, observations: Iterable[tuple[dict, list[dict]]]
+    project_id: str,
+    generation: str,
+    observed_at_ns: int,
+    observations: Iterable[tuple[dict, list[dict] | None]],
 ) -> None:
     with sessions()() as db, db.begin():
         db.execute(text("BEGIN IMMEDIATE"))
         project = db.get(Project, project_id)
-        if project is None or project.status != project_context.ACTIVE_STATUS:
+        version = db.get(KnowledgeGeneration, generation)
+        if (
+            project is None
+            or project.status != project_context.ACTIVE_STATUS
+            or version is None
+            or version.build_id == 0
+            or project_context.generation_access_error(version, project_id) is not None
+        ):
             return
         for chunk, statements in observations:
             key = {
@@ -120,8 +133,24 @@ def record_batch(
                 "doc_ref": chunk["document_ref"],
                 "unit_ref": chunk["chunk_ref"],
             }
-            db.execute(insert(CoverageScan).values(**key).on_conflict_do_nothing())
+            state = {
+                "observed_at_ns": observed_at_ns,
+                "complete": statements is not None,
+            }
+            updated = db.execute(
+                insert(CoverageScan)
+                .values(**key, **state)
+                .on_conflict_do_update(
+                    index_elements=["project_id", "generation", "doc_ref", "unit_ref"],
+                    set_=state,
+                    where=CoverageScan.observed_at_ns < observed_at_ns,
+                )
+            )
+            if updated.rowcount == 0:
+                continue
             db.execute(delete(CoverageStatement).filter_by(**key))
+            if statements is None:
+                continue
             for statement in statements:
                 db.execute(
                     insert(CoverageStatement)
@@ -134,7 +163,9 @@ def statement_record(disposition: Disposition, draft) -> dict:
     evidence = draft.evidence
     details = evidence["reconciliation"]
     return {
-        "statement_key": identity(" ".join(details["statement"].split())),
+        "statement_key": identity(
+            evidence["section_ref"], " ".join(details["statement"].split())
+        ),
         "disposition": disposition,
         "evidence": {
             "section_ref": evidence["section_ref"],
@@ -144,6 +175,10 @@ def statement_record(disposition: Disposition, draft) -> dict:
             "statement": details["statement"],
             "target": draft.target,
             "definition_version": details.get("definition_version"),
+            "definition_basis": details.get("definition_basis"),
+            "definition_attribute": details.get("definition_attribute"),
+            "definition_quote": details.get("definition_quote"),
+            "source_quote": details.get("source_quote"),
             "approval_id": details.get("approval_id"),
         },
     }
@@ -156,6 +191,7 @@ def read_report(
         "project_id": project.project_id,
         "generation": project.generation,
         "category": category,
+        "categories": None,
         "doc_path": None,
     }
     graph = knowledge.read_graph(project.values)
@@ -171,7 +207,9 @@ def read_report(
         db.execute(text("BEGIN"))
         scans = {
             (row.doc_ref, row.unit_ref): []
-            for row in db.scalars(select(CoverageScan).filter_by(**scope))
+            for row in db.scalars(
+                select(CoverageScan).filter_by(**scope, complete=True)
+            )
         }
         for row in db.scalars(select(CoverageStatement).filter_by(**scope)):
             if (row.doc_ref, row.unit_ref) in scans:
@@ -253,12 +291,13 @@ def retention_approval(project_id: str, chunk: dict, statement: str) -> str | No
     if statement not in chunk["content"]:
         return None
     with sessions()() as db:
-        return db.scalar(
-            select(CorrectionProposal.id)
+        rows = db.execute(
+            select(CorrectionProposal.id, CorrectionProposal.gate_report)
             .filter_by(
                 project_id=project_id,
                 target=chunk["document_ref"],
                 status="approved",
+                source="manual",
                 auto_applied=False,
                 target_kind="document",
             )
@@ -267,26 +306,39 @@ def retention_approval(project_id: str, chunk: dict, statement: str) -> str | No
                 CorrectionProposal.patch.contains(statement, autoescape=True),
             )
             .order_by(CorrectionProposal.reviewed_at.desc(), CorrectionProposal.id)
-            .limit(1)
+        )
+        expected = {
+            "disposition": "retain_in_document",
+            "section_ref": chunk["section_ref"],
+            "statement": statement,
+        }
+        return next(
+            (
+                approval_id
+                for approval_id, report in rows
+                if trigger_evidence(report).get("coverage_retention") == expected
+            ),
+            None,
         )
 
 
 def _disposition(draft) -> Disposition | None:
-    if draft.decision == "rejected":
-        return None
     details = draft.evidence["reconciliation"]
+    if draft.decision == "rejected" or not details.get("source_quote"):
+        return None
     action = details["action"]
     if action == "retain":
         return "kept_in_doc" if details.get("approval_id") else "no_slot"
-    if (
-        action == "noop"
-        and details.get("definition_basis") == "published"
-        and details.get("definition_version")
-    ):
-        return "expressed"
-    if action in {"update", "conflict"}:
+    if action == "noop":
+        if details.get("definition_basis") == "published":
+            if details.get("definition_version") and details.get("definition_quote"):
+                return "expressed"
+            return None
+        if details.get("definition_basis") in {"source_override", "pending_proposal"}:
+            return "deferred"
+    if action == "conflict" or details.get("coverage_disposition") == "conflict":
         return "conflict"
-    if action == "defer" or details.get("coverage_disposition") == "deferred":
+    if action in {"create", "update", "defer"}:
         return "deferred"
     return None
 
@@ -294,20 +346,18 @@ def _disposition(draft) -> Disposition | None:
 class ScanPage:
     """Collect complete units across the model batches of one source page."""
 
-    def __init__(self, chunks: list[dict]):
+    def __init__(self, chunks: list[dict], observed_at_ns: int):
+        self.observed_at_ns = observed_at_ns
         self.chunks = {chunk["chunk_ref"]: chunk for chunk in chunks}
         self.remaining = Counter(chunk["chunk_ref"] for chunk in chunks)
         self.statements: dict[str, list[dict]] = defaultdict(list)
 
-    def observe(self, batch, proposals, drafts) -> None:
+    def observe(self, batch, proposals, drafts, incomplete: set[str]) -> None:
         if any(
             not isinstance(item, dict) or "action" not in item for item in proposals
         ):
             return
-        if len(proposals) != len(drafts):
-            return
         by_unit: dict[str, list[dict]] = defaultdict(list)
-        incomplete = set()
         for draft in drafts:
             evidence = draft.evidence
             if "reconciliation" not in evidence:
@@ -331,21 +381,49 @@ class ScanPage:
                 self.statements[unit].extend(by_unit[unit])
                 self.remaining[unit] -= 1
 
-    def save(self, project_id: str, generation: str) -> None:
-        if not self.statements:
-            return
-        record_batch(
-            project_id,
-            generation,
-            (
-                (
-                    self.chunks[unit],
-                    sorted(
-                        statements,
-                        key=lambda row: -_DISPOSITION_PRIORITY[row["disposition"]],
-                    ),
-                )
-                for unit, statements in self.statements.items()
-                if self.remaining[unit] == 0
-            ),
-        )
+    def save(
+        self, project_id: str, generation: str, *, invalidate: bool = False
+    ) -> None:
+        complete = {
+            unit: sorted(
+                statements,
+                key=lambda row: -_DISPOSITION_PRIORITY[row["disposition"]],
+            )
+            for unit, statements in self.statements.items()
+            if self.remaining[unit] == 0
+        }
+        observations = [
+            (chunk, complete.get(unit))
+            for unit, chunk in self.chunks.items()
+            if unit in complete or invalidate
+        ]
+        if observations:
+            record_batch(project_id, generation, self.observed_at_ns, observations)
+
+
+def definition_refs(graph, project: project_context.ProjectContext, batch) -> list[str]:
+    """Offer bounded published definition candidates before legacy evidence backfill."""
+    rows = knowledge.execute(
+        graph,
+        """
+        MATCH (owner:SDAEntity {generation:$generation})
+        WHERE owner:SDAConcept OR owner:SDAMetricDefinition
+        WITH owner, EXISTS {
+            MATCH (owner)-[:HAS_EVIDENCE]->(e:SDAEvidence {
+                generation:$generation, project_id:$project_id
+            })
+            WHERE e.doc_ref IN $documents AND e.status = 'fresh'
+        } AS bound
+        WHERE bound OR any(alias IN [owner.name] + coalesce(owner.synonyms, [])
+            WHERE trim(alias) <> '' AND $content CONTAINS toLower(trim(alias)))
+        RETURN owner.ref AS ref
+        ORDER BY bound DESC, owner.ref LIMIT 20
+        """,
+        {
+            "generation": project.generation,
+            "project_id": project.project_id,
+            "documents": list({chunk["document_ref"] for chunk in batch}),
+            "content": "\n".join(chunk["content"] for chunk in batch).lower(),
+        },
+    )
+    return [row["ref"] for row in rows]

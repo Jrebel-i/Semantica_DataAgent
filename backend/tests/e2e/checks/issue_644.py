@@ -37,9 +37,13 @@ def check_statement_coverage(ctx):
     (category / "index.md").write_text(
         "# 导航\n" + "导航说明。\n" * 100 + INDEX_BODY + "\n"
     )
-    (category / "quiet.md").write_text(f"# 历史报表\n{QUIET_BODY}\n")
+    quiet_body = f"# 历史报表\n{QUIET_BODY}\n"
+    (category / "quiet.md").write_text(quiet_body)
+    quiet_ref = f"document:{CATEGORY}/quiet.md"
+    (quiet_section,) = section_instances(quiet_ref, quiet_body)
     (section,) = section_instances(DOC, SOURCE)
-    target = "concept:issue-644-orders"
+    concept = "concept:issue-644-orders"
+    target = "metric:issue-644-count"
     evidence = {
         "attribute": "description",
         "doc_ref": DOC,
@@ -53,13 +57,29 @@ def check_statement_coverage(ctx):
         json.dumps(
             [
                 {
-                    "ref": target,
+                    "ref": concept,
                     "name": "订单",
                     "description": "按订单编号去重。",
                     "evidence": [
                         evidence,
                         {**evidence, "section_ref": "section:" + "0" * 64},
                     ],
+                }
+            ],
+            ensure_ascii=False,
+        )
+    )
+    (ctx.source_dir / "metric_definitions.json").write_text(
+        json.dumps(
+            [
+                {
+                    "ref": target,
+                    "name": "订单",
+                    "description": "按订单编号去重。",
+                    "concept_ref": concept,
+                    "expression": "COUNT(DISTINCT id)",
+                    "dialect": "doris",
+                    "evidence": [evidence],
                 }
             ],
             ensure_ascii=False,
@@ -109,7 +129,15 @@ def check_statement_coverage(ctx):
     def llm(payload):
         proposals = []
         cases = (
-            ("按订单编号去重。", "noop", {"target": target}),
+            (
+                "按订单编号去重。",
+                "noop",
+                {
+                    "target": target,
+                    "definition_attribute": "description",
+                    "definition_quote": "按订单编号去重。",
+                },
+            ),
             ("节假日统计存在争议。", "conflict", {}),
             ("跨境订单口径延期。", "defer", {}),
             (INDEX_BODY, "retain", {}),
@@ -118,6 +146,11 @@ def check_statement_coverage(ctx):
         for index, content in enumerate(payload["chunks"]):
             for statement, action, extra in cases:
                 if statement in content:
+                    if action == "noop":
+                        assert (
+                            payload["effective_definitions"][target]["description"]
+                            == statement
+                        )
                     proposals.append(
                         {
                             **payload["evidence_locations"][index],
@@ -162,16 +195,52 @@ def check_statement_coverage(ctx):
                 )
             )
             db.add(
+                ProjectSetting(
+                    project_id="default",
+                    key="discovery_doc_source_categories",
+                    value=json.dumps([CATEGORY]),
+                )
+            )
+            db.add(
                 CorrectionProposal(
                     id="i644-approved-retention",
                     project_id="default",
                     owner_id=owner_id,
                     target_kind="document",
-                    target=f"document:{CATEGORY}/quiet.md",
+                    target=quiet_ref,
                     patch=QUIET_BODY,
+                    gate_report=json.dumps(
+                        {
+                            "evidence": {
+                                "trigger_evidence": {
+                                    "coverage_retention": {
+                                        "disposition": "retain_in_document",
+                                        "section_ref": quiet_section.ref,
+                                        "statement": QUIET_BODY,
+                                    }
+                                }
+                            },
+                        }
+                    ),
                     original="",
                     diff=QUIET_BODY,
                     reason="保留历史规则",
+                    status="approved",
+                    reviewer_id=owner_id,
+                )
+            )
+
+            db.add(
+                CorrectionProposal(
+                    id="i644-unrelated-approval",
+                    project_id="default",
+                    owner_id=owner_id,
+                    target_kind="document",
+                    target=f"document:{CATEGORY}/index.md",
+                    patch=INDEX_BODY,
+                    original="",
+                    diff=INDEX_BODY,
+                    reason="调整导航",
                     status="approved",
                     reviewer_id=owner_id,
                 )
@@ -208,6 +277,7 @@ def check_statement_coverage(ctx):
                 )
                 .one()
             )
+            assert noop.evidence["definition_quote"] == "按订单编号去重。"
             assert (
                 noop.evidence["definition_version"]
                 and noop.evidence["section_ref"] == section.ref
@@ -250,3 +320,24 @@ def check_statement_coverage(ctx):
             final["denominator"] == 5 and final["reconciled_statement_ratio"] == 1 / 5
         ), final
         assert final["health"]["unscanned_documents"] == 0, final
+
+        def ungrounded_noop(payload):
+            output = llm(payload)
+            for proposal in output["proposals"]:
+                if proposal["action"] == "noop":
+                    proposal["definition_quote"] = "定义中没有这句话"
+            return output
+
+        discovery_doc_source.run_document_source(
+            "default",
+            "i644-invalid-rescan",
+            Requester(id=owner_id, role="admin", token="", project_id="default"),
+            config,
+            [],
+            doc_path=RELATIVE_DOC,
+            sweep=True,
+            llm_fn=ungrounded_noop,
+        )
+        invalidated = summary()
+        assert invalidated["counts"]["expressed"] == 0, invalidated
+        assert invalidated["health"]["unscanned_documents"] == 1, invalidated

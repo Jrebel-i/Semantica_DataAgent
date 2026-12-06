@@ -96,6 +96,13 @@ def test_scheduler_claims_initial_and_periodic_scans_of_static_generation(
                 project_id="default", key="discovery_doc_source_enabled", value="true"
             )
         )
+        db.add(
+            ProjectSetting(
+                project_id="default",
+                key="discovery_doc_source_categories",
+                value='["metrics"]',
+            )
+        )
     scheduler = DiscoveryScheduler()
     now = datetime.now(UTC)
     (initial,) = scheduler.tick_once(now=now, dispatch=False)

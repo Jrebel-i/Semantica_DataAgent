@@ -84,13 +84,12 @@ class DiscoveryScheduler:
                         claim_scheduled_at=slot,
                     )
                 else:
-                    if (
-                        not discovery_runner.coverage_sweep_interval()
-                        or not (
-                            project_context.discovery_config(project_id)[
-                                "doc_source_enabled"
-                            ]
-                        )
+                    if not discovery_runner.coverage_sweep_interval():
+                        continue
+                    coverage_config = project_context.discovery_config(project_id)
+                    if not (
+                        coverage_config["doc_source_enabled"]
+                        and coverage_config["doc_source_categories"]
                     ):
                         continue
                     try:

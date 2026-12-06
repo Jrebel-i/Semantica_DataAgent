@@ -401,6 +401,7 @@ def create_discovery_run(
                 or not schedule
                 or not schedule.enabled
                 or not effective_cfg["doc_source_enabled"]
+                or not effective_cfg["doc_source_categories"]
             ):
                 raise DiscoveryConflictError("项目未启用周期补扫")
             generation = project_context.current_project(project_id).generation

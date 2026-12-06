@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -58,8 +59,10 @@ noop 用于定义一致，填写 target（concept:slug 或 metric:slug）和 sta
 deprecate 仅在完整文档已无支持、且没有 DTB、其他文档或依赖支持时提出，填写 target 和原因；
 单块未提及不能推出弃用。
 逐条列出每个可核对的业务口径，每条只表达一个可验证事实；同块可有多个口径。
-无结构槽位用 retain，明确延期用 defer，共享定义存在多来源冲突而无法更新时用 conflict。
-新增定义尚未发布时，如明确决定先延期，给 create 同时填写 coverage_disposition=deferred。
+用 source_quote 逐字复制原文证据；如 statement 本身就是原文，允许省略 source_quote。
+noop 另填 definition_attribute 和 definition_quote，逐字复制已发布定义的对应属性内容。
+无结构槽位用 retain，明确延期用 defer，多来源冲突用 conflict 或在 update 中填写
+coverage_disposition=conflict。普通 create/update 的覆盖结论延期到审批发布后。
 服务端会核对 retain 陈述是否经过原文审批；不得编造审批。
 仅在完整列出所有输入的业务陈述（包括没有陈述的输入）时，返回顶层 coverage_complete=true。
 concepts 和 metrics 用小写 ASCII slug。新增概念须有 name，指标补丁使用完整定义，
@@ -73,6 +76,24 @@ _MAX_KNOWN_CONCEPTS = 100
 # create a review item, and the output character budget applies across all batches.
 _MAX_DRAFTS = 20
 _MAX_DRAFT_CHARS = 4000
+_MAX_COVERAGE_OBSERVATIONS = 256
+_MAX_COVERAGE_OBSERVATION_CHARS = 48_000
+_COVERAGE_DEFINITION_FIELDS = frozenset(
+    {
+        "name",
+        "description",
+        "synonyms",
+        "expression",
+        "dialect",
+        "concept_ref",
+        "filters",
+        "grain",
+        "grain_json",
+        "table",
+        "tables",
+        "table_refs",
+    }
+)
 _METRIC_DIALECTS = {"hive", "spark", "doris"}
 DraftKind = Literal["concept", "metric"]
 _DRAFT_SECTIONS: tuple[tuple[DraftKind, str], ...] = (
@@ -148,7 +169,10 @@ def _batches(
         content = chunk["content"][:max_chars]
         section = chunk["section_excerpt"][: max_chars - len(content)]
         chunk_size = len(content) + len(section)
-        if batch and size + chunk_size > max_chars:
+        if batch and (
+            size + chunk_size > max_chars
+            or batch[-1]["chunk_ref"] == chunk["chunk_ref"]
+        ):
             yield batch
             batch, size = [], 0
         batch.append(
@@ -627,6 +651,11 @@ class _Reconciliation:
                 raise ValueError("evidence_not_locatable: 证据无法定位到当前代章节实例")
             if not statement:
                 raise ValueError("missing_statement: 缺少证据声明")
+            source_quote = item.get("source_quote", statement)
+            if isinstance(source_quote, str):
+                source_quote = scrub_document_model_text(source_quote).strip()
+                if source_quote and source_quote in chunk["content"]:
+                    details["source_quote"] = source_quote
             if action in {"retain", "conflict", "defer"}:
                 if action == "retain":
                     details["disposition"] = "retain_in_document"
@@ -742,6 +771,26 @@ class _Reconciliation:
                         f"{kind}s": {slug: {**(prior or {}), "deprecated": True}},
                     }
                 if action == "noop":
+                    attribute = item.get("definition_attribute")
+                    quote = item.get("definition_quote")
+                    if (
+                        isinstance(attribute, str)
+                        and attribute in _COVERAGE_DEFINITION_FIELDS
+                        and isinstance(quote, str)
+                    ):
+                        value = definition.get(attribute)
+                        if isinstance(value, (list, dict)):
+                            value = json.dumps(
+                                value, ensure_ascii=False, sort_keys=True
+                            )
+                        if value is not None:
+                            scrubbed_value = scrub_document_model_text(str(value))
+                            quote = scrub_document_model_text(quote).strip()
+                            if quote and quote in scrubbed_value:
+                                details.update(
+                                    definition_attribute=attribute,
+                                    definition_quote=quote,
+                                )
                     draft = DocumentDraft(
                         kind, target, evidence, "deduplicated", reason
                     )
@@ -764,8 +813,8 @@ class _Reconciliation:
                 "rejected",
                 scrub_untrusted_text(str(exc)),
             )
-        if item.get("coverage_disposition") == "deferred":
-            details["coverage_disposition"] = "deferred"
+        if item.get("coverage_disposition") == "conflict":
+            details["coverage_disposition"] = "conflict"
         discovery_plans.record_decision(
             plan_id,
             discovery_plans.identity(evidence["chunk_ref"], item),
@@ -794,6 +843,7 @@ def _process_batch(
     existing: Mapping[str, Any],
     budget: _DraftBudget,
     reconciliation: _Reconciliation,
+    incomplete: set[str],
 ) -> Iterator[DocumentDraft]:
     drafts: list[_DraftCandidate] = []
     explicit = []
@@ -802,6 +852,9 @@ def _process_batch(
         (explicit if isinstance(item, dict) and "action" in item else legacy).append(
             item
         )
+    audit_budget = _DraftBudget(
+        _MAX_COVERAGE_OBSERVATIONS, _MAX_COVERAGE_OBSERVATION_CHARS
+    )
     for item in sorted(
         explicit,
         key=lambda item: bool(
@@ -815,8 +868,14 @@ def _process_batch(
             "defer",
             "noop",
         )
-        if coverage_only or budget.retain(item, ""):
+        if (audit_budget if coverage_only else budget).retain(item, ""):
             yield reconciliation.process(item, batch, existing, concepts)
+        else:
+            index = item.get("chunk_index")
+            if type(index) is int and 0 <= index < len(batch):
+                incomplete.add(batch[index]["chunk_ref"])
+            else:
+                incomplete.update(chunk["chunk_ref"] for chunk in batch)
     for candidate in _batch_candidates({"proposals": legacy}, batch, run_id):
         if isinstance(candidate, DocumentDraft):
             if budget.retain({}, candidate.reason or ""):
@@ -878,6 +937,7 @@ def run_document_source(
     replay_batch: Callable[[list[dict[str, Any]], Callable[[], Any]], Any]
     | None = None,
 ) -> DocumentSourceResult:
+    observed_at_ns = time.time_ns()
     result = DocumentSourceResult()
     project = project_context.current_project(project_id)
     if not project.source_directory_value or not project.source_directory.is_dir():
@@ -903,7 +963,7 @@ def run_document_source(
             config.get("doc_source_categories")
         ),
     }
-    if doc_path is None and not sweep and not params["categories"]:
+    if doc_path is None and not params["categories"]:
         result.message = "文档来源已跳过（未配置有效文档类别）"
         return result
     try:
@@ -916,6 +976,7 @@ def run_document_source(
                 coverage.DOCUMENT_UNITS
                 + """
                 WHERE unit IS NOT NULL AND ($cursor IS NULL OR unit > $cursor)
+                WITH d, c, s, unit ORDER BY unit LIMIT $limit
                 RETURN d.ref AS document_ref, d.category AS category,
                        d.source_file AS source_file, unit AS chunk_ref,
                        coalesce(c.section, reduce(path = '', title IN s.section_path |
@@ -924,10 +985,13 @@ def run_document_source(
                        s.ref AS section_ref, s.line_start AS line_start,
                        s.line_end AS line_end, c IS NULL AS section_input,
                        NOT (d.content =~ $private_key_document_pattern) AS document_safe
-                ORDER BY unit LIMIT $limit
+                ORDER BY chunk_ref
                 """,
                 {
                     **params,
+                    "categories": params["categories"]
+                    if sweep and doc_path is None
+                    else None,
                     "category": None,
                     "doc_path": doc_path,
                     "cursor": after_chunk,
@@ -1015,6 +1079,16 @@ def run_document_source(
             result.message = "文档来源未找到匹配类别的 Markdown 文档块"
             return result
         # A private key can span multiple chunks, including a continuation with no marker.
+        rejected_units = [
+            chunk for chunk in chunks if chunk["document_safe"] is not True
+        ]
+        if sweep and rejected_units:
+            coverage.record_batch(
+                project_id,
+                project.generation,
+                observed_at_ns,
+                ((chunk, None) for chunk in rejected_units),
+            )
         chunks = [chunk for chunk in chunks if chunk["document_safe"] is True]
         if not chunks:
             if not sweep:
@@ -1106,7 +1180,7 @@ def run_document_source(
     ]
     if sweep:
         clean_chunks = list(_sweep_inputs(clean_chunks, max_chars))
-    scan_page = coverage.ScanPage(clean_chunks)
+    scan_page = coverage.ScanPage(clean_chunks, observed_at_ns)
     reconciliation = _Reconciliation(
         graph,
         project_id,
@@ -1134,6 +1208,7 @@ def run_document_source(
             )
 
             def invoke(payload=payload, batch=batch):
+                refs = {}
                 if context_state.complete:
                     documents: dict[str, list[dict[str, Any]]] = {}
                     for chunk in batch:
@@ -1174,6 +1249,11 @@ def run_document_source(
                         )
                         if item.ref.startswith(("concept:", "metric:"))
                     )
+                elif any(chunk.get("category") for chunk in batch):
+                    refs = dict.fromkeys(
+                        coverage.definition_refs(graph, project, batch)
+                    )
+                if refs or context_state.complete:
                     payload["effective_definitions"] = {
                         scrub_document_model_text(
                             ref
@@ -1181,19 +1261,8 @@ def run_document_source(
                             {
                                 key: value
                                 for key, value in reconciliation.definition(ref).items()
-                                if key
-                                in {
-                                    "name",
-                                    "description",
-                                    "synonyms",
-                                    "expression",
-                                    "dialect",
-                                    "concept_ref",
-                                    "filters",
-                                    "grain_json",
-                                    "table_refs",
-                                    "definition_version",
-                                }
+                                if key in _COVERAGE_DEFINITION_FIELDS
+                                or key == "definition_version"
                             },
                             lambda value: scrub_document_model_text(value)[:500],
                         )
@@ -1227,6 +1296,7 @@ def run_document_source(
                     break
                 continue
             completed += 1
+            incomplete: set[str] = set()
             batch_drafts = list(
                 _process_batch(
                     output,
@@ -1237,12 +1307,13 @@ def run_document_source(
                     existing=existing,
                     budget=budget,
                     reconciliation=reconciliation,
+                    incomplete=incomplete,
                 )
             )
             result.drafts.extend(batch_drafts)
             if output.get("coverage_complete") is True:
-                scan_page.observe(batch, output["proposals"], batch_drafts)
-        scan_page.save(project_id, project.generation)
+                scan_page.observe(batch, output["proposals"], batch_drafts, incomplete)
+        scan_page.save(project_id, project.generation, invalidate=sweep)
     if earlier_concepts is not None:
         earlier_concepts.update(concepts - initial_concepts)
     result.llm_used = completed > 0
