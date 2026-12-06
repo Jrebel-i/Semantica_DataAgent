@@ -14,6 +14,26 @@ _TABLE_MENTION_RE = re.compile(
 )
 
 
+def link_document_sections(execute, generation, rows, previous_generation=None):
+    """Materialize the new snapshot, carrying forward unchanged instances."""
+    execute(
+        """UNWIND $rows AS row
+        MATCH (d:SDAEntity:SDADocument {generation:$generation, ref:row.doc_ref})
+        OPTIONAL MATCH (old_doc:SDAEntity:SDADocument {generation:$previous_generation, ref:row.doc_ref})
+            -[:HAS_SECTION]->(prior:SDAEntity:SDASection {generation:$previous_generation, ref:row.ref})
+        WHERE prior.anchor_sha256 = row.anchor_sha256
+            AND prior.line_start = row.line_start AND prior.line_end = row.line_end
+        CREATE (d)-[:HAS_SECTION]->(s:SDAEntity:SDASection)
+        SET s = CASE WHEN prior IS NULL THEN row ELSE properties(prior) END,
+            s.generation = $generation""",
+        {
+            "rows": rows,
+            "generation": generation,
+            "previous_generation": previous_generation,
+        },
+    )
+
+
 def link_table_documents(execute, generation, rows):
     """Merge HAS_DOCUMENT edges between SDATable and SDADocument nodes."""
     return execute(

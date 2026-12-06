@@ -1,7 +1,10 @@
 """Markdown source adapter and deterministic, line-addressable chunks."""
 
 import hashlib
+import json
 import re
+from collections import Counter
+from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 from urllib.parse import quote
@@ -27,8 +30,110 @@ def table_name(path):
     return groups if groups[0] is not None else groups[1:]
 
 
+@dataclass(frozen=True)
+class SectionInstance:
+    doc_ref: str
+    section_path: tuple[str, ...]
+    section_ordinal: int
+    line_start: int
+    line_end: int
+    anchor_sha256: str
+
+    @property
+    def ref(self) -> str:
+        identity = json.dumps(
+            [self.doc_ref, self.section_path, self.section_ordinal],
+            ensure_ascii=False,
+            separators=(",", ":"),
+        )
+        return "section:" + hashlib.sha256(identity.encode()).hexdigest()
+
+
+def source_lines(content: str) -> list[str]:
+    """Split LF, CRLF and CR. A final terminator adds no phantom line."""
+    if not content:
+        return []
+    normalized = content.replace("\r\n", "\n").replace("\r", "\n")
+    return normalized.removesuffix("\n").split("\n")
+
+
+def section_body(lines: list[str], first: int, last: int) -> str:
+    """Slice a one-based inclusive range. (1, 0) represents an empty file."""
+    return "\n".join(lines[first - 1 : last])
+
+
+def _heading(line):
+    match = re.match(r"^(#{1,6})\s+(.+?)\s*$", line)
+    if match:
+        return len(match[1]), re.sub(r"\s+#+$", "", match[2]).strip()
+    return None
+
+
+def _fence_end(lines, start, token):
+    closing = re.compile(r"^\s*" + re.escape(token[0]) + rf"{{{len(token)},}}\s*$")
+    end = start + 1
+    while end < len(lines) and not closing.match(lines[end]):
+        end += 1
+    return end
+
+
+def _headings(lines):
+    index = 0
+    while index < len(lines):
+        fence = _FENCE.match(lines[index])
+        if fence:
+            index = _fence_end(lines, index, fence[1]) + 1
+            continue
+        heading = _heading(lines[index])
+        if heading:
+            yield index, *heading
+        index += 1
+
+
+def _push_heading(stack, level, title):
+    while stack and stack[-1][0] >= level:
+        stack.pop()
+    stack.append((level, title))
+
+
+_LEGACY_HEADING = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$")
+_FENCE = re.compile(r"^\s*(`{3,}|~{3,})")
+
+
+def section_instances(doc_ref: str, content: str) -> list[SectionInstance]:
+    """Parse ATX headings outside fences into disjoint original-line ranges.
+
+    Heading lines belong to their own sections. Each next heading ends the
+    preceding range, including a child heading. Leading lines belong to the
+    empty-path preamble, which also represents a headingless or empty file.
+    Ordinals count identical structured paths in source order, starting at 1.
+    Hash UTF-8 with LF after each owned line, preserving all other characters.
+    """
+    lines = source_lines(content)
+    boundaries = []
+    stack: list[tuple[int, str]] = []
+    for index, level, title in _headings(lines):
+        _push_heading(stack, level, title)
+        boundaries.append((index, tuple(name for _, name in stack)))
+    if not boundaries or boundaries[0][0] > 0:
+        boundaries.insert(0, (0, ()))
+    ends = [start for start, _ in boundaries[1:]] + [len(lines)]
+    ordinals: Counter[tuple[str, ...]] = Counter()
+    result = []
+    for (start, path), end in zip(boundaries, ends, strict=True):
+        ordinals[path] += 1
+        body = section_body(lines, start + 1, end)
+        anchor = hashlib.sha256((body + "\n" if start < end else "").encode())
+        result.append(
+            SectionInstance(
+                doc_ref, path, ordinals[path], start + 1, end, anchor.hexdigest()
+            )
+        )
+    return result
+
+
 def chunks(content, limit=900):
-    lines = content.splitlines()
+    lines = source_lines(content)
     result, section = [], []
     pending, start = [], 0
 
@@ -48,24 +153,15 @@ def chunks(content, limit=900):
     i = 0
     while i < len(lines):
         line = lines[i]
-        heading = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
+        heading = _LEGACY_HEADING.match(line)
         if heading:
             flush(i)
-            level = len(heading.group(1))
-            section = section[: level - 1] + [heading.group(2)]
-        fence = re.match(r"^\s*(`{3,}|~{3,})", line)
+            level = len(heading[1])
+            section = section[: level - 1] + [heading[2]]
+        fence = _FENCE.match(line)
         if fence:
             flush(i)
-            j = i + 1
-            while j < len(lines) and not re.match(
-                r"^\s*"
-                + re.escape(fence.group(1)[0])
-                + "{"
-                + str(len(fence.group(1)))
-                + r",}\s*$",
-                lines[j],
-            ):
-                j += 1
+            j = _fence_end(lines, i, fence[1])
             closed = j < len(lines)
             close = lines[j] if closed else fence.group(1)
             end = j
@@ -88,14 +184,20 @@ def chunks(content, limit=900):
             i = j + 1 if closed else j
             continue
         if (
-            i + 1 < len(lines)
+            not heading
+            and i + 1 < len(lines)
             and "|" in line
             and re.match(r"^\s*\|?\s*:?-{3,}", lines[i + 1])
         ):
             flush(i)
             header = lines[i : i + 2]
             j = i + 2
-            while j < len(lines) and "|" in lines[j] and lines[j].strip():
+            while (
+                j < len(lines)
+                and "|" in lines[j]
+                and not _heading(lines[j])
+                and not _FENCE.match(lines[j])
+            ):
                 j += 1
             k = i + 2
             while k < j:
@@ -181,6 +283,7 @@ def _flush_piece(pieces, current, prefix):
 
 
 def section_range(lines, section):
+    """Resolve the legacy title query and include its descendant headings."""
     path = []
     found = 0
     start = 0
@@ -196,7 +299,7 @@ def section_range(lines, section):
             continue
         if fence:
             continue
-        match = re.match(r"^(#{1,6})\s+(.+?)\s*#*\s*$", line)
+        match = _LEGACY_HEADING.match(line)
         if not match:
             continue
         level = len(match.group(1))

@@ -1816,10 +1816,11 @@ def run_build(build_id):
                 db.get(Build, build_id).generation = generation
             new_values = values.copy()
 
-        def write_snapshot():
+        def write_snapshot(previous_generation=None):
             with build_storage(values, stats) as storage:
                 storage.build_id = build_id
                 storage.all_records = records
+                storage.previous_generation = previous_generation
                 storage.is_incremental = False
                 _run_stages_and_reconcile(
                     build_id,
@@ -1835,10 +1836,12 @@ def run_build(build_id):
                 )
 
         try:
+            previous_generation = None
             if build_type == "incremental":
+                previous_generation = generation
                 record_affected_files()
                 allocate_snapshot()
-            write_snapshot()
+            write_snapshot(previous_generation)
         except Exception as exc:
             if build_type != "incremental":
                 raise

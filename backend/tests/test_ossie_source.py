@@ -1389,10 +1389,7 @@ def _make_fake_stores():
                     )
                 return {"success": True, "records": records}
 
-            if (
-                "MATCH (d:SDADocument {generation:$generation, ref:$ref}) RETURN properties(d) AS doc"
-                in q
-            ):
+            if "RETURN properties(d) AS doc" in q:
                 return {
                     "success": True,
                     "records": [

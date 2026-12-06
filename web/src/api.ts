@@ -689,7 +689,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Document Route */
+        /**
+         * Document Route
+         * @description Read a published document or a source-line range from its section table.
+         */
         get: operations["document_route_api_v1_document_get"];
         put?: never;
         post?: never;
@@ -3575,6 +3578,8 @@ export interface components {
             path: string;
             /** Ref */
             ref: string;
+            /** Sections */
+            sections?: components["schemas"]["SectionView"][] | null;
             /** Start Line */
             start_line: number;
         };
@@ -5356,6 +5361,23 @@ export interface components {
             type: string;
         } & {
             [key: string]: unknown;
+        };
+        /** SectionView */
+        SectionView: {
+            /** Anchor Sha256 */
+            anchor_sha256: string;
+            /** Doc Ref */
+            doc_ref: string;
+            /** Line End */
+            line_end: number;
+            /** Line Start */
+            line_start: number;
+            /** Ref */
+            ref: string;
+            /** Section Ordinal */
+            section_ordinal: number;
+            /** Section Path */
+            section_path: string[];
         };
         /** SettingsUpdate */
         SettingsUpdate: {
@@ -7629,6 +7651,8 @@ export interface operations {
             query: {
                 doc_id: string;
                 section?: string | null;
+                /** @description Instance ref from the document's sections list */
+                section_ref?: string | null;
                 project?: string | null;
             };
             header?: never;

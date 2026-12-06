@@ -3948,6 +3948,20 @@
             "title": "Ref",
             "type": "string"
           },
+          "sections": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/SectionView"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sections"
+          },
           "start_line": {
             "title": "Start Line",
             "type": "integer"
@@ -9377,6 +9391,52 @@
         "title": "SearchHit",
         "type": "object"
       },
+      "SectionView": {
+        "properties": {
+          "anchor_sha256": {
+            "title": "Anchor Sha256",
+            "type": "string"
+          },
+          "doc_ref": {
+            "title": "Doc Ref",
+            "type": "string"
+          },
+          "line_end": {
+            "title": "Line End",
+            "type": "integer"
+          },
+          "line_start": {
+            "title": "Line Start",
+            "type": "integer"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "section_ordinal": {
+            "title": "Section Ordinal",
+            "type": "integer"
+          },
+          "section_path": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Section Path",
+            "type": "array"
+          }
+        },
+        "required": [
+          "ref",
+          "doc_ref",
+          "section_path",
+          "section_ordinal",
+          "line_start",
+          "line_end",
+          "anchor_sha256"
+        ],
+        "title": "SectionView",
+        "type": "object"
+      },
       "SettingsUpdate": {
         "properties": {
           "values": {
@@ -13797,6 +13857,7 @@
     },
     "/api/v1/document": {
       "get": {
+        "description": "Read a published document or a source-line range from its section table.",
         "operationId": "document_route_api_v1_document_get",
         "parameters": [
           {
@@ -13822,6 +13883,24 @@
                 }
               ],
               "title": "Section"
+            }
+          },
+          {
+            "description": "Instance ref from the document's sections list",
+            "in": "query",
+            "name": "section_ref",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Instance ref from the document's sections list",
+              "title": "Section Ref"
             }
           },
           {

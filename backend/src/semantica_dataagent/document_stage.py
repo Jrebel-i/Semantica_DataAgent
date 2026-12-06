@@ -1,7 +1,10 @@
 """Append document structure and searchable chunks to the current generation."""
 
-from .markdown import chunks, doc_ref, table_name
-from .relationships import link_table_documents
+from bisect import bisect_right
+from dataclasses import asdict
+
+from .markdown import chunks, doc_ref, section_instances, table_name
+from .relationships import link_document_sections, link_table_documents
 from .stage_contract import StageResult
 
 
@@ -38,12 +41,24 @@ def write(records, generation, storage):
     if len(keys) != len(set(keys)):
         raise ValueError("Duplicate document path")
     categories = sorted({d["category"] for d in docs})
-    rows, parts, links = [], [], []
+    rows, parts, links, sections = [], [], [], []
     for d in docs:
         ref = doc_ref(d["category"], d["path"], truncations)
         index = d["path"] == "index.md"
         rows.append(
             {**d, "ref": ref, "generated": d.get("generated", False), "is_index": index}
+        )
+        instances = section_instances(ref, d["content"])
+        instance_refs = [instance.ref for instance in instances]
+        starts = [instance.line_start for instance in instances]
+        sections.extend(
+            {
+                **asdict(instance),
+                "section_path": list(instance.section_path),
+                "ref": instance_ref,
+                "build_id": storage.build_id,
+            }
+            for instance, instance_ref in zip(instances, instance_refs, strict=True)
         )
         if not index:
             for number, part in enumerate(chunks(d["content"])):
@@ -53,6 +68,9 @@ def write(records, generation, storage):
                         "section": " / ".join(part["section"]),
                         "ref": bounded_ref(f"{ref}#chunk-{number + 1}", truncations),
                         "doc_id": ref,
+                        "section_ref": instance_refs[
+                            bisect_right(starts, part["start_line"]) - 1
+                        ],
                         "category": d["category"],
                         "path": d["path"],
                         "source_file": d["source_file"],
@@ -81,6 +99,9 @@ def write(records, generation, storage):
         "UNWIND $rows AS row MATCH (d:SDADocument {generation:$generation, ref:row.doc_id}) CREATE (p:SDAEntity:SDAChunk) SET p = row, p.generation = $generation CREATE (d)-[:HAS_CHUNK]->(p)",
         {"generation": generation, "rows": parts},
     )
+    link_document_sections(
+        storage.execute, generation, sections, storage.previous_generation
+    )
     link_table_documents(storage.execute, generation, links)
     for offset in range(0, len(parts), 4):
         batch = parts[offset : offset + 4]
@@ -93,6 +114,7 @@ def write(records, generation, storage):
         counts={
             "document": len(docs),
             "chunk": len(parts),
+            "section": len(sections),
             "category": len(categories),
             **truncations,
         }

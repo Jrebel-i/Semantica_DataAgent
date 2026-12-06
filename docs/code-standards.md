@@ -181,6 +181,7 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `web` 全量 vitest 套件（`AgentSettings`、`App`、`DiscoveryPanel`、`EvolutionPage`、`KnowledgePage`、`McpAccessPage`、`PermissionNav`、`PersonalSettingsPage`、`SkillsPage`、`SourcePage`、`chat/CorrectionDraftDrawer`、`chat/execute`、`chat/sidebar` 等） | 修复前为 11 failed / 493 passed：6 个 5 秒超时，4 个 RTL 默认等待或禁用按钮时序失败，1 个把 input value 当文本查的测试查询错误；跨文件全局桩由测试 setup 统一还原；已由 #611 修复，修复后 504 passed | #611 |
 | `backend/tests/test_agent.py::test_cleanup_expired_sessions_skips_write_lock_when_nothing_expired`（与 `test_agent_plugin.py` 同进程） | 偶发：TestClient lifespan 的 pending-build 调度线程也发出 `BEGIN IMMEDIATE`，可能被测试的 engine 级 SQL 监听计入；复现时在监听安装后唤醒调度器并等到该语句进入监听，再执行清理断言；同步探针连续 3 轮复现。已隔离为只初始化数据库的用例 | #626 |
 | `backend/tests/test_corrections.py::test_interrupted_approval_recovers_without_duplicate_commits[write]`（按 `test_approval_tiering.py`、`test_auto_build.py`、`test_proposal_suppression.py`、`test_corrections.py` 同进程顺序） | 偶发：TestClient lifespan 仍在运行时 fork，#615 的 `[write]` 触发 300 秒超时；本票基线自然运行时 `[commit]` 也卡在首次连接 SQLite，向子进程发送 SIGABRT 取证。复现时同步固定 pending-build 线程持有 SQLite VFS mutex 跨 fork 的窗口，用 `[write]` 连跑 3 轮。已在 fork 前退出 TestClient lifespan | #626 |
+| `backend/tests/test_project_context_guard.py::test_project_level_reads_only_use_the_context_entry` | `assert not ['task_stage.py:188/158: direct storage prefix '__sda_unqualified__'']`；`e47e8a4` 归档副本复跑同样失败，确认存量，待裁定是修复违规还是守护白名单放行 | #648 |
 
 ## 从 LESSONS 升级的规则
 
