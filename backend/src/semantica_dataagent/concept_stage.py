@@ -1,11 +1,22 @@
 """Write ontology nodes, relationships and Concept vectors for one generation."""
 
 import json
+from hashlib import sha256
+from urllib.parse import unquote
 
 from .refs import bounded_ref
 from .stage_contract import WRITE_BATCH_SIZE, StageResult
 
 _WARNING_LIMIT = 20
+
+
+def evidence_line_errors(data):
+    """Check cross-field constraints after validating the evidence schema."""
+    return [
+        f"evidence[{index}]: line_start must not exceed line_end"
+        for index, entry in enumerate(data.get("evidence", ()))
+        if "line_start" in entry and entry["line_start"] > entry["line_end"]
+    ]
 
 
 def grain_field_refs(grain: dict) -> list[str]:
@@ -196,11 +207,66 @@ def _write_references(references, generation, storage):
     return len(found), dangling, duplicate, warnings
 
 
+def _write_evidence(declarations, generation, storage):
+    if not declarations:
+        return
+
+    from .project_context import from_values
+
+    project_id = from_values(storage._settings).project_id
+    rows = {}
+    for owner_kind, owner_ref, declaration in declarations:
+        doc_ref = declaration["doc_ref"]
+        identity = (
+            owner_ref,
+            declaration["attribute"],
+            doc_ref,
+            declaration.get("section_ref"),
+        )
+        if identity in rows:
+            continue
+        ref = "evidence:" + sha256(json.dumps(identity).encode()).hexdigest()
+        category = unquote(doc_ref.removeprefix("document:").partition("/")[0])
+        rows[identity] = {
+            **declaration,
+            "ref": ref,
+            "owner_kind": owner_kind,
+            "owner_ref": owner_ref,
+            "category": category,
+            "project_id": project_id,
+        }
+
+    storage.execute(
+        """UNWIND $rows AS row
+        MATCH (owner:SDAEntity {generation:$generation, ref:row.owner_ref})
+        WHERE owner:SDAConcept OR owner:SDAMetricDefinition
+        OPTIONAL MATCH (d:SDADocument {generation:$generation, ref:row.target_ref})
+        OPTIONAL MATCH (d)-[:HAS_SECTION]->(s:SDASection {generation:$generation, ref:row.section_ref})
+        CREATE (owner)-[:HAS_EVIDENCE]->(e:SDAEntity:SDAEvidence)
+        SET e = row, e.target_ref = null, e.generation = $generation,
+            e.category = coalesce(d.category, row.category),
+            e.status = CASE
+                WHEN d IS NULL THEN 'missing'
+                WHEN row.section_ref IS NULL THEN 'fresh'
+                WHEN s IS NULL THEN 'missing'
+                WHEN s.anchor_sha256 = row.anchor_sha256 THEN 'fresh'
+                ELSE 'drifted'
+            END""",
+        {
+            "generation": generation,
+            "rows": [
+                {**row, "target_ref": bounded_ref(row["doc_ref"])}
+                for row in rows.values()
+            ],
+        },
+    )
+
+
 def write(records, generation, storage):
     if storage.is_incremental and storage.all_records is not None:
         records = storage.all_records
 
-    concepts, metrics, mappings, references = {}, {}, [], []
+    concepts, metrics, mappings, references, evidence = {}, {}, [], [], []
     for record in records:
         if record.kind not in {"concept", "metric_definition"}:
             continue
@@ -217,8 +283,19 @@ def write(records, generation, storage):
             raise ValueError(f"Duplicate ontology ref: {ref}")
         row["ref"] = bounded_ref(ref)
         mappings.extend((ref, mapping) for mapping in row.pop("maps_to", ()))
+        declarations = row.pop("evidence", ())
+        evidence.extend((record.kind, row["ref"], entry) for entry in declarations)
         if record.kind == "concept":
-            references.extend((ref, target) for target in row.pop("references", ()))
+            targets = row.pop("references", ())
+            references.extend((ref, target) for target in targets)
+            evidence.extend(
+                (
+                    record.kind,
+                    row["ref"],
+                    {"attribute": "references", "doc_ref": target},
+                )
+                for target in targets
+            )
         elif row["ref"] != ref:
             row["canonical_ref"] = ref
         nodes[ref] = row
@@ -298,6 +375,7 @@ def write(records, generation, storage):
         _write_references(references, generation, storage)
     )
     warnings.extend(reference_warnings)
+    _write_evidence(evidence, generation, storage)
     if concepts:
         storage.add_vectors(
             [row["ref"] for row in concepts.values()],

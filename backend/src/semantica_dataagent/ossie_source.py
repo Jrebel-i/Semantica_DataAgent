@@ -947,6 +947,12 @@ def _derive_dataset_records(
         "name": dataset["name"],
         "source": "ossie",
         "references": [model_doc_ref],
+        "evidence": [
+            {
+                "attribute": "description" if description else "name",
+                "doc_ref": model_doc_ref,
+            }
+        ],
         "maps_to": sorted(maps_to, key=lambda mapping: mapping["ref"]),
     }
     if description:
@@ -958,7 +964,13 @@ def _derive_dataset_records(
 
     for metric in dataset.get("metrics") or []:
         _derive_metric(
-            metric, _semantica_data(metric), names, rel_file, candidates, stats
+            metric,
+            _semantica_data(metric),
+            names,
+            rel_file,
+            model_doc_ref,
+            candidates,
+            stats,
         )
 
 
@@ -967,6 +979,7 @@ def _derive_metric(
     extension: dict[str, Any],
     names: tuple[str, ...],
     rel_file: str,
+    model_doc_ref: str,
     candidates: dict[tuple[str, ...], Record],
     stats: Counter[str],
 ) -> bool:
@@ -981,6 +994,7 @@ def _derive_metric(
         "dialect": canonical_dialect,
         "source": "ossie",
         **{key: extension[key] for key in METRIC_EXTENSION_KEYS if key in extension},
+        "evidence": [{"attribute": "expression", "doc_ref": model_doc_ref}],
     }
     if "description" in metric:
         data["description"] = metric["description"]
@@ -1186,7 +1200,13 @@ class OssieAdapter:
                 # A model metric has no dataset concept by default.
                 names = (model_name, "")
                 imported = _derive_metric(
-                    metric_obj, extension, names, rel_file, ontology_candidates, stats
+                    metric_obj,
+                    extension,
+                    names,
+                    rel_file,
+                    model_doc_ref,
+                    ontology_candidates,
+                    stats,
                 )
                 if (
                     imported

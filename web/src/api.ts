@@ -2769,6 +2769,8 @@ export interface components {
             description?: string | null;
             /** Documents */
             documents: components["schemas"]["ConceptDocument"][];
+            /** Evidence */
+            evidence?: components["schemas"]["EvidenceDeclaration"][];
             /** Maps To */
             maps_to: components["schemas"]["ConceptMapping"][];
             /** Metrics */
@@ -2829,6 +2831,8 @@ export interface components {
         ConceptMetric: {
             /** Dialect */
             dialect: string;
+            /** Evidence */
+            evidence?: components["schemas"]["EvidenceDeclaration"][];
             /** Expression */
             expression: string;
             /** Grain */
@@ -3871,6 +3875,41 @@ export interface components {
             seq: number;
             /** Type */
             type: string;
+        };
+        /** EvidenceDeclaration */
+        EvidenceDeclaration: {
+            /** Anchor Sha256 */
+            anchor_sha256?: string | null;
+            /** Attribute */
+            attribute: string;
+            /** Category */
+            category: string;
+            /** Doc Ref */
+            doc_ref: string;
+            /** Generation */
+            generation: string;
+            /** Line End */
+            line_end?: number | null;
+            /** Line Start */
+            line_start?: number | null;
+            /**
+             * Owner Kind
+             * @enum {string}
+             */
+            owner_kind: "concept" | "metric_definition";
+            /** Owner Ref */
+            owner_ref: string;
+            /** Project Id */
+            project_id: string;
+            /** Section Path */
+            section_path?: string[] | null;
+            /** Section Ref */
+            section_ref?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "fresh" | "drifted" | "missing";
         };
         /** EvolutionConfigUpdate */
         EvolutionConfigUpdate: {
