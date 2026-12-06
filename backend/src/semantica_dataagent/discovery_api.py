@@ -10,7 +10,13 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import text
 
-from . import discovery_executor, discovery_runner, project_context
+from . import (
+    discovery_context,
+    discovery_doc_source,
+    discovery_executor,
+    discovery_runner,
+    project_context,
+)
 from .api_time import UtcDatetime
 from .auth import Requester, current_requester
 from .db import (
@@ -28,6 +34,7 @@ from .project_api import (
     project_permission_path_scope,
     project_permission_query_scope,
 )
+from .storage_errors import StorageUnavailable
 
 _discovery_path_scope = project_permission_path_scope(
     "discovery.manage", allow_frozen=True
@@ -877,3 +884,33 @@ def get_project_discovery_run(
     scope: Annotated[ProjectContext, Depends(_discovery_path_scope)],
 ):
     return _get_discovery_run_for_scope(run_id, scope)
+
+
+@router.get(
+    "/api/v1/discovery/context", response_model=discovery_context.DocumentContext
+)
+def get_document_discovery_context(
+    doc_ref: str,
+    scope: Annotated[ProjectContext, Depends(_discovery_query_read_scope)],
+):
+    try:
+        context = discovery_doc_source.preview_context(scope, doc_ref)
+    except StorageUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    if context is None:
+        raise HTTPException(status_code=404, detail="Discovery document not found")
+    return context
+
+
+@router.post(
+    "/api/v1/discovery/context/backfill", response_model=discovery_context.BackfillState
+)
+def backfill_document_discovery_context(
+    scope: Annotated[ProjectContext, Depends(_discovery_query_write_scope)],
+):
+    if not project_context.generation_is_readable(scope.project_id, scope.generation):
+        raise HTTPException(status_code=409, detail="No readable knowledge generation")
+    try:
+        return discovery_context.backfill(scope)
+    except StorageUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc

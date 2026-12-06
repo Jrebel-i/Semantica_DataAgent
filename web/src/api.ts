@@ -647,6 +647,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/discovery/context": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Document Discovery Context */
+        get: operations["get_document_discovery_context_api_v1_discovery_context_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/discovery/context/backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Backfill Document Discovery Context */
+        post: operations["backfill_document_discovery_context_api_v1_discovery_context_backfill_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/discovery/runs": {
         parameters: {
             query?: never;
@@ -2628,6 +2662,13 @@ export interface components {
             /** Trust Warning */
             trust_warning: string | null;
         };
+        /** BackfillState */
+        BackfillState: {
+            /** Complete */
+            complete: boolean;
+            /** Needs Reconciliation */
+            needs_reconciliation?: number | null;
+        };
         /** Body_ask_with_attachments_api_v1_conversations_ask_with_attachments_post */
         Body_ask_with_attachments_api_v1_conversations_ask_with_attachments_post: {
             /** Agent */
@@ -2751,6 +2792,13 @@ export interface components {
             /** Ref */
             ref: string;
         };
+        /** ChunkCandidates */
+        ChunkCandidates: {
+            /** Candidates */
+            candidates: components["schemas"]["ContextItem"][];
+            /** Chunk Ref */
+            chunk_ref: string;
+        };
         /** ClarificationAnswerChoice */
         ClarificationAnswerChoice: {
             /** Option Id */
@@ -2869,6 +2917,15 @@ export interface components {
             source: ("overrides" | "ossie" | "discovery") | null;
             /** Synonyms */
             synonyms?: string[];
+        };
+        /** ContextItem */
+        ContextItem: {
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
+            /** Summary */
+            summary: string;
         };
         /** ConversationDetail */
         ConversationDetail: {
@@ -3549,6 +3606,28 @@ export interface components {
             count: number | "未知";
             /** Of */
             of: number | "未知";
+        };
+        /** DocumentContext */
+        DocumentContext: {
+            backfill: components["schemas"]["BackfillState"];
+            /** Doc Ref */
+            doc_ref: string;
+            /** Generation */
+            generation: string;
+            /** Legacy Bindings Match */
+            legacy_bindings_match?: boolean | null;
+            /** Legacy Concepts */
+            legacy_concepts: {
+                [key: string]: string;
+            }[];
+            /** Orphan Declarations */
+            orphan_declarations: number;
+            /** Pending Proposals */
+            pending_proposals: components["schemas"]["PendingItem"][];
+            /** Semantic Candidates */
+            semantic_candidates: components["schemas"]["ChunkCandidates"][];
+            /** Strong Bindings */
+            strong_bindings: components["schemas"]["ContextItem"][];
         };
         /** DocumentLink */
         DocumentLink: {
@@ -4415,6 +4494,18 @@ export interface components {
              * @default false
              */
             vision: boolean;
+        };
+        /** PendingItem */
+        PendingItem: {
+            /**
+             * Action
+             * @enum {string}
+             */
+            action: "create" | "update";
+            /** Id */
+            id: string;
+            /** Target Slug */
+            target_slug: string;
         };
         /** PermissionPointView */
         PermissionPointView: {
@@ -7573,6 +7664,69 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProposalView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_document_discovery_context_api_v1_discovery_context_get: {
+        parameters: {
+            query: {
+                doc_ref: string;
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentContext"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    backfill_document_discovery_context_api_v1_discovery_context_backfill_post: {
+        parameters: {
+            query?: {
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackfillState"];
                 };
             };
             /** @description Validation Error */

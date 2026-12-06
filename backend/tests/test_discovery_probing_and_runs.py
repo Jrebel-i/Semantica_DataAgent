@@ -5219,6 +5219,8 @@ def document_discovery(env, monkeypatch):
     ]
 
     def execute(_store, query, params):
+        if "SDAReconciliationBackfill" in query:
+            return []
         if "SDAChunk" in query:
             assert params["generation"] == "doc_test"
             selected = [
@@ -6475,3 +6477,150 @@ def test_document_discovery_retries_schema_read_on_next_run(
     assert recovered["proposals_created"] == 2
     assert recovered["l1_rejected"] == 0
     assert l1_reads == [{"project_id": "default", "summary": False}] * 2
+
+
+def test_document_discovery_injects_full_context_per_document(
+    document_discovery, monkeypatch
+):
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    env, rows = document_discovery
+    other_doc = "document:metrics/returns.md"
+    rows.extend(
+        [
+            {
+                **rows[0],
+                "content": "退款",
+                "document_ref": other_doc,
+                "chunk_ref": other_doc + "#chunk-1",
+            },
+        ]
+    )
+    rows[0]["content"] = "订单全文只出现在抽取输入"
+    original_execute = knowledge.execute
+    names = ["concept:bound-000", "concept:bound-001", "metric:bound-002"] + [
+        f"concept:bound-{i:03}" for i in range(3, 105)
+    ]
+    declarations = [
+        {
+            "evidence_ref": f"evidence:{i:03}",
+            "ref": ref,
+            "name": ref,
+            "description": "一句摘要。内部后续说明",
+        }
+        for i, ref in enumerate(names)
+    ]
+    declarations.insert(100, {"evidence_ref": "evidence:099a", "ref": None})
+
+    def read(store, query, params):
+        assert params["generation"] == "doc_test"
+        if "SDAReconciliationBackfill" in query:
+            return [{"needs_reconciliation": 2}]
+        if "OPTIONAL MATCH (owner:SDAEntity" in query:
+            assert params["project_id"] == "default"
+            if params["doc_ref"] != _DOC_REF:
+                return []
+            return [
+                row
+                for row in declarations
+                if params["cursor"] is None or row["evidence_ref"] > params["cursor"]
+            ][: params["limit"]]
+        if "REFERENCED_BY" in query:
+            return [{"ref": names[0]}] if params["doc_ref"] == _DOC_REF else []
+        if "HAS_DOCUMENT" in query or "CONTAINS toLower(trim(alias))" in query:
+            return []
+        return original_execute(store, query, params)
+
+    monkeypatch.setattr(knowledge, "execute", read)
+    monkeypatch.setenv("DATAAGENT_DISCOVERY_SEMANTIC_TOP_K", "1")
+    monkeypatch.setattr(
+        knowledge,
+        "search",
+        lambda text, scope, limit, **_: [
+            {
+                "ref": "concept:orders" if "订单" in text else "concept:refunds",
+                "name": "候选",
+            }
+        ],
+    )
+    with sessions().begin() as db:
+        db.add(
+            CorrectionProposal(
+                project_id="default",
+                id="reconcile-pending",
+                owner_id=env[2],
+                status="pending",
+                source="discovery",
+                target_kind="override",
+                target="concept:draft",
+                original="",
+                patch="",
+                diff="",
+                reason="不应发送的原始提案正文",
+                gate_report=json.dumps(
+                    {"evidence": {"trigger_evidence": {"document_ref": _DOC_REF}}}
+                ),
+            )
+        )
+    payloads = []
+
+    def capture(payload):
+        payloads.append(payload)
+        return {"proposals": []}
+
+    run = _run_document_discovery(
+        env,
+        capture,
+        overrides={
+            "doc_source_categories": [_DOC_REF.split(":")[1].split("/")[0], "metrics"]
+        },
+    )
+    assert run["status"] == "completed"
+    (payload,) = payloads
+    assert payload["concepts"] == []
+    assert payload["chunk_refs"] == [row["chunk_ref"] for row in rows]
+    contexts = {part["doc_ref"]: part for part in payload["reconciliation_context"]}
+    bound = contexts[_DOC_REF]
+    assert {item["ref"] for item in bound["strong_bindings"]} == set(names)
+    assert all(item["summary"] == "一句摘要。" for item in bound["strong_bindings"])
+    assert bound["pending_proposals"] == [
+        {"id": "reconcile-pending", "target_slug": "draft", "action": "create"}
+    ]
+    free = contexts[other_doc]
+    assert free["pending_proposals"] == free["strong_bindings"] == []
+    assert bound["semantic_candidates"][0]["candidates"][0]["ref"] == "concept:orders"
+    assert free["semantic_candidates"][0]["candidates"][0]["ref"] == "concept:refunds"
+    assert "全文只出现在抽取输入" not in json.dumps(contexts, ensure_ascii=False)
+    assert "原始提案正文" not in json.dumps(contexts, ensure_ascii=False)
+
+
+def test_document_discovery_legacy_limit_preserves_full_slug_validation(
+    document_discovery, monkeypatch
+):
+    from semantica_dataagent import knowledge
+
+    env, _ = document_discovery
+    execute = knowledge.execute
+
+    def read(store, query, params):
+        if "MATCH (c:SDAConcept" in query:
+            return [
+                {"ref": f"concept:legacy-{i:03}", "name": f"旧概念 {i}"}
+                for i in range(101)
+            ]
+        return execute(store, query, params)
+
+    monkeypatch.setattr(knowledge, "execute", read)
+    calls = []
+
+    def capture(payload):
+        calls.append(payload)
+        return _document_drafts({**_DOC_METRIC, "concept_ref": "legacy-100"})
+
+    run = _run_document_discovery(env, capture)
+    assert run["proposals_created"] == 2, run
+    (payload,) = calls
+    assert len(payload["concepts"]) == 100
+    assert all(item["slug"] != "legacy-100" for item in payload["concepts"])
+    assert "reconciliation_context" not in payload
