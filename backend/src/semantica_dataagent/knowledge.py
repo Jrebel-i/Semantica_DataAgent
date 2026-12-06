@@ -417,6 +417,8 @@ def select_incremental_records(
 
 
 def validate_records(records):
+    from .concept_stage import evidence_line_errors
+
     fields = {
         "table": ("database", "name"),
         "field": ("database", "table", "name"),
@@ -428,6 +430,8 @@ def validate_records(records):
     seen = {}
     for record in records:
         data = record.data
+        if record.kind in _ONTOLOGY_KINDS and (errors := evidence_line_errors(data)):
+            raise ValueError(f"{data['ref']}: {errors[0]}")
         if record.kind == "relationship":
             from_cols = data.get("from_columns") or []
             to_cols = data.get("to_columns") or []

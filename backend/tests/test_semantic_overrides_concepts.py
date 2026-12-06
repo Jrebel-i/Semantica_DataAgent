@@ -848,21 +848,33 @@ def test_evidence_overlays_ossie_records_and_preserves_coarse_references(source,
     assert merged["metrics"][METRIC_KEY]["evidence"] == expected["metric_definition"]
 
 
-def test_existing_metric_evidence_patch_uses_existing_dialect_and_link(source):
+def test_existing_metric_evidence_patch_preserves_existing_link(source, monkeypatch):
     metric = Record(
         "metric_definition", {"ref": METRIC_REF, **METRIC, "concept_ref": REF}
     )
     patch = {
         "metrics": {
             METRIC_KEY: {
-                "name": METRIC["name"],
-                "expression": METRIC["expression"],
+                **METRIC,
                 "evidence": [
                     {"attribute": "expression", "doc_ref": "document:rules/booking.md"}
                 ],
             }
         }
     }
+    index = overrides._SchemaIndex.from_described(
+        [{"database": "flights", "name": "bookings"}]
+    )
+    monkeypatch.setattr(overrides, "_l1_schema_index", lambda _: (index, None))
+    gate = overrides.run_l1_gate(
+        target=METRIC_REF,
+        patch="",
+        reason="补充指标出处",
+        structured_patch=patch,
+        target_kind="override",
+        project_id="default",
+    )
+    assert gate.passed, gate.errors
     result = apply(source, patch, [metric])
     assert result.stale_overrides == []
     (effective,) = [

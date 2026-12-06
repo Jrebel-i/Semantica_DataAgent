@@ -10,6 +10,15 @@ from .stage_contract import WRITE_BATCH_SIZE, StageResult
 _WARNING_LIMIT = 20
 
 
+def evidence_line_errors(data):
+    """Check cross-field constraints after validating the evidence schema."""
+    return [
+        f"evidence[{index}]: line_start must not exceed line_end"
+        for index, entry in enumerate(data.get("evidence", ()))
+        if "line_start" in entry and entry["line_start"] > entry["line_end"]
+    ]
+
+
 def grain_field_refs(grain: dict) -> list[str]:
     refs = list(grain.get("entity_keys", ()))
     if time := grain.get("time"):

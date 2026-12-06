@@ -25,14 +25,16 @@ def _write_json(path, data):
 
 def check_evidence_snapshots(ctx):
     directory = ctx.source_dir / "knowledge" / CATEGORY
-    directory.mkdir()
     path = directory / "orders.md"
     concepts = ctx.source_dir / "concepts.json"
     metrics = ctx.source_dir / "metric_definitions.json"
     overrides = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
-    overrides.parent.mkdir(exist_ok=True)
     ctx.require(
-        not overrides.exists(), "use a disposable source without semantic overrides"
+        not any(
+            fixture.exists() or fixture.is_symlink()
+            for fixture in (directory, concepts, metrics, overrides)
+        ),
+        "use a disposable source without an issue-634 category, canonical ontology files, or semantic overrides",
     )
     first, second = section_instances(DOC, SOURCE)
 
@@ -163,7 +165,9 @@ def check_evidence_snapshots(ctx):
             f"Ossie model evidence not inherited: {detail}",
         )
 
+    directory.mkdir()
     try:
+        overrides.parent.mkdir(exist_ok=True)
         _write_json(
             concepts,
             [
@@ -238,6 +242,7 @@ def check_evidence_snapshots(ctx):
                         "evidence-count": {
                             "name": "订单数",
                             "expression": "COUNT(*)",
+                            "dialect": "hive",
                             "concept_ref": "evidence-orders",
                             **metric_patch,
                         },

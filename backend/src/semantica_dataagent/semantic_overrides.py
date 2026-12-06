@@ -401,7 +401,7 @@ def empty_overrides_doc() -> dict[str, Any]:
 
 
 def validate_override_document(doc: Any) -> list[str]:
-    """Return a list of schema validation errors for a semantic override document."""
+    """Validate the overlay schema and cross-field evidence constraints."""
     if not isinstance(doc, dict):
         return ["Semantic overrides root must be a mapping object"]
     errors: list[str] = []
@@ -410,6 +410,14 @@ def validate_override_document(doc: Any) -> list[str]:
     ):
         loc = ".".join(str(p) for p in err.path) or "<root>"
         errors.append(f"{loc}: {err.message}")
+    if not errors:
+        from .concept_stage import evidence_line_errors
+
+        for section in ("concepts", "metrics"):
+            for key, entry in doc.get(section, {}).items():
+                errors.extend(
+                    f"{section}.{key}.{error}" for error in evidence_line_errors(entry)
+                )
     return errors
 
 
@@ -1141,7 +1149,7 @@ def apply_overrides_detailed(
     # Overlay confirmed metrics as a searchable document linked to tables
     valid_metrics: dict[str, dict[str, Any]] = {}
     for key, entry in doc["metrics"].items():
-        if ("concept_ref" in entry or "evidence" in entry) and "dialect" not in entry:
+        if "concept_ref" in entry and "dialect" not in entry:
             existing = metrics_by_ref.get(f"metric:{key}")
             if existing is not None:
                 entry = {**entry, "dialect": existing.data["dialect"]}

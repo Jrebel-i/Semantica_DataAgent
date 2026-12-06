@@ -123,3 +123,38 @@ def test_detail_preserves_missing_concept_and_metric_evidence(client, monkeypatc
     ).model_dump()
     assert detail["evidence"] == [concept_evidence]
     assert detail["metrics"][0]["evidence"] == [metric_evidence]
+
+
+@pytest.mark.parametrize(
+    ("kind", "record", "section"),
+    [
+        ("concept", {"ref": "concept:orders", "name": "订单"}, "concepts"),
+        (
+            "metric_definition",
+            {
+                "ref": "metric:orders",
+                "name": "订单",
+                "expression": "COUNT(*)",
+                "dialect": "hive",
+            },
+            "metrics",
+        ),
+    ],
+)
+def test_reversed_evidence_lines_rejected_before_publication(kind, record, section):
+    from semantica_dataagent.canonical import Record
+    from semantica_dataagent.knowledge import validate_records
+
+    evidence = [{**DECLARATION, "line_start": 5, "line_end": 4}]
+    with pytest.raises(ValueError, match=r"evidence\[0\].*line_start"):
+        validate_records([Record(kind, {**record, "evidence": evidence})])
+    assert validate_override_document(
+        {
+            section: {
+                "orders": {
+                    **{k: v for k, v in record.items() if k != "ref"},
+                    "evidence": evidence,
+                }
+            }
+        }
+    ) == [f"{section}.orders.evidence[0]: line_start must not exceed line_end"]
