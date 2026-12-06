@@ -6,7 +6,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from . import knowledge
+from . import knowledge, project_context
 from .auth import Requester, current_requester, current_user
 from .canonical import _load_schema_and_validator
 from .project_api import project_scope, require_project_permission
@@ -56,6 +56,9 @@ class EvidenceDeclaration(BaseModel):
     line_end: int | None = None
     anchor_sha256: str | None = None
     status: Literal["fresh", "drifted", "missing"]
+    evidence_token: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class ConceptMetric(BaseModel):
@@ -231,14 +234,30 @@ def _mapping(row: dict) -> ConceptMapping:
     return ConceptMapping(ref=target["ref"], name=name, **edge)
 
 
-def _evidence(owner: dict) -> list[EvidenceDeclaration]:
-    return sorted(
+def _evidence(
+    owner: dict,
+    scope: ProjectContext,
+    subject: str | None,
+) -> list[EvidenceDeclaration]:
+    rows = sorted(
         (EvidenceDeclaration.model_validate(row) for row in owner.get("evidence", ())),
         key=lambda row: (row.attribute, row.doc_ref, row.section_ref or ""),
     )
+    if subject and scope.uses_structured_evidence(row.category for row in rows):
+        for row in rows:
+            if row.status == "fresh" and row.section_ref:
+                row.evidence_token = project_context.evidence_token(
+                    scope, subject, row.doc_ref, row.section_ref
+                )
+    return rows
 
 
-def get_concept_detail(scope: ProjectContext, ref: str) -> ConceptDetail:
+def get_concept_detail(
+    scope: ProjectContext,
+    ref: str,
+    *,
+    subject: str | None = None,
+) -> ConceptDetail:
     store = knowledge.read_graph(scope.values)
     rows = knowledge.execute(
         store, _CONCEPT_DETAIL, {"generation": scope.generation, "ref": ref}
@@ -254,42 +273,55 @@ def get_concept_detail(scope: ProjectContext, ref: str) -> ConceptDetail:
             expression=metric["expression"],
             dialect=metric["dialect"],
             grain=_metric_grain(metric),
-            evidence=_evidence(metric),
+            evidence=_evidence(metric, scope, subject),
         )
         for metric in row["metrics"]
     ]
+    evidence = _evidence(concept, scope, subject)
+    documents = (
+        []
+        if scope.uses_structured_evidence(row.category for row in evidence)
+        else sorted(
+            (ConceptDocument.model_validate(doc) for doc in row["documents"]),
+            key=lambda doc: (doc.name, doc.ref),
+        )
+    )
     return ConceptDetail(
         ref=concept["ref"],
         name=concept["name"],
         description=concept.get("description"),
         synonyms=concept.get("synonyms") or [],
         source=concept.get("source"),
-        evidence=_evidence(concept),
+        evidence=evidence,
         maps_to=sorted(
             (_mapping(mapping) for mapping in row["mappings"]),
             key=lambda mapping: (not mapping.is_primary, mapping.ref),
         ),
         metrics=sorted(metrics, key=lambda metric: (metric.name, metric.ref)),
-        documents=sorted(
-            (ConceptDocument.model_validate(doc) for doc in row["documents"]),
-            key=lambda doc: (doc.name, doc.ref),
-        ),
+        documents=documents,
     )
 
 
 @router.get("/api/v1/concepts/{ref}", response_model=ConceptDetail)
 def concept_detail(
-    _: Annotated[str, Depends(current_user)],
+    requester: Annotated[Requester, Depends(current_requester)],
     scope: Annotated[ProjectContext, Depends(_warehouse_scope)],
     ref: str,
 ) -> ConceptDetail:
     try:
-        return get_concept_detail(scope, ref)
+        return get_concept_detail(
+            scope, ref, subject=project_context.evidence_subject(requester)
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
-def get_metric_detail(scope: ProjectContext, ref: str) -> MetricDetail:
+def get_metric_detail(
+    scope: ProjectContext,
+    ref: str,
+    *,
+    subject: str | None = None,
+) -> MetricDetail:
     store = knowledge.read_graph(scope.values)
     rows = knowledge.execute(
         store, _METRIC_DETAIL, {"generation": scope.generation, "ref": ref}
@@ -329,5 +361,5 @@ def get_metric_detail(scope: ProjectContext, ref: str) -> MetricDetail:
             else set()
         ),
         fields=sorted(fields),
-        evidence=_evidence(metric),
+        evidence=_evidence(metric, scope, subject),
     )

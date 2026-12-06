@@ -1,0 +1,181 @@
+"""Project retrieval mode behavior at the shared search boundary."""
+
+import pytest
+from semantica_dataagent import knowledge, project_context
+
+
+def test_structured_rejects_docs_before_loading_storage(monkeypatch):
+    monkeypatch.setattr(
+        knowledge,
+        "_project_settings",
+        lambda _: {
+            "knowledge_retrieval_mode": "structured",
+            "knowledge_generation": "test",
+        },
+    )
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: False)
+    with pytest.raises(ValueError, match="retrieval_mode_forbidden"):
+        knowledge._search_with_meta("orders", "docs", 5)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_structured_docs_rejection_never_calls_rerank(monkeypatch, enabled):
+    def unexpected(*_args, **_kwargs):
+        pytest.fail("Structured document search forwarded candidates to reranking")
+
+    monkeypatch.setattr(
+        knowledge,
+        "_project_settings",
+        lambda _: {
+            "_project_type": "warehouse",
+            "knowledge_retrieval_mode": "structured",
+            "knowledge_generation": "test",
+            "rerank_enabled": str(enabled).lower(),
+        },
+    )
+    monkeypatch.setattr(knowledge, "_maybe_rerank_docs", unexpected)
+    monkeypatch.setattr(knowledge, "embed", unexpected)
+    with pytest.raises(project_context.RetrievalForbidden):
+        knowledge._search_with_meta("orders", "docs", 5, mode="hybrid")
+
+
+@pytest.mark.parametrize(
+    ("configured", "requested", "category", "effective"),
+    [
+        ("hybrid", None, None, "hybrid"),
+        ("hybrid", "structured", "in", "structured"),
+        ("hybrid", "docs", "out", "docs"),
+        ("docs", "structured", None, "docs"),
+        ("structured", "docs", "in", "structured"),
+        ("structured", "hybrid", "out", "hybrid"),
+        ("structured", None, None, "structured"),
+    ],
+)
+def test_project_mode_and_category_resolution(
+    configured, requested, category, effective
+):
+    project = project_context.from_values(
+        {
+            "knowledge_retrieval_mode": configured,
+            "structured_categories": '["in"]',
+        }
+    )
+    assert project.resolve_retrieval_mode(requested, category) == effective
+
+
+def test_cross_category_evidence_rolls_back_as_a_unit():
+    project = project_context.from_values(
+        {
+            "knowledge_retrieval_mode": "structured",
+            "structured_categories": '["in"]',
+        }
+    )
+    assert project.uses_structured_evidence([])
+    assert project.uses_structured_evidence(["in"])
+    assert not project.uses_structured_evidence(["in", "out"])
+
+
+def test_evidence_token_binds_project_generation_subject_document_and_section(
+    monkeypatch,
+):
+    monkeypatch.setattr(project_context.time, "time", lambda: 1000)
+    project = project_context.from_values({"knowledge_generation": "current"})
+    token = project_context.evidence_token(
+        project, "user:alice", "document:a", "section:a"
+    )
+    assert project_context.valid_evidence_token(
+        project,
+        "user:alice",
+        "document:a",
+        "section:a",
+        token,
+    )
+    for scope, subject, doc, section in [
+        (
+            project_context.from_values({"knowledge_generation": "next"}),
+            "user:alice",
+            "document:a",
+            "section:a",
+        ),
+        (
+            project_context.from_values(
+                {"knowledge_generation": "current", "_project_id": "other"}
+            ),
+            "user:alice",
+            "document:a",
+            "section:a",
+        ),
+        (project, "user:bob", "document:a", "section:a"),
+        (project, "user:alice", "document:b", "section:a"),
+        (project, "user:alice", "document:a", "section:b"),
+        (project, "user:alice", "document:a", None),
+    ]:
+        assert not project_context.valid_evidence_token(
+            scope, subject, doc, section, token
+        )
+    monkeypatch.setattr(project_context.time, "time", lambda: 1300)
+    assert not project_context.valid_evidence_token(
+        project, "user:alice", "document:a", "section:a", token
+    )
+
+
+def test_chunk_seed_cannot_introduce_table_in_structured(monkeypatch):
+    values = {"knowledge_generation": "test"}
+    doc = {
+        "ref": "document:operations/dictionaries/shop.orders.md#chunk-2",
+        "doc_id": "document:operations/dictionaries/shop.orders.md",
+        "type": "document",
+        "content": "Paid orders",
+    }
+    table = {"ref": "table:shop.orders", "type": "table"}
+
+    def graph(_store, query, params):
+        if "queryNodes" in query:
+            return (
+                [{"source": "fulltext", "item": doc}]
+                if "docs" in params["scopes"]
+                else []
+            )
+        assert params["seeds"] == [doc["ref"]]
+        return [{"seed_ref": doc["ref"], "item": table}]
+
+    class EmptyVectors:
+        def search(self, **_kwargs):
+            return [[]]
+
+    monkeypatch.setattr(knowledge, "_project_settings", lambda _: values)
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
+    monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0]])
+    monkeypatch.setattr(knowledge, "collection_name", lambda _: "test")
+    monkeypatch.setattr(knowledge, "read_vectors", lambda _: EmptyVectors())
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: None)
+    monkeypatch.setattr(knowledge, "execute", graph)
+    assert [hit["ref"] for hit in knowledge.search("Paid orders", "tables", 5)] == [
+        table["ref"]
+    ]
+    assert [hit["ref"] for hit in knowledge.search("Paid orders", "all", 5)] == [
+        doc["ref"],
+        table["ref"],
+    ]
+    values["knowledge_retrieval_mode"] = "structured"
+    assert knowledge.search("Paid orders", "tables", 5) == []
+    assert knowledge.search("Paid orders", "all", 5) == []
+    values["knowledge_retrieval_mode"] = "docs"
+    for scope in ("tables", "fields", "tasks", "concepts", "metrics", "all"):
+        assert [hit["ref"] for hit in knowledge.search("Paid orders", scope, 5)] == [
+            doc["ref"]
+        ]
+
+
+@pytest.mark.parametrize("project_type", ["warehouse", "document"])
+def test_skill_discovery_only_in_docs_and_hybrid(project_type):
+    from semantica_dataagent.skill import read_skill
+
+    for mode in ("docs", "hybrid"):
+        assert "list_categories" in read_skill(project_type, mode)
+        assert "read_category_index" in read_skill(project_type, mode)
+    structured = read_skill(project_type, "structured")
+    assert "list_categories" not in structured
+    assert "read_category_index" not in structured
+    assert "evidence_token" in structured
+    assert "section_ref" in structured

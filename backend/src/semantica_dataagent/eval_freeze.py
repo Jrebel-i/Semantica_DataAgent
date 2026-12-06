@@ -183,7 +183,7 @@ def _settings(args, project, questions_hash, provider_and_url, overrides):
         else None,
         "prompt_sha256": _digest(
             (
-                read_skill(project.project_type),
+                read_skill(project.project_type, project.retrieval_mode),
                 _hash((source / "pi_runner.py").read_bytes()),
                 _hash((source / "agent_plugin.py").read_bytes()),
             )

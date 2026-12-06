@@ -1910,6 +1910,47 @@ def test_codex_runner_omits_effort_when_not_given(tmp_path: Path):
     assert "-c" not in arguments
 
 
+@pytest.mark.parametrize("project_type", ["warehouse", "document"])
+@pytest.mark.parametrize("mode", ["hybrid", "docs", "structured"])
+def test_online_runners_receive_the_project_retrieval_skill(
+    tmp_path, project_type, mode
+):
+    import tomllib
+
+    codex = replace(
+        _cli_request(tmp_path, "codex", None, "openai-responses"),
+        knowledge_retrieval_mode=mode,
+        project_type=project_type,
+    )
+    expected = read_skill(project_type, mode)
+    config = CodexRunner().write_config(codex)
+    instructions = tomllib.loads((config / "config.toml").read_text())
+    assert instructions["developer_instructions"].endswith(expected)
+
+    claude = replace(
+        _cli_request(tmp_path, "claude", None, "anthropic-messages"),
+        knowledge_retrieval_mode=mode,
+        project_type=project_type,
+    )
+    script, capture = _capture_runner_arguments(
+        tmp_path,
+        "claude",
+        'print(json.dumps({"type": "result", "result": "ok"}), flush=True)',
+    )
+
+    async def collect():
+        return [event async for event in ClaudeRunner(binary=str(script)).run(claude)]
+
+    assert asyncio.run(collect())[-1].type == DONE
+    args = json.loads(capture.read_text())[0]
+    assert args[args.index("--append-system-prompt") + 1].endswith(expected)
+
+    pi = replace(claude, workspace=tmp_path / "pi-workspace")
+    config, _, _ = PiRunner().write_config(pi)
+    (skill,) = (config / "skills").glob("*/SKILL.md")
+    assert skill.read_text() == expected
+
+
 def test_pi_config_is_isolated_and_never_writes_secrets(tmp_path: Path):
     workspace = tmp_path / "pi-config-test"
     request = AgentTurnRequest(

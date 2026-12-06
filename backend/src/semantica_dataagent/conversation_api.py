@@ -70,7 +70,12 @@ from .db import (
 from .failure_diagnostics import failure_details, failure_label
 from .permissions import evaluate, require_permission
 from .project_api import require_query_project_access
-from .project_context import ARCHIVED_DETAIL, DEFAULT_PROJECT_ID, FROZEN_STATUSES
+from .project_context import (
+    ARCHIVED_DETAIL,
+    DEFAULT_PROJECT_ID,
+    FROZEN_STATUSES,
+    read_retrieval_mode,
+)
 from .provider_api import EFFORT_LEVELS, EffortLevel, provider_config
 from .query_api import query_requester
 from .skill_catalog import NAME as SKILL_NAME_RE
@@ -1430,6 +1435,7 @@ async def _start_turn(
             turn_id=turn_id,
             effort=body.effort,
             project_type=project_type,
+            knowledge_retrieval_mode=read_retrieval_mode(project_id),
             attachments=tuple(attachments),
             skill=skill_snapshot,
             mounted_skills=mounted_skills,
@@ -1710,6 +1716,7 @@ async def confirm_query(
         turn_id=turn_id,
         effort=effort,
         project_type=conversation_project_type,
+        knowledge_retrieval_mode=read_retrieval_mode(conversation_project_id),
     )
 
     cleanup_stack = contextlib.ExitStack()

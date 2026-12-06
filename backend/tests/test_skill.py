@@ -67,11 +67,44 @@ def test_skill_download_selects_by_project_type(client):
         in document.headers["content-disposition"]
     )
 
+    scoped = c.put(
+        "/api/v1/settings",
+        params={"project": project_id},
+        headers=headers,
+        json={
+            "values": {
+                "knowledge_retrieval_mode": "structured",
+                "structured_categories": '["operations"]',
+            }
+        },
+    )
+    assert scoped.status_code == 200, scoped.text
+    assert scoped.json()["structured_categories"] == '["operations"]'
+    document = c.get("/api/v1/skill", headers=headers, params={"project": project_id})
+    assert document.text == read_skill("document", "structured")
+    warehouse = c.get("/api/v1/skill", headers=headers, params={"project": "default"})
+    assert warehouse.text == read_skill("warehouse")
+
 
 def test_mcp_prompt_and_capabilities_expose_the_same_skill(client):
+    from fastapi.security import HTTPAuthorizationCredentials
     from semantica_dataagent.app import create_mcp
+    from semantica_dataagent.auth import _authenticated
+    from semantica_dataagent.mcp_context import bind_mcp_context
     from semantica_dataagent.skill import SKILL_NAME, read_skill
 
+    c, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    settings = c.put(
+        "/api/v1/settings",
+        params={"project": "default"},
+        headers=headers,
+        json={"values": {"knowledge_retrieval_mode": "structured"}},
+    )
+    assert settings.status_code == 200
+    requester = _authenticated(
+        HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+    )
     server = create_mcp()
 
     async def run():
@@ -84,8 +117,9 @@ def test_mcp_prompt_and_capabilities_expose_the_same_skill(client):
         rendered = await server.get_prompt(SKILL_NAME)
         return prompts, rendered
 
-    prompts, rendered = asyncio.run(run())
-    assert rendered.messages[0].content.text == read_skill()
+    with bind_mcp_context(requester, project_id="default"):
+        prompts, rendered = asyncio.run(run())
+    assert rendered.messages[0].content.text == read_skill("warehouse", "structured")
 
     async def capabilities():
         handler = server._mcp_server.request_handlers[CallToolRequest]
@@ -97,7 +131,8 @@ def test_mcp_prompt_and_capabilities_expose_the_same_skill(client):
         )
         return response.root
 
-    result = asyncio.run(capabilities())
+    with bind_mcp_context(requester, project_id="default"):
+        result = asyncio.run(capabilities())
     assert not result.isError
     assert result.structuredContent["prompts"] == [prompts[0].name]
 

@@ -66,7 +66,11 @@ export function SearchPage({
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
     })
-      .then((r) => {
+      .then(async (r) => {
+        if (r.status === 403) {
+          const error = (await r.json()) as { code?: string };
+          if (error.code === "retrieval_mode_forbidden") return [];
+        }
         if (!r.ok) throw new Error();
         return r.json() as Promise<Category[]>;
       })

@@ -12,8 +12,8 @@ from pydantic import (
     model_serializer,
 )
 
-from . import knowledge
-from .auth import current_user
+from . import knowledge, project_context
+from .auth import Requester, current_requester
 from .project_api import project_permission_scope
 from .project_context import DEFAULT_PROJECT_ID, ProjectContext
 
@@ -59,6 +59,12 @@ class DocumentLink(_OmitOptionalResponseFields):
     generated: bool | None = None
 
 
+class DocumentEvidence(BaseModel):
+    doc_ref: str
+    section_ref: str
+    evidence_token: str | None = None
+
+
 class RelationshipLink(BaseModel):
     name: str
     ref: str
@@ -84,7 +90,9 @@ class TableSummary(_OmitOptionalResponseFields):
     comment: str
     ref: str
     field_count: int
-    document_count: int
+    document_count: int = Field(
+        description="Count of linked documents in hybrid/docs or signed section pointers in structured."
+    )
     has_partition: bool
 
 
@@ -104,13 +112,13 @@ class TableView(_OmitOptionalResponseFields):
         default=None, exclude_if=lambda value: value is None
     )
     fields: list[FieldView]
-    documents: list[DocumentLink]
+    documents: list[DocumentLink | DocumentEvidence]
     relationships: list[RelationshipLink] | None = None
 
 
 @router.get("/api/v1/tables", response_model=list[TableView | TableSummary])
 def tables(
-    _: Annotated[str, Depends(current_user)],
+    requester: Annotated[Requester, Depends(current_requester)],
     context: Annotated[
         ProjectContext, Depends(project_permission_scope("knowledge.read"))
     ],
@@ -125,12 +133,14 @@ def tables(
     }
     if context.project_id != DEFAULT_PROJECT_ID:
         arguments["project_id"] = context.project_id
+    if context.retrieval_mode == "structured":
+        arguments["subject"] = project_context.evidence_subject(requester)
     return knowledge.describe(**arguments)
 
 
 @router.get("/api/v1/tables/{database}/{table}", response_model=TableView)
 def table_detail(
-    _: Annotated[str, Depends(current_user)],
+    requester: Annotated[Requester, Depends(current_requester)],
     context: Annotated[
         ProjectContext, Depends(project_permission_scope("knowledge.read"))
     ],
@@ -141,6 +151,8 @@ def table_detail(
     arguments = {"database": database, "names": [f"{database}.{table}"]}
     if context.project_id != DEFAULT_PROJECT_ID:
         arguments["project_id"] = context.project_id
+    if context.retrieval_mode == "structured":
+        arguments["subject"] = project_context.evidence_subject(requester)
     rows = knowledge.describe(**arguments)
     matches = [
         row
@@ -182,10 +194,18 @@ def table_detail(
     return match
 
 
-def describe_tables(names: list[str], project_id: str | None = None) -> list[dict]:
-    if project_id in (None, DEFAULT_PROJECT_ID):
-        return knowledge.describe(names=names)
-    return knowledge.describe(names=names, project_id=project_id)
+def describe_tables(
+    names: list[str],
+    project_id: str | None = None,
+    *,
+    subject: str | None = None,
+) -> list[dict]:
+    options = {}
+    if project_id not in (None, DEFAULT_PROJECT_ID):
+        options["project_id"] = project_id
+    if subject is not None:
+        options["subject"] = subject
+    return knowledge.describe(names=names, **options)
 
 
 def search_knowledge_with_meta(
@@ -194,11 +214,12 @@ def search_knowledge_with_meta(
     top_k: int = 5,
     category: str | None = None,
     project_id: str | None = None,
+    *,
+    mode: project_context.RetrievalMode | None = None,
+    subject: str | None = None,
 ) -> knowledge.SearchResult:
     if not query or not 1 <= top_k <= 100:
         raise ValueError("Invalid query or top_k")
-    if category is not None and scope not in ("docs", "all"):
-        raise ValueError("category requires docs or all scope")
     if knowledge.search is not knowledge._DEFAULT_SEARCH:
         hits = (
             knowledge.search(query, scope, top_k, category)
@@ -219,10 +240,8 @@ def search_knowledge_with_meta(
             rerank_elapsed_ms=0.0,
             policy_fingerprint="",
         )
-    if project_id in (None, DEFAULT_PROJECT_ID):
-        return knowledge._search_with_meta(query, scope, top_k, category)
     return knowledge._search_with_meta(
-        query, scope, top_k, category, project_id=project_id
+        query, scope, top_k, category, project_id=project_id, mode=mode, subject=subject
     )
 
 
@@ -300,13 +319,14 @@ class SearchHit(BaseModel):
     description: str | None = None
     path: str | None = None
     concept_matches: list[ConceptMatch] | None = None
+    evidence: list[DocumentEvidence] | None = None
 
 
 @router.get(
     "/api/v1/search", response_model=list[SearchHit], response_model_exclude_unset=True
 )
 def search_route(
-    _: Annotated[str, Depends(current_user)],
+    requester: Annotated[Requester, Depends(current_requester)],
     context: Annotated[
         ProjectContext, Depends(project_permission_scope("knowledge.query"))
     ],
@@ -316,13 +336,22 @@ def search_route(
     category: Annotated[
         str | None,
         Query(
-            description="Valid with docs or all. With all, metrics match categories of fresh direct document evidence."
+            description="Valid with effective docs or all scope. In structured mode selects the rollout policy while structural recall remains category-independent. In hybrid all, metrics match categories of fresh direct evidence."
         ),
     ] = None,
+    mode: project_context.RetrievalMode | None = None,
 ):
     try:
-        return search_knowledge(
-            query, scope, top_k, category, project_id=context.project_id
-        )
+        return search_knowledge_with_meta(
+            query,
+            scope,
+            top_k,
+            category,
+            project_id=context.project_id,
+            mode=mode,
+            subject=project_context.evidence_subject(requester),
+        ).hits
+    except project_context.RetrievalForbidden:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
