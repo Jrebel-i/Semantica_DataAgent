@@ -69,9 +69,11 @@ from .semantic_overrides import (
     GateReport,
     GateValidationError,
     _current_schema_index,
+    _l1_schema_index,
     _SchemaIndex,
     approval_definition,
     bind_override_review,
+    dtb_metric_baselines,
     dump_overrides_yaml,
     legacy_target_to_patch,
     load_overrides_file,
@@ -1163,11 +1165,26 @@ def propose_in_project(
             part = normalize_structured_patch(part)
             if not part_text.strip():
                 part_text = dump_overrides_yaml(part)
+            repairing_dtb_baseline = False
+            if part["metrics"]:
+                baselines = dtb_metric_baselines(
+                    Path(project.source_directory_value), project_id, part["metrics"]
+                )
+                part_report["dtb_metric_baselines"] = baselines
+                provenance = part_report.get("provenance") or {}
+                repairing_dtb_baseline = (
+                    source == "evolution"
+                    and provenance.get("dtb_baseline_repair") is True
+                )
+                if repairing_dtb_baseline and (
+                    list(baselines.values()) != [provenance.get("dtb_baseline_hash")]
+                ):
+                    raise ValueError("DTB calculation changed since impact analysis")
             merged_doc = merge_overrides_doc(base_doc, part)
             part_diff = _unified_diff(
                 OVERRIDE_RELATIVE_PATH, original, dump_overrides_yaml(merged_doc)
             )
-            if not part_diff or merged_doc == base_doc:
+            if (not part_diff or merged_doc == base_doc) and not repairing_dtb_baseline:
                 rejected_parts.append(
                     (
                         part_target,
@@ -2122,6 +2139,7 @@ def _merged_gate_report_json(
                     "l1_gate",
                     "l2_gate",
                     "provenance",
+                    "dtb_metric_baselines",
                     "discovery_evidence",
                     "routing",
                     "evidence",
@@ -2325,10 +2343,10 @@ def _needs_review(row: CorrectionProposal, reason: str) -> ProposalView:
     return ProposalView.model_validate(row)
 
 
-def _generation_conflict(db, row: CorrectionProposal) -> bool:
-    return row.expected_digest is None or row.expected_digest[
-        "generation"
-    ] != _published_generation(db, row.project_id)
+def _generation_conflict(row: CorrectionProposal, generation: str) -> bool:
+    return (
+        row.expected_digest is None or row.expected_digest["generation"] != generation
+    )
 
 
 _REVIEW_CONFLICT = "目标或发布代已变更，请重新查看差异并提交提案"
@@ -2420,7 +2438,17 @@ def _apply_proposal(
             and effective_structured is None
         ):
             raise HTTPException(422, "Concept corrections require structured_patch")
-        if _generation_conflict(db, row):
+        submission_gate = json.loads(row.gate_report or "{}")
+        metric_baselines = submission_gate.get("dtb_metric_baselines")
+        repair_rebase = (
+            row.source == "evolution"
+            and row.expected_digest is not None
+            and bool(metric_baselines)
+            and (submission_gate.get("provenance") or {}).get("dtb_baseline_repair")
+            is True
+        )
+        approval_generation = _published_generation(db, row.project_id)
+        if not repair_rebase and _generation_conflict(row, approval_generation):
             return _needs_review(row, _REVIEW_CONFLICT)
 
     gate_report = run_l1_gate(
@@ -2489,7 +2517,12 @@ def _apply_proposal(
             result = ProposalView.model_validate(row)
         return result
 
+    relationship_schema = None
     if row_kind != "document" and effective_structured is not None:
+        if effective_structured.get("relationships"):
+            relationship_schema, _ = _l1_schema_index(row_project_id)
+            if relationship_schema is None:
+                raise HTTPException(422, "Cannot verify DTB JOIN authority")
         migrate_legacy_metadata_overrides(row_project_id)
 
     doc_source_file: str | None = None
@@ -2557,7 +2590,8 @@ def _apply_proposal(
         if requester is not None:
             _require_current_review(db, row.project_id, requester)
         if (
-            _generation_conflict(db, row)
+            (not repair_rebase and _generation_conflict(row, approval_generation))
+            or _published_generation(db, row.project_id) != approval_generation
             or row.source_directory != project.source_directory_value
         ):
             return _needs_review(row, _REVIEW_CONFLICT)
@@ -2624,6 +2658,7 @@ def _apply_proposal(
                     row_project_id,
                     origin=definition_origin,
                     verified=not auto_apply,
+                    schema=relationship_schema,
                 )
                 merged_doc = merge_overrides_doc(base_doc, reviewed_patch)
                 new_content = dump_overrides_yaml(merged_doc)
@@ -2634,8 +2669,24 @@ def _apply_proposal(
                     raise HTTPException(409, "Proposal no longer being applied")
                 if requester is not None:
                     _require_current_review(db, row.project_id, requester)
+                published_generation = _published_generation(db, row.project_id)
+                if published_generation != approval_generation:
+                    return _needs_review(row, _REVIEW_CONFLICT)
+                if effective_structured and effective_structured.get("metrics"):
+                    reviewed_baselines = {
+                        key: entry.get("dtb_baseline_hash")
+                        for key, entry in reviewed_patch["metrics"].items()
+                    }
+                    if metric_baselines != reviewed_baselines and (
+                        metric_baselines is not None or any(reviewed_baselines.values())
+                    ):
+                        return _needs_review(
+                            row, "DTB 指标计算基线已变更，请重新提交提案"
+                        )
                 current_digest = _definition_digest(
-                    _published_generation(db, row.project_id),
+                    row.expected_digest["generation"]
+                    if repair_rebase
+                    else published_generation,
                     src_path if row_kind == "document" else row_target,
                     effective_structured,
                     base_doc if base_doc is not None else before_content,

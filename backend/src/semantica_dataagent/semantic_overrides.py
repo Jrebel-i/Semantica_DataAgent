@@ -14,7 +14,7 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 
@@ -266,6 +266,23 @@ class _SchemaIndex:
                 if cname:
                     index.tables[key].add(cname)
         return index
+
+    @cached_property
+    def dependency_refs(self) -> set[str]:
+        from .knowledge import reference
+        from .refs import bounded_ref
+
+        refs = set()
+        for (catalog, database, table), columns in self.tables.items():
+            scope = {"catalog": catalog, "database": database}
+            refs.add(bounded_ref(reference("table", {**scope, "name": table})))
+            refs.update(
+                bounded_ref(
+                    reference("field", {**scope, "table": table, "name": column})
+                )
+                for column in columns
+            )
+        return refs
 
     def _register_table(self, key: tuple[str, str, str]) -> None:
         if key not in self.tables:
@@ -745,38 +762,11 @@ def _validate_metric_entry(
                 scope_tables.extend(matched)
 
     if check_schema and (dependencies := entry.get("dependencies")):
-        from .knowledge import reference
-        from .refs import bounded_ref
-
-        table_refs = {
-            bounded_ref(
-                reference(
-                    "table", {"catalog": catalog, "database": database, "name": table}
-                )
-            )
-            for catalog, database, table in schema_index.tables
+        declared = {
+            *dependencies["table_refs"],
+            *(ref for refs in dependencies["field_refs"].values() for ref in refs),
         }
-        field_refs = {
-            bounded_ref(
-                reference(
-                    "field",
-                    {
-                        "catalog": catalog,
-                        "database": database,
-                        "table": table,
-                        "name": column,
-                    },
-                )
-            )
-            for (catalog, database, table), columns in schema_index.tables.items()
-            for column in columns
-        }
-        declared_fields = {
-            ref for refs in dependencies["field_refs"].values() for ref in refs
-        }
-        missing = (set(dependencies["table_refs"]) - table_refs) | (
-            declared_fields - field_refs
-        )
+        missing = declared - schema_index.dependency_refs
         errors.extend(
             f"metric '{key}': dependency {ref} does not exist"
             for ref in sorted(missing)
@@ -1004,7 +994,9 @@ _CALCULATION_ATTRIBUTES = (
     "dependencies",
     "table_refs",
 )
-_REVIEW_ATTRIBUTES = frozenset({"origin", "verified_by_human", "dtb_baseline_hash"})
+_REVIEW_ATTRIBUTES = frozenset(
+    {"origin", "verified_by_human", "dtb_baseline_hash", "dtb_override_hash"}
+)
 _STRUCTURE_CLASSES = {
     "table": 1,
     "field": 1,
@@ -1020,6 +1012,17 @@ def dtb_metric_hash(definition: Mapping[str, Any]) -> str:
     """Fingerprint the original DTB calculation, including dependency declarations."""
     encoded = json.dumps(
         {attribute: definition.get(attribute) for attribute in _CALCULATION_ATTRIBUTES},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _dtb_override_hash(entry: Mapping[str, Any]) -> str:
+    attributes = (*_CALCULATION_ATTRIBUTES, "table", "tables", "concept_ref")
+    encoded = json.dumps(
+        {attribute: entry[attribute] for attribute in attributes if attribute in entry},
         ensure_ascii=False,
         sort_keys=True,
         separators=(",", ":"),
@@ -1091,8 +1094,32 @@ def _dtb_records(root: Path, project_id: str) -> list[Record]:
     ]
 
 
+def dtb_metric_baselines(
+    root: Path, project_id: str, metric_keys
+) -> dict[str, str | None]:
+    from .source_directory import preview_repository
+
+    with preview_repository(root) as source:
+        records = _dtb_records(source, project_id) if source.is_dir() else []
+    metrics = {
+        record.data["ref"]: record.data
+        for record in records
+        if record.kind == "metric_definition"
+    }
+    return {
+        key: dtb_metric_hash(data) if (data := metrics.get(f"metric:{key}")) else None
+        for key in metric_keys
+    }
+
+
 def bind_override_review(
-    patch, root: Path, project_id: str, *, origin: str, verified: bool
+    patch,
+    root: Path,
+    project_id: str,
+    *,
+    origin: str,
+    verified: bool,
+    schema: _SchemaIndex | None = None,
 ):
     """Bind approved metric calculations to source read under the repository lock."""
     if not any(
@@ -1113,7 +1140,9 @@ def bind_override_review(
         _relationship_key(r.data) for r in dtb if r.kind == "relationship"
     }
     for key, entry in patch.get("relationships", {}).items():
-        if _conflicting_dtb_relationship(entry, relationship_keys):
+        if schema is not None and _conflicting_dtb_relationship(
+            entry, schema, relationship_keys
+        ):
             reason = f"Class 1: relationships.{key} cannot replace a DTB JOIN"
             raise GateValidationError(GateReport(False, errors=[reason]))
 
@@ -1126,18 +1155,21 @@ def bind_override_review(
             entry = {**entry, "origin": origin, "verified_by_human": verified}
             if section == "metrics" and (baseline := baselines.get(f"metric:{key}")):
                 entry["dtb_baseline_hash"] = baseline
+                entry["dtb_override_hash"] = _dtb_override_hash(entry)
             reviewed[section][key] = entry
     return reviewed
 
 
-def _conflicting_dtb_relationship(entry, keys) -> bool:
-    selector = _relationship_key(entry)
-    return any(
-        candidate[1:3] == selector[1:3]
-        and candidate[4:] == selector[4:]
-        and (not selector[0] or candidate[0] == selector[0])
-        and (not selector[3] or candidate[3] == selector[3])
-        for candidate in keys
+def _conflicting_dtb_relationship(entry, schema: _SchemaIndex, keys) -> bool:
+    from_keys = schema.match_table(
+        entry.get("from_catalog"), entry["from_database"], entry["from_table"]
+    )
+    to_keys = schema.match_table(
+        entry.get("to_catalog"), entry["to_database"], entry["to_table"]
+    )
+    return (
+        len(from_keys) == len(to_keys) == 1
+        and (*from_keys[0], *to_keys[0], entry["name"]) in keys
     )
 
 
@@ -1389,6 +1421,9 @@ def apply_overrides_detailed(
     valid_metrics: dict[str, dict[str, Any]] = {}
     for key, entry in doc["metrics"].items():
         existing = metrics_by_ref.get(f"metric:{key}")
+        reviewed_hash_matches = entry.get("dtb_override_hash") == _dtb_override_hash(
+            entry
+        )
         if existing is not None and "dialect" not in entry:
             entry = {**entry, "dialect": existing.data["dialect"]}
         baseline = entry.get("dtb_baseline_hash")
@@ -1412,6 +1447,7 @@ def apply_overrides_detailed(
             )
             if (binds_calculation or baseline) and (
                 not entry.get("verified_by_human")
+                or not reviewed_hash_matches
                 or baseline != dtb_metric_hash(existing.data)
             ):
                 stale_overrides.append(
@@ -1842,19 +1878,6 @@ def run_l1_gate(
     if effective_patch is not None:
         try:
             normalized_patch = normalize_structured_patch(effective_patch)
-            if normalized_patch["relationships"]:
-                root = _resolve_project_source_dir(project_id)
-                if root is not None:
-                    keys = {
-                        _relationship_key(record.data)
-                        for record in _dtb_records(root, project_id)
-                        if record.kind == "relationship"
-                    }
-                    schema_errors.extend(
-                        f"Class 1: relationships.{key} cannot replace a DTB JOIN"
-                        for key, entry in normalized_patch["relationships"].items()
-                        if _conflicting_dtb_relationship(entry, keys)
-                    )
         except (OSError, ValueError) as exc:
             schema_errors.append(str(exc))
         checks.append(
@@ -1927,9 +1950,25 @@ def run_l1_gate(
                         f"{fentry['database']}.{fentry['table']}.{fentry['name']} "
                         "does not exist in current generation"
                     )
+            dtb_keys = set()
+            if normalized_patch["relationships"] and (
+                root := _resolve_project_source_dir(project_id)
+            ):
+                try:
+                    dtb_keys = {
+                        _relationship_key(record.data)
+                        for record in _dtb_records(root, project_id)
+                        if record.kind == "relationship"
+                    }
+                except (OSError, ValueError) as exc:
+                    phys_errors.append(f"Cannot verify DTB JOIN authority: {exc}")
             for rkey, rentry in normalized_patch["relationships"].items():
                 rerrs, _, _ = _validate_relationship_entry(rkey, rentry, schema_index)
                 phys_errors.extend(rerrs)
+                if _conflicting_dtb_relationship(rentry, schema_index, dtb_keys):
+                    phys_errors.append(
+                        f"Class 1: relationships.{rkey} cannot replace a DTB JOIN"
+                    )
             for mkey, mentry in normalized_patch["metrics"].items():
                 merrs = _validate_metric_entry(
                     mkey, mentry, schema_index, check_schema=True

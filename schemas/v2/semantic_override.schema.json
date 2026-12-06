@@ -242,6 +242,7 @@
         "origin": {"enum": ["dtb", "md", "human", "llm"]},
         "verified_by_human": {"type": "boolean"},
         "dtb_baseline_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "dtb_override_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "deprecated": { "type": "boolean" },
         "name": { "$ref": "#/$defs/NonEmptyString" },
         "description": { "type": "string" },

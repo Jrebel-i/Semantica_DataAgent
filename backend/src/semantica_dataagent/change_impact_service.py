@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections import defaultdict, deque
@@ -380,13 +381,14 @@ def _tier3_candidates(result: dict) -> list[dict]:
     return [found[key] for key in sorted(found)]
 
 
-def _dtb_metric_repairs(root, commit, old, new) -> list[dict]:
+def _dtb_metric_repairs(root, commit, old, new, impacted_refs) -> list[dict]:
     changed = {
         ref
         for ref, digest in old.metric_hashes.items()
         if new.metric_hashes.get(ref) != digest
     }
-    if not changed or not git(root, "ls-tree", commit, "--", OVERRIDE_RELATIVE_PATH):
+    affected = changed | (old.metric_hashes.keys() & impacted_refs)
+    if not affected or not git(root, "ls-tree", commit, "--", OVERRIDE_RELATIVE_PATH):
         return []
     raw = git(root, "show", f"{commit}:{OVERRIDE_RELATIVE_PATH}")
     doc = normalize_override_document(yaml.safe_load(raw))
@@ -394,7 +396,15 @@ def _dtb_metric_repairs(root, commit, old, new) -> list[dict]:
     for key, entry in doc["metrics"].items():
         ref = f"metric:{key}"
         baseline = entry.get("dtb_baseline_hash")
-        if ref not in changed or not baseline or baseline == new.metric_hashes.get(ref):
+        if ref not in affected:
+            continue
+        if (
+            ref not in impacted_refs
+            and baseline is not None
+            and baseline == new.metric_hashes.get(ref)
+        ):
+            continue
+        if ref not in changed and not baseline:
             continue
         entry = strip_review_metadata(entry)
         repaired.append(
@@ -428,8 +438,7 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
         root = Path(directory) if directory else project.source_directory
         old = read_snapshot(root, base, run.instance_id)
         new = read_snapshot(root, run.head_commit, run.instance_id)
-        dtb_repairs = _dtb_metric_repairs(root, run.head_commit, old, new)
-    except (ValueError, OSError, KeyError, TypeError, yaml.YAMLError) as exc:
+    except (ValueError, OSError, KeyError, TypeError) as exc:
         unavailable = True
         warnings.append(f"artifact_unavailable:{type(exc).__name__}")
     else:
@@ -466,6 +475,16 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
                     producers=producers,
                     direct_metrics=direct,
                 )
+        try:
+            dtb_repairs = _dtb_metric_repairs(
+                root,
+                run.head_commit,
+                old,
+                new,
+                {impact.entity_ref for impact in impacts},
+            )
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            warnings.append(f"override_snapshot_unavailable:{type(exc).__name__}")
         if unavailable:
             changes = [
                 change for change in changes if not change.kind.endswith("_deleted")
@@ -847,18 +866,27 @@ def _repair_entries(
     return entries
 
 
-def _repair_build_succeeded(db: Session, project_id: str, proposal_id: str) -> bool:
-    return (
-        db.scalar(
-            select(Build.id)
-            .filter_by(
-                project_id=project_id,
-                correction_proposal_id=proposal_id,
-                status="succeeded",
-            )
-            .limit(1)
+def _repair_build_succeeded(
+    db: Session, project_id: str, proposal_id: str, *, metric_ref: str | None = None
+) -> bool:
+    build = db.scalar(
+        select(Build)
+        .filter_by(
+            project_id=project_id,
+            correction_proposal_id=proposal_id,
+            status="succeeded",
         )
-        is not None
+        .order_by(Build.id.desc())
+        .limit(1)
+    )
+    if build is None:
+        return False
+    if metric_ref is None:
+        return True
+    stale_overrides = json.loads(build.stale_overrides or "[]")
+    return not any(
+        item["kind"] == "metric" and bounded_ref(f"metric:{item['key']}") == metric_ref
+        for item in stale_overrides
     )
 
 
@@ -896,14 +924,22 @@ def recover_repaired_entities() -> int:
                 continue
             cleared = False
             for entry in entries:
+                dtb_repair = _DTB_BASELINE_CHANGED in entry["reason_types"]
                 if not _repair_build_succeeded(
-                    db, row.project_id, entry["proposal_id"]
+                    db,
+                    row.project_id,
+                    entry["proposal_id"],
+                    metric_ref=row.entity_ref if dtb_repair else None,
                 ):
                     continue
                 statement = delete(EntityHealthStaleReason).where(
                     EntityHealthStaleReason.project_id == row.project_id,
                     EntityHealthStaleReason.entity_ref == row.entity_ref,
-                    EntityHealthStaleReason.impact_run_id == entry["impact_run_id"],
+                    (EntityHealthStaleReason.impact_run_id <= entry["impact_run_id"])
+                    if dtb_repair
+                    else (
+                        EntityHealthStaleReason.impact_run_id == entry["impact_run_id"]
+                    ),
                     EntityHealthStaleReason.broken_ref == entry["broken_ref"],
                     EntityHealthStaleReason.reason_type.in_(entry["reason_types"]),
                 )
@@ -991,6 +1027,13 @@ def _dtb_reproposal(corrections, actor, project_id, run_id, candidate) -> dict:
             source="evolution",
             target_kind="override",
             structured_patch=candidate["structured_patch"],
+            extra_gate_report={
+                "provenance": {
+                    "dtb_baseline_repair": True,
+                    "dtb_baseline_hash": candidate["dtb_baseline_hash"],
+                    "impact_run_id": run_id,
+                },
+            },
             evidence={
                 "impact_run_id": run_id,
                 "dtb_baseline_hash": candidate["dtb_baseline_hash"],
@@ -1053,7 +1096,7 @@ def _process_tier3_run(run_id: int) -> None:
     errors: list[str] = []
     for candidate in candidates:
         created_proposals = []
-        if "structured_patch" in candidate:
+        if candidate.get("reason_type") == _DTB_BASELINE_CHANGED:
             try:
                 created_proposals.append(
                     _dtb_reproposal(corrections, actor, project_id, run_id, candidate)
@@ -1146,7 +1189,7 @@ def _process_tier3_run(run_id: int) -> None:
                     "broken_ref": candidate["broken_ref"],
                     **(
                         {"reason_type": _DTB_BASELINE_CHANGED}
-                        if "structured_patch" in candidate
+                        if candidate.get("reason_type") == _DTB_BASELINE_CHANGED
                         else {}
                     ),
                 }

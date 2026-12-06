@@ -126,24 +126,20 @@ def test_metric_overlay_only_applies_against_reviewed_dtb_baseline(
         "class": 2,
         "verified_by_human": False,
     }
+    monkeypatch.setattr(
+        overrides, "_dtb_records", lambda *_: [Record("metric_definition", base)]
+    )
+    entry = {"name": "Orders", "expression": "SUM(id)", "dialect": "spark"}
+    reviewed = overrides.bind_override_review(
+        {"metrics": {"orders": entry}},
+        tmp_path,
+        "default",
+        origin="human",
+        verified=True,
+    )
     path = overrides.override_file_path(tmp_path)
     path.parent.mkdir()
-    path.write_text(
-        overrides.dump_overrides_yaml(
-            {
-                "metrics": {
-                    "orders": {
-                        "name": "Orders",
-                        "expression": "SUM(id)",
-                        "dialect": "spark",
-                        "origin": "human",
-                        "verified_by_human": True,
-                        "dtb_baseline_hash": overrides.dtb_metric_hash(base),
-                    },
-                }
-            }
-        )
-    )
+    path.write_text(overrides.dump_overrides_yaml(reviewed))
     records = (
         [Record("metric_definition", {**base, **change})] if change is not None else []
     )
@@ -179,3 +175,98 @@ def test_structural_provenance_uses_compatible_source_values(source, origin):
         "verified_by_human": False,
         "class": 3,
     }
+
+
+def test_editing_approved_yaml_does_not_reuse_approval(tmp_path, monkeypatch):
+    from semantica_dataagent import semantic_overrides as overrides
+    from semantica_dataagent.canonical import Record
+
+    base = Record(
+        "metric_definition",
+        {
+            "ref": "metric:orders",
+            "name": "Orders",
+            "expression": "COUNT(id)",
+            "dialect": "spark",
+            "origin": "dtb",
+        },
+    )
+    monkeypatch.setattr(overrides, "_dtb_records", lambda *_: [base])
+    monkeypatch.setattr(overrides, "_load_legacy_sqlite_comments", lambda _: ({}, {}))
+    patch = overrides.bind_override_review(
+        {
+            "metrics": {
+                "orders": {
+                    "name": "Orders",
+                    "dialect": "spark",
+                    "expression": "SUM(id)",
+                }
+            }
+        },
+        tmp_path,
+        "default",
+        origin="human",
+        verified=True,
+    )
+    patch["metrics"]["orders"]["expression"] = "MAX(id)"
+    path = overrides.override_file_path(tmp_path)
+    path.parent.mkdir()
+    path.write_text(overrides.dump_overrides_yaml(patch))
+    result = overrides.apply_overrides_detailed([base], source_dir=tmp_path)
+    assert result.records[0].data["expression"] == "COUNT(id)"
+    assert result.stale_overrides
+
+
+@pytest.mark.parametrize("catalog", [None, "retail"])
+def test_manual_join_matches_the_exact_catalog_identity(tmp_path, monkeypatch, catalog):
+    from semantica_dataagent import semantic_overrides as overrides
+    from semantica_dataagent.canonical import Record
+
+    relationship = {
+        "name": "order_lines",
+        "from_database": "dw",
+        "from_table": "orders",
+        "from_columns": ["id"],
+        "to_database": "dw",
+        "to_table": "lines",
+        "to_columns": ["id"],
+    }
+    dtb = Record(
+        "relationship",
+        {
+            **relationship,
+            "from_catalog": "retail",
+            "to_catalog": "retail",
+        },
+    )
+    index = overrides._SchemaIndex.from_described(
+        [
+            {
+                "catalog": catalog,
+                "database": "dw",
+                "name": table,
+                "fields": [{"name": "id"}],
+            }
+            for table in ("orders", "lines")
+        ]
+    )
+    monkeypatch.setattr(overrides, "_resolve_project_source_dir", lambda _: tmp_path)
+    monkeypatch.setattr(overrides, "_dtb_records", lambda *_: [dtb])
+    monkeypatch.setattr(overrides, "_l1_schema_index", lambda _: (index, None))
+    if catalog is not None:
+        relationship.update(from_catalog=catalog, to_catalog=catalog)
+    report = run_l1_gate(
+        target="relationship:order_lines",
+        target_kind="override",
+        project_id="default",
+        patch="",
+        reason="核对订单表关联",
+        structured_patch={"relationships": {"order_lines": relationship}},
+    )
+    if catalog is None:
+        assert report.passed, report.errors
+    else:
+        assert not report.passed
+        assert any(
+            "Class 1" in error and "DTB JOIN" in error for error in report.errors
+        )

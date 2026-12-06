@@ -2,7 +2,11 @@
 
 import os
 import shutil
+import sqlite3
+import time
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from semantica_dataagent import change_impact_service as impact
@@ -12,6 +16,7 @@ from semantica_dataagent.db import (
     ProjectPullInstance,
     sessions,
 )
+from semantica_dataagent.plugins import PullArtifact
 from semantica_dataagent.semantic_overrides import load_overrides_file
 from semantica_dataagent.source_directory import git, repository
 
@@ -43,17 +48,11 @@ def _get(ctx, link):
     return response.json()
 
 
-def _snapshot_change(ctx, generation):
-    source_path = "ossie/orders/sales.yaml"
-    with repository(ctx.source_dir) as root:
-        base = git(root, "rev-parse", "HEAD").decode().strip()
-        path = root / source_path
-        path.write_text(
-            path.read_text().replace("sql: COUNT(*)", "sql: COUNT(DISTINCT id)")
-        )
-        git(root, "add", "--", source_path)
-        git(root, "commit", "--quiet", "-m", "DTB snapshot", author="DTB test")
-        head = git(root, "rev-parse", "HEAD").decode().strip()
+def _pull(ctx, source_bytes, *, first=False):
+    # Follow the application entry point before importing the pull router stack.
+    import semantica_dataagent.app  # noqa: F401
+    from semantica_dataagent import pull_service
+
     server = ctx.runtime.server
     assert server is not None
     env = dict(
@@ -61,44 +60,51 @@ def _snapshot_change(ctx, generation):
         for entry in Path(f"/proc/{server.pid}/environ").read_bytes().split(b"\0")
         if b"=" in entry
     )
-    with patch.dict(
-        os.environ,
-        {
-            "DATAAGENT_DB_PATH": str(ctx.runtime.db_path),
-            "DATAAGENT_ENCRYPTION_KEY": os.fsdecode(env[b"DATAAGENT_ENCRYPTION_KEY"]),
-        },
+    upstream = SimpleNamespace(
+        pull=lambda _: PullArtifact(
+            ossie_models={"sales.yaml": source_bytes}, table_count=2
+        )
+    )
+    with (
+        patch.dict(
+            os.environ,
+            {
+                "DATAAGENT_DB_PATH": str(ctx.runtime.db_path),
+                "DATAAGENT_ENCRYPTION_KEY": os.fsdecode(
+                    env[b"DATAAGENT_ENCRYPTION_KEY"]
+                ),
+            },
+        ),
+        patch.object(
+            pull_service, "discover", return_value={("puller", "dtb"): upstream}
+        ),
     ):
-        with sessions().begin() as db:
-            db.add(
-                ProjectPullInstance(
-                    project_id="default",
-                    id="orders",
-                    plugin_id="dtb",
-                    display_name="Orders",
-                    enabled=False,
+        if first:
+            with sessions().begin() as db:
+                db.add(
+                    ProjectPullInstance(
+                        project_id="default",
+                        id="orders",
+                        plugin_id="dtb",
+                        display_name="Orders",
+                        enabled=False,
+                    )
                 )
-            )
-            db.flush()
-            row = ChangeImpactRun(
-                project_id="default",
-                instance_id="orders",
-                base_commit=base,
-                head_commit=head,
-                pre_change_snapshot_ref=generation,
-                pre_change_dependencies=[],
-            )
-            db.add(row)
-            db.flush()
-            run_id = row.id
-        impact.analyze_run(run_id)
-        impact.process_tier3_proposals()
-        with sessions()() as db:
-            run = db.get(ChangeImpactRun, run_id)
-            assert run.status == "completed", run.status
-            health = db.get(EntityHealthStatus, ("default", METRIC))
-            assert health is not None and health.status == "stale", run.analysis_result
-            assert health.repair_proposal_id, run.analysis_result
-            return health.repair_proposal_id
+        pull = pull_service.run_instance_pull("default", "orders")
+        assert pull.status == "succeeded" and pull.commit, pull.error
+        if first:
+            return
+        impact.analyze_pending_runs()
+        deadline = time.monotonic() + 45
+        while time.monotonic() < deadline:
+            with sessions()() as db:
+                run = db.query(ChangeImpactRun).filter_by(head_commit=pull.commit).one()
+                health = db.get(EntityHealthStatus, ("default", METRIC))
+                if health is not None and health.repair_proposal_id:
+                    assert run.status == "completed" and health.status == "stale"
+                    return health.repair_proposal_id
+            time.sleep(0.2)
+        raise AssertionError(f"Impact did not generate a repair for {pull.commit}")
 
 
 def _metric(ctx):
@@ -111,8 +117,11 @@ def _metric(ctx):
 
 def check_dtb_arbitration(ctx):
     from checks.issue_423 import _build
-    from checks.issue_426 import _current_generation
 
+    source_path = ctx.source_dir / "ossie" / "orders" / "sales.yaml"
+    source = source_path.read_bytes().replace(b"synonyms: [", b"synonyms: [orders, ")
+    _pull(ctx, source, first=True)
+    _build(ctx, "incremental")
     initial = _metric(ctx)
     assert initial["origin"] == "dtb" and initial["class"] == 2
     assert not initial["verified_by_human"]
@@ -142,7 +151,26 @@ def check_dtb_arbitration(ctx):
     effective = _metric(ctx)
     assert effective["expression"] == "COUNT(id)" and effective["verified_by_human"]
 
-    repair_id = _snapshot_change(ctx, _current_generation(ctx))
+    obsolete = _submit(
+        ctx,
+        METRIC,
+        {
+            "metrics": {
+                slug: {
+                    "name": initial["name"],
+                    "expression": "MAX(id)",
+                    "dialect": "spark",
+                    "concept_ref": CONCEPT.removeprefix("concept:"),
+                }
+            }
+        },
+    )
+    obsolete.raise_for_status()
+    repair_id = _pull(ctx, source.replace(b"sql: COUNT(*)", b"sql: COUNT(DISTINCT id)"))
+    outdated = ctx.rest.post(f"/api/v1/corrections/{obsolete.json()['id']}/approve")
+    outdated.raise_for_status()
+    assert outdated.json()["status"] == "needs_review"
+    assert "DTB" in outdated.json()["gate_report"]["approval_conflict"]
     repair = _get(ctx, f"/api/v1/corrections/{repair_id}")
     assert repair["target"] == METRIC and repair["status"] == "pending"
     _build(ctx, "incremental")
@@ -150,6 +178,29 @@ def check_dtb_arbitration(ctx):
     assert (
         effective["expression"] == "COUNT(DISTINCT id)" and effective["origin"] == "dtb"
     )
+
+    renewed = _approve(ctx, repair)
+    assert (
+        renewed["structured_patch"]["metrics"][slug]["dtb_baseline_hash"]
+        != approved["dtb_baseline_hash"]
+    )
+    _build(ctx, "incremental")
+    assert _metric(ctx)["expression"] == "COUNT(id)"
+    deadline = time.monotonic() + 30
+    uri = ctx.runtime.db_path.as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        while time.monotonic() < deadline:
+            health = db.execute(
+                "SELECT status FROM entity_health_status WHERE project_id = ? AND entity_ref = ?",
+                ("default", METRIC),
+            ).fetchone()
+            if health == ("active",):
+                break
+            time.sleep(0.2)
+        else:
+            raise AssertionError(
+                "Successful repair build did not restore metric health"
+            )
 
     denied = _submit(
         ctx,
