@@ -569,6 +569,8 @@ def _publish_generated(root, serial, content):
 def test_generated_copy_is_skipped_until_the_project_publishes_new_bytes(
     tmp_path, monkeypatch, caplog
 ):
+    from hashlib import sha256
+
     from semantica_dataagent import knowledge, upload_extraction
     from semantica_dataagent.db import Project, sessions
 
@@ -595,7 +597,8 @@ def test_generated_copy_is_skipped_until_the_project_publishes_new_bytes(
         copy_path = "knowledge/auto/path/copy.md/copy.md"
         assert response.json()["skipped_generated"] == [copy_path]
         assert response.json()["message"] == "派生附件已跳过"
-        assert (root / copy_path).read_bytes() == b"# Generated\r\n"
+        assert response.json()["commit"] is None
+        assert not (root / copy_path).exists()
         assert set(_jobs(client)) == {"knowledge/auto/path/seed.md/seed.md"}
 
         caplog.set_level("INFO", logger="semantica_dataagent.audit")
@@ -607,7 +610,9 @@ def test_generated_copy_is_skipped_until_the_project_publishes_new_bytes(
         edited_path = "knowledge/auto/path/metrics.md/metrics.md"
         assert audit["action"] == "generated_document_path_reused"
         assert audit["target_id"] == "default"
-        assert audit["details"] == {"path": edited_path}
+        assert audit["details"] == {
+            "path_sha256": sha256(edited_path.encode()).hexdigest()
+        }
         assert set(_jobs(client)) == {
             "knowledge/auto/path/seed.md/seed.md",
             edited_path,
@@ -627,18 +632,27 @@ def test_legacy_journal_filters_verified_git_blobs(tmp_path, monkeypatch):
     import hashlib
     import json
 
-    from semantica_dataagent import source_directory, upload_extraction
-    from semantica_dataagent.db import User, sessions
+    import pytest
+
+    from semantica_dataagent import knowledge, source_directory, upload_extraction
+    from semantica_dataagent.db import Build, User, sessions
+    from semantica_dataagent.storage_errors import StorageUnavailable
 
     client, auth = _start(tmp_path, monkeypatch)
     with client:
         configure_upload_window(client, tmp_path)
         assert upload(client, auth, "default", "seed.md", "# Seed").status_code == 200
         root = tmp_path / "sources"
-        _publish_generated(root, 1, "# Generated\n")
-        with sessions()() as db:
+        generation = _publish_generated(root, 1, "# Generated\n")
+        source_key = "knowledge/auto/index.md"
+        other_key = "knowledge/other/index.md"
+        generated_keys = [source_key, other_key]
+        with sessions().begin() as db:
             user = db.query(User).filter_by(role="admin").one()
             requester_id, author = user.id, user.name
+            build = db.query(Build).filter_by(generation=generation).one()
+            build.generated_files = json.dumps(generated_keys)
+            build.generated_origin_manifest = None
         target = "knowledge/auto"
         files = {
             "legacy-copy.md": b"\xef\xbb\xbf# Generated\r\n",
@@ -664,6 +678,67 @@ def test_legacy_journal_filters_verified_git_blobs(tmp_path, monkeypatch):
         )
         commit = source_directory.upload(root, target, files, False, author)
 
+        monkeypatch.setattr(knowledge, "read_graph", lambda values: object())
+
+        def read_documents(graph, query, params):
+            assert params == {
+                "generation": generation,
+                "generated_keys": generated_keys,
+            }
+            return [
+                {
+                    "category": "auto",
+                    "path": "index.md",
+                    "generated": True,
+                    "source_key": source_key,
+                    "source_file": "knowledge/auto/orders.md",
+                    "content": "# Generated\n",
+                },
+                {
+                    "category": "other",
+                    "path": "index.md",
+                    "generated": True,
+                    "source_key": other_key,
+                    "source_file": "knowledge/other/orders.md",
+                    "content": "# Other index\n",
+                },
+            ]
+
+        def fail_read(*args):
+            raise StorageUnavailable("simulated graph failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(knowledge, "execute", fail_read)
+            with pytest.raises(StorageUnavailable):
+                upload_extraction.reconcile_project("default")
+        assert set(json.loads(journal.read_text())["documents"]) == {
+            f"{target}/legacy-copy.md",
+            f"{target}/manual.md",
+        }
+
+        with monkeypatch.context() as patch:
+            patch.setattr(knowledge, "execute", lambda *args: read_documents(*args)[:1])
+            with pytest.raises(
+                StorageUnavailable, match="Published generated documents"
+            ):
+                upload_extraction.reconcile_project("default")
+        with sessions()() as db:
+            build = db.query(Build).filter_by(generation=generation).one()
+            assert build.generated_origin_manifest is None
+
+        def fail_registration(*args, **kwargs):
+            raise RuntimeError("simulated registration failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(knowledge, "execute", read_documents)
+            patch.setattr(upload_extraction, "_record_hashes", fail_registration)
+            with pytest.raises(RuntimeError, match="simulated registration failure"):
+                upload_extraction.reconcile_project("default")
+        saved = json.loads(journal.read_text())
+        assert saved["generated_origins_checked"] is True
+        assert set(saved["documents"]) == {f"{target}/manual.md"}
+        # A later publication must not reclassify the verified, persisted intent.
+        _publish_generated(root, 2, "# Handwritten")
         upload_extraction.reconcile_project("default")
         upload_extraction.reconcile_project("default")
         jobs = _jobs(client)
@@ -704,3 +779,47 @@ def test_prepare_failure_fallback_uses_filtered_documents(tmp_path, monkeypatch)
             "knowledge/auto/path/seed.md/seed.md",
             "knowledge/auto/manual.md",
         }
+
+
+def test_replacement_preserves_existing_handwritten_file_when_copy_is_skipped(
+    tmp_path, monkeypatch
+):
+    client, _ = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+
+        def put(files, **kwargs):
+            return client.post(
+                "/api/v1/source/upload",
+                json={
+                    "category": "auto",
+                    "files": [
+                        {"path": name, "content_base64": payload(content)}
+                        for name, content in files.items()
+                    ],
+                    **kwargs,
+                },
+            )
+
+        first = put({"manual.md": "# Original", "obsolete.md": "# Obsolete"})
+        assert first.status_code == 200, first.text
+        root = tmp_path / "sources"
+        _publish_generated(root, 1, "# Generated")
+        category = root / "knowledge" / "auto"
+        skipped = put({"manual.md": "# Generated"}, replace=True)
+        assert skipped.status_code == 200, skipped.text
+        assert skipped.json()["commit"] is None
+        assert {path.name for path in category.iterdir()} == {
+            "manual.md",
+            "obsolete.md",
+        }
+
+        replaced = put({"manual.md": "# Generated", "new.md": "# New"}, replace=True)
+        assert replaced.status_code == 200, replaced.text
+        assert replaced.json()["skipped_generated"] == ["knowledge/auto/manual.md"]
+        assert {path.name for path in category.iterdir()} == {"manual.md", "new.md"}
+        assert (category / "manual.md").read_text() == "# Original"
+        assert (
+            _jobs(client)["knowledge/auto/manual.md"]["source_commit"]
+            == first.json()["commit"]
+        )

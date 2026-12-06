@@ -85,7 +85,7 @@ def filter_generated_upload(
     hashes = {origin["canonical_byte_hash"] for origin in origins}
     source_keys = {origin["source_key"] for origin in origins}
     derived_paths = {origin["derived_path"] for origin in origins}
-    derived_suffixes = tuple(f"/{path}" for path in sorted(derived_paths))
+    derived_suffixes = tuple(f"/{path}" for path in derived_paths if "/" in path)
     accepted, skipped = {}, []
     for path, data in documents.items():
         if hashes and knowledge.canonical_markdown_hash(data) in hashes:
@@ -102,7 +102,9 @@ def filter_generated_upload(
                     action="generated_document_path_reused",
                     target_type="project",
                     target_id=project_id,
-                    details={"path": path},
+                    details={
+                        "path_sha256": hashlib.sha256(path.encode("utf-8")).hexdigest()
+                    },
                 )
     return accepted, skipped
 
@@ -316,6 +318,10 @@ def prepare_upload(
     }
     if journal.exists():
         raise ValueError("A previous Markdown upload still needs reconciliation")
+    _write_upload_journal(journal, intent)
+
+
+def _write_upload_journal(journal: Path, intent: dict) -> None:
     temp = journal.with_suffix(".new")
     temp.write_text(json.dumps(intent), encoding="utf-8")
     temp.replace(journal)
@@ -404,6 +410,9 @@ def reconcile_upload(root: Path, project_id: str, commit: str | None = None) -> 
                 project_id, blobs, intent["requester_id"]
             )
             documents = {path: documents[path] for path in accepted}
+            intent["documents"] = documents
+            intent["generated_origins_checked"] = True
+            _write_upload_journal(journal, intent)
     _record_hashes(
         intent["project_id"],
         commit,

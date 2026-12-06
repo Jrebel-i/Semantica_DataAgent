@@ -38,7 +38,7 @@ from semantica.graph_store import GraphStore
 from semantica.vector_store.milvus_store import MilvusStore
 
 from . import knowledge_fulltext, project_context, rerank_client, rerank_config
-from .canonical import KINDS
+from .canonical import KINDS, Record
 from .db import (
     Build,
     GenerationPointer,
@@ -163,11 +163,61 @@ def published_generated_origins(project_id: str, generation: str | None = None) 
         if row is None or project_context.generation_access_error(row, project_id):
             return {}
         build = project_context.successful_generation_build(db, row)
-        return (
-            json.loads(build.generated_origin_manifest)
-            if (build and build.generated_origin_manifest)
-            else {}
+        if build is None:
+            return {}
+        if build.generated_origin_manifest is not None:
+            return json.loads(build.generated_origin_manifest)
+        generated_keys = json.loads(build.generated_files or "[]")
+        build_id = build.id
+    if not generated_keys:
+        return {}
+    return _backfill_generated_origin_manifest(
+        project_id, generation, build_id, generated_keys
+    )
+
+
+def _backfill_generated_origin_manifest(
+    project_id: str, generation: str, build_id: int, generated_keys: list[str]
+) -> dict:
+    """Recover pre-0077 origins from the rendered documents of a published build."""
+    values = project_context.with_generation(
+        project_context.current_project(project_id).values, generation
+    )
+    documents = execute(
+        read_graph(values),
+        """
+        MATCH (d:SDADocument {generation:$generation})
+        WHERE NOT coalesce(d.generated, false) OR d.source_key IN $generated_keys
+        RETURN d.category AS category, d.path AS path, d.content AS content,
+               d.source_file AS source_file, d.source_key AS source_key,
+               coalesce(d.generated, false) AS generated
+        """,
+        {"generation": generation, "generated_keys": generated_keys},
+    )
+    records = [
+        Record(
+            "document",
+            {
+                "category": row["category"],
+                "path": row["path"],
+                "content": row["content"],
+                "generated": row["generated"],
+            },
+            row["source_file"],
+            row["source_key"],
         )
+        for row in documents
+    ]
+    manifest = generated_origin_manifest(records, build_id)
+    if {origin["source_key"] for origin in manifest["origins"]} != set(generated_keys):
+        raise StorageUnavailable("Published generated documents are unavailable")
+    with sessions().begin() as db:
+        build = db.get(Build, build_id)
+        if build is not None and build.generated_origin_manifest is None:
+            build.generated_origin_manifest = json.dumps(
+                manifest, sort_keys=True, ensure_ascii=False
+            )
+    return manifest
 
 
 def document_manifest(records, hashes, generated):

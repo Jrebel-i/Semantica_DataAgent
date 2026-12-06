@@ -5960,7 +5960,7 @@ export interface components {
         /** SourceCommit */
         SourceCommit: {
             /** Commit */
-            commit: string;
+            commit: string | null;
             /** Message */
             message?: string | null;
             /**

@@ -10643,8 +10643,15 @@
       "SourceCommit": {
         "properties": {
           "commit": {
-            "title": "Commit",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
           },
           "message": {
             "anyOf": [

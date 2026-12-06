@@ -23,11 +23,11 @@ COPY = f"knowledge/{CATEGORY}/copy.md"
 EDIT = f"knowledge/{CATEGORY}/{DERIVED_PATH}"
 
 
-def _upload(ctx, files):
+def _upload(ctx, files, *, category=CATEGORY):
     response = ctx.rest.post(
         "/api/v1/source/upload",
         json={
-            "category": CATEGORY,
+            "category": category,
             "files": [
                 {
                     "path": name,
@@ -92,6 +92,13 @@ def check_generated_upload_and_recovery(ctx):
             generation=_current_generation(ctx),
             path=DERIVED_PATH,
         )
+        indexes, _, _ = graph.execute_query(
+            """MATCH (d:SDADocument {generation:$generation, path:'index.md', generated:true})
+               RETURN d.category AS category, d.content AS content
+               ORDER BY category LIMIT 1""",
+            generation=_current_generation(ctx),
+        )
+    (index,) = indexes
     (row,) = rows
     contents = row["content"]
     with closing(sqlite3.connect(ctx.runtime.db_path)) as db:
@@ -107,9 +114,24 @@ def check_generated_upload_and_recovery(ctx):
     assert origin["derived_path"] == DERIVED_PATH
     assert origin["version"] == first["id"]
 
+    # Exercise the upgrade path using a real published graph with a pre-0077 build row.
+    with closing(sqlite3.connect(ctx.runtime.db_path)) as db, db:
+        db.execute(
+            "UPDATE builds SET generated_origin_manifest = NULL WHERE id = ?",
+            (first["id"],),
+        )
+    index_copy = _upload(
+        ctx, {"index-copy.md": index["content"]}, category=index["category"]
+    )
+    index_path = f"knowledge/{index['category']}/index-copy.md"
+    assert index_copy["skipped_generated"] == [index_path]
+    assert not (ctx.source_dir / index_path).exists()
+
     copied = _upload(ctx, {"copy.md": contents.replace("\n", "\r\n")})
     assert copied["skipped_generated"] == [COPY], copied
     assert copied["message"] == "派生附件已跳过", copied
+    assert copied["commit"] is None
+    assert not (ctx.source_dir / COPY).exists()
     assert not _paths(ctx)
     _upload(ctx, {"metrics.md": "# 人工文档\n不同的字节\n"})
     assert _paths(ctx) == {f"knowledge/{CATEGORY}/metrics.md"}
@@ -152,6 +174,8 @@ def check_generated_upload_and_recovery(ctx):
         upload_extraction.reconcile_project("default")
         expected_jobs = {f"knowledge/{CATEGORY}/metrics.md", EDIT}
         assert _paths(ctx) == expected_jobs
+        # Files can also arrive through Git or a source adapter, bypassing upload.
+        (ctx.source_dir / COPY).write_bytes(contents.replace("\n", "\r\n").encode())
         _build(ctx, "full")
         assert _paths(ctx) == expected_jobs
 

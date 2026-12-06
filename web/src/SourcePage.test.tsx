@@ -543,6 +543,47 @@ test("upload sends exactly the body and project that were previewed", async () =
   expect(calls[1].body).toBe(calls[0].body);
 });
 
+test("a skipped generated upload shows the notice without extraction progress", async () => {
+  const path = "knowledge/metrics/copy.md";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/v1/projects") return Response.json(projects);
+      if (url.includes("/source/upload/preview"))
+        return Response.json({
+          category: "metrics",
+          target: "knowledge/metrics",
+          added: [path],
+          overwritten: [],
+          unchanged: [],
+          deleted: [],
+          counts: { added: 1, overwritten: 0, unchanged: 0, deleted: 0 },
+          truncated: false,
+        });
+      if (url.includes("/source/upload"))
+        return Response.json({
+          commit: null,
+          skipped_generated: [path],
+          message: "派生附件已跳过",
+        });
+      return Response.json([]);
+    }),
+  );
+  render(<SourcePage token="t" messages={getMessages("zh")} />);
+  fireEvent.click(await screen.findByRole("button", { name: "＋ 上传源文件" }));
+  fireEvent.change(screen.getByLabelText("选择文件"), {
+    target: { files: [new File(["derived"], "copy.md")] },
+  });
+  fireEvent.change(screen.getByLabelText("新建知识类"), {
+    target: { value: "metrics" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "预览" }));
+  await screen.findByText("新增 1 个");
+  fireEvent.click(screen.getByRole("button", { name: "确认上传" }));
+  expect(await screen.findByText("派生附件已跳过")).toBeTruthy();
+  expect(screen.queryByRole("progressbar", { name: "智能抽取" })).toBeNull();
+});
+
 test("browses source history and compares versions", async () => {
   localStorage.setItem("token", "token");
   const fetcher = vi.fn(async (url: string) => {
