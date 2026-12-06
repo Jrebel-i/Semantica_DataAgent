@@ -1326,6 +1326,10 @@ from .pull_instances import router as pull_instances_router
 from .rerank_api import router as rerank_router
 
 app.include_router(discovery_router)
+
+from .coverage_api import router as coverage_router
+
+app.include_router(coverage_router)
 app.include_router(pull_instances_router)
 app.include_router(rerank_router)
 from .role_api import router as role_router
