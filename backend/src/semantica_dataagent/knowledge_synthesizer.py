@@ -1932,17 +1932,19 @@ def _merge_synthesized_overrides(
     )
 
 
-def scrub_evidence(value: Any) -> Any:
+def scrub_evidence(
+    value: Any, scrub_text: Callable[[str], str] = scrub_untrusted_text
+) -> Any:
     """Recursively scrub secrets and prompt-injection patterns across JSON-like values."""
     if isinstance(value, str):
-        return scrub_untrusted_text(value)
+        return scrub_text(value)
     if isinstance(value, Mapping):
-        return {str(k): scrub_evidence(v) for k, v in value.items()}
+        return {str(k): scrub_evidence(v, scrub_text) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
-        return [scrub_evidence(item) for item in value]
+        return [scrub_evidence(item, scrub_text) for item in value]
     if value is None or isinstance(value, (bool, int, float)):
         return value
-    return scrub_untrusted_text(str(value))
+    return scrub_text(str(value))
 
 
 def _check_intra_batch_duplicate(

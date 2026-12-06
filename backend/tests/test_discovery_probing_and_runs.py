@@ -6529,6 +6529,8 @@ def test_document_discovery_injects_full_context_per_document(
         assert params["generation"] == "doc_test"
         if "SDAReconciliationBackfill" in query:
             return [{"needs_reconciliation": 2}]
+        if "AS definition" in query and params["target"] == names[0]:
+            return [{"definition": {"description": "联系 owner@example.test"}}]
         if "OPTIONAL MATCH (owner:SDAEntity" in query:
             assert params["project_id"] == "default"
             if params["doc_ref"] != _DOC_REF:
@@ -6592,6 +6594,9 @@ def test_document_discovery_injects_full_context_per_document(
     (payload,) = payloads
     assert payload["concepts"] == []
     assert payload["chunk_refs"] == [row["chunk_ref"] for row in rows]
+    assert payload["effective_definitions"][names[0]] == {
+        "description": "联系 [REDACTED]"
+    }
     contexts = {part["doc_ref"]: part for part in payload["reconciliation_context"]}
     bound = contexts[_DOC_REF]
     assert {item["ref"] for item in bound["strong_bindings"]} == set(names)
@@ -6773,9 +6778,15 @@ def test_document_reconciliation_groups_creation_noop_and_retained_text(
             ]
         }
 
-    first = _run_document_discovery(env, llm)
+    def duplicated(payload):
+        output = llm(payload)
+        output["proposals"].append(output["proposals"][0])
+        return output
+
+    first = _run_document_discovery(env, duplicated)
     repeat = _run_document_discovery(env, llm)
     assert first["proposals_created"] == 2
+    assert len(set(first["proposal_ids"])) == len(first["proposal_ids"]) == 2
     assert repeat["proposals_created"] == 0
     with sessions()() as db:
         proposals = db.query(CorrectionProposal).all()

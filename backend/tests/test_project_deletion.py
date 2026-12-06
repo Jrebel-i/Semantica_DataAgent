@@ -204,12 +204,14 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
     seed_project_data(project_id, admin)
     archive(c, admin, project)
 
-    from semantica_dataagent import project_deletion
+    from semantica_dataagent import discovery_plans, project_deletion
     from semantica_dataagent.db import (
         Build,
         Conversation,
         ConversationShare,
         CorrectionProposal,
+        DiscoveryPlan,
+        DiscoveryPlanDecision,
         GenerationPointer,
         KnowledgeGeneration,
         PluginConfig,
@@ -226,6 +228,12 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
         sessions,
     )
 
+    removed_plan = discovery_plans.ensure_plan(
+        project_id, "gen", "event", "document:doc.md"
+    )
+    kept_plan = discovery_plans.ensure_plan(DEFAULT, "gen", "event", "document:doc.md")
+    for plan_id in (removed_plan, kept_plan):
+        discovery_plans.record_decision(plan_id, "decision", {"decision": "noop"})
     with sessions().begin() as db:
         db.add_all(
             [
@@ -319,6 +327,10 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
 
     with sessions()() as db:
         assert db.get(Project, project_id) is None
+        assert db.get(DiscoveryPlan, removed_plan) is None
+        assert db.get(DiscoveryPlanDecision, (removed_plan, "decision")) is None
+        assert db.get(DiscoveryPlan, kept_plan) is not None
+        assert db.get(DiscoveryPlanDecision, (kept_plan, "decision")) is not None
         assert db.get(ProjectMember, (project_id, user["id"])) is None
         assert db.get(SkillSecret, (user["id"], project_id, "sample", "KEY")) is None
         assert db.get(SkillSecret, (user["id"], DEFAULT, "sample", "KEY")) is not None

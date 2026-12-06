@@ -492,7 +492,10 @@ class _Reconciliation:
                 WHERE other.ref <> $doc_ref
             }
             AND NOT EXISTS {
-                MATCH (n)-[:MAPS_TO|DEPENDS_ON|HAS_METRIC]-(:SDAEntity {generation:$generation})
+                MATCH (:SDAEntity {generation:$generation})-[:DEPENDS_ON]->(n)
+            }
+            AND NOT EXISTS {
+                MATCH (n)-[:MAPS_TO|HAS_METRIC]->(:SDAEntity {generation:$generation})
             }
             AND d.content IS NOT NULL
             AND NOT any(alias IN $aliases WHERE toLower(d.content) CONTAINS alias)
@@ -513,8 +516,16 @@ class _Reconciliation:
     ) -> DocumentDraft:
         index = item.get("chunk_index")
         if type(index) is not int or not 0 <= index < len(batch):
+            matching = [
+                part
+                for part in batch
+                if _evidence_location(part)["doc_ref"] == item.get("doc_ref")
+            ]
+            possible = matching or batch
             chunk = (
-                batch[0] if len({part["document_ref"] for part in batch}) == 1 else None
+                possible[0]
+                if len({part["document_ref"] for part in possible}) == 1
+                else None
             )
             if chunk is None:
                 return DocumentDraft(
@@ -649,7 +660,13 @@ class _Reconciliation:
                             or values.keys() != {"document", "current", "suggested"}
                             or key not in entry
                             or values["suggested"] != entry[key]
-                            or values["current"] != definition.get(key)
+                            or values["current"]
+                            not in (
+                                definition.get(key),
+                                knowledge_synthesizer.scrub_evidence(
+                                    definition.get(key), scrub_document_model_text
+                                ),
+                            )
                             for key, values in difference.items()
                         )
                     ):
@@ -664,7 +681,7 @@ class _Reconciliation:
                     if changed - difference.keys():
                         raise ValueError("invalid_difference: 缺少改动字段的三方差异")
                     details["difference"] = knowledge_synthesizer.scrub_evidence(
-                        difference
+                        difference, scrub_document_model_text
                     )
                     if not changed:
                         action = details["action"] = "noop"
@@ -1081,7 +1098,8 @@ def run_document_source(
                                     "table_refs",
                                     "definition_version",
                                 }
-                            }
+                            },
+                            lambda value: scrub_document_model_text(value)[:500],
                         )
                         for ref in list(refs)[:20]
                     }

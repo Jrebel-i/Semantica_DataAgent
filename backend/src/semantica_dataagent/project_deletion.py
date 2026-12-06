@@ -30,6 +30,8 @@ from .db import (
     ConversationShare,
     CorrectionProposal,
     DiscoveryCandidate,
+    DiscoveryPlan,
+    DiscoveryPlanDecision,
     DiscoveryRun,
     EvolutionCheckpoint,
     EvolutionRound,
@@ -249,6 +251,15 @@ def _delete_database(project_id: str, settings: dict) -> None:
         db.query(DiscoveryCandidate).filter(
             DiscoveryCandidate.project_id == project_id
         ).delete(synchronize_session=False)
+        plans = db.query(DiscoveryPlan.id).filter(
+            DiscoveryPlan.project_id == project_id
+        )
+        db.query(DiscoveryPlanDecision).filter(
+            DiscoveryPlanDecision.plan_id.in_(plans.statement)
+        ).delete(synchronize_session=False)
+        db.query(DiscoveryPlan).filter(DiscoveryPlan.project_id == project_id).delete(
+            synchronize_session=False
+        )
         db.query(DiscoveryRun).filter(DiscoveryRun.project_id == project_id).delete(
             synchronize_session=False
         )
