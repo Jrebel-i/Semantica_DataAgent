@@ -1802,6 +1802,13 @@
             "title": "Documents",
             "type": "array"
           },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceDeclaration"
+            },
+            "title": "Evidence",
+            "type": "array"
+          },
           "maps_to": {
             "items": {
               "$ref": "#/components/schemas/ConceptMapping"
@@ -2002,6 +2009,13 @@
           "dialect": {
             "title": "Dialect",
             "type": "string"
+          },
+          "evidence": {
+            "items": {
+              "$ref": "#/components/schemas/EvidenceDeclaration"
+            },
+            "title": "Evidence",
+            "type": "array"
           },
           "expression": {
             "title": "Expression",
@@ -4838,6 +4852,121 @@
           "data"
         ],
         "title": "EventView",
+        "type": "object"
+      },
+      "EvidenceDeclaration": {
+        "properties": {
+          "anchor_sha256": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Anchor Sha256"
+          },
+          "attribute": {
+            "title": "Attribute",
+            "type": "string"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "doc_ref": {
+            "title": "Doc Ref",
+            "type": "string"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "line_end": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line End"
+          },
+          "line_start": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Line Start"
+          },
+          "owner_kind": {
+            "enum": [
+              "concept",
+              "metric_definition"
+            ],
+            "title": "Owner Kind",
+            "type": "string"
+          },
+          "owner_ref": {
+            "title": "Owner Ref",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "section_path": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Path"
+          },
+          "section_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section Ref"
+          },
+          "status": {
+            "enum": [
+              "fresh",
+              "drifted",
+              "missing"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "owner_kind",
+          "owner_ref",
+          "attribute",
+          "doc_ref",
+          "category",
+          "project_id",
+          "generation",
+          "status"
+        ],
+        "title": "EvidenceDeclaration",
         "type": "object"
       },
       "EvolutionConfigUpdate": {
