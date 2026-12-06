@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections import defaultdict, deque
@@ -10,6 +11,7 @@ from datetime import UTC, datetime, timedelta
 from itertools import batched
 from pathlib import Path
 
+import yaml
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
@@ -28,6 +30,13 @@ from .db import (
     User,
     sessions,
 )
+from .refs import bounded_ref
+from .semantic_overrides import (
+    OVERRIDE_RELATIVE_PATH,
+    normalize_override_document,
+    strip_review_metadata,
+)
+from .source_directory import git
 
 LOGGER = logging.getLogger(__name__)
 _BREAKING = frozenset(
@@ -37,6 +46,7 @@ _TASK_CHANGES = frozenset(
     {"task_sql_unconfirmed", "task_logic_changed", "task_deleted"}
 )
 _TIER2_CHANGES = _BREAKING | _TASK_CHANGES
+_DTB_BASELINE_CHANGED = "dtb_baseline_changed"
 _UNKNOWN = "snapshot_unavailable"
 _RESTORABLE_DELETIONS = {"field_added": "field_deleted", "table_added": "table_deleted"}
 _RENAME_REPAIR_REASONS = (*_RESTORABLE_DELETIONS.values(), "suspected_rename")
@@ -371,6 +381,45 @@ def _tier3_candidates(result: dict) -> list[dict]:
     return [found[key] for key in sorted(found)]
 
 
+def _dtb_metric_repairs(root, commit, old, new, impacted_refs) -> list[dict]:
+    changed = {
+        ref
+        for ref, digest in old.metric_hashes.items()
+        if new.metric_hashes.get(ref) != digest
+    }
+    affected = changed | (old.metric_hashes.keys() & impacted_refs)
+    if not affected or not git(root, "ls-tree", commit, "--", OVERRIDE_RELATIVE_PATH):
+        return []
+    raw = git(root, "show", f"{commit}:{OVERRIDE_RELATIVE_PATH}")
+    doc = normalize_override_document(yaml.safe_load(raw))
+    repaired = []
+    for key, entry in doc["metrics"].items():
+        ref = f"metric:{key}"
+        baseline = entry.get("dtb_baseline_hash")
+        if ref not in affected:
+            continue
+        if (
+            ref not in impacted_refs
+            and baseline is not None
+            and baseline == new.metric_hashes.get(ref)
+        ):
+            continue
+        if ref not in changed and not baseline:
+            continue
+        entry = strip_review_metadata(entry)
+        repaired.append(
+            {
+                "entity_ref": bounded_ref(ref),
+                "broken_ref": bounded_ref(ref),
+                "confidence": "high",
+                "reason_type": _DTB_BASELINE_CHANGED,
+                "structured_patch": {"metrics": {key: entry}},
+                "dtb_baseline_hash": new.metric_hashes.get(ref),
+            }
+        )
+    return repaired
+
+
 def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
     project = project_context.current_project(run.project_id)
     depth = project_context.impact_lineage_max_depth(project.values)
@@ -378,6 +427,7 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
     warnings: list[str] = []
     changes: list[Change] = []
     impacts: list[Impact] = []
+    dtb_repairs: list[dict] = []
     generation = run.pre_change_snapshot_ref or ""
     unavailable = dependencies is None or not generation
     if not unavailable:
@@ -425,6 +475,16 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
                     producers=producers,
                     direct_metrics=direct,
                 )
+        try:
+            dtb_repairs = _dtb_metric_repairs(
+                root,
+                run.head_commit,
+                old,
+                new,
+                {impact.entity_ref for impact in impacts},
+            )
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            warnings.append(f"override_snapshot_unavailable:{type(exc).__name__}")
         if unavailable:
             changes = [
                 change for change in changes if not change.kind.endswith("_deleted")
@@ -435,6 +495,16 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
             Impact(ref, _UNKNOWN, ref, (ref,), "low")
             for ref in sorted(_dependency_refs(dependencies))
         ]
+    impacts.extend(
+        Impact(
+            item["entity_ref"],
+            _DTB_BASELINE_CHANGED,
+            item["broken_ref"],
+            (item["entity_ref"],),
+            "high",
+        )
+        for item in dtb_repairs
+    )
     result = {
         "effective_base_commit": base,
         "snapshot_unavailable": unavailable,
@@ -448,7 +518,7 @@ def _analyze(run: ChangeImpactRun, base: str, directory: str | None) -> dict:
         "impacts": [asdict(impact) for impact in impacts],
     }
     tier_counts = classify_changes(changes)
-    tier3 = _tier3_candidates(result)
+    tier3 = [*_tier3_candidates(result), *dtb_repairs]
     tier_counts["tier3"] = len(tier3)
     result["tier_counts"] = tier_counts
     result["tier3"] = {"status": "not_applicable", "attempts": 0}
@@ -773,7 +843,11 @@ def _repair_entries(
                 continue
             broken_ref = entry.get("broken_ref") or ""
             deletion_type = broken_ref.partition(":")[0] + "_deleted"
-            if deletion_type not in _RESTORABLE_DELETIONS.values():
+            if entry.get("reason_type") == _DTB_BASELINE_CHANGED:
+                reason_types = (_DTB_BASELINE_CHANGED,)
+            elif deletion_type in _RESTORABLE_DELETIONS.values():
+                reason_types = (deletion_type, "suspected_rename")
+            else:
                 continue
             if str(entry.get("impact_run_id", run.id)) != str(run.id):
                 continue
@@ -786,24 +860,33 @@ def _repair_entries(
                     "proposal_id": proposal_id,
                     "impact_run_id": run.id,
                     "broken_ref": broken_ref,
-                    "reason_types": (deletion_type, "suspected_rename"),
+                    "reason_types": reason_types,
                 }
             )
     return entries
 
 
-def _repair_build_succeeded(db: Session, project_id: str, proposal_id: str) -> bool:
-    return (
-        db.scalar(
-            select(Build.id)
-            .filter_by(
-                project_id=project_id,
-                correction_proposal_id=proposal_id,
-                status="succeeded",
-            )
-            .limit(1)
+def _repair_build_succeeded(
+    db: Session, project_id: str, proposal_id: str, *, metric_ref: str | None = None
+) -> bool:
+    build = db.scalar(
+        select(Build)
+        .filter_by(
+            project_id=project_id,
+            correction_proposal_id=proposal_id,
+            status="succeeded",
         )
-        is not None
+        .order_by(Build.id.desc())
+        .limit(1)
+    )
+    if build is None:
+        return False
+    if metric_ref is None:
+        return True
+    stale_overrides = json.loads(build.stale_overrides or "[]")
+    return not any(
+        item["kind"] == "metric" and bounded_ref(f"metric:{item['key']}") == metric_ref
+        for item in stale_overrides
     )
 
 
@@ -841,14 +924,22 @@ def recover_repaired_entities() -> int:
                 continue
             cleared = False
             for entry in entries:
+                dtb_repair = _DTB_BASELINE_CHANGED in entry["reason_types"]
                 if not _repair_build_succeeded(
-                    db, row.project_id, entry["proposal_id"]
+                    db,
+                    row.project_id,
+                    entry["proposal_id"],
+                    metric_ref=row.entity_ref if dtb_repair else None,
                 ):
                     continue
                 statement = delete(EntityHealthStaleReason).where(
                     EntityHealthStaleReason.project_id == row.project_id,
                     EntityHealthStaleReason.entity_ref == row.entity_ref,
-                    EntityHealthStaleReason.impact_run_id == entry["impact_run_id"],
+                    (EntityHealthStaleReason.impact_run_id <= entry["impact_run_id"])
+                    if dtb_repair
+                    else (
+                        EntityHealthStaleReason.impact_run_id == entry["impact_run_id"]
+                    ),
                     EntityHealthStaleReason.broken_ref == entry["broken_ref"],
                     EntityHealthStaleReason.reason_type.in_(entry["reason_types"]),
                 )
@@ -921,6 +1012,37 @@ def _tier3_prompt(candidate: dict, run_id: int) -> str:
     )
 
 
+def _dtb_reproposal(corrections, actor, project_id, run_id, candidate) -> dict:
+    from .mcp_context import bind_mcp_context
+
+    with (
+        bind_mcp_context(actor, project_id=project_id),
+        corrections.trusted_evolution_source(),
+    ):
+        return corrections.propose_in_project(
+            project_id,
+            target=candidate["entity_ref"],
+            patch="",
+            reason="DTB 指标计算基线已变更，请复核现有计算覆盖",
+            source="evolution",
+            target_kind="override",
+            structured_patch=candidate["structured_patch"],
+            extra_gate_report={
+                "provenance": {
+                    "dtb_baseline_repair": True,
+                    "dtb_baseline_hash": candidate["dtb_baseline_hash"],
+                    "impact_run_id": run_id,
+                },
+            },
+            evidence={
+                "impact_run_id": run_id,
+                "dtb_baseline_hash": candidate["dtb_baseline_hash"],
+                "trace_ids": [str(run_id)],
+                "trace_source_plugin": "change_impact",
+            },
+        )
+
+
 def _process_tier3_run(run_id: int) -> None:
     with sessions().begin() as db:
         run = db.get(ChangeImpactRun, run_id)
@@ -973,76 +1095,89 @@ def _process_tier3_run(run_id: int) -> None:
     proposals: list[dict] = []
     errors: list[str] = []
     for candidate in candidates:
-        try:
-            synthesized = knowledge_synthesizer.synthesize_proposals(
-                project_id=project_id,
-                source_type="evolution",
-                description=_tier3_prompt(candidate, run_id),
-                raw_evidence={
-                    "impact_run_id": run_id,
-                    "entity_ref": candidate["entity_ref"],
-                    "broken_ref": candidate["broken_ref"],
-                    "candidates": candidate["candidates"],
-                    "source": "change_impact",
-                },
-                target=candidate["entity_ref"],
-                allow_multi=False,
-                skip_duplicates=True,
-            )
-        except LLMUnavailableError as exc:
-            errors.append(f"llm_unavailable: {exc.message}")
-            continue
-        except Exception as exc:  # keep deterministic stale state
-            LOGGER.exception("Tier 3 synthesis failed for impact run %s", run_id)
-            errors.append(f"synthesis_error: {type(exc).__name__}")
-            continue
-        for proposal in synthesized:
-            if proposal.is_duplicate or not proposal.gate_report.get("passed", False):
-                continue
-            extra_gate = {
-                "checks": [
-                    check
-                    for check in (proposal.gate_report.get("checks") or ())
-                    if isinstance(check, dict)
-                    and check.get("name") == "anti_duplication"
-                ],
-                "provenance": {
-                    "impact_run_id": run_id,
-                    "broken_ref": candidate["broken_ref"],
-                },
-            }
+        created_proposals = []
+        if candidate.get("reason_type") == _DTB_BASELINE_CHANGED:
             try:
-                with (
-                    bind_mcp_context(actor, project_id=project_id),
-                    corrections.trusted_evolution_source(),
-                ):
-                    created = corrections.propose_in_project(
-                        project_id,
-                        target=proposal.target,
-                        patch=proposal.patch,
-                        reason=proposal.reason,
-                        source="evolution",
-                        target_kind=proposal.target_kind,
-                        structured_patch=proposal.structured_patch,
-                        eval_candidate=(
-                            {"reference_sql": proposal.reference_sql}
-                            if proposal.reference_sql
-                            else None
-                        ),
-                        extra_gate_report=extra_gate,
-                        evidence={
-                            "impact_run_id": run_id,
-                            "entity_ref": candidate["entity_ref"],
-                            "broken_ref": candidate["broken_ref"],
-                            "candidates": candidate["candidates"],
-                        },
-                    )
-            except Exception as exc:  # noqa: BLE001 - proposal failure must not clear stale
-                LOGGER.info(
-                    "Tier 3 proposal rejected for impact run %s: %s", run_id, exc
+                created_proposals.append(
+                    _dtb_reproposal(corrections, actor, project_id, run_id, candidate)
                 )
+            except (ValueError, OSError) as exc:
                 errors.append(f"proposal_error: {type(exc).__name__}")
+        else:
+            try:
+                synthesized = knowledge_synthesizer.synthesize_proposals(
+                    project_id=project_id,
+                    source_type="evolution",
+                    description=_tier3_prompt(candidate, run_id),
+                    raw_evidence={
+                        "impact_run_id": run_id,
+                        "entity_ref": candidate["entity_ref"],
+                        "broken_ref": candidate["broken_ref"],
+                        "candidates": candidate["candidates"],
+                        "source": "change_impact",
+                    },
+                    target=candidate["entity_ref"],
+                    allow_multi=False,
+                    skip_duplicates=True,
+                )
+            except LLMUnavailableError as exc:
+                errors.append(f"llm_unavailable: {exc.message}")
                 continue
+            except Exception as exc:  # keep deterministic stale state
+                LOGGER.exception("Tier 3 synthesis failed for impact run %s", run_id)
+                errors.append(f"synthesis_error: {type(exc).__name__}")
+                continue
+            for proposal in synthesized:
+                if proposal.is_duplicate or not proposal.gate_report.get(
+                    "passed", False
+                ):
+                    continue
+                extra_gate = {
+                    "checks": [
+                        check
+                        for check in (proposal.gate_report.get("checks") or ())
+                        if isinstance(check, dict)
+                        and check.get("name") == "anti_duplication"
+                    ],
+                    "provenance": {
+                        "impact_run_id": run_id,
+                        "broken_ref": candidate["broken_ref"],
+                    },
+                }
+                try:
+                    with (
+                        bind_mcp_context(actor, project_id=project_id),
+                        corrections.trusted_evolution_source(),
+                    ):
+                        created = corrections.propose_in_project(
+                            project_id,
+                            target=proposal.target,
+                            patch=proposal.patch,
+                            reason=proposal.reason,
+                            source="evolution",
+                            target_kind=proposal.target_kind,
+                            structured_patch=proposal.structured_patch,
+                            eval_candidate=(
+                                {"reference_sql": proposal.reference_sql}
+                                if proposal.reference_sql
+                                else None
+                            ),
+                            extra_gate_report=extra_gate,
+                            evidence={
+                                "impact_run_id": run_id,
+                                "entity_ref": candidate["entity_ref"],
+                                "broken_ref": candidate["broken_ref"],
+                                "candidates": candidate["candidates"],
+                            },
+                        )
+                except Exception as exc:  # noqa: BLE001 - proposal failure must not clear stale
+                    LOGGER.info(
+                        "Tier 3 proposal rejected for impact run %s: %s", run_id, exc
+                    )
+                    errors.append(f"proposal_error: {type(exc).__name__}")
+                    continue
+                created_proposals.append(created)
+        for created in created_proposals:
             proposal_id = str(created.get("id") or "")
             if not proposal_id:
                 continue
@@ -1052,6 +1187,11 @@ def _process_tier3_run(run_id: int) -> None:
                     "impact_run_id": run_id,
                     "entity_ref": candidate["entity_ref"],
                     "broken_ref": candidate["broken_ref"],
+                    **(
+                        {"reason_type": _DTB_BASELINE_CHANGED}
+                        if candidate.get("reason_type") == _DTB_BASELINE_CHANGED
+                        else {}
+                    ),
                 }
             )
             with sessions().begin() as db:

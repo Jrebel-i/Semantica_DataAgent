@@ -91,6 +91,8 @@
     "ConceptOverride": {
       "type": "object",
       "properties": {
+        "origin": {"enum": ["dtb", "md", "human", "llm"]},
+        "verified_by_human": {"type": "boolean"},
         "deprecated": { "type": "boolean" },
         "name": { "$ref": "#/$defs/NonEmptyString" },
         "description": { "type": "string" },
@@ -153,12 +155,14 @@
         "catalog": { "$ref": "#/$defs/NonEmptyString" },
         "database": { "$ref": "#/$defs/NonEmptyString" },
         "name": { "$ref": "#/$defs/NonEmptyString" },
+        "display_name": {"type": "string"},
         "comment": { "type": "string" },
         "synonyms": { "$ref": "#/$defs/StringList" },
         "instructions": { "type": "string" }
       },
       "required": ["database", "name"],
       "anyOf": [
+        {"required": ["display_name"]},
         { "required": ["comment"] },
         { "required": ["synonyms"] },
         { "required": ["instructions"] }
@@ -172,12 +176,14 @@
         "database": { "$ref": "#/$defs/NonEmptyString" },
         "table": { "$ref": "#/$defs/NonEmptyString" },
         "name": { "$ref": "#/$defs/NonEmptyString" },
+        "display_name": {"type": "string"},
         "comment": { "type": "string" },
         "synonyms": { "$ref": "#/$defs/StringList" },
         "instructions": { "type": "string" }
       },
       "required": ["database", "table", "name"],
       "anyOf": [
+        {"required": ["display_name"]},
         { "required": ["comment"] },
         { "required": ["synonyms"] },
         { "required": ["instructions"] }
@@ -187,6 +193,8 @@
     "RelationshipOverride": {
       "type": "object",
       "properties": {
+        "origin": {"enum": ["dtb", "md", "human", "llm"]},
+        "verified_by_human": {"type": "boolean"},
         "name": { "$ref": "#/$defs/NonEmptyString" },
         "from_catalog": { "$ref": "#/$defs/NonEmptyString" },
         "from_database": { "$ref": "#/$defs/NonEmptyString" },
@@ -224,9 +232,17 @@
       },
       "additionalProperties": false
     },
+    "Dependencies": {"type": "object", "properties": {"table_refs": {"$ref": "#/$defs/TableRefs"}, "field_refs": {"type": "object", "properties": {"expression": {"$ref": "#/$defs/FieldRefs"}, "filter": {"$ref": "#/$defs/FieldRefs"}, "grain": {"$ref": "#/$defs/FieldRefs"}}, "required": ["expression", "filter", "grain"], "additionalProperties": false}, "relationship_refs": {"type": "array", "items": {"type": "string", "description": "A relationship ref, including long refs bounded by the graph index limit.", "anyOf": [{"pattern": "^relationship:[^:\\s]+:[^:\\s]+:[^:\\s]+$"}, {"minLength": 2048, "maxLength": 2048, "pattern": "^relationship:[^:\\s]+(?::[^:\\s]+){0,2}#[0-9a-f]{32}$"}], "not": {"pattern": "\\s"}}}}, "required": ["table_refs", "field_refs", "relationship_refs"], "additionalProperties": false},
+    "TableRefs": {"type": "array", "items": {"type": "string", "pattern": "^table:[^:\\s]+$", "not": {"pattern": "\\s"}}},
+    "FieldRefs": {"type": "array", "items": {"type": "string", "pattern": "^field:[^:\\s]+$", "not": {"pattern": "\\s"}}},
     "MetricOverride": {
       "type": "object",
       "properties": {
+        "dependencies": {"$ref": "#/$defs/Dependencies"},
+        "origin": {"enum": ["dtb", "md", "human", "llm"]},
+        "verified_by_human": {"type": "boolean"},
+        "dtb_baseline_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "dtb_override_hash": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "deprecated": { "type": "boolean" },
         "name": { "$ref": "#/$defs/NonEmptyString" },
         "description": { "type": "string" },

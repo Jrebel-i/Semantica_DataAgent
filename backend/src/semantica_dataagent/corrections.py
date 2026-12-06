@@ -69,8 +69,11 @@ from .semantic_overrides import (
     GateReport,
     GateValidationError,
     _current_schema_index,
+    _l1_schema_index,
     _SchemaIndex,
     approval_definition,
+    bind_override_review,
+    dtb_metric_baselines,
     dump_overrides_yaml,
     legacy_target_to_patch,
     load_overrides_file,
@@ -80,7 +83,9 @@ from .semantic_overrides import (
     normalize_structured_patch,
     override_file_path,
     run_l1_gate,
+    strip_review_metadata,
     validate_markdown_relpath,
+    validate_review_metadata,
 )
 from .source_directory import git, relative, repository, safe
 
@@ -943,6 +948,8 @@ def propose_in_project(
         )
 
     parsed_patch = _parse_structured_patch_arg(structured_patch)
+    if parsed_patch is not None:
+        validate_review_metadata(parsed_patch)
     resolved_kind = _resolve_target_kind(target, target_kind, parsed_patch)
     patch_text = str(patch or "")
 
@@ -1158,11 +1165,26 @@ def propose_in_project(
             part = normalize_structured_patch(part)
             if not part_text.strip():
                 part_text = dump_overrides_yaml(part)
+            repairing_dtb_baseline = False
+            if part["metrics"]:
+                baselines = dtb_metric_baselines(
+                    Path(project.source_directory_value), project_id, part["metrics"]
+                )
+                part_report["dtb_metric_baselines"] = baselines
+                provenance = part_report.get("provenance") or {}
+                repairing_dtb_baseline = (
+                    source == "evolution"
+                    and provenance.get("dtb_baseline_repair") is True
+                )
+                if repairing_dtb_baseline and (
+                    list(baselines.values()) != [provenance.get("dtb_baseline_hash")]
+                ):
+                    raise ValueError("DTB calculation changed since impact analysis")
             merged_doc = merge_overrides_doc(base_doc, part)
             part_diff = _unified_diff(
                 OVERRIDE_RELATIVE_PATH, original, dump_overrides_yaml(merged_doc)
             )
-            if not part_diff or merged_doc == base_doc:
+            if (not part_diff or merged_doc == base_doc) and not repairing_dtb_baseline:
                 rejected_parts.append(
                     (
                         part_target,
@@ -1726,6 +1748,11 @@ def create_proposal(
                 if any(v is not None for v in eval_candidate.values())
                 else None,
             )
+    except GateValidationError as exc:
+        return JSONResponse(
+            status_code=422,
+            content={"detail": str(exc), "gate_report": exc.report.to_dict()},
+        )
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from None
 
@@ -1858,6 +1885,15 @@ def _rollback_applying_row(proposal_id: str) -> None:
         if row is None or row.status != "applying":
             return
         row.status = "pending"
+        if row.structured_patch:
+            patch = json.loads(row.structured_patch)
+            for section in ("concepts", "metrics", "relationships"):
+                if section in patch:
+                    patch[section] = {
+                        key: strip_review_metadata(entry)
+                        for key, entry in patch[section].items()
+                    }
+            row.structured_patch = json.dumps(patch, ensure_ascii=False)
         if row.original_patch is not None:
             row.patch = row.original_patch
         is_new_doc = (row.target_kind or "document") == "document" and not row.original
@@ -2103,6 +2139,7 @@ def _merged_gate_report_json(
                     "l1_gate",
                     "l2_gate",
                     "provenance",
+                    "dtb_metric_baselines",
                     "discovery_evidence",
                     "routing",
                     "evidence",
@@ -2306,10 +2343,10 @@ def _needs_review(row: CorrectionProposal, reason: str) -> ProposalView:
     return ProposalView.model_validate(row)
 
 
-def _generation_conflict(db, row: CorrectionProposal) -> bool:
-    return row.expected_digest is None or row.expected_digest[
-        "generation"
-    ] != _published_generation(db, row.project_id)
+def _generation_conflict(row: CorrectionProposal, generation: str) -> bool:
+    return (
+        row.expected_digest is None or row.expected_digest["generation"] != generation
+    )
 
 
 _REVIEW_CONFLICT = "目标或发布代已变更，请重新查看差异并提交提案"
@@ -2365,6 +2402,8 @@ def _apply_proposal(
             effective_structured = _load_structured_from_row(
                 row, effective_patch, structured_override
             )
+            if effective_structured is not None:
+                validate_review_metadata(effective_structured)
             if patch_override is None and structured_override is not None:
                 assert effective_structured is not None
                 effective_patch = dump_overrides_yaml(effective_structured)
@@ -2380,6 +2419,16 @@ def _apply_proposal(
         row_reason = row.reason
         row_project_id = row.project_id
         row_source = row.source or "manual"
+        if (
+            row_source == "manual"
+            or patch_override is not None
+            or structured_override is not None
+        ):
+            definition_origin = "human"
+        elif _markdown_origin(proposal_suppression.trigger_evidence(row.gate_report)):
+            definition_origin = "md"
+        else:
+            definition_origin = "llm"
         row_kind = row.target_kind or _resolve_target_kind(
             row_target, None, effective_structured
         )
@@ -2389,7 +2438,17 @@ def _apply_proposal(
             and effective_structured is None
         ):
             raise HTTPException(422, "Concept corrections require structured_patch")
-        if _generation_conflict(db, row):
+        submission_gate = json.loads(row.gate_report or "{}")
+        metric_baselines = submission_gate.get("dtb_metric_baselines")
+        repair_rebase = (
+            row.source == "evolution"
+            and row.expected_digest is not None
+            and bool(metric_baselines)
+            and (submission_gate.get("provenance") or {}).get("dtb_baseline_repair")
+            is True
+        )
+        approval_generation = _published_generation(db, row.project_id)
+        if not repair_rebase and _generation_conflict(row, approval_generation):
             return _needs_review(row, _REVIEW_CONFLICT)
 
     gate_report = run_l1_gate(
@@ -2458,7 +2517,12 @@ def _apply_proposal(
             result = ProposalView.model_validate(row)
         return result
 
+    relationship_schema = None
     if row_kind != "document" and effective_structured is not None:
+        if effective_structured.get("relationships"):
+            relationship_schema, _ = _l1_schema_index(row_project_id)
+            if relationship_schema is None:
+                raise HTTPException(422, "Cannot verify DTB JOIN authority")
         migrate_legacy_metadata_overrides(row_project_id)
 
     doc_source_file: str | None = None
@@ -2526,7 +2590,8 @@ def _apply_proposal(
         if requester is not None:
             _require_current_review(db, row.project_id, requester)
         if (
-            _generation_conflict(db, row)
+            (not repair_rebase and _generation_conflict(row, approval_generation))
+            or _published_generation(db, row.project_id) != approval_generation
             or row.source_directory != project.source_directory_value
         ):
             return _needs_review(row, _REVIEW_CONFLICT)
@@ -2587,7 +2652,15 @@ def _apply_proposal(
                     effective_structured, base_doc, published, schema
                 ):
                     raise ValueError("The effective ontology now requires human review")
-                merged_doc = merge_overrides_doc(base_doc, effective_structured)
+                reviewed_patch = bind_override_review(
+                    effective_structured,
+                    root,
+                    row_project_id,
+                    origin=definition_origin,
+                    verified=not auto_apply,
+                    schema=relationship_schema,
+                )
+                merged_doc = merge_overrides_doc(base_doc, reviewed_patch)
                 new_content = dump_overrides_yaml(merged_doc)
             with sessions().begin() as db:
                 db.execute(text("BEGIN IMMEDIATE"))
@@ -2596,8 +2669,24 @@ def _apply_proposal(
                     raise HTTPException(409, "Proposal no longer being applied")
                 if requester is not None:
                     _require_current_review(db, row.project_id, requester)
+                published_generation = _published_generation(db, row.project_id)
+                if published_generation != approval_generation:
+                    return _needs_review(row, _REVIEW_CONFLICT)
+                if effective_structured and effective_structured.get("metrics"):
+                    reviewed_baselines = {
+                        key: entry.get("dtb_baseline_hash")
+                        for key, entry in reviewed_patch["metrics"].items()
+                    }
+                    if metric_baselines != reviewed_baselines and (
+                        metric_baselines is not None or any(reviewed_baselines.values())
+                    ):
+                        return _needs_review(
+                            row, "DTB 指标计算基线已变更，请重新提交提案"
+                        )
                 current_digest = _definition_digest(
-                    _published_generation(db, row.project_id),
+                    row.expected_digest["generation"]
+                    if repair_rebase
+                    else published_generation,
                     src_path if row_kind == "document" else row_target,
                     effective_structured,
                     base_doc if base_doc is not None else before_content,
@@ -2615,7 +2704,11 @@ def _apply_proposal(
                     raise ValueError("Project no longer allows automatic correction")
                 if base_doc is not None and (
                     new_content == before_content
-                    or (row_target.startswith("concept:") and merged_doc == base_doc)
+                    or (
+                        row_target.startswith("concept:")
+                        and merge_overrides_doc(base_doc, effective_structured)
+                        == base_doc
+                    )
                 ):
                     raise ValueError(
                         "Correction does not change semantic_overrides.yaml"
@@ -2624,7 +2717,7 @@ def _apply_proposal(
                 row.patch = new_content
                 if effective_structured is not None:
                     row.structured_patch = json.dumps(
-                        effective_structured, ensure_ascii=False
+                        reviewed_patch, ensure_ascii=False
                     )
                 row.gate_report = _merged_gate_report_json(
                     row.gate_report, gate_report, approval_eval

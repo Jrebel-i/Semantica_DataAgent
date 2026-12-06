@@ -1298,6 +1298,10 @@ class OssieAdapter:
         )
         stats["documents"] += 1
 
+        from .semantic_overrides import structure_provenance
+
+        for record in records:
+            record.data.update(structure_provenance(record.kind, {"origin": "dtb"}))
         records.extend(doc_records)
         stats["files_hashed"] = len(hashes)
         return ReadResult(records, hashes, dict(stats))

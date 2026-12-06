@@ -2923,6 +2923,8 @@ export interface components {
         };
         /** ConceptDetail */
         ConceptDetail: {
+            /** Class */
+            class?: (1 | 2 | 3) | null;
             /** Description */
             description?: string | null;
             /** Documents */
@@ -2935,12 +2937,16 @@ export interface components {
             metrics: components["schemas"]["ConceptMetric"][];
             /** Name */
             name: string;
+            /** Origin */
+            origin?: ("dtb" | "md" | "human" | "llm") | null;
             /** Ref */
             ref: string;
             /** Source */
             source: ("overrides" | "ossie" | "discovery") | null;
             /** Synonyms */
             synonyms?: string[];
+            /** Verified By Human */
+            verified_by_human?: boolean | null;
         };
         /** ConceptDocument */
         ConceptDocument: {
@@ -2987,8 +2993,12 @@ export interface components {
         };
         /** ConceptMetric */
         ConceptMetric: {
+            /** Class */
+            class?: (1 | 2 | 3) | null;
             /** Dialect */
             dialect: string;
+            /** Dtb Baseline Hash */
+            dtb_baseline_hash?: string | null;
             /** Evidence */
             evidence?: components["schemas"]["EvidenceDeclaration"][];
             /** Expression */
@@ -2999,8 +3009,12 @@ export interface components {
             } | null;
             /** Name */
             name: string;
+            /** Origin */
+            origin?: ("dtb" | "md" | "human" | "llm") | null;
             /** Ref */
             ref: string;
+            /** Verified By Human */
+            verified_by_human?: boolean | null;
         };
         /** ConceptSelection */
         ConceptSelection: {
@@ -3015,18 +3029,24 @@ export interface components {
         };
         /** ConceptSummary */
         ConceptSummary: {
+            /** Class */
+            class?: (1 | 2 | 3) | null;
             /** Maps To Count */
             maps_to_count: number;
             /** Metric Count */
             metric_count: number;
             /** Name */
             name: string;
+            /** Origin */
+            origin?: ("dtb" | "md" | "human" | "llm") | null;
             /** Ref */
             ref: string;
             /** Source */
             source: ("overrides" | "ossie" | "discovery") | null;
             /** Synonyms */
             synonyms?: string[];
+            /** Verified By Human */
+            verified_by_human?: boolean | null;
         };
         /** ContextItem */
         ContextItem: {
@@ -4391,6 +4411,8 @@ export interface components {
         ])[];
         /** FieldView */
         FieldView: {
+            /** Class */
+            class?: (1 | 2 | 3) | null;
             /** Comment */
             comment: string;
             /** Dimension Count */
@@ -4399,16 +4421,22 @@ export interface components {
             dimension_samples?: string[] | null;
             /** Dimension Too Many */
             dimension_too_many?: boolean | null;
+            /** Display Name */
+            display_name?: string | null;
             /** Instructions */
             instructions?: string | null;
             /** Name */
             name: string;
+            /** Origin */
+            origin?: ("dtb" | "md" | "human" | "llm") | null;
             /** Partition */
             partition: boolean;
             /** Synonyms */
             synonyms?: string[] | null;
             /** Type */
             type: string;
+            /** Verified By Human */
+            verified_by_human?: boolean | null;
         };
         FilterLiteral: string | number;
         /** FilterRules */
@@ -5639,6 +5667,8 @@ export interface components {
         };
         /** RelationshipLink */
         RelationshipLink: {
+            /** Class */
+            class?: (1 | 2 | 3) | null;
             /** Description */
             description?: string | null;
             /** From Columns */
@@ -5649,12 +5679,16 @@ export interface components {
             instructions?: string | null;
             /** Name */
             name: string;
+            /** Origin */
+            origin?: ("dtb" | "md" | "human" | "llm") | null;
             /** Ref */
             ref: string;
             /** To Columns */
             to_columns: string[];
             /** To Table */
             to_table: string;
+            /** Verified By Human */
+            verified_by_human?: boolean | null;
         };
         /** RetrievalSettingsView */
         RetrievalSettingsView: {
@@ -6088,6 +6122,8 @@ export interface components {
         TableSummary: {
             /** Catalog */
             catalog?: string | null;
+            /** Class */
+            class?: (1 | 2 | 3) | null;
             /** Comment */
             comment: string;
             /** Database */
@@ -6103,17 +6139,25 @@ export interface components {
             has_partition: boolean;
             /** Name */
             name: string;
+            /** Origin */
+            origin?: ("dtb" | "md" | "human" | "llm") | null;
             /** Ref */
             ref: string;
+            /** Verified By Human */
+            verified_by_human?: boolean | null;
         };
         /** TableView */
         TableView: {
             /** Catalog */
             catalog?: string | null;
+            /** Class */
+            class?: (1 | 2 | 3) | null;
             /** Comment */
             comment: string;
             /** Database */
             database: string;
+            /** Display Name */
+            display_name?: string | null;
             /** Documents */
             documents: (components["schemas"]["DocumentLink"] | components["schemas"]["DocumentEvidence"])[];
             /** Fields */
@@ -6122,12 +6166,16 @@ export interface components {
             instructions?: string | null;
             /** Name */
             name: string;
+            /** Origin */
+            origin?: ("dtb" | "md" | "human" | "llm") | null;
             /** Ref */
             ref: string;
             /** Relationships */
             relationships?: components["schemas"]["RelationshipLink"][] | null;
             /** Synonyms */
             synonyms?: string[] | null;
+            /** Verified By Human */
+            verified_by_human?: boolean | null;
         };
         /** TaskView */
         TaskView: {

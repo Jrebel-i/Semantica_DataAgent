@@ -4,6 +4,10 @@
   "title": "table",
   "type": "object",
   "properties": {
+    "class": {"const": 1},
+    "origin": {"enum": ["dtb", "md", "human", "llm"]},
+    "verified_by_human": {"type": "boolean"},
+    "display_name": {"type": "string"},
     "catalog": {
       "type": "string",
       "minLength": 1

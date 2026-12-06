@@ -14,13 +14,14 @@ from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, Literal
 
 import sqlglot
 import yaml
 from jsonschema import Draft202012Validator
+from pydantic import BaseModel, Field
 from sqlglot import exp
 
 from .canonical import Record
@@ -266,6 +267,23 @@ class _SchemaIndex:
                     index.tables[key].add(cname)
         return index
 
+    @cached_property
+    def dependency_refs(self) -> set[str]:
+        from .knowledge import reference
+        from .refs import bounded_ref
+
+        refs = set()
+        for (catalog, database, table), columns in self.tables.items():
+            scope = {"catalog": catalog, "database": database}
+            refs.add(bounded_ref(reference("table", {**scope, "name": table})))
+            refs.update(
+                bounded_ref(
+                    reference("field", {**scope, "table": table, "name": column})
+                )
+                for column in columns
+            )
+        return refs
+
     def _register_table(self, key: tuple[str, str, str]) -> None:
         if key not in self.tables:
             self.tables[key] = set()
@@ -404,11 +422,39 @@ def empty_overrides_doc() -> dict[str, Any]:
     return {"version": 1, **{section: {} for section in _SECTION_KEYS}}
 
 
+# Identity keys select an existing node. Only presentation keys can be written.
+_DISPLAY_ATTRIBUTES = frozenset({"comment", "display_name", "synonyms", "instructions"})
+_PHYSICAL_SELECTORS = {
+    "tables": frozenset({"catalog", "database", "name"}),
+    "fields": frozenset({"catalog", "database", "table", "name"}),
+}
+
+
+def _physical_override_errors(doc: Mapping[str, Any]) -> list[str]:
+    errors = []
+    for section, selectors in _PHYSICAL_SELECTORS.items():
+        entries = doc.get(section)
+        if not isinstance(entries, dict):
+            continue
+        for key, entry in entries.items():
+            if isinstance(entry, dict):
+                errors.extend(
+                    f"Class 1: {section}.{key}.{attribute} cannot be written by semantic overrides"
+                    for attribute in sorted(
+                        entry.keys() - selectors - _DISPLAY_ATTRIBUTES
+                    )
+                )
+    for section in ("lineage", "column_lineage", "joins"):
+        if section in doc:
+            errors.append(f"Class 1: {section} cannot be written by semantic overrides")
+    return errors
+
+
 def validate_override_document(doc: Any) -> list[str]:
     """Validate the overlay schema and cross-field evidence constraints."""
     if not isinstance(doc, dict):
         return ["Semantic overrides root must be a mapping object"]
-    errors: list[str] = []
+    errors = _physical_override_errors(doc)
     for err in sorted(
         _override_validator().iter_errors(doc), key=lambda e: tuple(map(str, e.path))
     ):
@@ -715,6 +761,17 @@ def _validate_metric_entry(
             else:
                 scope_tables.extend(matched)
 
+    if check_schema and (dependencies := entry.get("dependencies")):
+        declared = {
+            *dependencies["table_refs"],
+            *(ref for refs in dependencies["field_refs"].values() for ref in refs),
+        }
+        missing = declared - schema_index.dependency_refs
+        errors.extend(
+            f"metric '{key}': dependency {ref} does not exist"
+            for ref in sorted(missing)
+        )
+
     errors.extend(
         f"metric '{key}': {msg}"
         for msg in _validate_sql_fragment(
@@ -929,6 +986,193 @@ def metric_definition_version(definition: Mapping[str, Any]) -> str:
     return f"mv1:{hashlib.sha256(encoded).hexdigest()[:12]}"
 
 
+_CALCULATION_ATTRIBUTES = (
+    "expression",
+    "dialect",
+    "filters",
+    "grain",
+    "dependencies",
+    "table_refs",
+)
+_REVIEW_ATTRIBUTES = frozenset(
+    {"origin", "verified_by_human", "dtb_baseline_hash", "dtb_override_hash"}
+)
+_STRUCTURE_CLASSES = {
+    "table": 1,
+    "field": 1,
+    "relationship": 1,
+    "lineage": 1,
+    "column_lineage": 1,
+    "metric_definition": 2,
+    "concept": 3,
+}
+
+
+def dtb_metric_hash(definition: Mapping[str, Any]) -> str:
+    """Fingerprint the original DTB calculation, including dependency declarations."""
+    encoded = json.dumps(
+        {attribute: definition.get(attribute) for attribute in _CALCULATION_ATTRIBUTES},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _dtb_override_hash(entry: Mapping[str, Any]) -> str:
+    attributes = (*_CALCULATION_ATTRIBUTES, "table", "tables", "concept_ref")
+    encoded = json.dumps(
+        {attribute: entry[attribute] for attribute in attributes if attribute in entry},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+class StructureProvenance(BaseModel):
+    fact_class: Literal[1, 2, 3] | None = Field(
+        default=None, alias="class", exclude_if=lambda value: value is None
+    )
+    origin: Literal["dtb", "md", "human", "llm"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    verified_by_human: bool | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
+def structure_provenance(kind: str, data: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "class": _STRUCTURE_CLASSES[kind],
+        "origin": data.get("origin")
+        or {
+            "ossie": "dtb",
+            "overrides": "human",
+            "discovery": "llm",
+        }.get(data.get("source"), "md"),
+        "verified_by_human": data.get("verified_by_human", False),
+    }
+
+
+def _relationship_key(data: Mapping[str, Any]) -> tuple[str, ...]:
+    return (
+        _norm_cat(data.get("from_catalog")),
+        data["from_database"],
+        data["from_table"],
+        _norm_cat(data.get("to_catalog")),
+        data["to_database"],
+        data["to_table"],
+        data["name"],
+    )
+
+
+def validate_review_metadata(patch: Mapping[str, Any]) -> None:
+    for section in ("concepts", "metrics", "relationships"):
+        entries = patch.get(section)
+        if not isinstance(entries, dict):
+            continue
+        for key, entry in entries.items():
+            if isinstance(entry, dict) and entry.keys() & _REVIEW_ATTRIBUTES:
+                raise ValueError(
+                    f"{section}.{key}: arbitration metadata is set by approval"
+                )
+
+
+def strip_review_metadata(entry: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in entry.items() if key not in _REVIEW_ATTRIBUTES}
+
+
+def _dtb_records(root: Path, project_id: str) -> list[Record]:
+    from .plugins import configured
+
+    return [
+        record
+        for category, plugin, enabled, parameters in configured(project_id)
+        if category == "source" and enabled and plugin.id == "ossie"
+        for record in plugin.read(root, parameters).records
+    ]
+
+
+def dtb_metric_baselines(
+    root: Path, project_id: str, metric_keys
+) -> dict[str, str | None]:
+    from .source_directory import preview_repository
+
+    with preview_repository(root) as source:
+        records = _dtb_records(source, project_id) if source.is_dir() else []
+    metrics = {
+        record.data["ref"]: record.data
+        for record in records
+        if record.kind == "metric_definition"
+    }
+    return {
+        key: dtb_metric_hash(data) if (data := metrics.get(f"metric:{key}")) else None
+        for key in metric_keys
+    }
+
+
+def bind_override_review(
+    patch,
+    root: Path,
+    project_id: str,
+    *,
+    origin: str,
+    verified: bool,
+    schema: _SchemaIndex | None = None,
+):
+    """Bind approved metric calculations to source read under the repository lock."""
+    if not any(
+        patch.get(section) for section in ("concepts", "metrics", "relationships")
+    ):
+        return patch
+    dtb = (
+        _dtb_records(root, project_id)
+        if patch.get("metrics") or patch.get("relationships")
+        else []
+    )
+    baselines = {
+        record.data["ref"]: dtb_metric_hash(record.data)
+        for record in dtb
+        if record.kind == "metric_definition"
+    }
+    relationship_keys = {
+        _relationship_key(r.data) for r in dtb if r.kind == "relationship"
+    }
+    for key, entry in patch.get("relationships", {}).items():
+        if schema is not None and _conflicting_dtb_relationship(
+            entry, schema, relationship_keys
+        ):
+            reason = f"Class 1: relationships.{key} cannot replace a DTB JOIN"
+            raise GateValidationError(GateReport(False, errors=[reason]))
+
+    reviewed = {**patch}
+    for section in ("concepts", "metrics", "relationships"):
+        if not patch.get(section):
+            continue
+        reviewed[section] = {}
+        for key, entry in patch[section].items():
+            entry = {**entry, "origin": origin, "verified_by_human": verified}
+            if section == "metrics" and (baseline := baselines.get(f"metric:{key}")):
+                entry["dtb_baseline_hash"] = baseline
+                entry["dtb_override_hash"] = _dtb_override_hash(entry)
+            reviewed[section][key] = entry
+    return reviewed
+
+
+def _conflicting_dtb_relationship(entry, schema: _SchemaIndex, keys) -> bool:
+    from_keys = schema.match_table(
+        entry.get("from_catalog"), entry["from_database"], entry["from_table"]
+    )
+    to_keys = schema.match_table(
+        entry.get("to_catalog"), entry["to_database"], entry["to_table"]
+    )
+    return (
+        len(from_keys) == len(to_keys) == 1
+        and (*from_keys[0], *to_keys[0], entry["name"]) in keys
+    )
+
+
 def _render_metrics_markdown(metrics: dict[str, dict[str, Any]]) -> str:
     lines = ["# 已确认业务指标（语义覆盖层）", ""]
     for key, metric in metrics.items():
@@ -971,6 +1215,8 @@ def _apply_entity_overlay(
 ) -> None:
     if "comment" in entry and entry["comment"] is not None:
         rec.data["comment"] = entry["comment"]
+    if "display_name" in entry:
+        rec.data["display_name"] = entry["display_name"]
     if entry.get("synonyms"):
         rec.data["synonyms"] = list(entry["synonyms"])
     if entry.get("instructions"):
@@ -1089,22 +1335,18 @@ def apply_overrides_detailed(
                 break
 
     # Overlay explicit RELATES_TO relationships
+    dtb_relation_keys = {
+        _relationship_key(r.data)
+        for r in copied
+        if r.kind == "relationship" and r.data.get("origin") == "dtb"
+    }
     rel_index_by_key: dict[tuple[str, str, str, str, str, str, str], int] = {}
     concepts_by_ref: dict[str, Record] = {}
     metrics_by_ref: dict[str, Record] = {}
     for idx, rec in enumerate(copied):
         if rec.kind == "relationship":
             d = rec.data
-            rkey = (
-                _norm_cat(d.get("from_catalog")),
-                d["from_database"],
-                d["from_table"],
-                _norm_cat(d.get("to_catalog")),
-                d["to_database"],
-                d["to_table"],
-                d["name"],
-            )
-            rel_index_by_key[rkey] = idx
+            rel_index_by_key[_relationship_key(d)] = idx
         elif rec.kind == "concept":
             concepts_by_ref[rec.data["ref"]] = rec
         elif rec.kind == "metric_definition":
@@ -1120,6 +1362,15 @@ def apply_overrides_detailed(
                     "kind": "relationship",
                     "key": key,
                     "reason": rel_errors[0] if rel_errors else "Target table missing",
+                }
+            )
+            continue
+        if (*from_key, *to_key, entry["name"]) in dtb_relation_keys:
+            stale_overrides.append(
+                {
+                    "kind": "relationship",
+                    "key": key,
+                    "reason": f"Class 1: relationships.{key} cannot replace a DTB JOIN",
                 }
             )
             continue
@@ -1144,14 +1395,9 @@ def apply_overrides_detailed(
         if entry.get("instructions"):
             rel_data["instructions"] = entry["instructions"]
 
-        rkey = (
-            _norm_cat(rel_data.get("from_catalog")),
-            rel_data["from_database"],
-            rel_data["from_table"],
-            _norm_cat(rel_data.get("to_catalog")),
-            rel_data["to_database"],
-            rel_data["to_table"],
-            rel_data["name"],
+        rkey = _relationship_key(rel_data)
+        rel_data.update(
+            structure_provenance("relationship", {"source": "overrides", **entry})
         )
         new_rec = Record(
             "relationship",
@@ -1174,10 +1420,44 @@ def apply_overrides_detailed(
     # Overlay confirmed metrics as a searchable document linked to tables
     valid_metrics: dict[str, dict[str, Any]] = {}
     for key, entry in doc["metrics"].items():
-        if "concept_ref" in entry and "dialect" not in entry:
-            existing = metrics_by_ref.get(f"metric:{key}")
-            if existing is not None:
-                entry = {**entry, "dialect": existing.data["dialect"]}
+        existing = metrics_by_ref.get(f"metric:{key}")
+        reviewed_hash_matches = entry.get("dtb_override_hash") == _dtb_override_hash(
+            entry
+        )
+        if existing is not None and "dialect" not in entry:
+            entry = {**entry, "dialect": existing.data["dialect"]}
+        baseline = entry.get("dtb_baseline_hash")
+        if baseline and (existing is None or existing.data.get("origin") != "dtb"):
+            stale_overrides.append(
+                {
+                    "kind": "metric",
+                    "key": key,
+                    "reason": "Class 2: original DTB metric is missing",
+                }
+            )
+            continue
+        if existing is not None and existing.data.get("origin") == "dtb":
+            binds_calculation = (
+                any(
+                    attr in entry and entry[attr] != existing.data.get(attr)
+                    for attr in _CALCULATION_ATTRIBUTES
+                )
+                or "table" in entry
+                or "tables" in entry
+            )
+            if (binds_calculation or baseline) and (
+                not entry.get("verified_by_human")
+                or not reviewed_hash_matches
+                or baseline != dtb_metric_hash(existing.data)
+            ):
+                stale_overrides.append(
+                    {
+                        "kind": "metric",
+                        "key": key,
+                        "reason": "Class 2: DTB calculation requires approval against the current baseline",
+                    }
+                )
+                continue
         metric_errors = _validate_metric_entry(
             key, entry, schema_index, check_schema=True
         )
@@ -1215,6 +1495,11 @@ def apply_overrides_detailed(
         existing = concepts_by_ref.get(ref)
         if existing is not None:
             # Lists such as maps_to and references replace inherited values, including [].
+            provenance = structure_provenance(
+                "concept", {"source": "overrides", **entry}
+            )
+            if "origin" in existing.data or "origin" in entry:
+                existing.data.update(provenance)
             existing.data.update(entry, source="overrides")
             _attach_override_source(existing)
         elif "name" in entry:
@@ -1250,6 +1535,7 @@ def apply_overrides_detailed(
             "concept_ref" not in entry
             and existing is not None
             and "concept_ref" in existing.data
+            and not entry.get("dtb_baseline_hash")
         ):
             updates = {
                 attr: entry[attr]
@@ -1299,6 +1585,10 @@ def apply_overrides_detailed(
                 "deprecated",
                 "deprecated_reason",
                 "replaced_by",
+                "origin",
+                "verified_by_human",
+                "dtb_baseline_hash",
+                "dependencies",
             )
             if attr in entry
         }
@@ -1328,9 +1618,16 @@ def apply_overrides_detailed(
                 metric_data["table_refs"] = table_refs
         version = metric_definition_version(metric_data)
         metric_data["definition_version"] = version
+        if "dependencies" in entry:
+            metric_data["definition_version"] = (
+                f"mv2:{dtb_metric_hash(metric_data)[:12]}"
+            )
+
         if existing is not None:
-            if "dependencies" in metric_data and version != metric_definition_version(
-                existing.data
+            if (
+                "dependencies" in metric_data
+                and "dependencies" not in entry
+                and version != metric_definition_version(existing.data)
             ):
                 # Keep the known table scope when the previous calculation's
                 # field and join declarations are invalidated.
@@ -1555,6 +1852,16 @@ def run_l1_gate(
         errors.extend(path_errors)
 
     effective_patch: dict[str, Any] | None = structured_patch
+    if (
+        effective_patch is None
+        and target_kind == "ossie"
+        and target.startswith("ossie:")
+    ):
+        message = "Class 1: raw Ossie replacements can rewrite DTB physical facts"
+        checks.append(
+            {"name": "dtb_arbitration", "passed": False, "details": [message]}
+        )
+        errors.append(message)
     if effective_patch is None and target_kind in {"override", "ossie"}:
         effective_patch = legacy_target_to_patch(target, patch)
 
@@ -1571,7 +1878,7 @@ def run_l1_gate(
     if effective_patch is not None:
         try:
             normalized_patch = normalize_structured_patch(effective_patch)
-        except ValueError as exc:
+        except (OSError, ValueError) as exc:
             schema_errors.append(str(exc))
         checks.append(
             {
@@ -1643,9 +1950,25 @@ def run_l1_gate(
                         f"{fentry['database']}.{fentry['table']}.{fentry['name']} "
                         "does not exist in current generation"
                     )
+            dtb_keys = set()
+            if normalized_patch["relationships"] and (
+                root := _resolve_project_source_dir(project_id)
+            ):
+                try:
+                    dtb_keys = {
+                        _relationship_key(record.data)
+                        for record in _dtb_records(root, project_id)
+                        if record.kind == "relationship"
+                    }
+                except (OSError, ValueError) as exc:
+                    phys_errors.append(f"Cannot verify DTB JOIN authority: {exc}")
             for rkey, rentry in normalized_patch["relationships"].items():
                 rerrs, _, _ = _validate_relationship_entry(rkey, rentry, schema_index)
                 phys_errors.extend(rerrs)
+                if _conflicting_dtb_relationship(rentry, schema_index, dtb_keys):
+                    phys_errors.append(
+                        f"Class 1: relationships.{rkey} cannot replace a DTB JOIN"
+                    )
             for mkey, mentry in normalized_patch["metrics"].items():
                 merrs = _validate_metric_entry(
                     mkey, mentry, schema_index, check_schema=True

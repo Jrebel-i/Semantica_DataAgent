@@ -280,12 +280,15 @@ def write(records, generation, storage):
     if storage.is_incremental and storage.all_records is not None:
         records = storage.all_records
 
+    from .semantic_overrides import structure_provenance
+
     concepts, metrics, mappings, references, evidence = {}, {}, [], [], []
     for record in records:
         if record.kind not in {"concept", "metric_definition"}:
             continue
         row = {
             **record.data,
+            **structure_provenance(record.kind, record.data),
             "source_file": record.source_file,
             "source_key": record.source_key or record.source_file,
             "source_files": list(record.source_files),

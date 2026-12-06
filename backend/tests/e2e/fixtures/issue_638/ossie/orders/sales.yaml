@@ -1,0 +1,35 @@
+version: 0.3.0.dev0
+name: sales
+datasets:
+  - name: orders
+    source: retail.dw.orders
+    ai_context:
+      synonyms: [订单]
+    fields:
+      - name: id
+        expression:
+          sql: id
+    metrics:
+      - name: count
+        expression:
+          sql: COUNT(*)
+      - name: ansi_count
+        expression:
+          dialects:
+            - dialect: ANSI_SQL
+              expression: COUNT(*)
+  - name: 订单
+    source: retail.dw.order_events
+    fields:
+      - name: amount
+        expression:
+          sql: amount
+      - name: doubled
+        expression:
+          sql: amount * 2
+    metrics:
+      - name: total
+        expression:
+          dialects:
+            - dialect: Doris
+              expression: SUM(amount)

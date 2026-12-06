@@ -1899,6 +1899,22 @@
       },
       "ConceptDetail": {
         "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2,
+                  3
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
           "description": {
             "anyOf": [
               {
@@ -1942,6 +1958,23 @@
             "title": "Name",
             "type": "string"
           },
+          "origin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dtb",
+                  "md",
+                  "human",
+                  "llm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
           "ref": {
             "title": "Ref",
             "type": "string"
@@ -1968,6 +2001,17 @@
             },
             "title": "Synonyms",
             "type": "array"
+          },
+          "verified_by_human": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified By Human"
           }
         },
         "required": [
@@ -2121,9 +2165,36 @@
       },
       "ConceptMetric": {
         "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2,
+                  3
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
           "dialect": {
             "title": "Dialect",
             "type": "string"
+          },
+          "dtb_baseline_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Dtb Baseline Hash"
           },
           "evidence": {
             "items": {
@@ -2155,9 +2226,37 @@
             "title": "Name",
             "type": "string"
           },
+          "origin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dtb",
+                  "md",
+                  "human",
+                  "llm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
           "ref": {
             "title": "Ref",
             "type": "string"
+          },
+          "verified_by_human": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified By Human"
           }
         },
         "required": [
@@ -2207,6 +2306,22 @@
       },
       "ConceptSummary": {
         "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2,
+                  3
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
           "maps_to_count": {
             "title": "Maps To Count",
             "type": "integer"
@@ -2218,6 +2333,23 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dtb",
+                  "md",
+                  "human",
+                  "llm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
           },
           "ref": {
             "title": "Ref",
@@ -2245,6 +2377,17 @@
             },
             "title": "Synonyms",
             "type": "array"
+          },
+          "verified_by_human": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified By Human"
           }
         },
         "required": [
@@ -6120,6 +6263,22 @@
       },
       "FieldView": {
         "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2,
+                  3
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
           "comment": {
             "title": "Comment",
             "type": "string"
@@ -6160,6 +6319,17 @@
             ],
             "title": "Dimension Too Many"
           },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
           "instructions": {
             "anyOf": [
               {
@@ -6174,6 +6344,23 @@
           "name": {
             "title": "Name",
             "type": "string"
+          },
+          "origin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dtb",
+                  "md",
+                  "human",
+                  "llm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
           },
           "partition": {
             "title": "Partition",
@@ -6196,6 +6383,17 @@
           "type": {
             "title": "Type",
             "type": "string"
+          },
+          "verified_by_human": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified By Human"
           }
         },
         "required": [
@@ -9734,6 +9932,22 @@
       },
       "RelationshipLink": {
         "properties": {
+          "class": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2,
+                  3
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
           "description": {
             "anyOf": [
               {
@@ -9771,6 +9985,23 @@
             "title": "Name",
             "type": "string"
           },
+          "origin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dtb",
+                  "md",
+                  "human",
+                  "llm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
           "ref": {
             "title": "Ref",
             "type": "string"
@@ -9785,6 +10016,17 @@
           "to_table": {
             "title": "To Table",
             "type": "string"
+          },
+          "verified_by_human": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified By Human"
           }
         },
         "required": [
@@ -10999,6 +11241,22 @@
             ],
             "title": "Catalog"
           },
+          "class": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2,
+                  3
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
           "comment": {
             "title": "Comment",
             "type": "string"
@@ -11024,9 +11282,37 @@
             "title": "Name",
             "type": "string"
           },
+          "origin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dtb",
+                  "md",
+                  "human",
+                  "llm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
           "ref": {
             "title": "Ref",
             "type": "string"
+          },
+          "verified_by_human": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified By Human"
           }
         },
         "required": [
@@ -11054,6 +11340,22 @@
             ],
             "title": "Catalog"
           },
+          "class": {
+            "anyOf": [
+              {
+                "enum": [
+                  1,
+                  2,
+                  3
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Class"
+          },
           "comment": {
             "title": "Comment",
             "type": "string"
@@ -11061,6 +11363,17 @@
           "database": {
             "title": "Database",
             "type": "string"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
           },
           "documents": {
             "items": {
@@ -11098,6 +11411,23 @@
             "title": "Name",
             "type": "string"
           },
+          "origin": {
+            "anyOf": [
+              {
+                "enum": [
+                  "dtb",
+                  "md",
+                  "human",
+                  "llm"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Origin"
+          },
           "ref": {
             "title": "Ref",
             "type": "string"
@@ -11129,6 +11459,17 @@
               }
             ],
             "title": "Synonyms"
+          },
+          "verified_by_human": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verified By Human"
           }
         },
         "required": [

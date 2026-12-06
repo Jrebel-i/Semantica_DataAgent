@@ -16,6 +16,7 @@ from urllib.parse import quote
 from . import knowledge
 from .ossie_source import OssieAdapter
 from .refs import bounded_ref
+from .semantic_overrides import dtb_metric_hash
 from .source_directory import git, safe, safe_name
 
 SQL_TIMEOUT_SECONDS = 3
@@ -29,6 +30,7 @@ _TYPE_ALIASES = {"integer": "int", "bool": "boolean", "long": "bigint"}
 class Snapshot:
     tables: dict[TableKey, dict[str, FieldType]] = field(default_factory=dict)
     tasks: dict[str, dict] = field(default_factory=dict)
+    metric_hashes: dict[str, str] = field(default_factory=dict)
 
     def field_tables(self) -> dict[str, str]:
         return {
@@ -112,7 +114,9 @@ def read_snapshot(root: Path, commit: str, instance_id: str) -> Snapshot:
                 local_path.write_bytes(git(root, "cat-file", "blob", blob.decode()))
         for record in OssieAdapter().read(temp_root, {"path": model_dir}).records:
             data = record.data
-            if record.kind == "table":
+            if record.kind == "metric_definition":
+                result.metric_hashes[data["ref"]] = dtb_metric_hash(data)
+            elif record.kind == "table":
                 result.tables.setdefault(_table_key(data, data["name"]), {})
             elif record.kind == "field":
                 result.tables[_table_key(data, data["table"])][data["name"]] = (
