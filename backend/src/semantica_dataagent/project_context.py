@@ -30,6 +30,7 @@ from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -642,10 +643,15 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
 RetrievalMode = Literal["docs", "hybrid", "structured"]
 RETRIEVAL_MODE_KEY = "knowledge_retrieval_mode"
 STRUCTURED_CATEGORIES_KEY = "structured_categories"
-RETRIEVAL_SETTING_KEYS = frozenset({RETRIEVAL_MODE_KEY, STRUCTURED_CATEGORIES_KEY})
+COVERAGE_THRESHOLD_KEY = "structured_coverage_threshold"
+DEFAULT_COVERAGE_THRESHOLD = 0.8
+RETRIEVAL_SETTING_KEYS = frozenset(
+    {RETRIEVAL_MODE_KEY, STRUCTURED_CATEGORIES_KEY, COVERAGE_THRESHOLD_KEY}
+)
 
 if TYPE_CHECKING:
     from .auth import Requester
+    from .retrieval_gate import GateSnapshot
 
 
 def _parse_retrieval_mode(raw: str | None) -> RetrievalMode:
@@ -656,21 +662,23 @@ def _parse_retrieval_mode(raw: str | None) -> RetrievalMode:
 
 
 def read_retrieval_mode(project_id: str) -> RetrievalMode:
-    with sessions()() as db:
-        return _parse_retrieval_mode(
-            read_project_setting_value(db, project_id, RETRIEVAL_MODE_KEY)
-        )
+    return current_project(project_id).retrieval_mode
 
 
-def select_retrieval_mode(
-    configured: RetrievalMode,
-    requested: RetrievalMode | None,
-) -> RetrievalMode:
-    return (
-        _parse_retrieval_mode(requested)
-        if configured == "hybrid" and requested is not None
-        else configured
-    )
+def evaluation_search_mode(
+    project_id: str, requested: RetrievalMode | None
+) -> RetrievalMode | None:
+    """Accept explicit sampling only from the bound read-only eval credential."""
+    if requested is None:
+        return None
+    from . import mcp_context
+
+    if (
+        mcp_context.evaluation_read_only()
+        and mcp_context.current_project_id() == project_id
+    ):
+        return _parse_retrieval_mode(requested)
+    return None
 
 
 def evidence_subject(requester: Requester) -> str:
@@ -764,11 +772,24 @@ def valid_evidence_token(
     )
 
 
+def parse_coverage_threshold(raw: str | None) -> float:
+    try:
+        threshold = float(raw) if raw else DEFAULT_COVERAGE_THRESHOLD
+    except ValueError:
+        raise ValueError(
+            "structured_coverage_threshold must be a number from 0 to 1"
+        ) from None
+    if not 0 <= threshold <= 1:
+        raise ValueError("structured_coverage_threshold must be a number from 0 to 1")
+    return threshold
+
+
 def validate_retrieval_settings(values: Mapping[str, str | None]) -> None:
     mode = values.get(RETRIEVAL_MODE_KEY)
     if mode and mode not in get_args(RetrievalMode):
         raise ValueError("Invalid knowledge_retrieval_mode")
     parse_structured_categories(values.get(STRUCTURED_CATEGORIES_KEY))
+    parse_coverage_threshold(values.get(COVERAGE_THRESHOLD_KEY))
 
 
 PROJECT_SETTING_KEYS = frozenset(
@@ -956,30 +977,65 @@ class ProjectContext:
         )
 
     @property
-    def retrieval_mode(self) -> RetrievalMode:
+    def configured_retrieval_mode(self) -> RetrievalMode:
         return _parse_retrieval_mode(self._values.get(RETRIEVAL_MODE_KEY))
 
     @property
     def structured_categories(self) -> frozenset[str]:
         return parse_structured_categories(self._values.get(STRUCTURED_CATEGORIES_KEY))
 
+    @property
+    def coverage_threshold(self) -> float:
+        return parse_coverage_threshold(self._values.get(COVERAGE_THRESHOLD_KEY))
+
+    @cached_property
+    def retrieval_gate(self) -> GateSnapshot:
+        from .retrieval_gate import assess
+
+        return assess(self)
+
+    @property
+    def active_structured_categories(self) -> frozenset[str]:
+        if self.configured_retrieval_mode != "structured":
+            return frozenset()
+        return self.retrieval_gate.admitted_categories
+
+    @property
+    def retrieval_mode(self) -> RetrievalMode:
+        configured = self.configured_retrieval_mode
+        if configured == "structured" and not self.active_structured_categories:
+            return "hybrid"
+        return configured
+
+    def search_mode_before_gate(self, requested: RetrievalMode | None) -> RetrievalMode:
+        """Resolve request mode for cursor routing, which only distinguishes docs."""
+        configured = self.configured_retrieval_mode
+        sample = evaluation_search_mode(self.project_id, requested)
+        if sample == "structured" or (configured == "hybrid" and sample is not None):
+            return sample
+        return configured
+
+    def resolve_retrieval_policy(
+        self, requested: RetrievalMode | None = None, category: str | None = None
+    ) -> tuple[RetrievalMode, frozenset[str]]:
+        mode = self.search_mode_before_gate(requested)
+        if mode != "structured":
+            return mode, frozenset()
+        if evaluation_search_mode(self.project_id, requested) == "structured":
+            return mode, frozenset({category}) if category is not None else frozenset()
+        rollout = self.active_structured_categories
+        if not rollout or (category is not None and category not in rollout):
+            return "hybrid", frozenset()
+        return mode, rollout
+
     def resolve_retrieval_mode(
         self, requested: RetrievalMode | None = None, category: str | None = None
     ) -> RetrievalMode:
-        mode = select_retrieval_mode(self.retrieval_mode, requested)
-        if (
-            mode == "structured"
-            and self.structured_categories
-            and category is not None
-            and category not in self.structured_categories
-        ):
-            return "hybrid"
-        return mode
+        return self.resolve_retrieval_policy(requested, category)[0]
 
     def uses_structured_evidence(self, categories: Iterable[str]) -> bool:
         return self.retrieval_mode == "structured" and (
-            not self.structured_categories
-            or self.structured_categories.issuperset(categories)
+            self.active_structured_categories.issuperset(categories)
         )
 
     @property

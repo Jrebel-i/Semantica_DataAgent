@@ -1559,7 +1559,7 @@ def test_discovery_plan_migration_round_trip(database):
 
 def test_coverage_migration_round_trip(database):
     config = _config(database)
-    assert _current_alembic_head(config) == "0074"
+    _assert_single_alembic_head(config)
     command.upgrade(config, "0073")
     with sqlite3.connect(database) as db:
         db.execute(

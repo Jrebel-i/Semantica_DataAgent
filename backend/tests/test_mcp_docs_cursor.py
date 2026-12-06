@@ -10,12 +10,13 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from semantica_dataagent import knowledge, mcp_contract, table_api
-from semantica_dataagent.app import create_mcp
+from test_mcp_contract import call_registered
+
+from semantica_dataagent import knowledge, mcp_contract
+from semantica_dataagent.app import create_mcp, table_api
 from semantica_dataagent.cli import initialize
 from semantica_dataagent.db import User, sessions
 from semantica_dataagent.mcp_context import bind_mcp_context
-from test_mcp_contract import call_registered
 
 
 @pytest.fixture
@@ -123,7 +124,16 @@ def test_warehouse_docs_item_pagination_reconstructs_exact_list(
     hits = _make_hits(30)
     calls = 0
 
-    def fake_search_with_meta(query, scope, top_k=5, category=None, *, project_id=None):
+    def fake_search_with_meta(
+        query,
+        scope,
+        top_k=5,
+        category=None,
+        *,
+        project_id=None,
+        mode=None,
+        subject=None,
+    ):
         nonlocal calls
         calls += 1
         return _make_search_result(
@@ -170,7 +180,7 @@ def test_warehouse_docs_oversized_item_char_fragment_pagination(mcp_env, monkeyp
     monkeypatch.setattr(
         knowledge,
         "_search_with_meta",
-        lambda query, scope, top_k=5, category=None, *, project_id=None: (
+        lambda query, scope, top_k=5, category=None, *, project_id=None, mode=None, subject=None: (
             _make_search_result(
                 hits,
                 project_id=project_id or "default",
@@ -213,7 +223,16 @@ def test_warehouse_docs_precheck_rejects_with_zero_search_calls(mcp_env, monkeyp
     hits = _make_hits(28)
     calls = 0
 
-    def fake_search_with_meta(query, scope, top_k=5, category=None, *, project_id=None):
+    def fake_search_with_meta(
+        query,
+        scope,
+        top_k=5,
+        category=None,
+        *,
+        project_id=None,
+        mode=None,
+        subject=None,
+    ):
         nonlocal calls
         calls += 1
         return _make_search_result(hits, project_id=project_id or "default")
@@ -316,7 +335,9 @@ def test_warehouse_docs_postcheck_rejects_inconsistent_continuation(
     monkeypatch.setattr(
         knowledge,
         "_search_with_meta",
-        lambda query, scope, top_k=5, category=None, *, project_id=None: current_result,
+        lambda query, scope, top_k=5, category=None, *, project_id=None, mode=None, subject=None: (
+            current_result
+        ),
     )
     server = create_mcp()
 
@@ -413,7 +434,7 @@ def test_warehouse_docs_postcheck_rejects_when_meta_missing(mcp_env, monkeypatch
     monkeypatch.setattr(
         knowledge,
         "_search_with_meta",
-        lambda query, scope, top_k=5, category=None, *, project_id=None: (
+        lambda query, scope, top_k=5, category=None, *, project_id=None, mode=None, subject=None: (
             _make_search_result(hits)
         ),
     )
@@ -445,7 +466,7 @@ def test_non_warehouse_and_non_docs_keep_v1_cursor_behavior(mcp_env, monkeypatch
     monkeypatch.setattr(
         knowledge,
         "_search_with_meta",
-        lambda query, scope, top_k=5, category=None, *, project_id=None: (
+        lambda query, scope, top_k=5, category=None, *, project_id=None, mode=None, subject=None: (
             _make_search_result(
                 hits,
                 project_id=project_id or "default",
@@ -495,7 +516,16 @@ def test_warehouse_v2_cursor_rejected_before_search_in_document_project(
 
     search_calls: list[str | None] = []
 
-    def fake_search(query, scope, top_k=5, category=None, *, project_id=None):
+    def fake_search(
+        query,
+        scope,
+        top_k=5,
+        category=None,
+        *,
+        project_id=None,
+        mode=None,
+        subject=None,
+    ):
         search_calls.append(project_id)
         return _make_search_result(
             hits,

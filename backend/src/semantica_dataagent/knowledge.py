@@ -2840,7 +2840,7 @@ def describe(
         "database": database,
         "search": search,
         "structured": project.retrieval_mode == "structured",
-        "rollout": sorted(project.structured_categories),
+        "rollout": sorted(project.active_structured_categories),
     }
     if summary:
         rows = execute(
@@ -3230,7 +3230,7 @@ def _search_with_meta(
         raise ValueError("Invalid search scope")
     values = _project_settings(project_id)
     project = project_context.from_values(values)
-    effective_mode = project.resolve_retrieval_mode(mode, category)
+    effective_mode, admitted = project.resolve_retrieval_policy(mode, category)
     if effective_mode == "docs":
         scope = "docs"
     elif effective_mode == "structured" and scope == "docs":
@@ -3240,9 +3240,7 @@ def _search_with_meta(
     # In structured mode a category selects the rollout policy. Physical
     # structure has no intrinsic document category, so this must not disable
     # exact recall or make a category-less entity invisible.
-    rollout = (
-        sorted(project.structured_categories) if effective_mode == "structured" else []
-    )
+    rollout = sorted(admitted)
     hide_docs = effective_mode == "structured" and (category is not None or not rollout)
     if effective_mode == "structured":
         category = None
@@ -3758,7 +3756,7 @@ def _search_with_meta(
             project,
             [hit["ref"] for hit in final_hits if hit["type"] in {"concept", "metric"}],
             subject,
-            rollout=project.structured_categories,
+            rollout=admitted,
         )
         for hit in final_hits:
             if hit["ref"] in pointers:

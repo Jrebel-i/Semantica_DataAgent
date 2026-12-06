@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import exists, func, or_, select, text
 
-from . import auto_build, project_context
+from . import auto_build, project_context, retrieval_history
 from .api_time import UtcDatetime
 from .auth import Requester, admin, current_requester
 from .db import (
@@ -644,6 +644,74 @@ def _schedule_view(state: project_context.BuildScheduleState) -> ProjectSchedule
         next_run_at=state.next_run_at,
         legacy_interval=state.legacy_interval,
     )
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/retrieval",
+    response_model=retrieval_history.RetrievalSettingsView,
+)
+def get_retrieval_settings(
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("project.settings", allow_frozen=True)),
+    ],
+):
+    return retrieval_history.view(scope)
+
+
+@router.put(
+    "/api/v1/projects/{project_id}/retrieval",
+    response_model=retrieval_history.RetrievalSettingsView,
+)
+def put_retrieval_settings(
+    values: dict[str, str | None],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("project.settings", allow_frozen=False)),
+    ],
+    requester: Annotated[Requester, Depends(current_requester)],
+):
+    if values.keys() - project_context.RETRIEVAL_SETTING_KEYS:
+        raise HTTPException(status_code=422, detail="Unknown retrieval setting")
+    try:
+        project_context.validate_retrieval_settings(values)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+
+    change = retrieval_history.prepare(scope, values)
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        record_retrieval_change(db, scope.project_id, change, requester)
+        for key, value in values.items():
+            project_context.write_project_setting_value(
+                db, scope.project_id, key, value or None
+            )
+    return change.view or retrieval_history.view(scope)
+
+
+def record_retrieval_change(db, project_id, change, requester):
+    _reverify_project_write_auth(db, requester.id, project_id, "project.settings")
+    if change is not None:
+        try:
+            retrieval_history.record(db, change, requester)
+        except retrieval_history.RetrievalSettingsConflict as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from None
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/retrieval/history",
+    response_model=list[retrieval_history.RetrievalVersion],
+)
+def list_retrieval_history(
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_path_scope("project.settings", allow_frozen=True)),
+    ],
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    with sessions()() as db:
+        return retrieval_history.history(db, scope.project_id, limit, offset)
 
 
 @router.get(

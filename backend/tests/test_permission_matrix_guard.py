@@ -113,6 +113,12 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
         "/api/v1/projects/{project_id}/members/{token_id}",
     ): "project:member.manage",
     ("GET", "/api/v1/projects/{project_id}/audit"): "project:member.manage",
+    ("GET", "/api/v1/projects/{project_id}/retrieval"): "project:project.settings",
+    ("PUT", "/api/v1/projects/{project_id}/retrieval"): "project:project.settings",
+    (
+        "GET",
+        "/api/v1/projects/{project_id}/retrieval/history",
+    ): "project:project.settings",
     ("GET", "/api/v1/projects/{project_id}/schedule"): "project:project.settings",
     ("PUT", "/api/v1/projects/{project_id}/schedule"): "project:project.settings",
     ("GET", "/api/v1/projects/{project_id}/auto-build"): "project:project.settings",
@@ -372,7 +378,6 @@ def _assert_mcp_role_matrix(client, tokens_by_role, project_id, monkeypatch):
         ListToolsRequest,
         TextContent,
     )
-
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.mcp_context import bind_mcp_context
@@ -510,6 +515,24 @@ def test_four_preset_roles_and_legacy_compat_paths_matrix(tmp_path: Path, monkey
             "project_manager": pm["token"],
             "platform_user": pu["token"],
         }
+
+        retrieval = f"/api/v1/projects/{pid}/retrieval"
+        for role in ("knowledge_maintainer", "platform_user"):
+            denied = c.put(
+                retrieval,
+                headers=_h(tokens_by_role[role]),
+                json={"knowledge_retrieval_mode": "structured"},
+            )
+            assert denied.status_code in {403, 404}
+        changed = c.put(
+            retrieval,
+            headers=_h(pm["token"]),
+            json={"knowledge_retrieval_mode": "docs"},
+        )
+        assert changed.status_code == 200, changed.text
+        history = c.get(f"{retrieval}/history", headers=_h(pm["token"])).json()
+        assert history[0]["actor_id"] == pm["id"]
+        assert history[0]["verified"]
 
         _assert_mcp_role_matrix(c, tokens_by_role, pid, monkeypatch)
 

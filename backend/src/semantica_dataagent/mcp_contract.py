@@ -502,19 +502,22 @@ def install_contract(server):
         try:
             jsonschema.validate(arguments, tool.parameters)
             args = dict(arguments)
-            if (
-                name == "search_knowledge"
-                and project_type == "warehouse"
-                and not is_warehouse_docs_search
-                and caller is not None
-            ):
-                from .project_context import read_retrieval_mode, select_retrieval_mode
+            if name == "search_knowledge":
+                from .mcp_context import evaluation_read_only
+                from .project_context import current_project
 
-                project_id = current_project_id()
-                configured = await asyncio.to_thread(read_retrieval_mode, project_id)
-                is_warehouse_docs_search = (
-                    select_retrieval_mode(configured, args.get("mode")) == "docs"
-                )
+                if not evaluation_read_only():
+                    args.pop("mode", None)
+                if (
+                    project_type == "warehouse"
+                    and not is_warehouse_docs_search
+                    and caller is not None
+                ):
+                    project_id = current_project_id()
+                    project = await asyncio.to_thread(current_project, project_id)
+                    is_warehouse_docs_search = (
+                        project.search_mode_before_gate(args.get("mode")) == "docs"
+                    )
             cursor = args.pop("cursor", None)
             if name == "execute_query" and cursor is not None:
                 raise ValueError("Query execution does not support cursors")
