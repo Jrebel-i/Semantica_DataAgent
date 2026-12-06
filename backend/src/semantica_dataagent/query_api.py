@@ -13,7 +13,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from functools import cache
-from itertools import pairwise
+from itertools import groupby, pairwise
 from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
@@ -64,6 +64,8 @@ from .plan_gate import (
     evaluate_plan_gate,
     metric_source_paths,
     project_revision,
+    replacement_metric_ref,
+    replay_metric_bindings,
     resolve_plan_bindings,
 )
 from .plugins import ExecutorAuthenticationError, ExecutorError, configured
@@ -71,7 +73,11 @@ from .project_api import require_query_project_access
 from .project_context import DEFAULT_PROJECT_ID, ProjectNotFound, project_is_frozen
 from .project_context import project_type as _project_type
 from .proposal_suppression import trigger_evidence
-from .semantic_overrides import OVERRIDE_RELATIVE_PATH, normalize_override_document
+from .semantic_overrides import (
+    OVERRIDE_RELATIVE_PATH,
+    normalize_override_document,
+    override_metric_ref,
+)
 from .source_directory import git
 from .table_catalog import (
     executable_name,
@@ -1505,6 +1511,113 @@ def _resolved_plan_project(
     if bound_project is not None and bound_project != "default":
         raise HTTPException(404, not_found_detail)
     return plan, "default"
+
+
+_METRIC_CALCULATION_FIELDS = frozenset(
+    {
+        "expression",
+        "dialect",
+        "filters",
+        "grain",
+        "dependencies",
+        "concept_ref",
+        "table",
+        "tables",
+    }
+)
+
+
+def metric_binding_impact(db, project_id, generation, metrics, previous=None):
+    """Read the reverse index and replay one query per SQL and binding set."""
+    previous = previous or {}
+    patches = {}
+    report = {}
+    for slug, patch in sorted(metrics.items()):
+        ref = override_metric_ref(slug)
+        old = previous.get(slug, {})
+        removed = (old.keys() - patch.keys()) & _METRIC_CALCULATION_FIELDS
+        if not patch.get("deprecated") and not any(
+            patch.get(key) != old.get(key) for key in _METRIC_CALCULATION_FIELDS
+        ):
+            continue
+        patches[ref] = (patch, removed)
+        report[ref] = {
+            "new_selection": "excluded"
+            if patch.get("deprecated")
+            else "current_definition",
+            "old_binding": "preserve_snapshot_replan_on_version_change",
+            "replaced_by": replacement_metric_ref(patch.get("replaced_by")),
+            "rollback": "revert_proposal_and_publish",
+            "queries": [],
+            "replays": [],
+        }
+    if not report:
+        return report
+
+    affected = (
+        select(QueryPlanBinding.query_id)
+        .where(QueryPlanBinding.metric_ref.in_(report))
+        .distinct()
+    )
+    rows = db.execute(
+        select(QueryExecution, QueryPlanBinding)
+        .join(QueryPlanBinding, QueryExecution.id == QueryPlanBinding.query_id)
+        .where(QueryExecution.id.in_(affected))
+        .order_by(QueryExecution.id, QueryPlanBinding.metric_ref)
+    )
+    seen = {}
+    for query_id, records in groupby(rows, key=lambda record: record[0].id):
+        pairs = list(records)
+        query = pairs[0][0]
+        try:
+            planned_project = _plan_project_id(db, query)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            continue
+        if planned_project != project_id:
+            continue
+        historical = {
+            binding.metric_ref: (binding.version, binding.metric_snapshot)
+            for _, binding in pairs
+        }
+        key = (query.sql, json.dumps(historical, sort_keys=True))
+        if key not in seen:
+            try:
+                tree = _validate_sql(query.sql)
+            except HTTPException:
+                replay = {"status": "unavailable", "reason": "invalid_saved_sql"}
+            else:
+                try:
+                    replay = replay_metric_bindings(
+                        tree, project_id, generation, historical, patches
+                    )
+                except (
+                    knowledge.StorageUnavailable,
+                    RuntimeError,
+                    ValueError,
+                    OSError,
+                ):
+                    logger.warning(
+                        "Unable to replay metric bindings for query %s", query_id
+                    )
+                    replay = {
+                        "status": "unavailable",
+                        "reason": "definition_unavailable",
+                    }
+            seen[key] = query_id
+            for ref in historical.keys() & report.keys():
+                report[ref]["replays"].append({"query_id": query_id, **replay})
+        for ref in historical.keys() & report.keys():
+            report[ref]["queries"].append(
+                {
+                    "query_id": query_id,
+                    "status": query.status,
+                    "version": historical[ref][0],
+                    "replay_query_id": seen[key],
+                }
+            )
+    return report
 
 
 def _plan_project_id(db, row, *, not_found_detail: str = "查询不存在") -> str:

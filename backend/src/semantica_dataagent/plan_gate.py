@@ -8,7 +8,7 @@ from urllib.parse import unquote
 
 import sqlglot
 from fastapi import HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 from sqlglot import exp
@@ -30,7 +30,7 @@ PlanSource = Literal["rest", "conversation_mcp", "mcp"]
 _METRICS = """
 MATCH (m:SDAMetricDefinition {generation:$generation})
 RETURN m {.ref, .definition_version, .expression, .dialect, .dependencies_json, .table_refs, .grain_json, .filters,
-          .source, .source_file, .source_files} AS metric
+          .source, .source_file, .source_files, .concept_ref, .deprecated, .replaced_by} AS metric
 """
 _TABLES = """
 MATCH (t:SDATable {generation:$generation})
@@ -665,6 +665,17 @@ def _check_joins(scopes, refs, columns, relationships, metric_tables, declared_r
             left_aliases.append(alias)
 
 
+def _query_sources(tree):
+    scopes = _active_scopes(tree)
+    tables = [
+        table
+        for scope in scopes
+        for _, table in scope.selected_sources.values()
+        if isinstance(table, exp.Table)
+    ]
+    return scopes, tables
+
+
 def resolve_plan_bindings(
     tree: exp.Query,
     project_id: str,
@@ -680,13 +691,7 @@ def resolve_plan_bindings(
         if source != "rest" or not allow_manual or metric_refs is not None:
             _reject("manual_not_allowed", "手工模式仅适用于有取数权限的 REST 手工查询")
         return [], []
-    scopes = _active_scopes(tree)
-    tables = [
-        table
-        for scope in scopes
-        for _, table in scope.selected_sources.values()
-        if isinstance(table, exp.Table)
-    ]
+    scopes, tables = _query_sources(tree)
     if not tables or not revision.generation:
         _binding_unresolved("当前 SQL 没有可绑定的已发布指标")
     if revision.unpublished_build_id is not None:
@@ -697,6 +702,31 @@ def resolve_plan_bindings(
         )
     except Exception as exc:
         raise HTTPException(503, "无法读取已发布指标") from exc
+    for metric in metrics:
+        if metric.get("deprecated") and metric_refs and metric["ref"] in metric_refs:
+            _reject(
+                "metric_deprecated",
+                "指标已弃用，请重新选用指标",
+                metric_ref=metric["ref"],
+                replaced_by=replacement_metric_ref(metric.get("replaced_by")),
+            )
+    return _resolve_loaded_bindings(
+        scopes,
+        tables,
+        physical,
+        [m for m in metrics if not m.get("deprecated")],
+        relationships,
+        metric_refs,
+    )
+
+
+def replacement_metric_ref(value: str | None) -> str | None:
+    return f"metric:{value.removeprefix('metric:')}" if value else None
+
+
+def _resolve_loaded_bindings(
+    scopes, tables, physical, metrics, relationships, metric_refs
+):
     lookup = table_lookup(physical)
     refs = {}
     for table in tables:
@@ -824,6 +854,145 @@ def resolve_plan_bindings(
         )
     _check_joins(scopes, refs, columns, relationships, metric_tables, declared_refs)
     return bindings, list(dict.fromkeys(warnings))
+
+
+def replay_metric_bindings(tree, project_id, generation, historical, patches):
+    """Replay binding against the published and proposed definitions."""
+    scopes, tables = _query_sources(tree)
+    physical, metrics, relationships = _load_published(project_id, generation, tables)
+    published = {
+        metric["ref"]: metric
+        for metric in metrics
+        if not metric.get("deprecated") or metric["ref"] in historical
+    }
+    differences = {}
+    proposed = dict(published)
+    for ref, (version, snapshot) in historical.items():
+        metric = published.get(ref, {})
+        current = metric.get("definition_version")
+        if current != version:
+            differences[ref] = {
+                "version": {"historical": version, "published": current}
+            }
+        if metric and snapshot is not None:
+            try:
+                old = BoundMetricSnapshot.model_validate(snapshot)
+                historical_fields = {
+                    "expression": old.expression,
+                    "filters": sorted(set(old.filters)),
+                    "grain": json.loads(old.grain_json or "null"),
+                }
+                published_fields = {
+                    "expression": metric["expression"],
+                    "filters": sorted(set(metric.get("filters") or ())),
+                    "grain": json.loads(metric.get("grain_json") or "null"),
+                }
+            except (ValidationError, ValueError):
+                differences.setdefault(ref, {})["historical_snapshot"] = "invalid"
+            else:
+                changed = [
+                    key
+                    for key in historical_fields
+                    if historical_fields[key] != published_fields[key]
+                ]
+                if changed:
+                    differences.setdefault(ref, {})["published_fields"] = changed
+        if metric and ref in patches:
+            patch, removed = patches[ref]
+            proposed[ref], changed = _replay_metric_patch(
+                metric, patch, removed, physical
+            )
+            if changed:
+                differences.setdefault(ref, {})["proposed_fields"] = changed
+
+    checks = {}
+    for name, definitions in (("published", published), ("proposed", proposed)):
+        try:
+            _resolve_loaded_bindings(
+                scopes,
+                tables,
+                physical,
+                definitions.values(),
+                relationships,
+                list(historical),
+            )
+        except HTTPException as exc:
+            checks[name] = (
+                exc.detail.get("code", "binding_unresolved")
+                if isinstance(exc.detail, dict)
+                else "binding_unresolved"
+            )
+        else:
+            checks[name] = "matched"
+    return {
+        "status": (
+            "consistent"
+            if not differences and all(check == "matched" for check in checks.values())
+            else "different"
+        ),
+        "checks": checks,
+        "differences": differences,
+    }
+
+
+def _replay_metric_patch(metric, patch, removed, physical):
+    candidate = metric.copy()
+    changed = set(removed)
+    for field in (
+        "expression",
+        "dialect",
+        "filters",
+        "grain",
+        "dependencies",
+        "concept_ref",
+    ):
+        if field not in patch:
+            continue
+        value = patch[field]
+        key = field
+        if field == "concept_ref":
+            value = f"concept:{value}"
+        if field == "grain" and isinstance(value, str):
+            value = {"description": value, "legacy_unstructured": True}
+        if field in {"grain", "dependencies"}:
+            key = f"{field}_json"
+            current = _json_property(metric, key)
+            stored = json.dumps(value)
+        elif field == "filters":
+            current = sorted(set(metric.get(key) or ()))
+            value = stored = sorted(set(value))
+        else:
+            current = metric.get(key)
+            stored = value
+        if value != current:
+            changed.add(field)
+        candidate[key] = stored
+
+    if "table" in patch or "tables" in patch:
+        declared = ([patch["table"]] if "table" in patch else []) + patch.get(
+            "tables", []
+        )
+        lookup = table_lookup(physical)
+        resolved = set()
+        for name in declared:
+            match, _ = match_table(sqlglot.to_table(name, dialect="doris"), lookup)
+            if match is not None:
+                resolved.add(match["ref"])
+            else:
+                changed.add("table_refs")
+        dependencies = _json_property(candidate, "dependencies_json")
+        old_scope = _json_property(metric, "dependencies_json").get(
+            "table_refs", metric.get("table_refs") or []
+        )
+        if resolved != set(old_scope):
+            changed.add("table_refs")
+        if dependencies:
+            candidate["dependencies_json"] = json.dumps(
+                {**dependencies, "table_refs": sorted(resolved)}
+            )
+        else:
+            candidate["table_refs"] = sorted(resolved)
+    return candidate, sorted(changed)
 
 
 class MetricBinding(Protocol):

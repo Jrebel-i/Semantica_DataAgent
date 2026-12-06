@@ -21,7 +21,7 @@ from typing import Annotated, Any, Literal
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 
@@ -58,7 +58,7 @@ from .knowledge_synthesizer import (
     unified_diff_text,
 )
 from .mcp_context import bind_mcp_context, current_conversation_id, current_requester
-from .permissions import require_permission
+from .permissions import evaluate, require_permission
 from .project_api import (
     project_permission_scope,
     project_scope,
@@ -1608,6 +1608,21 @@ class ProposalView(BaseModel):
             return json.loads(stripped)
         return value
 
+    @field_validator("gate_report")
+    @classmethod
+    def _protect_metric_binding_impact(cls, value, info: ValidationInfo):
+        if (
+            value
+            and "metric_binding_impact" in value
+            and not (info.context or {}).get("metric_binding_impact")
+        ):
+            return {
+                key: item
+                for key, item in value.items()
+                if key != "metric_binding_impact"
+            }
+        return value
+
     @model_validator(mode="after")
     def _derive_evidence_and_new_file(self):
         from .historical_tickets import is_historical_ticket_target
@@ -1757,12 +1772,28 @@ def create_proposal(
         raise HTTPException(422, detail=str(exc)) from None
 
 
+def _proposal_review_context(db, scope, requester):
+    if (
+        requester is not None
+        and evaluate(
+            db,
+            requester.id,
+            "correction.review",
+            scope.project_id,
+            project_type=scope.project_type,
+        ).allowed
+    ):
+        return {"metric_binding_impact": True}
+    return None
+
+
 @router.get("/api/v1/corrections", response_model=list[ProposalView])
 def list_proposals(
     scope: Annotated[project_context.ProjectContext, Depends(project_scope)],
     source: Annotated[ProposalSource | None, Query()] = None,
     destination_kind: Annotated[DestinationKind | None, Query()] = None,
     plan_id: Annotated[str | None, Query()] = None,
+    requester: Annotated[Requester | None, Depends(rest_requester)] = None,
 ):
     with sessions()() as db:
         query = db.query(CorrectionProposal).filter(
@@ -1773,8 +1804,9 @@ def list_proposals(
         if plan_id is not None:
             _current_plan(db, scope.project_id, plan_id)
             query = query.filter(CorrectionProposal.plan_id == plan_id)
+        context = _proposal_review_context(db, scope, requester)
         views = [
-            ProposalView.model_validate(row)
+            ProposalView.model_validate(row, context=context)
             for row in query.order_by(CorrectionProposal.created_at.desc()).all()
         ]
         if destination_kind is not None:
@@ -1786,12 +1818,15 @@ def list_proposals(
 def get_proposal(
     proposal_id: str,
     scope: Annotated[project_context.ProjectContext, Depends(project_scope)],
+    requester: Annotated[Requester, Depends(rest_requester)],
 ):
     with sessions()() as db:
         row = db.get(CorrectionProposal, proposal_id)
         if row is None or row.project_id != scope.project_id:
             raise HTTPException(404, "Proposal not found")
-        return ProposalView.model_validate(row)
+        return ProposalView.model_validate(
+            row, context=_proposal_review_context(db, scope, requester)
+        )
 
 
 def _pending(db, proposal_id, project_id=None):
@@ -1856,7 +1891,9 @@ def _finalize(proposal_id: str, commit_sha: str) -> ProposalView:
                 project_id=row.project_id,
             )
         db.flush()
-        result = ProposalView.model_validate(row)
+        result = ProposalView.model_validate(
+            row, context={"metric_binding_impact": True} if is_human_review else None
+        )
     if source_dir_val:
         _remove_journal(Path(source_dir_val), proposal_id)
     if batch_id is not None:
@@ -2662,6 +2699,19 @@ def _apply_proposal(
                 )
                 merged_doc = merge_overrides_doc(base_doc, reviewed_patch)
                 new_content = dump_overrides_yaml(merged_doc)
+            metric_impact = {}
+            if effective_structured and effective_structured.get("metrics"):
+                from .query_api import metric_binding_impact
+
+                with sessions()() as db:
+                    db.connection().exec_driver_sql("BEGIN")
+                    metric_impact = metric_binding_impact(
+                        db,
+                        row_project_id,
+                        approval_generation,
+                        reviewed_patch["metrics"],
+                        base_doc["metrics"],
+                    )
             with sessions().begin() as db:
                 db.execute(text("BEGIN IMMEDIATE"))
                 row = db.get(CorrectionProposal, proposal_id)
@@ -2722,6 +2772,10 @@ def _apply_proposal(
                 row.gate_report = _merged_gate_report_json(
                     row.gate_report, gate_report, approval_eval
                 )
+                if metric_impact:
+                    report = json.loads(row.gate_report)
+                    report["metric_binding_impact"] = metric_impact
+                    row.gate_report = json.dumps(report, ensure_ascii=False)
                 row.diff = unified_diff_text(
                     src_path,
                     before_content,
