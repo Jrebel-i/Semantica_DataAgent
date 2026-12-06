@@ -1330,11 +1330,11 @@ def describe_tables(names: list[str]) -> list[dict]:
 
 def search_knowledge(
     query: str,
-    scope: Literal["tables", "fields", "docs", "tasks", "all"],
+    scope: Literal["tables", "fields", "docs", "tasks", "concepts", "metrics", "all"],
     top_k: int = 5,
     category: str | None = None,
 ) -> list[dict]:
-    """Search one project's tables, fields, tasks and knowledge documents."""
+    """Search one project's tables, fields, tasks, concepts, metrics and documents."""
     from .mcp_context import record_search_meta
 
     project_id = _mcp_project_arg()
@@ -1382,6 +1382,30 @@ def read_category_index(category: str) -> dict:
 def read_document(doc_id: str, section: str | None = None) -> dict:
     """Read a knowledge document from the caller's project."""
     return _read_document(doc_id, section, project_id=_mcp_project_arg())
+
+
+def read_concept(ref: str) -> dict:
+    """Read a Concept's mappings, metrics, documents and evidence."""
+    from .concept_api import get_concept_detail
+    from .mcp_contract import ToolInvalidInput
+
+    scope = project_context.from_values(knowledge.settings(_mcp_project_arg()))
+    try:
+        return get_concept_detail(scope, ref).model_dump(mode="json")
+    except LookupError as exc:
+        raise ToolInvalidInput(str(exc)) from exc
+
+
+def read_metric(ref: str) -> dict:
+    """Read a Metric's definition, dependencies, grain and evidence."""
+    from .concept_api import get_metric_detail
+    from .mcp_contract import ToolInvalidInput
+
+    scope = project_context.from_values(knowledge.settings(_mcp_project_arg()))
+    try:
+        return get_metric_detail(scope, ref).model_dump(mode="json")
+    except LookupError as exc:
+        raise ToolInvalidInput(str(exc)) from exc
 
 
 def get_lineage(
@@ -1518,6 +1542,8 @@ def create_mcp():
     server.tool()(list_categories)
     server.tool()(read_category_index)
     server.tool()(read_document)
+    server.tool()(read_concept)
+    server.tool()(read_metric)
     server.tool()(get_lineage)
     server.tool()(read_task_sql)
     server.tool()(validate_sql)

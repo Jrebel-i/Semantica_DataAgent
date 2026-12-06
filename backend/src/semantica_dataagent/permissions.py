@@ -44,6 +44,8 @@ MCP_TOOL_PERMISSIONS: dict[str, str] = {
     "list_categories": "knowledge.read",
     "read_category_index": "knowledge.read",
     "read_document": "knowledge.read",
+    "read_concept": "knowledge.read",
+    "read_metric": "knowledge.read",
     "get_lineage": "knowledge.read",
     "read_task_sql": "knowledge.read",
     "validate_sql": "knowledge.query",

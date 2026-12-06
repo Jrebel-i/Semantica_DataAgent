@@ -50,6 +50,8 @@ DEFAULT_EVAL_ALLOWED_TOOLS: frozenset[str] = frozenset(
         "list_categories",
         "read_category_index",
         "read_document",
+        "read_concept",
+        "read_metric",
         "get_lineage",
         "read_task_sql",
         "validate_sql",
