@@ -1333,6 +1333,30 @@
         "title": "AvailableSkillView",
         "type": "object"
       },
+      "BackfillState": {
+        "properties": {
+          "complete": {
+            "title": "Complete",
+            "type": "boolean"
+          },
+          "needs_reconciliation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs Reconciliation"
+          }
+        },
+        "required": [
+          "complete"
+        ],
+        "title": "BackfillState",
+        "type": "object"
+      },
       "Body_ask_with_attachments_api_v1_conversations_ask_with_attachments_post": {
         "properties": {
           "agent": {
@@ -1742,6 +1766,27 @@
         "title": "CategoryView",
         "type": "object"
       },
+      "ChunkCandidates": {
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ContextItem"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "chunk_ref": {
+            "title": "Chunk Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "chunk_ref",
+          "candidates"
+        ],
+        "title": "ChunkCandidates",
+        "type": "object"
+      },
       "ClarificationAnswerChoice": {
         "properties": {
           "option_id": {
@@ -2140,6 +2185,29 @@
           "metric_count"
         ],
         "title": "ConceptSummary",
+        "type": "object"
+      },
+      "ContextItem": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "summary": {
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "name",
+          "summary"
+        ],
+        "title": "ContextItem",
         "type": "object"
       },
       "ConversationDetail": {
@@ -3882,6 +3950,79 @@
           "of"
         ],
         "title": "DiscoveryStageCount",
+        "type": "object"
+      },
+      "DocumentContext": {
+        "properties": {
+          "backfill": {
+            "$ref": "#/components/schemas/BackfillState"
+          },
+          "doc_ref": {
+            "title": "Doc Ref",
+            "type": "string"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "legacy_bindings_match": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Legacy Bindings Match"
+          },
+          "legacy_concepts": {
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Legacy Concepts",
+            "type": "array"
+          },
+          "orphan_declarations": {
+            "title": "Orphan Declarations",
+            "type": "integer"
+          },
+          "pending_proposals": {
+            "items": {
+              "$ref": "#/components/schemas/PendingItem"
+            },
+            "title": "Pending Proposals",
+            "type": "array"
+          },
+          "semantic_candidates": {
+            "items": {
+              "$ref": "#/components/schemas/ChunkCandidates"
+            },
+            "title": "Semantic Candidates",
+            "type": "array"
+          },
+          "strong_bindings": {
+            "items": {
+              "$ref": "#/components/schemas/ContextItem"
+            },
+            "title": "Strong Bindings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "doc_ref",
+          "generation",
+          "backfill",
+          "strong_bindings",
+          "orphan_declarations",
+          "semantic_candidates",
+          "pending_proposals",
+          "legacy_concepts"
+        ],
+        "title": "DocumentContext",
         "type": "object"
       },
       "DocumentLink": {
@@ -6582,6 +6723,33 @@
           }
         },
         "title": "ModelCapability",
+        "type": "object"
+      },
+      "PendingItem": {
+        "properties": {
+          "action": {
+            "enum": [
+              "create",
+              "update"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "target_slug": {
+            "title": "Target Slug",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "target_slug",
+          "action"
+        ],
+        "title": "PendingItem",
         "type": "object"
       },
       "PermissionPointView": {
@@ -13801,6 +13969,117 @@
           }
         ],
         "summary": "Revert"
+      }
+    },
+    "/api/v1/discovery/context": {
+      "get": {
+        "operationId": "get_document_discovery_context_api_v1_discovery_context_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "doc_ref",
+            "required": true,
+            "schema": {
+              "title": "Doc Ref",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentContext"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Document Discovery Context"
+      }
+    },
+    "/api/v1/discovery/context/backfill": {
+      "post": {
+        "operationId": "backfill_document_discovery_context_api_v1_discovery_context_backfill_post",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackfillState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Backfill Document Discovery Context"
       }
     },
     "/api/v1/discovery/runs": {

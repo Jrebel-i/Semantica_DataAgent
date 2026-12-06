@@ -904,6 +904,11 @@ def ensure_build_indexes(store):
     lineage = project_context.label("LineageTable")
     indexes = (
         (
+            project_context.index_name("evidence_document"),
+            project_context.label("Evidence"),
+            ("generation", "project_id", "doc_ref", "ref"),
+        ),
+        (
             project_context.index_name("field_generation_name"),
             field,
             ("generation", "name"),
