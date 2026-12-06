@@ -187,6 +187,7 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_cli_migrate.py::test_migrate_creates_pending_builds_table`、`::test_migrate_0045_preserves_existing_records_and_exposes_catalog` | 列集断言与迁移链终态不一致（实际多出 `correction_batch_id`、`upload_requested` 等）；`686c180` 归档副本同 venv 复现，确认存量；迁移功能正常（单头测试绿），属 #535 同类的断言漂移 | #655 |
 | `backend/tests/test_upload_extraction.py::test_worker_pages_and_replays_after_process_exit`、`::test_failed_page_can_be_recovered_without_reupload` | fake `knowledge.execute` 的 `source_file:$doc_path` 断言被 #635 `discovery_context.backfill_state` 的新查询（`SDAReconciliationBackfill`）触发失败；`686c180` 归档副本复现，确认存量；假对象过严校验（断言漂移类，同 #655 形态） | #656 |
 | `backend/tests/test_project_types.py::test_document_skill_contains_only_document_retrieval_guidance`、`::test_document_project_build_never_runs_ossie_even_when_globally_enabled` | 前者：文档型项目技能文本含 `propose_query`（疑 #624/#625 SKILL.md 融合引入）；后者：数仓 build 报 `Generation belongs to another project`（疑测试隔离残留）；`cfcae85` 归档副本复现，确认存量 | #657 |
+| `backend/tests/test_query_project_access.py` 12 项（访问矩阵/重试/确认 TTL/读掩码/系统管理员/legacy 默认计划等）+ `backend/tests/test_query_provenance.py::test_uploaded_markdown_approval_reaches_query_provenance` | 字典集断言不匹配（溯源 dict `Differing items`）；`b38422c` 归档 worktree 同 venv 复现，确认存量；疑多项目/门禁/审批链各票演进后预期未同步（断言漂移类） | #667 |
 
 ## 从 LESSONS 升级的规则
 
