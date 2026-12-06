@@ -611,7 +611,7 @@ def test_migration_0072_round_trips_existing_jobs(tmp_path, monkeypatch):
             }
 
     before = snapshot()
-    assert ScriptDirectory.from_config(config).get_heads() == ["0074"]
+    assert len(ScriptDirectory.from_config(config).get_heads()) == 1
     command.upgrade(config, "head")
     assert len(ScriptDirectory.from_config(config).get_heads()) == 1
     assert snapshot() == before

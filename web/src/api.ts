@@ -3381,10 +3381,14 @@ export interface components {
         };
         /** DiscoveryPlanApproval */
         DiscoveryPlanApproval: {
+            /** Approved Ids */
+            approved_ids: string[];
             /** Errors */
             errors: {
                 [key: string]: unknown;
             };
+            /** Needs Review Ids */
+            needs_review_ids: string[];
             plan: components["schemas"]["DiscoveryPlanView"];
         };
         /** DiscoveryPlanView */
@@ -5109,6 +5113,12 @@ export interface components {
         };
         /** ProposalCreate */
         ProposalCreate: {
+            /**
+             * Append Evidence
+             * @description Append one evidence declaration to the reviewed concept or metric evidence list.
+             * @default false
+             */
+            append_evidence: boolean;
             /** Caliber */
             caliber?: string | null;
             /** Category */

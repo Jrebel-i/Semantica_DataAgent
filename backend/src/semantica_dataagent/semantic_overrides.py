@@ -504,6 +504,27 @@ def merge_overrides_doc(base: dict[str, Any], patch: dict[str, Any]) -> dict[str
     return normalize_override_document(merged)
 
 
+def approval_definition(
+    base: Mapping[str, Any], patch: Mapping[str, Any]
+) -> list[tuple[list[str], Any]]:
+    """Return the previous values of exactly the keys this patch replaces."""
+    definition = []
+    for section in _SECTION_KEYS:
+        for key, entry in sorted(patch.get(section, {}).items()):
+            current = base.get(section, {}).get(key, {})
+            if section in {"metrics", "relationships"}:
+                replaced = dict(current)
+                if section == "metrics" and "evidence" not in entry:
+                    replaced.pop("evidence", None)
+                definition.append(([section, key], replaced))
+            else:
+                for attribute in sorted(entry):
+                    # Absence inherits. An explicit empty list clears a column.
+                    value = [current[attribute]] if attribute in current else []
+                    definition.append(([section, key, attribute], value))
+    return definition
+
+
 def legacy_target_to_patch(target: str, patch_text: str) -> dict[str, Any] | None:
     """Convert a legacy ``table:`` or ``field:`` target correction into a structured patch."""
     comment = patch_text.strip()

@@ -592,6 +592,7 @@ class CorrectionProposal(Base):
     plan_id: Mapped[str | None]
     original_patch: Mapped[str | None]
     structured_patch: Mapped[str | None]
+    expected_digest: Mapped[dict | None] = mapped_column(JSON(none_as_null=True))
     gate_report: Mapped[str | None]
     source_directory: Mapped[str | None]
     source_path: Mapped[str | None]

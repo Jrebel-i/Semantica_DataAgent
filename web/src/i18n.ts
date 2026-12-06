@@ -745,6 +745,8 @@ const messages = {
     filterPending: "待审批",
     filterResolved: "已处理",
     statusPending: "待审批",
+    statusNeedsReview: "需重审",
+    correctionNeedsReview: "目标或发布代已变更，请重新查看差异并提交提案。",
     statusApproved: "已批准",
     statusRejected: "已驳回",
     adapterTokenSaved: "凭据已保存；留空表示不修改",
@@ -2119,6 +2121,9 @@ const messages = {
     filterPending: "Pending",
     filterResolved: "Resolved",
     statusPending: "Pending",
+    statusNeedsReview: "Needs review",
+    correctionNeedsReview:
+      "The target or published generation changed. Review the diff and submit a new proposal.",
     statusApproved: "Approved",
     statusRejected: "Rejected",
     adapterTokenSaved: "Credential saved; leave blank to keep it",

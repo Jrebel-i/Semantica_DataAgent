@@ -3297,10 +3297,24 @@
       },
       "DiscoveryPlanApproval": {
         "properties": {
+          "approved_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Approved Ids",
+            "type": "array"
+          },
           "errors": {
             "additionalProperties": true,
             "title": "Errors",
             "type": "object"
+          },
+          "needs_review_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Needs Review Ids",
+            "type": "array"
           },
           "plan": {
             "$ref": "#/components/schemas/DiscoveryPlanView"
@@ -3308,7 +3322,9 @@
         },
         "required": [
           "plan",
-          "errors"
+          "errors",
+          "approved_ids",
+          "needs_review_ids"
         ],
         "title": "DiscoveryPlanApproval",
         "type": "object"
@@ -8053,6 +8069,12 @@
       },
       "ProposalCreate": {
         "properties": {
+          "append_evidence": {
+            "default": false,
+            "description": "Append one evidence declaration to the reviewed concept or metric evidence list.",
+            "title": "Append Evidence",
+            "type": "boolean"
+          },
           "caliber": {
             "anyOf": [
               {

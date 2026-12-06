@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import auto_build, knowledge, markdown, project_context, proposal_suppression
 from .api_time import UtcDatetime
-from .auth import Requester
+from .auth import Requester, digest
 from .auth import current_requester as rest_requester
 from .build_queue import active_build
 from .clarification import _owned_conversation
@@ -39,6 +39,7 @@ from .db import (
     EntityHealthStatus,
     KnowledgeGap,
     MetadataOverride,
+    Project,
     ProjectAudit,
     User,
     sessions,
@@ -57,10 +58,10 @@ from .knowledge_synthesizer import (
     unified_diff_text,
 )
 from .mcp_context import bind_mcp_context, current_conversation_id, current_requester
+from .permissions import require_permission
 from .project_api import (
     project_permission_scope,
     project_scope,
-    require_project_permission,
 )
 from .project_context import add_queued_build
 from .semantic_overrides import (
@@ -69,6 +70,7 @@ from .semantic_overrides import (
     GateValidationError,
     _current_schema_index,
     _SchemaIndex,
+    approval_definition,
     dump_overrides_yaml,
     legacy_target_to_patch,
     load_overrides_file,
@@ -794,6 +796,96 @@ def _feedback_withdrawal_allows_retry(
 
 
 # Discovery plan linkage is independent of correction batch and deletion handling.
+def _published_generation(db, project_id: str) -> str:
+    return project_context._read_settings(db, project_id).get(
+        project_context.GENERATION_KEY, project_context.DEFAULT_PROJECT_ID
+    )
+
+
+def _definition_digest(
+    generation: str,
+    target: str,
+    patch: Mapping[str, Any] | None,
+    baseline: Mapping[str, Any] | str | None,
+) -> dict[str, Any]:
+    # A published generation identifies the immutable base definition. The
+    # projection additionally captures writes not yet published by a build.
+    values = (
+        approval_definition(baseline, patch)
+        if patch is not None and isinstance(baseline, Mapping)
+        else [([target], baseline)]
+    )
+    encoded = json.dumps([generation, values], sort_keys=True, ensure_ascii=False)
+    return {
+        "generation": generation,
+        "keys": [key for key, _ in values],
+        "definition_hash": hashlib.sha256(encoded.encode()).hexdigest(),
+    }
+
+
+def _append_evidence_to_patch(
+    project: project_context.ProjectContext,
+    base: Mapping[str, Any],
+    patch: dict[str, Any] | None,
+) -> dict[str, Any]:
+    entries = [
+        (section, slug, entry)
+        for section, overrides in (patch or {}).items()
+        if isinstance(overrides, dict)
+        for slug, entry in overrides.items()
+    ]
+    if len(entries) != 1:
+        raise ValueError("append_evidence requires one concept or metric override")
+    section, slug, entry = entries[0]
+    if section not in {"concepts", "metrics"} or len(entry.get("evidence", [])) != 1:
+        raise ValueError("append_evidence requires exactly one evidence declaration")
+    declaration = entry["evidence"][0]
+    previous = base[section].get(slug, {}).get("evidence")
+    if previous is None:
+        previous = []
+        if project_context.generation_is_built(project.project_id, project.generation):
+            try:
+                rows = knowledge.execute(
+                    knowledge.read_graph(project.values),
+                    """
+                    MATCH (owner:SDAEntity {generation:$generation, ref:$ref})
+                          -[:HAS_EVIDENCE]->(e:SDAEvidence {
+                              generation:$generation, project_id:$project_id
+                          })
+                    RETURN e{.attribute, .doc_ref, .section_ref, .section_path,
+                             .line_start, .line_end, .anchor_sha256} AS declaration
+                    ORDER BY e.ref
+                    """,
+                    {
+                        "generation": project.generation,
+                        "project_id": project.project_id,
+                        "ref": f"{section[:-1]}:{slug}",
+                    },
+                )
+            except (
+                KeyError,
+                knowledge.StorageUnavailable,
+                OSError,
+                RuntimeError,
+            ) as exc:
+                raise ValueError("Cannot read published evidence for append") from exc
+            previous = [
+                {
+                    key: value
+                    for key, value in row["declaration"].items()
+                    if value is not None
+                }
+                for row in rows
+            ]
+
+    def identity(item):
+        return (item["attribute"], item["doc_ref"], item.get("section_ref"))
+
+    if any(identity(item) == identity(declaration) for item in previous):
+        raise ValueError("Evidence declaration already exists")
+    return {section: {slug: {**entry, "evidence": [*previous, declaration]}}}
+
+
 def propose_in_project(
     project_id: str,
     target: Text,
@@ -807,6 +899,7 @@ def propose_in_project(
     eval_candidate: dict[str, Any] | None = None,
     extra_gate_report: dict[str, Any] | None = None,
     evidence: dict[str, Any] | None = None,
+    append_evidence: bool = False,
     proposal_id: str | None = None,
     plan_id: str | None = None,
     knowledge_gap_id: str | None = None,
@@ -981,6 +1074,26 @@ def propose_in_project(
             return existing
 
     proposal_id = proposal_id or uuid.uuid4().hex
+    base_doc: dict[str, Any] = {}
+    if parsed_patch is not None and not project.source_directory_value:
+        raise ValueError("Structured overrides require a configured source_directory")
+    if resolved_kind != "document" and project.source_directory_value:
+        src_root = Path(project.source_directory_value)
+        yaml_path = safe(src_root, relative(OVERRIDE_RELATIVE_PATH))
+        override_original = (
+            yaml_path.read_text(encoding="utf-8") if yaml_path.is_file() else ""
+        )
+        base_doc = _parse_override_snapshot(override_original, "当前语义覆盖")
+        if parsed_patch is not None:
+            original = override_original
+    elif resolved_kind == "ossie":
+        raise ValueError("Structured overrides require a configured source_directory")
+
+    if append_evidence:
+        if resolved_kind != "override":
+            raise ValueError("append_evidence requires a structured override")
+        parsed_patch = _append_evidence_to_patch(project, base_doc, parsed_patch)
+
     inputs = _split_correction_inputs(resolved_kind, target, patch_text, parsed_patch)
     rejected_parts: list[tuple[str, ValueError]] = []
     validated = []
@@ -1009,24 +1122,6 @@ def propose_in_project(
         validated.append((part_id, part_target, part_text, part_patch, gate_payload))
     if not validated:
         raise rejected_parts[0][1]
-
-    base_doc: dict[str, Any] = {}
-    if parsed_patch is not None:
-        if not project.source_directory_value:
-            raise ValueError(
-                "Structured overrides require a configured source_directory"
-            )
-        src_root = Path(project.source_directory_value)
-        yaml_path = override_file_path(src_root)
-        if yaml_path.is_file():
-            original = yaml_path.read_text(encoding="utf-8")
-        base_doc, _ = (
-            load_overrides_file(src_root)
-            if src_root.is_dir()
-            else ({"version": 1}, None)
-        )
-    elif resolved_kind == "ossie" and not project.source_directory_value:
-        raise ValueError("Structured overrides require a configured source_directory")
 
     gate_extra = extra_gate_report or {}
     trigger_evidence: dict[str, Any] = {}
@@ -1184,9 +1279,23 @@ def propose_in_project(
                         db, project_id, author
                     )
                     auto_ids.append(part_id)
+                if part is not None and project.source_directory_value:
+                    digest_base = base_doc
+                elif part is not None:
+                    override = db.get(MetadataOverride, (project_id, part_target))
+                    digest_base = override.comment if override is not None else None
+                else:
+                    digest_base = original
                 row = CorrectionProposal(
                     id=part_id,
+                    expected_digest=_definition_digest(
+                        plan.generation if plan_id is not None else project.generation,
+                        doc_source_path or part_target,
+                        part,
+                        digest_base,
+                    ),
                     project_id=project_id,
+                    source_directory=project.source_directory_value,
                     owner_id=requester.id,
                     conversation_id=resolved_conversation_id,
                     knowledge_gap_id=knowledge_gap_id,
@@ -1294,6 +1403,15 @@ def _record_source_deletions(
     actor = db.get(User, actor_id)
     actor_name = actor.name if actor is not None else actor_id
     audit_details: list[dict[str, Any]] = []
+    if not deleted:
+        return 0
+    values = project_context._read_settings(db, project_id)
+    source_dir = project_context.from_values(values, project_id).source_directory_value
+    try:
+        baseline = load_overrides_file(Path(source_dir))[0] if source_dir else {}
+    except (OSError, ValueError, yaml.YAMLError):
+        logger.warning("Cannot snapshot deprecation overrides for %s", project_id)
+        baseline = None
     for item in deleted:
         doc_ref = item.get("doc_ref")
         source_file = item.get("source_file")
@@ -1362,6 +1480,17 @@ def _record_source_deletions(
                         project_id=project_id,
                         owner_id=actor_id,
                         source=DEPRECATION_SOURCE,
+                        source_directory=source_dir,
+                        expected_digest=(
+                            _definition_digest(
+                                _published_generation(db, project_id),
+                                owner_ref,
+                                patch,
+                                baseline,
+                            )
+                            if baseline is not None
+                            else None
+                        ),
                         target_kind="override",
                         target=owner_ref,
                         patch="",
@@ -1511,6 +1640,10 @@ class ProposalCreate(BaseModel):
     target_kind: TargetKind | None = None
     structured_patch: dict[str, Any] | None = None
     evidence: dict[str, Any] | None = None
+    append_evidence: bool = Field(
+        default=False,
+        description="Append one evidence declaration to the reviewed concept or metric evidence list.",
+    )
     conversation_id: str | None = None
     knowledge_gap_id: str | None = None
     turn_id: int | None = None
@@ -1588,6 +1721,7 @@ def create_proposal(
                 conversation_id=body.conversation_id,
                 knowledge_gap_id=body.knowledge_gap_id,
                 evidence=body.evidence,
+                append_evidence=body.append_evidence,
                 eval_candidate=eval_candidate
                 if any(v is not None for v in eval_candidate.values())
                 else None,
@@ -1610,6 +1744,7 @@ def list_proposals(
         if source is not None:
             query = query.filter(CorrectionProposal.source == source)
         if plan_id is not None:
+            _current_plan(db, scope.project_id, plan_id)
             query = query.filter(CorrectionProposal.plan_id == plan_id)
         views = [
             ProposalView.model_validate(row)
@@ -2109,6 +2244,19 @@ def merge_into_pending_proposal(
         if (row.structured_patch, row.reason, row.gate_report) != snapshot:
             raise ValueError(f"提案 {proposal_id} 在校验期间已更新，无法合并")
         if added:
+            if row.expected_digest is None:
+                raise ValueError(f"提案 {proposal_id} 缺少审批基线，请重新提交")
+            baseline = _parse_override_snapshot(row.original, "原提案语义覆盖")
+            for section, key in added:
+                entries = baseline.setdefault(section, {})
+                if key in current.get(section, {}):
+                    entries[key] = current[section][key]
+                else:
+                    entries.pop(key, None)
+            row.original = dump_overrides_yaml(baseline)
+            row.expected_digest = _definition_digest(
+                row.expected_digest["generation"], row.target, merged, baseline
+            )
             row.structured_patch = json.dumps(merged, ensure_ascii=False)
             row.patch = patch
             row.diff = diff
@@ -2122,6 +2270,49 @@ def _check_approval_snapshot(
 ) -> None:
     if (row.patch, row.structured_patch, row.reason) != snapshot:
         raise HTTPException(409, "提案内容已更新，请重新加载后审批")
+
+
+def _require_current_review(db, project_id: str, requester: Requester) -> User:
+    reviewer = db.get(User, requester.id)
+    if (
+        reviewer is None
+        or reviewer.status != "active"
+        or reviewer.credential_digest != digest(requester.token)
+    ):
+        raise HTTPException(401, "Invalid token")
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(404, "Project not found")
+    require_permission(
+        db,
+        reviewer.id,
+        "correction.review",
+        project_id,
+        project_type=project.type,
+        project_frozen=project.status in project_context.FROZEN_STATUSES,
+    )
+    return reviewer
+
+
+def _needs_review(row: CorrectionProposal, reason: str) -> ProposalView:
+    row.status = "needs_review"
+    row.approval_tier = "manual"
+    row.batch_id = None
+    row.reviewer_id = None
+    row.reviewer_name = None
+    report = json.loads(row.gate_report or "{}")
+    report["approval_conflict"] = reason
+    row.gate_report = json.dumps(report, ensure_ascii=False)
+    return ProposalView.model_validate(row)
+
+
+def _generation_conflict(db, row: CorrectionProposal) -> bool:
+    return row.expected_digest is None or row.expected_digest[
+        "generation"
+    ] != _published_generation(db, row.project_id)
+
+
+_REVIEW_CONFLICT = "目标或发布代已变更，请重新查看差异并提交提案"
 
 
 def _apply_auto_proposal(proposal_id: str, author: str) -> None:
@@ -2156,12 +2347,18 @@ def _apply_proposal(
     auto_apply: bool,
     project_id: str | None = None,
     approval_eval: dict[str, Any] | None = None,
+    requester: Requester | None = None,
+    plan_id: str | None = None,
 ) -> ProposalView:
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = _pending(db, proposal_id, project_id)
         if auto_apply and (row.approval_tier != "auto" or row.batch_id is None):
             raise HTTPException(409, "Proposal no longer qualifies for auto-approval")
+        if requester is not None:
+            _require_current_review(db, row.project_id, requester)
+        if plan_id is not None and row.plan_id != plan_id:
+            raise HTTPException(404, "Proposal not found in plan")
         approval_snapshot = (row.patch, row.structured_patch, row.reason)
         effective_patch = patch_override if patch_override is not None else row.patch
         try:
@@ -2192,6 +2389,8 @@ def _apply_proposal(
             and effective_structured is None
         ):
             raise HTTPException(422, "Concept corrections require structured_patch")
+        if _generation_conflict(db, row):
+            return _needs_review(row, _REVIEW_CONFLICT)
 
     gate_report = run_l1_gate(
         target=row_target,
@@ -2222,7 +2421,17 @@ def _apply_proposal(
             db.execute(text("BEGIN IMMEDIATE"))
             row = _pending(db, proposal_id, project_id)
             _check_approval_snapshot(row, approval_snapshot)
+            if requester is not None:
+                _require_current_review(db, row.project_id, requester)
             override = db.get(MetadataOverride, (row.project_id, row.target))
+            current_digest = _definition_digest(
+                _published_generation(db, row.project_id),
+                row.target,
+                effective_structured,
+                override.comment if override is not None else None,
+            )
+            if row.expected_digest != current_digest or row.source_directory:
+                return _needs_review(row, _REVIEW_CONFLICT)
             if override is None:
                 db.add(
                     MetadataOverride(
@@ -2314,6 +2523,13 @@ def _apply_proposal(
         db.execute(text("BEGIN IMMEDIATE"))
         row = _pending(db, proposal_id, project_id)
         _check_approval_snapshot(row, approval_snapshot)
+        if requester is not None:
+            _require_current_review(db, row.project_id, requester)
+        if (
+            _generation_conflict(db, row)
+            or row.source_directory != project.source_directory_value
+        ):
+            return _needs_review(row, _REVIEW_CONFLICT)
         if auto_apply:
             if (
                 row.approval_tier != "auto"
@@ -2335,22 +2551,11 @@ def _apply_proposal(
         row.source_path = (
             doc_source_file if doc_source_file is not None else OVERRIDE_RELATIVE_PATH
         )
-        row.patch = effective_patch
-        if effective_structured is not None:
-            row.structured_patch = json.dumps(effective_structured, ensure_ascii=False)
-        row.gate_report = _merged_gate_report_json(
-            row.gate_report, gate_report, approval_eval
-        )
-        is_new_doc = row_kind == "document" and row.original == ""
-        row.diff = unified_diff_text(
-            row.source_path, row.original, effective_patch, is_new_file=is_new_doc
-        )
         row.status = "applying"
         row.reviewer_id = reviewer_id
         row.reviewer_name = reviewer_name
         src_dir = row.source_directory
         src_path = row.source_path
-        expected_original = row.original
         batch_id = row.batch_id
 
     attempted_write = False
@@ -2367,65 +2572,85 @@ def _apply_proposal(
             if git(root, "diff", "--cached", "--name-only"):
                 raise ValueError("Source repository has staged changes")
 
-            if row_kind == "document" or (
-                row_kind == "ossie" and effective_structured is None
-            ):
-                before_existed = path.is_file()
-                before_content = (
-                    path.read_text(encoding="utf-8") if before_existed else ""
-                )
-                if before_content != expected_original:
-                    raise ValueError("Document changed since proposal")
+            before_existed = path.is_file()
+            before_content = path.read_text(encoding="utf-8") if before_existed else ""
+            base_doc = (
+                _parse_override_snapshot(before_content, "当前语义覆盖")
+                if effective_structured is not None
+                else None
+            )
+            if effective_structured is None:
                 new_content = effective_patch
             else:
-                if effective_structured is None:
-                    raise ValueError("Missing structured_patch for override correction")
-                before_existed = path.is_file()
-                before_content = (
-                    path.read_text(encoding="utf-8") if before_existed else ""
-                )
-                base_doc, _ = load_overrides_file(root)
+                assert base_doc is not None
                 if auto_apply and not _pure_ontology_addition(
                     effective_structured, base_doc, published, schema
                 ):
                     raise ValueError("The effective ontology now requires human review")
                 merged_doc = merge_overrides_doc(base_doc, effective_structured)
                 new_content = dump_overrides_yaml(merged_doc)
-                if new_content == before_content or (
-                    row_target.startswith("concept:") and merged_doc == base_doc
+            with sessions().begin() as db:
+                db.execute(text("BEGIN IMMEDIATE"))
+                row = db.get(CorrectionProposal, proposal_id)
+                if row is None or row.status != "applying":
+                    raise HTTPException(409, "Proposal no longer being applied")
+                if requester is not None:
+                    _require_current_review(db, row.project_id, requester)
+                current_digest = _definition_digest(
+                    _published_generation(db, row.project_id),
+                    src_path if row_kind == "document" else row_target,
+                    effective_structured,
+                    base_doc if base_doc is not None else before_content,
+                )
+                if row.expected_digest != current_digest:
+                    return _needs_review(row, _REVIEW_CONFLICT)
+
+                current_values = project_context._read_settings(db, row.project_id)
+                current_project = project_context.from_values(
+                    current_values, row.project_id
+                )
+                if current_project.source_directory_value != src_dir:
+                    return _needs_review(row, _REVIEW_CONFLICT)
+                if auto_apply and not _ontology_route_enabled(db, row_project_id):
+                    raise ValueError("Project no longer allows automatic correction")
+                if base_doc is not None and (
+                    new_content == before_content
+                    or (row_target.startswith("concept:") and merged_doc == base_doc)
                 ):
                     raise ValueError(
                         "Correction does not change semantic_overrides.yaml"
                     )
-                with sessions().begin() as db:
-                    row = db.get(CorrectionProposal, proposal_id)
-                    if row is not None and row.status == "applying":
-                        row.original = before_content
-                        row.patch = new_content
-                        row.diff = _unified_diff(src_path, before_content, new_content)
-
-            if auto_apply:
-                with sessions()() as db:
-                    if not _ontology_route_enabled(db, row_project_id):
-                        raise ValueError(
-                            "Project no longer allows automatic correction"
-                        )
-            _write_journal(
-                root,
-                proposal_id,
-                {
-                    "proposal_id": proposal_id,
-                    "batch_id": batch_id,
-                    "source_path": src_path,
-                    "before_existed": before_existed,
-                    "before_content": before_content,
-                    "after_content": new_content,
-                    "commit_message": commit_message,
-                    "author_name": author_name,
-                },
-            )
-            attempted_write = True
-            _atomic_write(path, new_content)
+                row.original = before_content
+                row.patch = new_content
+                if effective_structured is not None:
+                    row.structured_patch = json.dumps(
+                        effective_structured, ensure_ascii=False
+                    )
+                row.gate_report = _merged_gate_report_json(
+                    row.gate_report, gate_report, approval_eval
+                )
+                row.diff = unified_diff_text(
+                    src_path,
+                    before_content,
+                    new_content,
+                    is_new_file=not before_existed,
+                )
+                _write_journal(
+                    root,
+                    proposal_id,
+                    {
+                        "proposal_id": proposal_id,
+                        "batch_id": batch_id,
+                        "source_path": src_path,
+                        "before_existed": before_existed,
+                        "before_content": before_content,
+                        "after_content": new_content,
+                        "commit_message": commit_message,
+                        "author_name": author_name,
+                    },
+                )
+                attempted_write = True
+                _atomic_write(path, new_content)
             git(root, "add", "--", src_path)
             git(
                 root,
@@ -2437,11 +2662,13 @@ def _apply_proposal(
             )
             sha = git(root, "rev-parse", "HEAD").decode().strip()
             return _finalize(proposal_id, sha)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, HTTPException) as exc:
         if attempted_write:
             recover_applying(proposal_id)
         else:
             _rollback_applying_row(proposal_id)
+        if isinstance(exc, HTTPException):
+            raise
         status_code = 422 if isinstance(exc, GateValidationError) else 409
         raise HTTPException(status_code, str(exc)) from exc
 
@@ -2456,12 +2683,19 @@ def approve(
     requester: Annotated[Requester, Depends(rest_requester)],
     body: Approval | None = None,
 ):
-    project_id = scope.project_id
+    return _approve_proposal(proposal_id, scope.project_id, requester, body)
+
+
+def _approve_proposal(
+    proposal_id: str,
+    project_id: str,
+    requester: Requester,
+    body: Approval | None = None,
+    *,
+    plan_id: str | None = None,
+) -> ProposalView:
     with sessions()() as db:
-        reviewer = db.get(User, requester.id)
-        if reviewer is None or reviewer.status != "active":
-            raise HTTPException(401, "Invalid token")
-        reviewer_name = reviewer.name
+        reviewer_name = _require_current_review(db, project_id, requester).name
     try:
         _validate_git_author(reviewer_name)
     except ValueError as exc:
@@ -2490,6 +2724,8 @@ def approve(
         structured_override=body.structured_patch if body else None,
         auto_apply=False,
         project_id=project_id,
+        requester=requester,
+        plan_id=plan_id,
         approval_eval=approval_eval
         if approval_eval and any(v is not None for v in approval_eval.values())
         else None,
@@ -2512,6 +2748,19 @@ class DiscoveryPlanView(BaseModel):
 class DiscoveryPlanApproval(BaseModel):
     plan: DiscoveryPlanView
     errors: dict[str, Any]
+    approved_ids: list[str]
+    needs_review_ids: list[str]
+
+
+def _current_plan(db, project_id: str, plan_id: str) -> DiscoveryPlan:
+    plan = db.get(DiscoveryPlan, plan_id)
+    if (
+        plan is None
+        or plan.project_id != project_id
+        or plan.generation != _published_generation(db, project_id)
+    ):
+        raise HTTPException(404, "Discovery plan not found")
+    return plan
 
 
 @router.get("/api/v1/discovery/plans/{plan_id}", response_model=DiscoveryPlanView)
@@ -2523,9 +2772,7 @@ def get_discovery_plan(
     ],
 ) -> DiscoveryPlanView:
     with sessions()() as db:
-        plan = db.get(DiscoveryPlan, plan_id)
-        if plan is None or plan.project_id != scope.project_id:
-            raise HTTPException(404, "Discovery plan not found")
+        plan = _current_plan(db, scope.project_id, plan_id)
         rows = db.execute(
             select(CorrectionProposal.id, CorrectionProposal.status)
             .where(
@@ -2553,6 +2800,7 @@ def get_discovery_plan(
                 counts[key] = counts.get(key, 0) + 1
         unfinished = (
             counts.get("pending", 0)
+            + counts.get("needs_review", 0)
             + counts.get("applying", 0)
             + counts.get("reverting", 0)
         )
@@ -2588,27 +2836,40 @@ def approve_discovery_plan(
     requester: Annotated[Requester, Depends(rest_requester)],
 ) -> DiscoveryPlanApproval:
     plan = get_discovery_plan(plan_id, scope)
+    approved_ids = []
+    needs_review_ids = []
     errors = {}
     for proposal_id in plan.proposal_ids:
-        with sessions()() as db:
-            row = db.get(CorrectionProposal, proposal_id)
-            if (
-                row is None
-                or row.project_id != scope.project_id
-                or row.plan_id != plan_id
-                or row.status != "pending"
-            ):
-                continue
         try:
-            require_project_permission(
-                project_context.current_project(scope.project_id),
-                requester,
-                "correction.review",
+            result = _approve_proposal(
+                proposal_id, scope.project_id, requester, plan_id=plan_id
             )
-            approve(proposal_id, scope, requester)
         except HTTPException as exc:
+            with sessions()() as db:
+                row = db.get(CorrectionProposal, proposal_id)
+                if (
+                    exc.detail == "Proposal already reviewed"
+                    and row is not None
+                    and row.project_id == scope.project_id
+                    and row.plan_id == plan_id
+                ):
+                    if row.status == "approved":
+                        continue
+                    if row.status == "needs_review":
+                        needs_review_ids.append(proposal_id)
             errors[proposal_id] = {"status_code": exc.status_code, "detail": exc.detail}
-    return DiscoveryPlanApproval(plan=get_discovery_plan(plan_id, scope), errors=errors)
+        else:
+            if result.status == "needs_review":
+                needs_review_ids.append(proposal_id)
+                errors[proposal_id] = {"status_code": 409, "detail": _REVIEW_CONFLICT}
+            else:
+                approved_ids.append(proposal_id)
+    return DiscoveryPlanApproval(
+        plan=get_discovery_plan(plan_id, scope),
+        errors=errors,
+        approved_ids=approved_ids,
+        needs_review_ids=needs_review_ids,
+    )
 
 
 def _abort_revert_if_active(root: Path) -> None:

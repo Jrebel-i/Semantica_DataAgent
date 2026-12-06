@@ -2515,6 +2515,13 @@ def test_interrupted_structured_override_approval_recovers(
                 status="pending",
                 source="manual",
                 target_kind="override",
+                source_directory=str(root),
+                expected_digest=corrections._definition_digest(
+                    project_context.current_project("proj-rec").generation,
+                    "field:shop.orders.amount",
+                    patch_dict,
+                    corrections._parse_override_snapshot(prior_yaml, "prior"),
+                ),
                 structured_patch=json.dumps(patch_dict, ensure_ascii=False),
             )
         )
@@ -4287,3 +4294,34 @@ def test_issue_341_metric_sql_qualified_columns_approval(
     if expected == 422:
         assert "hive.shop.orders" in response.text
         assert "internal.shop.orders" in response.text
+
+
+def test_legacy_text_table_correction_approves_without_spurious_review(client, monkeypatch):
+    import yaml
+
+    c, admin = client
+    headers = _headers(admin)
+    proj_id, src = _setup_override_project(c, headers, monkeypatch, "Legacy Text Proj")
+    created = c.post(
+        "/api/v1/corrections",
+        headers=headers,
+        params={"project": proj_id},
+        json={
+            "target": "table:shop.orders",
+            "patch": "旧式表说明",
+            "reason": "补充旧式表说明",
+        },
+    )
+    assert created.status_code == 201, created.text
+    proposal = created.json()["id"]
+    approved = c.post(
+        f"/api/v1/corrections/{proposal}/approve",
+        headers=headers,
+        params={"project": proj_id},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved", approved.text
+    written = yaml.safe_load(
+        (src / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
+    )
+    assert written["tables"]["shop.orders"]["comment"] == "旧式表说明"
