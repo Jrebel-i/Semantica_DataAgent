@@ -75,15 +75,32 @@ class DiscoveryScheduler:
         for config in candidates:
             project_id = config.project_id
             try:
-                if not scheduler.is_instance_due(config, now_utc, skip_missed=True):
-                    continue
-                run = discovery_runner.create_discovery_run(
-                    project_id,
-                    trigger_type="scheduled",
-                    owner_id=None,
-                    enable_fk_probing=False,
-                    claim_scheduled_at=slot,
-                )
+                if scheduler.is_instance_due(config, now_utc, skip_missed=True):
+                    run = discovery_runner.create_discovery_run(
+                        project_id,
+                        trigger_type="scheduled",
+                        owner_id=None,
+                        enable_fk_probing=False,
+                        claim_scheduled_at=slot,
+                    )
+                else:
+                    if not discovery_runner.coverage_sweep_interval():
+                        continue
+                    coverage_config = project_context.discovery_config(project_id)
+                    if not (
+                        coverage_config["doc_source_enabled"]
+                        and coverage_config["doc_source_categories"]
+                    ):
+                        continue
+                    try:
+                        run = discovery_runner.create_discovery_run(
+                            project_id,
+                            trigger_type="scheduled",
+                            owner_id=None,
+                            claim_coverage_at=now_utc,
+                        )
+                    except discovery_runner.DiscoveryConflictError:
+                        continue
             except (
                 discovery_runner.DiscoveryConflictError,
                 discovery_runner.DiscoveryFrozenError,

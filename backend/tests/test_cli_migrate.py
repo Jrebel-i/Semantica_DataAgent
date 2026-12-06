@@ -1555,3 +1555,37 @@ def test_discovery_plan_migration_round_trip(database):
             assert db.execute(
                 "SELECT value FROM settings WHERE key='plan-test'"
             ).fetchone() == ("kept",)
+
+
+def test_coverage_migration_round_trip(database):
+    config = _config(database)
+    assert _current_alembic_head(config) == "0074"
+    command.upgrade(config, "0073")
+    with sqlite3.connect(database) as db:
+        db.execute(
+            "INSERT INTO settings (key, value) VALUES ('coverage-fixture', 'kept')"
+        )
+        db.execute(
+            "INSERT INTO discovery_plans VALUES ('plan', 'default', 'event', 'gen', 'doc')"
+        )
+    for migrate, revision, exists in (
+        (command.upgrade, "0074", True),
+        (command.downgrade, "0073", False),
+        (command.upgrade, "head", True),
+    ):
+        migrate(config, revision)
+        with sqlite3.connect(database) as db:
+            assert (
+                bool(db.execute("PRAGMA table_info(coverage_scans)").fetchall())
+                == exists
+            )
+            assert (
+                bool(db.execute("PRAGMA table_info(coverage_statements)").fetchall())
+                == exists
+            )
+            assert db.execute("SELECT id FROM discovery_plans").fetchall() == [
+                ("plan",)
+            ]
+            assert db.execute(
+                "SELECT value FROM settings WHERE key = 'coverage-fixture'"
+            ).fetchone() == ("kept",)

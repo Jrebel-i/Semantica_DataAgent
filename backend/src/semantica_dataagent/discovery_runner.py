@@ -69,6 +69,23 @@ from .semantic_overrides import GateValidationError
 logger = logging.getLogger(__name__)
 
 DISCOVERY_SCHEDULER_ID = SCHEDULED_DISCOVERY_PRINCIPAL_ID
+DEFAULT_COVERAGE_SWEEP_SECONDS = 86_400
+
+
+def coverage_sweep_interval() -> int:
+    try:
+        return max(
+            0,
+            int(
+                os.getenv(
+                    "DATAAGENT_COVERAGE_SWEEP_SECONDS", DEFAULT_COVERAGE_SWEEP_SECONDS
+                )
+            ),
+        )
+    except ValueError:
+        return DEFAULT_COVERAGE_SWEEP_SECONDS
+
+
 MAX_EVAL_DRAFTS_PER_RUN = 20
 DEFAULT_TOP_TEMPLATES = 20
 MAX_TOP_TEMPLATES = 100
@@ -293,8 +310,13 @@ def create_discovery_run(
     model: str | None = None,
     overrides: Mapping[str, Any] | None = None,
     claim_scheduled_at: datetime | None = None,
+    claim_coverage_at: datetime | None = None,
 ) -> dict[str, Any]:
     """Persist a terminal configuration failure or reserve one running row."""
+    if claim_coverage_at is not None and (
+        trigger_type != "scheduled" or claim_scheduled_at is not None
+    ):
+        raise ValueError("周期补扫需要独立的定时发现运行")
     if trigger_type == "scheduled":
         owner_id = None
     elif owner_id is None or claim_scheduled_at is not None:
@@ -314,9 +336,12 @@ def create_discovery_run(
         if top_templates is not None
         else DEFAULT_TOP_TEMPLATES
     )
+    coverage_sweep = claim_coverage_at is not None
+    if coverage_sweep:
+        mine_query_history = eff_eval_drafts = False
     needs_query_history = mine_query_history or eff_eval_drafts
     history_error: str | None = None
-    if trigger_type == "scheduled" or needs_query_history:
+    if (trigger_type == "scheduled" and not coverage_sweep) or needs_query_history:
         try:
             discovery_executor.require_discovery_history_key()
         except DiscoveryHistoryKeyMissingError as exc:
@@ -368,6 +393,40 @@ def create_discovery_run(
             schedule.updated_at = now
 
         effective_cfg = dict(project_context.discovery_config(project_id, db))
+        if claim_coverage_at is not None:
+            interval = coverage_sweep_interval()
+            schedule = db.get(ProjectDiscoveryConfig, project_id)
+            if (
+                not interval
+                or not schedule
+                or not schedule.enabled
+                or not effective_cfg["doc_source_enabled"]
+                or not effective_cfg["doc_source_categories"]
+            ):
+                raise DiscoveryConflictError("项目未启用周期补扫")
+            generation = project_context.current_project(project_id).generation
+            if not project_context.generation_is_readable(project_id, generation):
+                raise DiscoveryConflictError("项目暂无可补扫的知识代")
+            previous = (
+                db.query(DiscoveryRun.started_at)
+                .filter(
+                    DiscoveryRun.project_id == project_id,
+                    text(
+                        "json_extract(config_snapshot, '$._coverage_generation') = :coverage_generation"
+                    ),
+                )
+                .params(coverage_generation=generation)
+                .order_by(DiscoveryRun.started_at.desc())
+                .limit(1)
+                .scalar()
+            )
+            if (
+                previous is not None
+                and (_as_utc(claim_coverage_at) - _as_utc(previous)).total_seconds()
+                < interval
+            ):
+                raise DiscoveryConflictError("周期补扫尚未到期")
+            effective_cfg["_coverage_generation"] = generation
         if overrides:
             for key, val in overrides.items():
                 if val is not None and key in effective_cfg:
@@ -1303,6 +1362,53 @@ def _build_eval_draft_question(template: QueryTemplateCluster) -> tuple[str, str
     return question, caliber
 
 
+def _execute_coverage_sweep(
+    project_id, generation, run_id, config, authorize, authorization_block, llm_fn
+):
+    cursor = None
+    errors = []
+    proposals = set()
+    llm_used = False
+    with project_context.bind_generation(project_id, generation):
+        while True:
+            try:
+                actor = authorize()
+            except BackgroundAuthorizationError as exc:
+                authorization_block(exc)
+                return
+            result = discovery_doc_source.run_document_source(
+                project_id,
+                run_id,
+                actor,
+                config,
+                [],
+                llm_fn=llm_fn,
+                sweep=True,
+                after_chunk=cursor,
+            )
+            llm_used |= result.llm_used
+            errors.extend(result.errors)
+            proposals.update(
+                draft.proposal_id for draft in result.drafts if draft.proposal_id
+            )
+            cursor = result.next_cursor
+            if not cursor:
+                break
+    summary = "；".join(dict.fromkeys(errors)) or "文档覆盖率补扫完成"
+    _update_run_fields(
+        run_id,
+        status="failed" if errors else "completed",
+        error=summary if errors else None,
+        finished_at=datetime.now(UTC),
+        proposals_created=len(proposals),
+        run_stats={
+            "summary": summary,
+            "llm_used": llm_used,
+            "proposal_ids": sorted(proposals),
+        },
+    )
+
+
 async def _execute_discovery_run_async(
     run_id: str,
     owner_id: str | None,
@@ -1413,6 +1519,19 @@ async def _execute_discovery_run_async(
         actor_requester = _authorize_stage()
     except BackgroundAuthorizationError as exc:
         _record_authorization_block(exc)
+        return
+
+    if generation := cfg.get("_coverage_generation"):
+        await asyncio.to_thread(
+            _execute_coverage_sweep,
+            project_id,
+            generation,
+            run_id,
+            cfg,
+            _authorize_stage,
+            _record_authorization_block,
+            llm_fn,
+        )
         return
 
     catalog_error = None

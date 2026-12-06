@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
+from collections import Counter
 from hashlib import sha256
 from typing import Literal
+from urllib.parse import unquote
 
 import yaml
 from pydantic import BaseModel
@@ -26,7 +29,8 @@ MAX_SEMANTIC_TOP_K = 50
 
 _STATUS = """
 MATCH (m:SDAReconciliationBackfill {generation:$generation, ref:$marker_ref})
-RETURN m.needs_reconciliation AS needs_reconciliation
+RETURN m.needs_reconciliation AS needs_reconciliation,
+       m.needs_reconciliation_by_category AS needs_reconciliation_by_category
 """
 
 _BINDINGS = """
@@ -121,7 +125,7 @@ def _marker_ref(project_id: str) -> str:
     return f"reconciliation-backfill:{project_id}"
 
 
-def backfill_state(graph, project: project_context.ProjectContext) -> BackfillState:
+def _backfill_marker(graph, project: project_context.ProjectContext) -> dict:
     rows = knowledge.execute(
         graph,
         _STATUS,
@@ -130,11 +134,25 @@ def backfill_state(graph, project: project_context.ProjectContext) -> BackfillSt
             "marker_ref": _marker_ref(project.project_id),
         },
     )
-    if rows:
-        return BackfillState(
-            complete=True, needs_reconciliation=rows[0]["needs_reconciliation"]
-        )
-    return BackfillState(complete=False)
+    return rows[0] if rows else {}
+
+
+def backfill_state(graph, project: project_context.ProjectContext) -> BackfillState:
+    marker = _backfill_marker(graph, project)
+    return BackfillState(
+        complete=bool(marker), needs_reconciliation=marker.get("needs_reconciliation")
+    )
+
+
+def backfill_health(
+    graph, project: project_context.ProjectContext
+) -> tuple[bool, dict[str, int]]:
+    marker = _backfill_marker(graph, project)
+    if encoded := marker.get("needs_reconciliation_by_category"):
+        return True, json.loads(encoded)
+    if count := marker.get("needs_reconciliation"):
+        return True, {"_unattributed": count}
+    return bool(marker), {}
 
 
 def legacy_concepts(known_concepts, limit):
@@ -315,7 +333,8 @@ RETURN c.content AS content, c.section AS section,
 
 _WRITE_BACKFILL = """
 MERGE (m:SDAEntity:SDAReconciliationBackfill {generation:$generation, ref:$marker_ref})
-SET m.project_id = $project_id, m.needs_reconciliation = $needs_reconciliation
+SET m.project_id = $project_id, m.needs_reconciliation = $needs_reconciliation,
+    m.needs_reconciliation_by_category = $needs_reconciliation_by_category
 WITH m
 CALL {
     WITH m
@@ -362,7 +381,7 @@ def backfill(project: project_context.ProjectContext) -> BackfillState:
         for edge in knowledge.execute(graph, _REFERENCE_EDGES, params):
             key = (edge["owner_ref"], edge["doc_ref"], "references", "")
             rows[key] = {**edge, "attribute": "references", "status": "fresh"}
-        unresolved = 0
+        unresolved_by_category: Counter[str] = Counter()
         verified = {}
         for proposal in _document_proposals(
             project.project_id, ("approved", "auto_applied")
@@ -389,7 +408,12 @@ def backfill(project: project_context.ProjectContext) -> BackfillState:
             ]
             # Reused identical text provides no unique section anchor.
             if len(matches) != 1:
-                unresolved += 1
+                category, separator, _ = doc_ref.removeprefix("document:").partition(
+                    "/"
+                )
+                unresolved_by_category[
+                    unquote(category) if separator else "_unattributed"
+                ] += 1
                 continue
             (match,) = matches
             section = match["section_instance"]
@@ -427,6 +451,7 @@ def backfill(project: project_context.ProjectContext) -> BackfillState:
             }
             for key, row in rows.items()
         ]
+        unresolved = sum(unresolved_by_category.values())
         knowledge.execute(
             graph,
             _WRITE_BACKFILL,
@@ -435,6 +460,9 @@ def backfill(project: project_context.ProjectContext) -> BackfillState:
                 "marker_ref": _marker_ref(project.project_id),
                 "rows": entries,
                 "needs_reconciliation": unresolved,
+                "needs_reconciliation_by_category": json.dumps(
+                    unresolved_by_category, sort_keys=True
+                ),
             },
         )
         return BackfillState(complete=True, needs_reconciliation=unresolved)

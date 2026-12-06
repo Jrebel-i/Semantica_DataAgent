@@ -1735,6 +1735,34 @@
         "title": "CardinalityDeclaration",
         "type": "object"
       },
+      "CategoryCoverage": {
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "denominator": {
+            "default": 0,
+            "title": "Denominator",
+            "type": "integer"
+          },
+          "health": {
+            "$ref": "#/components/schemas/Health"
+          },
+          "reconciled_statement_ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reconciled Statement Ratio"
+          }
+        },
+        "title": "CategoryCoverage",
+        "type": "object"
+      },
       "CategoryView": {
         "properties": {
           "description": {
@@ -2484,6 +2512,63 @@
           "archived"
         ],
         "title": "ConversationView",
+        "type": "object"
+      },
+      "Counts": {
+        "properties": {
+          "conflict": {
+            "default": 0,
+            "title": "Conflict",
+            "type": "integer"
+          },
+          "deferred": {
+            "default": 0,
+            "title": "Deferred",
+            "type": "integer"
+          },
+          "expressed": {
+            "default": 0,
+            "title": "Expressed",
+            "type": "integer"
+          },
+          "kept_in_doc": {
+            "default": 0,
+            "title": "Kept In Doc",
+            "type": "integer"
+          },
+          "no_slot": {
+            "default": 0,
+            "title": "No Slot",
+            "type": "integer"
+          }
+        },
+        "title": "Counts",
+        "type": "object"
+      },
+      "CoverageReport": {
+        "properties": {
+          "categories": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/CategoryCoverage"
+            },
+            "title": "Categories",
+            "type": "object"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id",
+          "generation",
+          "categories"
+        ],
+        "title": "CoverageReport",
         "type": "object"
       },
       "CredentialVersionRequest": {
@@ -6313,6 +6398,48 @@
           }
         },
         "title": "HTTPValidationError",
+        "type": "object"
+      },
+      "Health": {
+        "properties": {
+          "drifted_sections": {
+            "default": 0,
+            "title": "Drifted Sections",
+            "type": "integer"
+          },
+          "missing_evidence": {
+            "default": 0,
+            "title": "Missing Evidence",
+            "type": "integer"
+          },
+          "needs_reconciliation": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Needs Reconciliation"
+          },
+          "sections": {
+            "default": 0,
+            "title": "Sections",
+            "type": "integer"
+          },
+          "stale_overrides": {
+            "default": 0,
+            "title": "Stale Overrides",
+            "type": "integer"
+          },
+          "unscanned_documents": {
+            "default": 0,
+            "title": "Unscanned Documents",
+            "type": "integer"
+          }
+        },
+        "title": "Health",
         "type": "object"
       },
       "HistoricalTicketCreate": {
@@ -14187,6 +14314,89 @@
           }
         ],
         "summary": "Revert"
+      }
+    },
+    "/api/v1/coverage": {
+      "get": {
+        "operationId": "get_coverage_api_v1_coverage_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "generation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Generation"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CoverageReport"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Coverage"
       }
     },
     "/api/v1/discovery/context": {

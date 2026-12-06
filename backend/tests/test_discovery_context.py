@@ -235,6 +235,7 @@ class _BackfillGraph:
         self.recheck_rows: dict[tuple[str, str], list[dict]] = {}
         self.backfilled: dict[tuple[str, str], list[dict]] = {}
         self.markers: dict[tuple[str, str], int] = {}
+        self.category_counts: dict[tuple[str, str], dict[str, int]] = {}
         self.write_queries: list[str] = []
         self.closed = False
 
@@ -246,6 +247,18 @@ def _install_backfill(monkeypatch: pytest.MonkeyPatch, graph: _BackfillGraph) ->
     monkeypatch.setattr(knowledge, "graph", lambda _values: graph)
 
     def execute(_store, query, params):
+        if "AS needs_reconciliation_by_category" in query:
+            key = (params["generation"], _project().project_id)
+            if key not in graph.markers:
+                return []
+            return [
+                {
+                    "needs_reconciliation": graph.markers[key],
+                    "needs_reconciliation_by_category": json.dumps(
+                        graph.category_counts[key]
+                    ),
+                }
+            ]
         if "CREATE CONSTRAINT" in query:
             return []
         if "REFERENCED_BY" in query and "WHERE NOT EXISTS" in query:
@@ -260,6 +273,9 @@ def _install_backfill(monkeypatch: pytest.MonkeyPatch, graph: _BackfillGraph) ->
             key = (params["generation"], params["project_id"])
             graph.backfilled[key] = [dict(row) for row in params["rows"]]
             graph.markers[key] = params["needs_reconciliation"]
+            graph.category_counts[key] = json.loads(
+                params["needs_reconciliation_by_category"]
+            )
             graph.write_queries.append(query)
             return []
         raise AssertionError(query)
@@ -365,6 +381,10 @@ def test_backfill_counts_approved_hints_without_unique_match(
         complete=True, needs_reconciliation=1
     )
     assert graph.markers[key] == 1
+    assert discovery_context.backfill_health(graph, _project()) == (
+        True,
+        {"metrics": 1},
+    )
     assert [row["owner_ref"] for row in graph.backfilled[key]] == [
         "concept:unique-owner"
     ]

@@ -210,6 +210,8 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
         Conversation,
         ConversationShare,
         CorrectionProposal,
+        CoverageScan,
+        CoverageStatement,
         DiscoveryPlan,
         DiscoveryPlanDecision,
         GenerationPointer,
@@ -235,6 +237,23 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
     for plan_id in (removed_plan, kept_plan):
         discovery_plans.record_decision(plan_id, "decision", {"decision": "noop"})
     with sessions().begin() as db:
+        for pid in (project_id, DEFAULT):
+            scope = {
+                "project_id": pid,
+                "generation": "gen",
+                "doc_ref": "document:metrics/test.md",
+                "unit_ref": "unit",
+            }
+            db.add(CoverageScan(**scope))
+            db.add(
+                CoverageStatement(
+                    **scope,
+                    category="metrics",
+                    statement_key="statement",
+                    disposition="no_slot",
+                    evidence={},
+                )
+            )
         db.add_all(
             [
                 SkillSecret(
@@ -327,6 +346,12 @@ def test_deletion_removes_project_data_but_keeps_tokens_and_audit(client, monkey
 
     with sessions()() as db:
         assert db.get(Project, project_id) is None
+        for pid, remains in ((project_id, False), (DEFAULT, True)):
+            key = (pid, "gen", "document:metrics/test.md", "unit")
+            assert (db.get(CoverageScan, key) is not None) == remains
+            assert (
+                db.get(CoverageStatement, (*key, "statement")) is not None
+            ) == remains
         assert db.get(DiscoveryPlan, removed_plan) is None
         assert db.get(DiscoveryPlanDecision, (removed_plan, "decision")) is None
         assert db.get(DiscoveryPlan, kept_plan) is not None

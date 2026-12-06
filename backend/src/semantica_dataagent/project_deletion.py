@@ -29,6 +29,8 @@ from .db import (
     Conversation,
     ConversationShare,
     CorrectionProposal,
+    CoverageScan,
+    CoverageStatement,
     DiscoveryCandidate,
     DiscoveryPlan,
     DiscoveryPlanDecision,
@@ -251,6 +253,10 @@ def _delete_database(project_id: str, settings: dict) -> None:
         db.query(DiscoveryCandidate).filter(
             DiscoveryCandidate.project_id == project_id
         ).delete(synchronize_session=False)
+        for model in (CoverageStatement, CoverageScan):
+            db.query(model).filter_by(project_id=project_id).delete(
+                synchronize_session=False
+            )
         plans = db.query(DiscoveryPlan.id).filter(
             DiscoveryPlan.project_id == project_id
         )

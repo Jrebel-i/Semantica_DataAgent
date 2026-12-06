@@ -647,6 +647,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Coverage */
+        get: operations["get_coverage_api_v1_coverage_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/discovery/context": {
         parameters: {
             query?: never;
@@ -2815,6 +2832,18 @@ export interface components {
             /** Ref */
             ref: string;
         };
+        /** CategoryCoverage */
+        CategoryCoverage: {
+            counts?: components["schemas"]["Counts"];
+            /**
+             * Denominator
+             * @default 0
+             */
+            denominator: number;
+            health?: components["schemas"]["Health"];
+            /** Reconciled Statement Ratio */
+            reconciled_statement_ratio?: number | null;
+        };
         /** CategoryView */
         CategoryView: {
             /** Description */
@@ -3066,6 +3095,45 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** Counts */
+        Counts: {
+            /**
+             * Conflict
+             * @default 0
+             */
+            conflict: number;
+            /**
+             * Deferred
+             * @default 0
+             */
+            deferred: number;
+            /**
+             * Expressed
+             * @default 0
+             */
+            expressed: number;
+            /**
+             * Kept In Doc
+             * @default 0
+             */
+            kept_in_doc: number;
+            /**
+             * No Slot
+             * @default 0
+             */
+            no_slot: number;
+        };
+        /** CoverageReport */
+        CoverageReport: {
+            /** Categories */
+            categories: {
+                [key: string]: components["schemas"]["CategoryCoverage"];
+            };
+            /** Generation */
+            generation: string;
+            /** Project Id */
+            project_id: string;
         };
         /** CredentialVersionRequest */
         CredentialVersionRequest: {
@@ -4382,6 +4450,36 @@ export interface components {
         HTTPValidationError: {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
+        };
+        /** Health */
+        Health: {
+            /**
+             * Drifted Sections
+             * @default 0
+             */
+            drifted_sections: number;
+            /**
+             * Missing Evidence
+             * @default 0
+             */
+            missing_evidence: number;
+            /** Needs Reconciliation */
+            needs_reconciliation?: number | null;
+            /**
+             * Sections
+             * @default 0
+             */
+            sections: number;
+            /**
+             * Stale Overrides
+             * @default 0
+             */
+            stale_overrides: number;
+            /**
+             * Unscanned Documents
+             * @default 0
+             */
+            unscanned_documents: number;
         };
         /** HistoricalTicketCreate */
         HistoricalTicketCreate: {
@@ -7762,6 +7860,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProposalView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_coverage_api_v1_coverage_get: {
+        parameters: {
+            query?: {
+                category?: string | null;
+                generation?: string | null;
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CoverageReport"];
                 };
             };
             /** @description Validation Error */

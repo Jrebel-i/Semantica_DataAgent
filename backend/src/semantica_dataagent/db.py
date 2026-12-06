@@ -539,6 +539,30 @@ class DiscoveryPlanDecision(Base):
     gate_report: Mapped[dict] = mapped_column(JSON)
 
 
+class CoverageScan(Base):
+    """A complete observation of one reconciliation input in a generation."""
+
+    __tablename__ = "coverage_scans"
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    generation: Mapped[str] = mapped_column(primary_key=True)
+    doc_ref: Mapped[str] = mapped_column(primary_key=True)
+    unit_ref: Mapped[str] = mapped_column(primary_key=True)
+    observed_at_ns: Mapped[int] = mapped_column(default=0, server_default="0")
+    complete: Mapped[bool] = mapped_column(default=True, server_default="1")
+
+
+class CoverageStatement(Base):
+    __tablename__ = "coverage_statements"
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    generation: Mapped[str] = mapped_column(primary_key=True)
+    doc_ref: Mapped[str] = mapped_column(primary_key=True)
+    unit_ref: Mapped[str] = mapped_column(primary_key=True)
+    statement_key: Mapped[str] = mapped_column(primary_key=True)
+    category: Mapped[str]
+    disposition: Mapped[str]
+    evidence: Mapped[dict] = mapped_column(JSON)
+
+
 class CorrectionProposal(Base):
     __tablename__ = "correction_proposals"
     __table_args__ = (
