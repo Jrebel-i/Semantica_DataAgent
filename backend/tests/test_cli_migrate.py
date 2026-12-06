@@ -1622,3 +1622,31 @@ def test_correction_digest_migration_round_trip(database):
         assert db.execute(
             "SELECT expected_digest FROM correction_proposals"
         ).fetchone() == (None,)
+
+
+def test_generated_origin_migration_round_trip(database):
+    config = _config(database)
+    _assert_single_alembic_head(config)
+    command.upgrade(config, "0074")
+    with sqlite3.connect(database) as db:
+        db.execute(
+            """INSERT INTO builds (id, status, started_at, counts, source_manifest)
+               VALUES (643, 'succeeded', '2026-01-01', '{}', '{"manual.md": {}}')"""
+        )
+
+    for migrate, revision, new_column in (
+        (command.upgrade, "0077", True),
+        (command.downgrade, "0074", False),
+        (command.upgrade, "head", True),
+    ):
+        migrate(config, revision)
+        with sqlite3.connect(database) as db:
+            columns = {row[1] for row in db.execute("PRAGMA table_info(builds)")}
+            assert ("generated_origin_manifest" in columns) is new_column
+            assert db.execute(
+                "SELECT status, source_manifest FROM builds WHERE id = 643"
+            ).fetchone() == ("succeeded", '{"manual.md": {}}')
+            if new_column:
+                assert db.execute(
+                    "SELECT generated_origin_manifest FROM builds WHERE id = 643"
+                ).fetchone() == (None,)

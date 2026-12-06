@@ -2139,7 +2139,9 @@ class SourceUpload(BaseModel):
 
 
 class SourceCommit(BaseModel):
-    commit: str
+    commit: str | None
+    skipped_generated: list[str] = []
+    message: str | None = None
 
 
 class SourcePreview(BaseModel):
@@ -2263,7 +2265,11 @@ def validate_source_gap(body, project_id):
             raise HTTPException(422, "Confirmed knowledge gap not found in project")
 
 
-@app.post("/api/v1/source/upload", response_model=SourceCommit)
+@app.post(
+    "/api/v1/source/upload",
+    response_model=SourceCommit,
+    response_model_exclude_unset=True,
+)
 def upload_sources(
     body: SourceUpload,
     scope: Annotated[
@@ -2305,6 +2311,32 @@ def upload_sources(
         if name.endswith(".md")
     }
     with source_repository(scope.project_id) as root:
+        documents, skipped_generated = upload_extraction.filter_generated_upload(
+            scope.project_id, documents, requester.id
+        )
+        if skipped_generated:
+            skipped_paths = set(skipped_generated)
+            kept_files = {
+                name: data
+                for name, data in files.items()
+                if (target / source.relative(name)).as_posix() not in skipped_paths
+            }
+            if not kept_files:
+                return SourceCommit(
+                    commit=None,
+                    skipped_generated=skipped_generated,
+                    message="派生附件已跳过",
+                )
+            if body.replace:
+                # A skipped upload must not overwrite or delete an existing file.
+                for path in skipped_generated:
+                    relative_path = source.relative(path)
+                    existing = source.safe(root, relative_path)
+                    if existing.is_file():
+                        kept_files[relative_path.relative_to(target).as_posix()] = (
+                            existing.read_bytes()
+                        )
+            files = kept_files
         journal_prepared = False
         if documents:
             category_base = source.relative(category_root)
@@ -2353,6 +2385,12 @@ def upload_sources(
     except Exception:
         logging.getLogger(__name__).exception(
             "Could not register automatic build for project %s", scope.project_id
+        )
+    if skipped_generated:
+        return SourceCommit(
+            commit=commit,
+            skipped_generated=skipped_generated,
+            message="派生附件已跳过",
         )
     return SourceCommit(commit=commit)
 

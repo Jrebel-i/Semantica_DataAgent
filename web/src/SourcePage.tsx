@@ -9,6 +9,7 @@ import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
 import { UploadProgress } from "./UploadProgress";
 
 type Version = components["schemas"]["SourceHistory"];
+type SourceCommit = components["schemas"]["SourceCommit"];
 type SourceStatus = components["schemas"]["ProjectSourceStatus"];
 type AutoBuildView = components["schemas"]["AutoBuildView"];
 type Tree = { directories: Record<string, Tree>; files: string[] };
@@ -350,7 +351,7 @@ function ProjectSourcePage({
   const [after, setAfter] = useState("");
   const [diff, setDiff] = useState("");
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState("");
+  const [uploadResult, setUploadResult] = useState<SourceCommit | null>(null);
   const [documentUpload, setDocumentUpload] = useState<{
     paths: string[];
     truncated: boolean;
@@ -559,20 +560,21 @@ function ProjectSourcePage({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: approved.body,
-      })) as { commit: string };
+      })) as SourceCommit;
       setError("");
+      const skipped = new Set(result.skipped_generated);
       const markdown = [
         ...preview.added,
         ...preview.overwritten,
         ...preview.unchanged,
-      ].filter((path) => path.endsWith(".md"));
+      ].filter((path) => path.endsWith(".md") && !skipped.has(path));
       setDocumentUpload(
         markdown.length || preview.truncated
           ? { paths: markdown, truncated: preview.truncated }
           : null,
       );
       setUploadSequence((value) => value + 1);
-      setSuccess(result.commit);
+      setUploadResult(result);
       setPreview(null);
       approvedPreview.current = null;
       setUploadOpen(false);
@@ -719,11 +721,16 @@ function ProjectSourcePage({
       )}
       {error && <Alert type="error" title={error} />}
       {buildNotice && <Alert type="success" title={buildNotice} />}
-      {success && <Alert type="success" title={`${t.uploaded}: ${success}`} />}
-      {success && documentUpload && (
+      {uploadResult?.message && (
+        <Alert type="info" title={uploadResult.message} />
+      )}
+      {uploadResult?.commit && (
+        <Alert type="success" title={`${t.uploaded}: ${uploadResult.commit}`} />
+      )}
+      {uploadResult?.commit && documentUpload && (
         <UploadProgress
           key={uploadSequence}
-          commit={success}
+          commit={uploadResult.commit}
           paths={documentUpload.paths}
           truncated={documentUpload.truncated}
           project={project}

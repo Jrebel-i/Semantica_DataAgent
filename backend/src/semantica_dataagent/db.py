@@ -314,6 +314,7 @@ class Build(Base):
     dimension_tables: Mapped[str | None]
     generated_files: Mapped[str | None]
     source_manifest: Mapped[str | None]
+    generated_origin_manifest: Mapped[str | None]
     document_changes: Mapped[str | None]
     stale_overrides: Mapped[str] = mapped_column(default="[]", server_default="[]")
     entity_hashes: Mapped[str | None]

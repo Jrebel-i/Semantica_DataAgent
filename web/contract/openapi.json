@@ -10643,8 +10643,34 @@
       "SourceCommit": {
         "properties": {
           "commit": {
-            "title": "Commit",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Commit"
+          },
+          "message": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Message"
+          },
+          "skipped_generated": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped Generated",
+            "type": "array"
           }
         },
         "required": [

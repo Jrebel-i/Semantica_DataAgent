@@ -20,6 +20,7 @@ from sqlalchemy.dialects.sqlite import insert
 
 from . import discovery_doc_source, knowledge, project_context
 from .api_time import UtcDatetime
+from .audit_log import record_audit_event
 from .db import (
     Build,
     CorrectionBatchBuild,
@@ -73,6 +74,39 @@ class JobView(BaseModel):
 
 class RecoveryResult(BaseModel):
     queued: int
+
+
+def filter_generated_upload(
+    project_id: str, documents: dict[str, bytes], requester_id: str
+) -> tuple[dict[str, bytes], list[str]]:
+    if not documents:
+        return {}, []
+    origins = knowledge.published_generated_origins(project_id).get("origins", ())
+    hashes = {origin["canonical_byte_hash"] for origin in origins}
+    source_keys = {origin["source_key"] for origin in origins}
+    derived_paths = {origin["derived_path"] for origin in origins}
+    derived_suffixes = tuple(f"/{path}" for path in derived_paths if "/" in path)
+    accepted, skipped = {}, []
+    for path, data in documents.items():
+        if hashes and knowledge.canonical_markdown_hash(data) in hashes:
+            skipped.append(path)
+        else:
+            accepted[path] = data
+            if (
+                path in source_keys
+                or path in derived_paths
+                or path.endswith(derived_suffixes)
+            ):
+                record_audit_event(
+                    actor=requester_id,
+                    action="generated_document_path_reused",
+                    target_type="project",
+                    target_id=project_id,
+                    details={
+                        "path_sha256": hashlib.sha256(path.encode("utf-8")).hexdigest()
+                    },
+                )
+    return accepted, skipped
 
 
 def record_upload(
@@ -271,6 +305,7 @@ def prepare_upload(
     """Write the upload intent under the source repository lock, before Git changes."""
     journal = root / ".git" / _UPLOAD_JOURNAL
     intent = {
+        "generated_origins_checked": True,
         "parent": _head(root),
         "created_at": datetime.now(UTC).isoformat(),
         "project_id": project_id,
@@ -283,6 +318,10 @@ def prepare_upload(
     }
     if journal.exists():
         raise ValueError("A previous Markdown upload still needs reconciliation")
+    _write_upload_journal(journal, intent)
+
+
+def _write_upload_journal(journal: Path, intent: dict) -> None:
     temp = journal.with_suffix(".new")
     temp.write_text(json.dumps(intent), encoding="utf-8")
     temp.replace(journal)
@@ -312,7 +351,8 @@ def reconcile_upload(root: Path, project_id: str, commit: str | None = None) -> 
         return
     if intent["project_id"] != project_id:
         raise ValueError("Markdown upload journal belongs to another project")
-    if commit is None:
+    verify_commit = commit is None
+    if verify_commit:
         head = _head(root)
         parent = intent["parent"]
         if head is None or head == parent:
@@ -351,7 +391,11 @@ def reconcile_upload(root: Path, project_id: str, commit: str | None = None) -> 
         ):
             journal.unlink()
             return
-        for path, digest in intent["documents"].items():
+    documents = intent["documents"]
+    legacy = not intent.get("generated_origins_checked")
+    if legacy or verify_commit:
+        blobs = {}
+        for path, digest in documents.items():
             try:
                 blob = git(root, "show", f"{commit}:{path}")
             except ValueError:
@@ -359,10 +403,20 @@ def reconcile_upload(root: Path, project_id: str, commit: str | None = None) -> 
             if hashlib.sha256(blob).hexdigest() != digest:
                 journal.unlink()
                 return
+            if legacy:
+                blobs[path] = blob
+        if legacy:
+            accepted, _ = filter_generated_upload(
+                project_id, blobs, intent["requester_id"]
+            )
+            documents = {path: documents[path] for path in accepted}
+            intent["documents"] = documents
+            intent["generated_origins_checked"] = True
+            _write_upload_journal(journal, intent)
     _record_hashes(
         intent["project_id"],
         commit,
-        intent["documents"],
+        documents,
         intent["requester_id"],
         created_at=datetime.fromisoformat(intent["created_at"])
         if "created_at" in intent
