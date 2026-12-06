@@ -423,27 +423,17 @@ def test_metric_with_invalid_sql_cannot_generate_definition_or_markdown(source):
 
 
 @pytest.mark.parametrize(
-    ("key", "dialect", "concepts", "reason"),
+    ("key", "dialect", "concepts"),
     [
-        (
-            METRIC_KEY,
-            "ANSI_SQL",
-            {SLUG: {"name": "航班预订"}},
-            "方言暂不支持生成指标定义",
-        ),
-        (
-            METRIC_KEY,
-            "OSSIE_SQL_2026",
-            {SLUG: {"name": "航班预订"}},
-            "方言暂不支持生成指标定义",
-        ),
-        (METRIC_KEY, None, {SLUG: {"name": "航班预订"}}, "方言暂不支持生成指标定义"),
-        (METRIC_KEY, "hive", {}, REF),
-        ("Booking count", "hive", {SLUG: {"name": "航班预订"}}, "slug"),
+        (METRIC_KEY, "ANSI_SQL", {SLUG: {"name": "航班预订"}}),
+        (METRIC_KEY, "OSSIE_SQL_2026", {SLUG: {"name": "航班预订"}}),
+        (METRIC_KEY, None, {SLUG: {"name": "航班预订"}}),
+        (METRIC_KEY, "hive", {}),
+        ("Booking count", "hive", {SLUG: {"name": "航班预订"}}),
     ],
 )
-def test_invalid_metric_definition_keeps_searchable_markdown(
-    source, key, dialect, concepts, reason
+def test_legacy_document_metric_is_materialized_and_markdown_is_preserved(
+    source, key, dialect, concepts
 ):
     entry = {
         "name": METRIC["name"],
@@ -453,10 +443,16 @@ def test_invalid_metric_definition_keeps_searchable_markdown(
     if dialect is not None:
         entry["dialect"] = dialect
     result = apply(source, {"concepts": concepts, "metrics": {key: entry}})
-    assert all(r.kind != "metric_definition" for r in result.records)
-    (stale,) = result.stale_overrides
-    assert stale["kind"] == "metric" and stale["key"] == key
-    assert reason in stale["reason"]
+    (metric,) = (r.data for r in result.records if r.kind == "metric_definition")
+    assert result.stale_overrides == []
+    assert result.materialized_metrics == {key: metric["ref"]}
+    assert metric["expression"] == entry["expression"]
+    assert metric["dialect"] == (dialect or "")
+    if key == "Booking count":
+        assert metric["ref"].startswith("metric:legacy:")
+        assert metric["legacy_key"] == key
+    else:
+        assert metric["ref"] == METRIC_REF
     (document,) = (r for r in result.records if r.kind == "document")
     expected = LEGACY_MARKDOWN.replace(
         "- 方言：hive\n", f"- 方言：{dialect}\n" if dialect else ""
@@ -499,7 +495,7 @@ def test_legacy_overrides_match_baseline_records_counts_and_markdown(source):
         records,
     )
     path = overrides.OVERRIDE_RELATIVE_PATH
-    assert result.records == [
+    assert [r for r in result.records if r.kind != "metric_definition"] == [
         *(
             Record(r.kind, {**r.data, "comment": "legacy"}, "tables.json", None, [path])
             for r in records
@@ -518,7 +514,7 @@ def test_legacy_overrides_match_baseline_records_counts_and_markdown(source):
             [path],
         ),
     ]
-    assert result.records[-1].data["content"].encode() == LEGACY_MARKDOWN.encode()
+    assert result.materialized_metrics == {METRIC_KEY: METRIC_REF}
     assert result.stale_overrides == [
         {
             "kind": "table",
@@ -885,3 +881,25 @@ def test_existing_metric_evidence_patch_preserves_existing_link(source, monkeypa
         "source": "overrides",
         "evidence": patch["metrics"][METRIC_KEY]["evidence"],
     }
+
+
+@pytest.mark.parametrize("concept_slug", [None, "absent-concept", SLUG])
+def test_document_metric_is_also_materialized(source, concept_slug):
+    entry = {**METRIC, "description": "预订总数"}
+    if concept_slug:
+        entry["concept_ref"] = concept_slug
+    result = apply(
+        source,
+        {"concepts": {SLUG: {"name": "航班预订"}}, "metrics": {METRIC_KEY: entry}},
+    )
+    (metric,) = (r.data for r in result.records if r.kind == "metric_definition")
+    assert metric["ref"] == METRIC_REF
+    assert metric["name"] == METRIC["name"]
+    assert metric["description"] == "预订总数"
+    assert metric.get("concept_ref") == (
+        f"concept:{concept_slug}" if concept_slug else None
+    )
+    assert result.materialized_metrics == (
+        {METRIC_KEY: METRIC_REF} if concept_slug != SLUG else {}
+    )
+    assert result.stale_overrides == []

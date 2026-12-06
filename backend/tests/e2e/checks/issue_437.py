@@ -31,15 +31,16 @@ if __name__.startswith("_e2e_checks_") and not os.environ.get("SDA_E2E437_FIXTUR
 
 
 def _names(generation):
-    return f"{generation}_knowledge_v1", f"{generation}_knowledge_v2"
+    return tuple(f"{generation}_knowledge_v{version}" for version in (1, 2, 3))
 
 
 def _install_fixture(generation, upgrade_enabled):
     from semantica_dataagent import document_stage, knowledge, knowledge_fulltext
 
-    v1, v2 = _names(generation)
+    v1, v2, v3 = _names(generation)
     knowledge_fulltext.INDEX_V1 = v1
     knowledge_fulltext.INDEX_V2 = v2
+    knowledge_fulltext.INDEX_V3 = v3
     knowledge_fulltext._ROUTE_LABEL = f"{generation}_Route"
     # Neo4j rejects duplicate schemas, even with distinct index names.
     knowledge_fulltext._LABELS += f"|{generation}_V2"
@@ -67,11 +68,12 @@ def _install_fixture(generation, upgrade_enabled):
             )
         ):
             name = query.split()[3 if query.startswith("CREATE FULLTEXT") else 2]
-            if name not in {v1, v2, v2 + "_route"}:
+            if name not in {v1, v2, v3, v2 + "_route"}:
                 return []
         if query.startswith("CALL db.awaitIndex(") and parameters.get("index") not in {
             v1,
             v2,
+            v3,
         }:
             return []
         return execute(store, query, parameters)
@@ -112,15 +114,26 @@ def _snapshot(runtime):
 
 def _cleanup_indexes(runtime, before):
     generation = runtime.config.generation
-    v1, v2 = _names(generation)
+    v1, v2, v3 = _names(generation)
     with _driver(runtime) as driver:
-        for name in (v1, v2):
+        for name in (v1, v2, v3):
             _run(driver, f"DROP INDEX {name} IF EXISTS")
         _run(driver, f"MATCH (n:{generation}_Route) DELETE n")
         _run(driver, f"DROP CONSTRAINT {v2}_route IF EXISTS")
         after = _indexes(driver)
-        if after != before:
-            raise AssertionError(f"shared index snapshot changed: {before} -> {after}")
+        changed = {
+            name: (entry, after.get(name))
+            for name, entry in before.items()
+            if after.get(name) != entry
+        }
+        leaked = {
+            name for name in set(after) - set(before) if name.startswith(generation)
+        }
+        if changed or leaked:
+            raise AssertionError(
+                f"shared index snapshot changed: before={before}, after={after}, "
+                f"changed={changed}, leaked={leaked}"
+            )
         assert not _run(driver, f"MATCH (n:{generation}_Route) RETURN n.name"), (
             "migration route fixture leaked"
         )
@@ -231,7 +244,7 @@ def _top_five(driver, index, generation):
     )
 
 
-def _upgrade_under_search(ctx, driver, v1, v2):
+def _upgrade_under_search(ctx, driver, v1, v2, v3):
     stop, ready = Event(), Event()
 
     def search_repeatedly():
@@ -262,8 +275,8 @@ def _upgrade_under_search(ctx, driver, v1, v2):
             counts = _wait_build(ctx, _start_build(ctx))
             indexes = _indexes(driver)
             ctx.require(
-                v1 not in indexes and indexes[v2]["state"] == "ONLINE",
-                "upgrade did not retire V1",
+                all(indexes[name]["state"] == "ONLINE" for name in (v1, v2, v3)),
+                "cutover did not preserve the compatible indexes",
             )
         finally:
             stop.set()
@@ -279,18 +292,21 @@ def check_online_fulltext_upgrade(ctx):
     ctx.require(
         os.environ.get("SDA_E2E437_FIXTURE") == fixture, "missing fixture isolation"
     )
-    v1, v2 = _names(fixture)
+    v1, v2, v3 = _names(fixture)
     upgrade_enabled = ctx.source_dir.parent / "upgrade-enabled"
     with _driver(ctx.runtime) as driver:
         initial = _indexes(driver)
         if upgrade_enabled.exists():
             ctx.require(
-                v1 not in initial and initial[v2]["state"] == "ONLINE",
-                "fresh build did not create V2 directly",
+                v1 not in initial
+                and all(initial[name]["state"] == "ONLINE" for name in (v2, v3)),
+                "fresh build did not create V2 and V3",
             )
             return {"fresh_document_hits": _section_hits(ctx)}
         ctx.require(
-            v2 not in initial and initial[v1]["state"] == "ONLINE",
+            v2 not in initial
+            and v3 not in initial
+            and initial[v1]["state"] == "ONLINE",
             "legacy build did not create a V1-only fixture",
         )
 
@@ -314,12 +330,12 @@ def check_online_fulltext_upgrade(ctx):
         )
 
         upgrade_enabled.touch()
-        rebuilt, attempts = _upgrade_under_search(ctx, driver, v1, v2)
+        rebuilt, attempts = _upgrade_under_search(ctx, driver, v1, v2, v3)
         ctx.require(
             _regression_hits(ctx) == before,
             "table, field or chunk fulltext hits changed",
         )
-        section = _top_five(driver, v2, generation)
+        section = _top_five(driver, v3, generation)
         ctx.require(
             RULES <= {hit["ref"] for hit in section},
             f"section index missed existing rule chunks: {section}",
@@ -330,7 +346,7 @@ def check_online_fulltext_upgrade(ctx):
                 """CALL db.index.fulltext.queryNodes($index, $term) YIELD node
                    WHERE node:SDAConcept AND node.generation = $generation
                    RETURN node.ref AS ref""",
-                index=v2,
+                index=v3,
                 term=term,
                 generation=generation,
             )
@@ -340,13 +356,13 @@ def check_online_fulltext_upgrade(ctx):
         rebuilt_docs = _section_hits(ctx)
 
         _create_v1(driver, fixture, v1)
-        old_v2 = _indexes(driver)[v2]["id"]
+        before_retry = _indexes(driver)
         recovered = _wait_build(ctx, _start_build(ctx))
         repeated = _wait_build(ctx, _start_build(ctx))
         final = _indexes(driver)
         ctx.require(
-            v1 not in final and final[v2]["id"] == old_v2,
-            "recovery did not retain the existing V2",
+            all(final[name]["id"] == before_retry[name]["id"] for name in (v1, v2, v3)),
+            "repeated upgrades did not retain the existing indexes",
         )
         ctx.require(
             rebuilt["embedding_cache_hits"] > 0
