@@ -91,10 +91,10 @@
     "ConceptOverride": {
       "type": "object",
       "properties": {
+        "deprecated": { "type": "boolean" },
         "name": { "$ref": "#/$defs/NonEmptyString" },
         "description": { "type": "string" },
         "synonyms": { "$ref": "#/$defs/StringList" },
-        "deprecated": { "type": "boolean" },
         "deprecated_reason": { "type": "string" },
         "replaced_by": { "type": "string" },
         "evidence": {
@@ -227,9 +227,9 @@
     "MetricOverride": {
       "type": "object",
       "properties": {
+        "deprecated": { "type": "boolean" },
         "name": { "$ref": "#/$defs/NonEmptyString" },
         "description": { "type": "string" },
-        "deprecated": { "type": "boolean" },
         "deprecated_reason": { "type": "string" },
         "replaced_by": { "type": "string" },
         "evidence": {

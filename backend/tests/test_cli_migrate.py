@@ -1527,3 +1527,31 @@ def test_migrate_0053_turn_attachments_and_conversation_shares(database):
 
     command.upgrade(cfg, "0053")
     assert _schema_version(database) == "0053"
+
+
+def test_discovery_plan_migration_round_trip(database):
+    config = _config(database)
+    _assert_single_alembic_head(config)
+    revision = ScriptDirectory.from_config(config).get_revision("0073")
+    assert revision is not None and isinstance(revision.down_revision, str)
+    previous = revision.down_revision
+    command.upgrade(config, previous)
+    with sqlite3.connect(database) as db:
+        db.execute("INSERT INTO settings (key, value) VALUES ('plan-test', 'kept')")
+    for migrate, target, expected_columns in (
+        (command.upgrade, revision.revision, True),
+        (command.downgrade, previous, False),
+        (command.upgrade, "head", True),
+    ):
+        migrate(config, target)
+        with sqlite3.connect(database) as db:
+            plans = db.execute("PRAGMA table_info(discovery_plans)").fetchall()
+            decisions = db.execute(
+                "PRAGMA table_info(discovery_plan_decisions)"
+            ).fetchall()
+            proposals = db.execute("PRAGMA table_info(correction_proposals)").fetchall()
+            assert bool(plans) == bool(decisions) == expected_columns
+            assert ("plan_id" in {row[1] for row in proposals}) == expected_columns
+            assert db.execute(
+                "SELECT value FROM settings WHERE key='plan-test'"
+            ).fetchone() == ("kept",)

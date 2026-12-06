@@ -227,6 +227,8 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/documents/extraction-jobs/recover"): "project:knowledge.publish",
     ("POST", "/api/v1/source/upload"): "project:knowledge.edit",
     ("POST", "/api/v1/source/upload/preview"): "project:knowledge.edit",
+    ("GET", "/api/v1/discovery/plans/{plan_id}"): "project:correction.review",
+    ("POST", "/api/v1/discovery/plans/{plan_id}/approve"): "project:correction.review",
     ("GET", "/api/v1/corrections"): "project:correction.review",
     ("GET", "/api/v1/corrections/{proposal_id}"): "project:correction.review",
     ("POST", "/api/v1/corrections"): "project:correction.submit",

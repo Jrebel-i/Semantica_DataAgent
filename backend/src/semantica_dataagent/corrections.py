@@ -34,6 +34,8 @@ from .clarification import _owned_conversation
 from .db import (
     Conversation,
     CorrectionProposal,
+    DiscoveryPlan,
+    DiscoveryPlanDecision,
     EntityHealthStatus,
     KnowledgeGap,
     MetadataOverride,
@@ -51,10 +53,15 @@ from .knowledge_synthesizer import (
     markdown_root_for_project,
     merge_override_entries,
     override_coverage,
+    route_decision,
     unified_diff_text,
 )
 from .mcp_context import bind_mcp_context, current_conversation_id, current_requester
-from .project_api import project_permission_scope, project_scope
+from .project_api import (
+    project_permission_scope,
+    project_scope,
+    require_project_permission,
+)
 from .project_context import add_queued_build
 from .semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
@@ -786,6 +793,7 @@ def _feedback_withdrawal_allows_retry(
         )
 
 
+# Discovery plan linkage is independent of correction batch and deletion handling.
 def propose_in_project(
     project_id: str,
     target: Text,
@@ -800,10 +808,16 @@ def propose_in_project(
     extra_gate_report: dict[str, Any] | None = None,
     evidence: dict[str, Any] | None = None,
     proposal_id: str | None = None,
+    plan_id: str | None = None,
     knowledge_gap_id: str | None = None,
 ) -> dict:
     """Propose replacement content, a new Markdown document, or a structured semantic override inside one project."""
     requester = current_requester()
+    if plan_id is not None:
+        with sessions()() as db:
+            plan = db.get(DiscoveryPlan, plan_id)
+            if source != "discovery" or plan is None or plan.project_id != project_id:
+                raise ValueError("Discovery plan not found in project")
     if knowledge_gap_id is not None:
         with sessions()() as db:
             gap = db.get(KnowledgeGap, knowledge_gap_id)
@@ -1076,6 +1090,14 @@ def propose_in_project(
                 continue
             if resolved_kind in {"override", "ossie"}:
                 part = legacy_target_to_patch(part_target, part_text)
+        if not part_report.get("routing"):
+            destination = "md" if resolved_kind == "document" else "ontology"
+            part_report["routing"] = route_decision(
+                "knowledge_gap" if knowledge_gap_id else source,
+                "explicit_target",
+                destination,
+                reason,
+            )
         part_report["evidence"] = {
             "source_type": source,
             "summary_reason": reason,
@@ -1092,6 +1114,14 @@ def propose_in_project(
                 existing = _enqueued_evolution_proposal(project_id, proposal_id)
                 if existing is not None:
                     return existing
+            if plan_id is not None:
+                prior = db.get(CorrectionProposal, proposal_id)
+                if (
+                    prior is not None
+                    and prior.project_id == project_id
+                    and prior.plan_id == plan_id
+                ):
+                    return _already_enqueued(prior)
             author = _token_name(db, requester.id)
             for part_id, part_target, part, part_text, part_diff, part_report in parts:
                 if part is not None and resolved_kind == "override":
@@ -1142,6 +1172,7 @@ def propose_in_project(
                     part is not None
                     and _ontology_patch(resolved_kind, part)
                     and knowledge_gap_id is None
+                    and plan_id is None
                     and _ontology_route_enabled(db, project_id)
                     and _pure_ontology_addition(part, base_doc, published, schema)
                     and _within_ontology_quota(
@@ -1168,6 +1199,7 @@ def propose_in_project(
                     status="pending",
                     approval_tier="auto" if batch_id else "manual",
                     batch_id=batch_id,
+                    plan_id=plan_id,
                     source=source,
                     target_kind=resolved_kind,
                     source_path=(
@@ -1398,6 +1430,7 @@ class ProposalView(BaseModel):
     auto_applied: bool = False
     approval_origin: Literal["human", "auto_l1"] | None = None
     batch_id: str | None = None
+    plan_id: str | None = None
     source: str = "manual"
     target_kind: str = "document"
     destination_kind: DestinationKind = "knowledge_doc"
@@ -1568,6 +1601,7 @@ def list_proposals(
     scope: Annotated[project_context.ProjectContext, Depends(project_scope)],
     source: Annotated[ProposalSource | None, Query()] = None,
     destination_kind: Annotated[DestinationKind | None, Query()] = None,
+    plan_id: Annotated[str | None, Query()] = None,
 ):
     with sessions()() as db:
         query = db.query(CorrectionProposal).filter(
@@ -1575,6 +1609,8 @@ def list_proposals(
         )
         if source is not None:
             query = query.filter(CorrectionProposal.source == source)
+        if plan_id is not None:
+            query = query.filter(CorrectionProposal.plan_id == plan_id)
         views = [
             ProposalView.model_validate(row)
             for row in query.order_by(CorrectionProposal.created_at.desc()).all()
@@ -1933,6 +1969,7 @@ def _merged_gate_report_json(
                     "l2_gate",
                     "provenance",
                     "discovery_evidence",
+                    "routing",
                     "evidence",
                 ):
                     if preserved_key in existing:
@@ -2457,6 +2494,121 @@ def approve(
         if approval_eval and any(v is not None for v in approval_eval.values())
         else None,
     )
+
+
+# Discovery plan review uses the existing per-proposal state machine.
+class DiscoveryPlanView(BaseModel):
+    id: str
+    project_id: str
+    event_id: str
+    generation: str
+    document_ref: str
+    status: Literal["pending", "partial", "completed"]
+    counts: dict[str, int]
+    proposal_ids: list[str]
+    gate_reports: list[dict[str, Any]]
+
+
+class DiscoveryPlanApproval(BaseModel):
+    plan: DiscoveryPlanView
+    errors: dict[str, Any]
+
+
+@router.get("/api/v1/discovery/plans/{plan_id}", response_model=DiscoveryPlanView)
+def get_discovery_plan(
+    plan_id: str,
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("correction.review", allow_frozen=True)),
+    ],
+) -> DiscoveryPlanView:
+    with sessions()() as db:
+        plan = db.get(DiscoveryPlan, plan_id)
+        if plan is None or plan.project_id != scope.project_id:
+            raise HTTPException(404, "Discovery plan not found")
+        rows = db.execute(
+            select(CorrectionProposal.id, CorrectionProposal.status)
+            .where(
+                CorrectionProposal.project_id == scope.project_id,
+                CorrectionProposal.plan_id == plan_id,
+            )
+            .order_by(CorrectionProposal.created_at, CorrectionProposal.id)
+        ).all()
+        reports = list(
+            db.scalars(
+                select(DiscoveryPlanDecision.gate_report)
+                .where(DiscoveryPlanDecision.plan_id == plan_id)
+                .order_by(DiscoveryPlanDecision.id)
+            )
+        )
+        counts: dict[str, int] = {}
+        for row in rows:
+            counts[row.status] = counts.get(row.status, 0) + 1
+        for report in reports:
+            if report["decision"] == "rejected":
+                counts["gate_rejected"] = counts.get("gate_rejected", 0) + 1
+            elif report["decision"] == "deduplicated":
+                action = report["evidence"]["reconciliation"]["action"]
+                key = action if action in {"noop", "retain"} else "deduplicated"
+                counts[key] = counts.get(key, 0) + 1
+        unfinished = (
+            counts.get("pending", 0)
+            + counts.get("applying", 0)
+            + counts.get("reverting", 0)
+        )
+        status = (
+            "completed"
+            if not unfinished
+            else "partial"
+            if unfinished < len(rows)
+            else "pending"
+        )
+        return DiscoveryPlanView(
+            id=plan.id,
+            project_id=plan.project_id,
+            event_id=plan.event_id,
+            generation=plan.generation,
+            document_ref=plan.document_ref,
+            status=status,
+            counts=counts,
+            proposal_ids=[row.id for row in rows],
+            gate_reports=reports,
+        )
+
+
+@router.post(
+    "/api/v1/discovery/plans/{plan_id}/approve", response_model=DiscoveryPlanApproval
+)
+def approve_discovery_plan(
+    plan_id: str,
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("correction.review")),
+    ],
+    requester: Annotated[Requester, Depends(rest_requester)],
+) -> DiscoveryPlanApproval:
+    plan = get_discovery_plan(plan_id, scope)
+    errors = {}
+    for proposal_id in plan.proposal_ids:
+        with sessions()() as db:
+            row = db.get(CorrectionProposal, proposal_id)
+            if (
+                row is None
+                or row.project_id != scope.project_id
+                or row.plan_id != plan_id
+                or row.status != "pending"
+            ):
+                continue
+        try:
+            require_project_permission(
+                project_context.current_project(scope.project_id),
+                requester,
+                "correction.review",
+            )
+            approve(proposal_id, scope, requester)
+        except HTTPException as exc:
+            errors[proposal_id] = {"status_code": exc.status_code, "detail": exc.detail}
+    return DiscoveryPlanApproval(plan=get_discovery_plan(plan_id, scope), errors=errors)
 
 
 def _abort_revert_if_active(root: Path) -> None:

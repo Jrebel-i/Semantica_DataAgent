@@ -3168,6 +3168,92 @@
         "title": "DiscoveryHistoryCheckView",
         "type": "object"
       },
+      "DiscoveryPlanApproval": {
+        "properties": {
+          "errors": {
+            "additionalProperties": true,
+            "title": "Errors",
+            "type": "object"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/DiscoveryPlanView"
+          }
+        },
+        "required": [
+          "plan",
+          "errors"
+        ],
+        "title": "DiscoveryPlanApproval",
+        "type": "object"
+      },
+      "DiscoveryPlanView": {
+        "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Counts",
+            "type": "object"
+          },
+          "document_ref": {
+            "title": "Document Ref",
+            "type": "string"
+          },
+          "event_id": {
+            "title": "Event Id",
+            "type": "string"
+          },
+          "gate_reports": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "title": "Gate Reports",
+            "type": "array"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "proposal_ids": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Proposal Ids",
+            "type": "array"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "partial",
+              "completed"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "event_id",
+          "generation",
+          "document_ref",
+          "status",
+          "counts",
+          "proposal_ids",
+          "gate_reports"
+        ],
+        "title": "DiscoveryPlanView",
+        "type": "object"
+      },
       "DiscoveryPresetTemplate": {
         "additionalProperties": false,
         "properties": {
@@ -6772,7 +6858,8 @@
           "action": {
             "enum": [
               "create",
-              "update"
+              "update",
+              "deprecate"
             ],
             "title": "Action",
             "type": "string"
@@ -8065,6 +8152,17 @@
           "patch": {
             "title": "Patch",
             "type": "string"
+          },
+          "plan_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plan Id"
           },
           "project_id": {
             "title": "Project Id",
@@ -13589,6 +13687,22 @@
           },
           {
             "in": "query",
+            "name": "plan_id",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Plan Id"
+            }
+          },
+          {
+            "in": "query",
             "name": "project",
             "required": false,
             "schema": {
@@ -14122,6 +14236,126 @@
           }
         ],
         "summary": "Backfill Document Discovery Context"
+      }
+    },
+    "/api/v1/discovery/plans/{plan_id}": {
+      "get": {
+        "operationId": "get_discovery_plan_api_v1_discovery_plans__plan_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryPlanView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Discovery Plan"
+      }
+    },
+    "/api/v1/discovery/plans/{plan_id}/approve": {
+      "post": {
+        "operationId": "approve_discovery_plan_api_v1_discovery_plans__plan_id__approve_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "plan_id",
+            "required": true,
+            "schema": {
+              "title": "Plan Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoveryPlanApproval"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Approve Discovery Plan"
       }
     },
     "/api/v1/discovery/runs": {

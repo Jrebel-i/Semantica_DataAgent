@@ -1132,6 +1132,7 @@ def _submit_synthesized_proposal(
         if isinstance(c, Mapping) and c.get("name") == "anti_duplication"
     ]
     extra_gate = {
+        "routing": cand.gate_report.get("routing"),
         "checks": anti_dup_checks,
         "discovery_evidence": dict(trigger_evidence),
     }
