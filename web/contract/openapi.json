@@ -4111,6 +4111,35 @@
         "title": "DocumentContext",
         "type": "object"
       },
+      "DocumentEvidence": {
+        "properties": {
+          "doc_ref": {
+            "title": "Doc Ref",
+            "type": "string"
+          },
+          "evidence_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Token"
+          },
+          "section_ref": {
+            "title": "Section Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "doc_ref",
+          "section_ref"
+        ],
+        "title": "DocumentEvidence",
+        "type": "object"
+      },
       "DocumentLink": {
         "properties": {
           "category": {
@@ -5105,6 +5134,17 @@
           "doc_ref": {
             "title": "Doc Ref",
             "type": "string"
+          },
+          "evidence_token": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence Token"
           },
           "generation": {
             "title": "Generation",
@@ -9766,6 +9806,20 @@
             ],
             "title": "Description"
           },
+          "evidence": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/DocumentEvidence"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
           "name": {
             "anyOf": [
               {
@@ -10601,6 +10655,7 @@
             "type": "string"
           },
           "document_count": {
+            "description": "Count of linked documents in hybrid/docs or signed section pointers in structured.",
             "title": "Document Count",
             "type": "integer"
           },
@@ -10656,7 +10711,14 @@
           },
           "documents": {
             "items": {
-              "$ref": "#/components/schemas/DocumentLink"
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/DocumentLink"
+                },
+                {
+                  "$ref": "#/components/schemas/DocumentEvidence"
+                }
+              ]
             },
             "title": "Documents",
             "type": "array"
@@ -14601,6 +14663,22 @@
                 }
               ],
               "title": "Project"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-Dataagent-Evidence",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Dataagent-Evidence"
             }
           }
         ],
@@ -19077,7 +19155,7 @@
             }
           },
           {
-            "description": "Valid with docs or all. With all, metrics match categories of fresh direct document evidence.",
+            "description": "Valid with effective docs or all scope. With all, metrics match categories of fresh direct document evidence.",
             "in": "query",
             "name": "category",
             "required": false,
@@ -19090,8 +19168,29 @@
                   "type": "null"
                 }
               ],
-              "description": "Valid with docs or all. With all, metrics match categories of fresh direct document evidence.",
+              "description": "Valid with effective docs or all scope. With all, metrics match categories of fresh direct document evidence.",
               "title": "Category"
+            }
+          },
+          {
+            "in": "query",
+            "name": "mode",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "docs",
+                    "hybrid",
+                    "structured"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Mode"
             }
           },
           {

@@ -2774,7 +2774,43 @@ def existing_refs(refs, project_id=None):
     return {row["ref"] for row in rows if row.get("ref")}
 
 
-def describe(names=None, database=None, search=None, summary=False, project_id=None):
+def _section_pointers(project, refs, subject, *, rollout=()):
+    if not refs:
+        return {}
+    rows = execute(
+        read_graph(project.values),
+        """MATCH (owner:SDAEntity {generation:$generation})-[:HAS_EVIDENCE]->(e:SDAEvidence {generation:$generation})
+        WHERE owner.ref IN $refs AND e.status = 'fresh'
+          AND (size($rollout) = 0 OR NOT EXISTS {
+            MATCH (owner)-[:HAS_EVIDENCE]->(other:SDAEvidence {generation:$generation})
+            WHERE other.category IS NOT NULL AND NOT other.category IN $rollout
+          })
+        MATCH (d:SDADocument {generation:$generation, ref:e.doc_ref})-[:HAS_SECTION]->(s:SDASection {generation:$generation, ref:e.section_ref})
+        RETURN DISTINCT owner.ref AS owner_ref, d.ref AS doc_ref, s.ref AS section_ref
+        ORDER BY owner_ref, doc_ref, section_ref""",
+        {"generation": project.generation, "refs": refs, "rollout": list(rollout)},
+    )
+    pointers = {}
+    for row in rows:
+        doc_ref, section_ref = row["doc_ref"], row["section_ref"]
+        pointer = {"doc_ref": doc_ref, "section_ref": section_ref}
+        if subject:
+            pointer["evidence_token"] = project_context.evidence_token(
+                project, subject, doc_ref, section_ref
+            )
+        pointers.setdefault(row["owner_ref"], []).append(pointer)
+    return pointers
+
+
+def describe(
+    names=None,
+    database=None,
+    search=None,
+    summary=False,
+    project_id=None,
+    *,
+    subject=None,
+):
     values = _project_settings(project_id)
     project = project_context.from_values(values)
     store = read_graph(values)
@@ -2803,6 +2839,8 @@ def describe(names=None, database=None, search=None, summary=False, project_id=N
         "catalog_names": catalog_names,
         "database": database,
         "search": search,
+        "structured": project.retrieval_mode == "structured",
+        "rollout": sorted(project.structured_categories),
     }
     if summary:
         rows = execute(
@@ -2815,9 +2853,17 @@ def describe(names=None, database=None, search=None, summary=False, project_id=N
             OPTIONAL MATCH (t)-[:HAS_DOCUMENT]->(d:SDADocument {generation:$generation})
             RETURN properties(t) AS table, field_count,
                    count(d) AS document_count,
+                   ($structured AND
+                      (size($rollout) = 0 OR all(category IN collect(d.category) WHERE category IN $rollout))
+                   ) AS structured_documents,
                    partition_count > 0 AS has_partition
             ORDER BY coalesce(table.catalog, ''),table.database,table.name""",
             parameters,
+        )
+        pointers = _section_pointers(
+            project,
+            [row["table"]["ref"] for row in rows if row.get("structured_documents")],
+            subject,
         )
         summary_rows = []
         for row in rows:
@@ -2827,7 +2873,11 @@ def describe(names=None, database=None, search=None, summary=False, project_id=N
                 "comment": row["table"].get("comment", ""),
                 "ref": row["table"]["ref"],
                 "field_count": row["field_count"],
-                "document_count": row["document_count"],
+                "document_count": (
+                    len(pointers.get(row["table"]["ref"], []))
+                    if row.get("structured_documents")
+                    else row["document_count"]
+                ),
                 "has_partition": bool(row["has_partition"]),
             }
             if row["table"].get("catalog"):
@@ -2845,8 +2895,19 @@ def describe(names=None, database=None, search=None, summary=False, project_id=N
             OPTIONAL MATCH (t)-[r_out:RELATES_TO]->(:SDATable {generation:$generation})
             WITH t, fields, documents, collect(properties(r_out)) AS out_rels
             OPTIONAL MATCH (:SDATable {generation:$generation})-[r_in:RELATES_TO]->(t)
-            RETURN properties(t) AS table, fields, documents, out_rels, collect(properties(r_in)) AS in_rels ORDER BY coalesce(table.catalog, ''),table.database,table.name""",
+            RETURN properties(t) AS table, fields,
+              documents,
+              ($structured AND
+                (size($rollout) = 0 OR all(d IN documents WHERE d.category IS NULL OR d.category IN $rollout))
+              ) AS structured_documents,
+              out_rels, collect(properties(r_in)) AS in_rels ORDER BY coalesce(table.catalog, ''),table.database,table.name""",
         parameters,
+    )
+
+    pointers = _section_pointers(
+        project,
+        [row["table"]["ref"] for row in rows if row.get("structured_documents")],
+        subject,
     )
 
     def _format_table_row(row):
@@ -2875,7 +2936,11 @@ def describe(names=None, database=None, search=None, summary=False, project_id=N
         return {
             **row["table"],
             "fields": row["fields"],
-            "documents": docs,
+            "documents": (
+                pointers.get(row["table"]["ref"], [])
+                if row.get("structured_documents")
+                else docs
+            ),
             "relationships": [rels_by_ref[k] for k in sorted(rels_by_ref)],
         }
 
@@ -3156,15 +3221,33 @@ def _search_with_meta(
     category=None,
     project_id=None,
     *,
+    mode: project_context.RetrievalMode | None = None,
+    subject: str | None = None,
     skip_rerank: bool = False,
     capture_pre_rerank_limit: int | None = None,
 ) -> SearchResult:
     if scope not in get_args(SearchScope):
         raise ValueError("Invalid search scope")
-    if scope == "metrics" and category is not None:
-        raise ValueError("category requires docs or all scope")
     values = _project_settings(project_id)
     project = project_context.from_values(values)
+    effective_mode = project.resolve_retrieval_mode(mode, category)
+    if effective_mode == "docs":
+        scope = "docs"
+    elif effective_mode == "structured" and scope == "docs":
+        raise project_context.RetrievalForbidden("Document search is disabled")
+    if category is not None and scope not in ("docs", "all"):
+        raise ValueError("category requires docs or all scope")
+    # A category-less search during rollout spans both policies. Suppress
+    # chunks in the structured categories before any channel uses its budget.
+    rollout = (
+        sorted(project.structured_categories)
+        if effective_mode == "structured" and category is None
+        else []
+    )
+    hide_docs = effective_mode == "structured" and not rollout
+    from .semantic_overrides import OVERRIDE_METRICS_SOURCE_KEY
+
+    excluded_source = None if effective_mode == "docs" else OVERRIDE_METRICS_SOURCE_KEY
     if not project_context.generation_is_readable(
         project.project_id, project.generation
     ):
@@ -3195,6 +3278,9 @@ def _search_with_meta(
     search_scopes = (
         ["tables", "fields", "docs", "concepts"] if scope == "tables" else scopes
     )
+    if hide_docs:
+        scopes = [name for name in scopes if name != "docs"]
+        search_scopes = [name for name in search_scopes if name != "docs"]
     # In metrics scope, concept aliases and exact field names can seed graph
     # recall without consuming the metric fulltext or vector candidate budget.
     exact_scopes = (
@@ -3212,6 +3298,9 @@ def _search_with_meta(
         "scopes": search_scopes,
         "exact_scopes": exact_scopes,
         "category": category,
+        "rollout": rollout,
+        "hide_docs": hide_docs,
+        "excluded_source": excluded_source,
     }
 
     def lexical():
@@ -3254,6 +3343,10 @@ def _search_with_meta(
           WHERE node.generation = $generation AND ((node:SDATable AND 'tables' IN $scopes) OR (node:SDAField AND 'fields' IN $scopes) OR (node:SDATask AND 'tasks' IN $scopes) OR (node:SDAChunk AND 'docs' IN $scopes) OR (node:SDAConcept AND 'concepts' IN $scopes) OR (node:SDAMetricDefinition AND 'metrics' IN $scopes))
             AND ($category IS NULL OR node.category = $category
               OR (node:SDAMetricDefinition AND $category IN coalesce(node.evidence_categories, [])))
+            AND (NOT node:SDAChunk OR (
+              NOT coalesce(node.category, '') IN $rollout
+              AND ($excluded_source IS NULL OR coalesce(node.source_key, '') <> $excluded_source)
+            ))
           RETURN 'fulltext' AS source, properties(node) AS item ORDER BY score DESC LIMIT $limit
         }} RETURN source, item"""
         return execute(
@@ -3279,6 +3372,24 @@ def _search_with_meta(
                     f'json_contains(metadata["evidence_categories"], {category_literal}))'
                 )
             predicate += f" and ({category_predicate})"
+        if "docs" in search_scopes and (rollout or excluded_source):
+            doc_filters = []
+            if rollout:
+                doc_filters.append(
+                    'metadata["category"] not in '
+                    + json.dumps(rollout, ensure_ascii=False)
+                )
+            if excluded_source:
+                doc_filters.append(
+                    '(not exists metadata["source_key"] or metadata["source_key"] != '
+                    + json.dumps(excluded_source, ensure_ascii=False)
+                    + ")"
+                )
+            predicate += (
+                ' and (metadata["scope"] != "docs" or ('
+                + " and ".join(doc_filters)
+                + "))"
+            )
         try:
             client = read_vectors(values)
             _count_round_trip("milvus")
@@ -3367,6 +3478,13 @@ def _search_with_meta(
               UNION
               WITH seed
               MATCH (seed:SDATable)-[:HAS_DOCUMENT]->(:SDADocument {generation:$generation})-[:HAS_CHUNK]->(n:SDAChunk {generation:$generation})
+              WHERE NOT $hide_docs AND 'docs' IN $scopes
+                AND NOT coalesce(n.category, '') IN $rollout
+                AND ($excluded_source IS NULL OR coalesce(n.source_key, '') <> $excluded_source)
+                AND (size($rollout) = 0 OR EXISTS {
+                  MATCH (seed)-[:HAS_DOCUMENT]->(linked:SDADocument {generation:$generation})
+                  WHERE linked.category IS NOT NULL AND NOT linked.category IN $rollout
+                })
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
@@ -3375,6 +3493,10 @@ def _search_with_meta(
               UNION
               WITH seed
               MATCH (seed:SDAChunk)<-[:HAS_CHUNK]-(:SDADocument {generation:$generation})<-[:HAS_DOCUMENT]-(n:SDATable {generation:$generation})
+              WHERE NOT $hide_docs AND (size($rollout) = 0 OR EXISTS {
+                MATCH (n)-[:HAS_DOCUMENT]->(linked:SDADocument {generation:$generation})
+                WHERE linked.category IS NOT NULL AND NOT linked.category IN $rollout
+              })
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
@@ -3597,6 +3719,16 @@ def _search_with_meta(
                 hit["grain"] = json.loads(hit["grain_json"])
             except json.JSONDecodeError:
                 logger.warning("Invalid metric grain JSON for %s", hit["ref"])
+    if effective_mode == "structured" and subject:
+        pointers = _section_pointers(
+            project,
+            [hit["ref"] for hit in final_hits if hit["type"] in {"concept", "metric"}],
+            subject,
+            rollout=project.structured_categories,
+        )
+        for hit in final_hits:
+            if hit["ref"] in pointers:
+                hit["evidence"] = pointers[hit["ref"]]
     return SearchResult(
         hits=final_hits,
         project_id=project.project_id,

@@ -3699,6 +3699,15 @@ export interface components {
             /** Strong Bindings */
             strong_bindings: components["schemas"]["ContextItem"][];
         };
+        /** DocumentEvidence */
+        DocumentEvidence: {
+            /** Doc Ref */
+            doc_ref: string;
+            /** Evidence Token */
+            evidence_token?: string | null;
+            /** Section Ref */
+            section_ref: string;
+        };
         /** DocumentLink */
         DocumentLink: {
             /** Category */
@@ -4035,6 +4044,8 @@ export interface components {
             category: string;
             /** Doc Ref */
             doc_ref: string;
+            /** Evidence Token */
+            evidence_token?: string | null;
             /** Generation */
             generation: string;
             /** Line End */
@@ -5558,6 +5569,8 @@ export interface components {
             content?: string | null;
             /** Description */
             description?: string | null;
+            /** Evidence */
+            evidence?: components["schemas"]["DocumentEvidence"][] | null;
             /** Name */
             name?: string | null;
             /** Path */
@@ -5859,7 +5872,10 @@ export interface components {
             comment: string;
             /** Database */
             database: string;
-            /** Document Count */
+            /**
+             * Document Count
+             * @description Count of linked documents in hybrid/docs or signed section pointers in structured.
+             */
             document_count: number;
             /** Field Count */
             field_count: number;
@@ -5879,7 +5895,7 @@ export interface components {
             /** Database */
             database: string;
             /** Documents */
-            documents: components["schemas"]["DocumentLink"][];
+            documents: (components["schemas"]["DocumentLink"] | components["schemas"]["DocumentEvidence"])[];
             /** Fields */
             fields: components["schemas"]["FieldView"][];
             /** Instructions */
@@ -7996,7 +8012,9 @@ export interface operations {
                 section_ref?: string | null;
                 project?: string | null;
             };
-            header?: never;
+            header?: {
+                "X-Dataagent-Evidence"?: string | null;
+            };
             path?: never;
             cookie?: never;
         };
@@ -10829,8 +10847,9 @@ export interface operations {
                 query: string;
                 scope?: "tables" | "fields" | "docs" | "tasks" | "concepts" | "metrics" | "all";
                 top_k?: number;
-                /** @description Valid with docs or all. With all, metrics match categories of fresh direct document evidence. */
+                /** @description Valid with effective docs or all scope. With all, metrics match categories of fresh direct document evidence. */
                 category?: string | null;
+                mode?: ("docs" | "hybrid" | "structured") | null;
                 project?: string | null;
             };
             header?: never;

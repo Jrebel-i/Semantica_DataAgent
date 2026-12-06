@@ -31,6 +31,9 @@ logger = logging.getLogger(__name__)
 OVERRIDE_RELATIVE_PATH = "overrides/semantic_overrides.yaml"
 OVERRIDE_METRICS_DOC_PATH = "overrides/semantic_overrides/metrics.md"
 OVERRIDE_METRICS_CATEGORY = "语义覆盖指标"
+OVERRIDE_METRICS_SOURCE_KEY = (
+    f"overrides/__derived__/{OVERRIDE_METRICS_CATEGORY}/metrics.md"
+)
 LEGACY_MIGRATION_AUTHOR = "系统迁移"
 
 _SECTION_KEYS = ("tables", "fields", "relationships", "metrics", "concepts")
@@ -1181,7 +1184,7 @@ def apply_overrides_detailed(
                     "generated": True,
                 },
                 OVERRIDE_RELATIVE_PATH,
-                source_key=f"overrides/__derived__/{OVERRIDE_METRICS_CATEGORY}/metrics.md",
+                source_key=OVERRIDE_METRICS_SOURCE_KEY,
                 source_files=[OVERRIDE_RELATIVE_PATH],
             )
         )

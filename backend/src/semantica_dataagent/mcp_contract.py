@@ -213,6 +213,15 @@ def classify_error(exc):
             exc.next_action or "Retry the call, reusing conversation_id when present",
             **exc.details,
         )
+    from .project_context import RetrievalForbidden
+
+    if isinstance(exc, RetrievalForbidden):
+        return error(
+            "retrieval_mode_forbidden",
+            str(exc),
+            False,
+            "Use structured results and their evidence pointers",
+        )
     if isinstance(exc, ToolInvalidInput):
         return error(
             "invalid_input",

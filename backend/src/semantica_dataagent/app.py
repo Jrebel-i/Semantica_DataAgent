@@ -259,6 +259,7 @@ KEYS = (
     }
     | {auto_build.DEBOUNCE_KEY, upload_extraction.RECOVERY_AGE_KEY}
     | set(project_context.PROJECT_SETTING_KEYS)
+    | project_context.RETRIEVAL_SETTING_KEYS
     | set(rerank_config.RERANK_SETTING_KEYS)
 )
 SECRET = {"langfuse_secret_key", "neo4j_password"}
@@ -505,12 +506,26 @@ def assistant_defaults(
     return result
 
 
-def _scoped_cooldown_values(db, project_id: str) -> dict[str, str]:
+def _scoped_settings_values(db, project_id: str) -> dict[str, str | None]:
     return {
+        **{
+            key: project_context.read_project_setting_value(db, project_id, key)
+            for key in project_context.RETRIEVAL_SETTING_KEYS
+        },
         project_context.PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY: str(
             project_context.read_proposal_suppression_cooldown_days(db, project_id)
-        )
+        ),
     }
+
+
+@app.exception_handler(project_context.RetrievalForbidden)
+async def retrieval_forbidden(
+    _request: Request, exc: project_context.RetrievalForbidden
+):
+    return JSONResponse(
+        status_code=403,
+        content={"code": "retrieval_mode_forbidden", "detail": str(exc)},
+    )
 
 
 @app.get("/api/v1/settings")
@@ -522,11 +537,11 @@ def get_settings(
     if project is not None:
         scope = resolve_project_scope(project, requester, allow_frozen=True)
         with sessions()() as db:
-            return dict(_scoped_cooldown_values(db, scope.project_id))
+            return dict(_scoped_settings_values(db, scope.project_id))
 
     with sessions()() as db:
         values = {row.key: row.value for row in db.query(Setting).all()}
-        values.update(_scoped_cooldown_values(db, project_context.DEFAULT_PROJECT_ID))
+        values.update(_scoped_settings_values(db, project_context.DEFAULT_PROJECT_ID))
     if not values.get("neo4j_password") and project_context.neo4j_password(values):
         values["neo4j_password"] = "configured"
     return {
@@ -604,10 +619,15 @@ def put_settings(
     admin(requester)
     project = request.query_params.get("project")
     cooldown_key = project_context.PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY
-    allowed_keys = KEYS if project is None else {cooldown_key}
+    allowed_keys = (
+        KEYS
+        if project is None
+        else {cooldown_key} | project_context.RETRIEVAL_SETTING_KEYS
+    )
     if set(body.values) - allowed_keys:
         raise HTTPException(status_code=422, detail="Unknown setting")
     try:
+        project_context.validate_retrieval_settings(body.values)
         validate_settings(body.values)
         rerank_config.validate_settings(body.values)
         project_context.parse_proposal_suppression_cooldown_days(
@@ -618,15 +638,15 @@ def put_settings(
     if project is not None:
         scope = resolve_project_scope(project, requester)
         with sessions().begin() as db:
-            if cooldown_key in body.values:
+            for key, value in body.values.items():
                 project_context.write_project_setting_value(
                     db,
                     scope.project_id,
-                    cooldown_key,
-                    body.values[cooldown_key] or None,
+                    key,
+                    value or None,
                 )
-                db.flush()
-            return dict(_scoped_cooldown_values(db, scope.project_id))
+            db.flush()
+            return dict(_scoped_settings_values(db, scope.project_id))
 
     profiles = body.values.get("assistant_agent_profiles")
     if profiles:
@@ -788,6 +808,11 @@ def put_settings(
                     detail="平台重排配置已并发变更，请重试",
                 )
         for key, value in body.values.items():
+            if key in project_context.RETRIEVAL_SETTING_KEYS:
+                project_context.write_project_setting_value(
+                    db, project_context.DEFAULT_PROJECT_ID, key, value or None
+                )
+                continue
             row = db.get(Setting, key)
             if value is None or value == "":
                 if row:
@@ -1325,14 +1350,18 @@ def _mcp_project_arg() -> str | None:
 
 def describe_tables(names: list[str]) -> list[dict]:
     """Describe tables in the caller's project, including fields and documents."""
-    return _describe_tables(names, project_id=_mcp_project_arg())
+    subject = project_context.mcp_retrieval_subject()
+    if subject is None:
+        return _describe_tables(names, project_id=_mcp_project_arg())
+    return _describe_tables(names, project_id=_mcp_project_arg(), subject=subject)
 
 
 def search_knowledge(
     query: str,
-    scope: Literal["tables", "fields", "docs", "tasks", "concepts", "metrics", "all"],
+    scope: knowledge.SearchScope,
     top_k: int = 5,
     category: str | None = None,
+    mode: project_context.RetrievalMode | None = None,
 ) -> list[dict]:
     """Search one project's tables, fields, tasks, concepts, metrics and documents."""
     from .mcp_context import record_search_meta
@@ -1350,6 +1379,8 @@ def search_knowledge(
                 top_k,
                 category,
                 project_id=project_id,
+                mode=mode,
+                subject=project_context.mcp_retrieval_subject(),
             )
             record_search_meta(result)
             return result.hits
@@ -1360,7 +1391,7 @@ def search_knowledge(
             category,
             project_id=project_id,
         )
-    except ToolInvalidInput:
+    except (ToolInvalidInput, project_context.RetrievalForbidden):
         raise
     except ValueError as exc:
         raise ToolInvalidInput(str(exc)) from exc
@@ -1385,9 +1416,21 @@ def read_category_index(category: str) -> dict:
     return _read_category_index(category, project_id=_mcp_project_arg())
 
 
-def read_document(doc_id: str, section: str | None = None) -> dict:
-    """Read a knowledge document from the caller's project."""
-    return _read_document(doc_id, section, project_id=_mcp_project_arg())
+def read_document(
+    doc_id: str,
+    section: str | None = None,
+    section_ref: str | None = None,
+    evidence_token: str | None = None,
+) -> dict:
+    """Read a document or the exact section authorized by a structured result."""
+    return _read_document(
+        doc_id,
+        section,
+        project_id=_mcp_project_arg(),
+        section_ref=section_ref,
+        evidence_token=evidence_token,
+        subject=project_context.mcp_retrieval_subject(),
+    )
 
 
 def read_concept(ref: str) -> dict:
@@ -1397,7 +1440,9 @@ def read_concept(ref: str) -> dict:
 
     scope = project_context.from_values(knowledge.settings(_mcp_project_arg()))
     try:
-        return get_concept_detail(scope, ref).model_dump(mode="json")
+        return get_concept_detail(
+            scope, ref, subject=project_context.mcp_retrieval_subject()
+        ).model_dump(mode="json")
     except LookupError as exc:
         raise ToolInvalidInput(str(exc)) from exc
 
@@ -1409,7 +1454,9 @@ def read_metric(ref: str) -> dict:
 
     scope = project_context.from_values(knowledge.settings(_mcp_project_arg()))
     try:
-        return get_metric_detail(scope, ref).model_dump(mode="json")
+        return get_metric_detail(
+            scope, ref, subject=project_context.mcp_retrieval_subject()
+        ).model_dump(mode="json")
     except LookupError as exc:
         raise ToolInvalidInput(str(exc)) from exc
 
@@ -1476,14 +1523,23 @@ def propose_correction(
 ) -> dict:
     """Propose a correction or structured semantic override in the caller's project."""
     _require_online_mcp()
-    return _propose_correction(
+    project_id = _mcp_project_id()
+    result = _propose_correction(
         target,
         patch,
         reason,
-        project_id=_mcp_project_id(),
+        project_id=project_id,
         target_kind=target_kind,
         structured_patch=structured_patch,
     )
+
+    if project_context.current_project(project_id).retrieval_mode == "structured":
+        return {
+            key: result[key]
+            for key in ("proposal_id", "proposal_ids", "status")
+            if key in result
+        }
+    return result
 
 
 async def ask_dataagent(question: str, conversation_id: str | None = None) -> dict:

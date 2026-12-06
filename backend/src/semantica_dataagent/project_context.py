@@ -14,20 +14,24 @@ are; this module only selects the project-scoped slice.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import math
 import os
 import re
+import secrets
 import shutil
+import time
 import uuid
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, get_args
 
 from cryptography.fernet import Fernet
 from sqlalchemy import or_
@@ -635,6 +639,103 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
     }
 
 
+RetrievalMode = Literal["docs", "hybrid", "structured"]
+RETRIEVAL_MODE_KEY = "knowledge_retrieval_mode"
+STRUCTURED_CATEGORIES_KEY = "structured_categories"
+RETRIEVAL_SETTING_KEYS = frozenset({RETRIEVAL_MODE_KEY, STRUCTURED_CATEGORIES_KEY})
+
+
+class RetrievalForbidden(ValueError):
+    """The requested operation is unavailable under the project's retrieval policy."""
+
+    def __init__(self, message: str):
+        super().__init__(f"retrieval_mode_forbidden: {message}")
+
+
+def parse_structured_categories(raw: str | None) -> frozenset[str]:
+    if not raw:
+        return frozenset()
+    categories = json.loads(raw)
+    if not isinstance(categories, list) or any(
+        not isinstance(category, str) or not category.strip() for category in categories
+    ):
+        raise ValueError("structured_categories must be a JSON array of category names")
+    return frozenset(categories)
+
+
+EVIDENCE_TTL_SECONDS = 300
+_evidence_fallback_key = secrets.token_bytes(32)
+
+
+def mcp_retrieval_subject() -> str | None:
+    from .mcp_context import current_requester
+
+    try:
+        requester = current_requester()
+    except RuntimeError:
+        return None
+    return f"{requester.credential_type}:{requester.id}"
+
+
+def evidence_token(
+    project: ProjectContext,
+    subject: str,
+    doc_ref: str,
+    section_ref: str,
+    *,
+    expires: int | None = None,
+) -> str:
+    if expires is None:
+        expires = int(time.time()) + EVIDENCE_TTL_SECONDS
+    configured_key = os.environ.get("DATAAGENT_ENCRYPTION_KEY")
+    key = configured_key.encode() if configured_key else _evidence_fallback_key
+    payload = json.dumps(
+        [
+            "retrieval-evidence-v1",
+            project.project_id,
+            project.generation,
+            subject,
+            doc_ref,
+            section_ref,
+            expires,
+        ],
+        separators=(",", ":"),
+    ).encode()
+    signature = hmac.new(key, payload, hashlib.sha256).hexdigest()
+    return f"{expires}.{signature}"
+
+
+def valid_evidence_token(
+    project: ProjectContext,
+    subject: str | None,
+    doc_ref: str,
+    section_ref: str | None,
+    token: str | None,
+) -> bool:
+    if (
+        not subject
+        or not section_ref
+        or not token
+        or len(token) > 80
+        or not token.isascii()
+    ):
+        return False
+    expiry, separator, _ = token.partition(".")
+    if not separator or not expiry.isdigit():
+        return False
+    expires = int(expiry)
+    return int(time.time()) < expires and hmac.compare_digest(
+        token, evidence_token(project, subject, doc_ref, section_ref, expires=expires)
+    )
+
+
+def validate_retrieval_settings(values: Mapping[str, str | None]) -> None:
+    mode = values.get(RETRIEVAL_MODE_KEY)
+    if mode and mode not in get_args(RetrievalMode):
+        raise ValueError("Invalid knowledge_retrieval_mode")
+    parse_structured_categories(values.get(STRUCTURED_CATEGORIES_KEY))
+
+
 PROJECT_SETTING_KEYS = frozenset(
     {
         GENERATION_KEY,
@@ -711,6 +812,7 @@ def _read_settings(db, project_id: str = DEFAULT_PROJECT_ID) -> dict[str, str]:
             SCHEDULE_LAST_TRIGGERED_AT_KEY,
             SCHEDULE_UPDATED_AT_KEY,
             PROPOSAL_SUPPRESSION_COOLDOWN_DAYS_KEY,
+            *RETRIEVAL_SETTING_KEYS,
         ):
             values.pop(key, None)
         values.update(
@@ -816,6 +918,40 @@ class ProjectContext:
             resolved_type,
             status,
             _trusted_project_type=trusted,
+        )
+
+    @property
+    def retrieval_mode(self) -> RetrievalMode:
+        mode = self._values.get(RETRIEVAL_MODE_KEY) or "hybrid"
+        if mode not in get_args(RetrievalMode):
+            raise ValueError("Invalid knowledge_retrieval_mode")
+        return mode
+
+    @property
+    def structured_categories(self) -> frozenset[str]:
+        return parse_structured_categories(self._values.get(STRUCTURED_CATEGORIES_KEY))
+
+    def resolve_retrieval_mode(
+        self, requested: RetrievalMode | None = None, category: str | None = None
+    ) -> RetrievalMode:
+        mode = self.retrieval_mode
+        if mode == "hybrid" and requested is not None:
+            if requested not in get_args(RetrievalMode):
+                raise ValueError("Invalid knowledge_retrieval_mode")
+            mode = requested
+        if (
+            mode == "structured"
+            and self.structured_categories
+            and category is not None
+            and category not in self.structured_categories
+        ):
+            return "hybrid"
+        return mode
+
+    def uses_structured_evidence(self, categories: Iterable[str]) -> bool:
+        return self.retrieval_mode == "structured" and (
+            not self.structured_categories
+            or self.structured_categories.issuperset(categories)
         )
 
     @property

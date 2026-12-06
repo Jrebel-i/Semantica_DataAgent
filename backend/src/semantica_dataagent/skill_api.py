@@ -443,7 +443,7 @@ def delete_secret(
 def download_skill(scope: Annotated[ProjectContext, Depends(project_scope)]):
     filename = skill_filename(scope.project_type)
     return Response(
-        content=read_skill(scope.project_type),
+        content=read_skill(scope.project_type, scope.retrieval_mode),
         media_type="text/markdown; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

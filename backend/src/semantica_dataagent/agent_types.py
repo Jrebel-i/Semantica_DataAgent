@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
 
+from .project_context import RetrievalMode
+
 TEXT_DELTA = "text_delta"
 TOOL_START = "tool_start"
 TOOL_END = "tool_end"
@@ -79,6 +81,7 @@ class AgentTurnRequest:
     mounted_skills: tuple[Any, ...] = ()
     skill_secrets: dict[str, str] = field(default_factory=dict)
     mcp_eval_token: str | None = field(default=None, repr=False)
+    knowledge_retrieval_mode: RetrievalMode = "hybrid"
 
 
 class AgentRunner(Protocol):

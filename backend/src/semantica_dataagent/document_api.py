@@ -2,11 +2,11 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
 from . import knowledge, project_context
-from .auth import current_user
+from .auth import Requester, current_requester, current_user
 from .markdown import section_body, section_range, source_lines
 from .project_api import project_permission_scope
 from .project_context import ProjectContext
@@ -47,13 +47,16 @@ class DocumentView(BaseModel):
     sections: list[SectionView] | None = None
 
 
+def _discovery_project(project_id) -> ProjectContext:
+    project = project_context.from_values(knowledge._project_settings(project_id))
+    if project.retrieval_mode == "structured":
+        raise project_context.RetrievalForbidden("Category discovery is disabled")
+    return project
+
+
 def list_categories(project_id=None) -> list[dict]:
-    values = (
-        knowledge.settings()
-        if project_id in (None, project_context.DEFAULT_PROJECT_ID)
-        else knowledge.settings(project_id)
-    )
-    project = project_context.from_values(values)
+    project = _discovery_project(project_id)
+    values = project.values
     rows = knowledge.execute(
         knowledge.read_graph(values),
         """MATCH (c:SDACategory {generation:$generation})
@@ -94,6 +97,8 @@ def read_document(
     project_id=None,
     *,
     section_ref: str | None = None,
+    evidence_token: str | None = None,
+    subject: str | None = None,
 ) -> dict:
     if section is not None and section_ref is not None:
         raise ValueError("Specify either section or section_ref")
@@ -103,9 +108,26 @@ def read_document(
         else knowledge.settings(project_id)
     )
     project = project_context.from_values(values)
+    structured = project.retrieval_mode == "structured"
+    allowed_evidence = (
+        structured
+        and section is None
+        and project_context.valid_evidence_token(
+            project, subject, doc_id, section_ref, evidence_token
+        )
+    )
+    rollout = sorted(project.structured_categories) if structured else []
+    if (
+        structured
+        and not allowed_evidence
+        and (not rollout or evidence_token is not None)
+    ):
+        raise project_context.RetrievalForbidden("A signed section is required")
     rows = knowledge.execute(
         knowledge.read_graph(values),
         """MATCH (d:SDAEntity:SDADocument {generation:$generation, ref:$ref})
+        WHERE NOT $structured OR $allowed_evidence OR
+              (d.path <> 'index.md' AND d.category IS NOT NULL AND NOT d.category IN $rollout)
         OPTIONAL MATCH (d)-[:HAS_SECTION]->(s:SDASection {generation:$generation})
         WHERE $include_sections AND ($section_ref IS NULL OR s.ref = $section_ref)
         WITH d, s ORDER BY s.line_start
@@ -118,9 +140,14 @@ def read_document(
             "ref": doc_id,
             "section_ref": section_ref,
             "include_sections": section is None,
+            "structured": structured,
+            "allowed_evidence": allowed_evidence,
+            "rollout": rollout,
         },
     )
     if not rows:
+        if structured:
+            raise project_context.RetrievalForbidden("A signed section is required")
         raise ValueError("Document not found")
     doc = rows[0]["doc"]
     sections = rows[0].get("sections", [])
@@ -145,7 +172,7 @@ def read_document(
         "end_line": last,
         "generated": doc.get("generated", False),
     }
-    if section is None:
+    if section is None and not allowed_evidence:
         result["sections"] = sections
     return result
 
@@ -153,6 +180,7 @@ def read_document(
 def read_category_index(category: str, project_id=None) -> dict:
     from .markdown import doc_ref
 
+    _discovery_project(project_id)
     return read_document(doc_ref(category, "index.md"), project_id=project_id)
 
 
@@ -176,6 +204,8 @@ def index_route(
 ):
     try:
         return read_category_index(category, scope.project_id)
+    except project_context.RetrievalForbidden:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -184,7 +214,7 @@ def index_route(
     "/api/v1/document", response_model=DocumentView, response_model_exclude_unset=True
 )
 def document_route(
-    _: Annotated[str, Depends(current_user)],
+    requester: Annotated[Requester, Depends(current_requester)],
     scope: Annotated[
         ProjectContext, Depends(project_permission_scope("knowledge.read"))
     ],
@@ -193,6 +223,7 @@ def document_route(
     section_ref: Annotated[
         str | None, Query(description="Instance ref from the document's sections list")
     ] = None,
+    evidence_token: Annotated[str | None, Header(alias="X-Dataagent-Evidence")] = None,
 ):
     """Read a published document or a source-line range from its section table."""
     if section is not None and section_ref is not None:
@@ -200,6 +231,15 @@ def document_route(
             status_code=422, detail="Specify either section or section_ref"
         )
     try:
-        return read_document(doc_id, section, scope.project_id, section_ref=section_ref)
+        return read_document(
+            doc_id,
+            section,
+            scope.project_id,
+            section_ref=section_ref,
+            evidence_token=evidence_token,
+            subject=f"{requester.credential_type}:{requester.id}",
+        )
+    except project_context.RetrievalForbidden:
+        raise
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

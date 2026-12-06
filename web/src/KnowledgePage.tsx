@@ -382,7 +382,11 @@ export function KnowledgePage({
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
     })
-      .then((response) => {
+      .then(async (response) => {
+        if (response.status === 403) {
+          const error = (await response.json()) as { code?: string };
+          if (error.code === "retrieval_mode_forbidden") return [];
+        }
         if (!response.ok) throw new Error();
         return response.json() as Promise<Category[]>;
       })
@@ -458,14 +462,25 @@ export function KnowledgePage({
     }
   }
 
-  async function openLinkedDocument(ref: string) {
+  async function openLinkedDocument(link: TableDetail["documents"][number]) {
+    const params = new URLSearchParams({
+      doc_id: "doc_ref" in link ? link.doc_ref : link.ref,
+      project,
+    });
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+    };
+    if ("section_ref" in link) {
+      params.set("section_ref", link.section_ref);
+      if (link.evidence_token)
+        headers["X-Dataagent-Evidence"] = link.evidence_token;
+    }
     const generation = projectGeneration.current;
     const selection = ++navigation.current;
     try {
-      const response = await fetch(
-        `/api/v1/document?${new URLSearchParams({ doc_id: ref, project })}`,
-        { headers: { Authorization: `Bearer ${token}` } },
-      );
+      const response = await fetch(`/api/v1/document?${params}`, {
+        headers,
+      });
       if (!response.ok) throw new Error();
       const document = (await response.json()) as Document;
       if (
@@ -1338,10 +1353,12 @@ export function KnowledgePage({
                         {(detail.documents ?? []).map((doc) => (
                           <Button
                             type="link"
-                            key={doc.ref}
-                            onClick={() => void openLinkedDocument(doc.ref)}
+                            key={"ref" in doc ? doc.ref : doc.section_ref}
+                            onClick={() => void openLinkedDocument(doc)}
                           >
-                            {safeDecodePath(doc.path)}
+                            {safeDecodePath(
+                              "path" in doc ? doc.path : doc.doc_ref,
+                            )}
                           </Button>
                         ))}
                       </div>
@@ -1352,7 +1369,14 @@ export function KnowledgePage({
                           <span>{safeDecodePath(linkedDocument.path)}</span>
                           {(linkedDocument.generated ||
                             (detail.documents ?? []).find(
-                              (item) => item.ref === linkedDocument.ref,
+                              (
+                                item,
+                              ): item is Extract<
+                                TableDetail["documents"][number],
+                                { ref: string }
+                              > =>
+                                "ref" in item &&
+                                item.ref === linkedDocument.ref,
                             )?.generated) && (
                             <Tag>{messages.generatedReadOnly}</Tag>
                           )}
@@ -1363,7 +1387,14 @@ export function KnowledgePage({
                               const isGen = Boolean(
                                 linkedDocument.generated ||
                                 (detail.documents ?? []).find(
-                                  (item) => item.ref === linkedDocument.ref,
+                                  (
+                                    item,
+                                  ): item is Extract<
+                                    TableDetail["documents"][number],
+                                    { ref: string }
+                                  > =>
+                                    "ref" in item &&
+                                    item.ref === linkedDocument.ref,
                                 )?.generated,
                               );
                               setCorrectionTarget({

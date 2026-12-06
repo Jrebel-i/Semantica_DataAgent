@@ -212,7 +212,10 @@ class PiRunner:
         write_json(config / "settings.json", settings)
         skill_path = config / "skills" / skill_name(request.project_type) / "SKILL.md"
         skill_path.parent.mkdir(parents=True, exist_ok=True)
-        skill_path.write_text(read_skill(request.project_type), encoding="utf-8")
+        skill_path.write_text(
+            read_skill(request.project_type, request.knowledge_retrieval_mode),
+            encoding="utf-8",
+        )
         os.chmod(skill_path, 0o600)
         return config, sessions, str(work)
 
@@ -227,7 +230,7 @@ class PiRunner:
         )
         env = self._environment(request, config, sessions)
         model = f"{PROVIDER_KEY}/{request.model}"
-        skill = read_skill(request.project_type)
+        skill = read_skill(request.project_type, request.knowledge_retrieval_mode)
         command = [
             "pi" if sandboxed else self._binary(),
             "--mode",

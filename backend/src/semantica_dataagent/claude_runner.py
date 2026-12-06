@@ -190,7 +190,7 @@ class ClaudeRunner:
             "/sessions/claude/mcp.json" if sandboxed else str(mcp),
             "--append-system-prompt",
             "Follow this retrieval skill exactly for this project's questions.\n\n"
-            + read_skill(request.project_type),
+            + read_skill(request.project_type, request.knowledge_retrieval_mode),
             "--resume" if existing else "--session-id",
             session,
         ]
