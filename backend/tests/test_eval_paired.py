@@ -15,9 +15,12 @@ PASSAGE = "document:operations/products.md#chunk-2"
 SQL = "SELECT COUNT(DISTINCT id) AS order_count FROM shop.orders"
 
 
-@pytest.mark.parametrize(("repeat", "moves"), [(1, False), (3, False), (1, True)])
+@pytest.mark.parametrize(
+    ("repeat", "moves", "candidate"),
+    [(1, False, "test_snapshot"), (3, False, "candidate"), (1, True, "test_snapshot")],
+)
 def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
-    monkeypatch, tmp_path, repeat, moves
+    monkeypatch, tmp_path, repeat, moves, candidate
 ):
     seen_modes = []
     token_bodies = []
@@ -30,6 +33,16 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
     def handler(request):
         methods.append(request.method)
         path = request.url.path
+        if path == "/api/v1/generations":
+            return httpx.Response(
+                200,
+                json={
+                    "generations": [
+                        {"name": "test_snapshot", "source_commit": "base-sha"},
+                        {"name": "candidate", "source_commit": "candidate-sha"},
+                    ]
+                },
+            )
         if path.endswith("/retrieval"):
             return httpx.Response(
                 200,
@@ -121,7 +134,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         "--model",
         "model",
         "--generation",
-        "test_snapshot",
+        candidate,
         "--report",
         str(output),
         "--retrieval-mode",
@@ -145,6 +158,11 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
     report = json.loads(output.with_suffix(".json").read_text())
     metadata = report["metadata"]
     assert metadata["generation"] == "test_snapshot"
+    assert metadata["baseline_generation"] == "test_snapshot"
+    assert metadata["candidate_generation"] == candidate
+    assert metadata["candidate_source_commit"] == (
+        "candidate-sha" if candidate == "candidate" else "base-sha"
+    )
     assert metadata["settings_version_fingerprint"] == "setting-version"
     assert metadata["model"] == "model"
     assert metadata["repeat"] == repeat

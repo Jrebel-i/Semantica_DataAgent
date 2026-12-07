@@ -367,9 +367,12 @@ def run_paired(args):
         timeout=600,
     ) as client:
         snapshot = _snapshot(client, args.project)
-        if snapshot["generation"] != args.generation:
-            raise SystemExit("--generation 必须是当前发布代（SQL 执行使用当前发布代）")
-        with _evaluation_session(client, args.project, args.generation):
+        response = client.get("/api/v1/generations", params={"project": args.project})
+        response.raise_for_status()
+        generations = {item["name"]: item for item in response.json()["generations"]}
+        if args.generation not in generations:
+            raise SystemExit(f"待发布候选代不存在：{args.generation}")
+        with _evaluation_session(client, args.project, snapshot["generation"]):
             for mode in modes:
                 client.headers[EVAL_MODE_HEADER] = mode
                 arm = (
@@ -403,6 +406,9 @@ def run_paired(args):
         },
         "metadata": {
             **snapshot,
+            "baseline_generation": snapshot["generation"],
+            "candidate_generation": args.generation,
+            "candidate_source_commit": generations[args.generation]["source_commit"],
             "project": args.project,
             "agent": args.agent,
             "provider_id": args.provider_id,
