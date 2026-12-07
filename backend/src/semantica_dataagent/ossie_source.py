@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import collections.abc
-import copy
 import hashlib
 import json
 import re
@@ -21,9 +20,9 @@ from referencing import Registry, Resource
 from sqlglot import exp
 from sqlglot.errors import ParseError
 
-from .canonical import ReadResult, Record, _load_schema_and_validator
+from .canonical import ReadResult, Record, _load_schema_and_validator, _model_validator
 from .markdown import doc_ref
-from .source_directory import category_path, safe, safe_name
+from .source_directory import category_path, preview_repository, safe, safe_name
 
 OSSIE_TARGET_VERSION = "0.3.0.dev0"
 SEMANTICA_VENDOR_NAME = "SEMANTICA_DATAAGENT"
@@ -266,7 +265,17 @@ def _normalize_and_validate_model(raw_obj: Any, source_rel: str) -> dict[str, An
         raise ValueError(
             f"{source_rel}: Multi-model Ossie files are not supported; split each semantic model into its own file"
         )
-    model, wrapped = _unwrap_model(copy.deepcopy(raw_obj), source_rel)
+    try:
+        document = json.loads(json.dumps(raw_obj, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError(
+            f"{source_rel}: Ossie document must contain JSON values"
+        ) from exc
+    if document != raw_obj:
+        raise ValueError(
+            f"{source_rel}: Ossie document must contain JSON values and string keys"
+        )
+    model, wrapped = _unwrap_model(document, source_rel)
     kind = _document_kind(model)
     if kind != "semantic":
         if kind == "ontology" and isinstance(model.get("ontology_mappings"), list):
@@ -1145,6 +1154,59 @@ class OssieAdapter:
         "additionalProperties": False,
     }
 
+    @staticmethod
+    def _decode_document(
+        path: Path, raw: bytes, label: str, *, stored: bool
+    ) -> dict[str, Any]:
+        document = _load_raw_document(path, raw)
+        if stored:
+            try:
+                _model_validator("knowledge").validate(document)
+            except ValidationError as exc:
+                raise ValueError(f"{label}: {exc.json_path}: {exc.message}") from exc
+            if "ossie_document" not in document:
+                raise ValueError(f"{label}: Missing ossie_document in model carrier")
+            document = document["ossie_document"]
+        return _normalize_and_validate_model(document, label)
+
+    def read_document(self, path: Path) -> dict[str, Any]:
+        """Read one exchange document or its model/ projection, retaining all objects."""
+        from .plugins import OSSIE_MODEL_ROOT
+
+        path = Path(path)
+        stored = (
+            path.parent.parts[-len(OSSIE_MODEL_ROOT.parts) :] == OSSIE_MODEL_ROOT.parts
+        )
+        return self._decode_document(path, path.read_bytes(), str(path), stored=stored)
+
+    def write_model(self, directory: Path, key: str, document: dict[str, Any]) -> Path:
+        """Atomically persist one normalized exchange document to its owned model/ slot."""
+        from .ossie_export import dump_ossie_yaml, write_ossie_file
+        from .plugins import OSSIE_MODEL_ROOT, OSSIE_MODEL_WRITER, require_model_writer
+
+        if not _SLUG_NAME.fullmatch(key):
+            raise ValueError(f"Invalid Ossie model storage key: {key!r}")
+        relative_path = OSSIE_MODEL_ROOT / f"{key}.yaml"
+        require_model_writer(relative_path, OSSIE_MODEL_WRITER)
+        aggregate = {
+            "id": f"ossie-{key}",
+            "rules": [],
+            "ossie_document": _normalize_and_validate_model(
+                document, relative_path.as_posix()
+            ),
+        }
+        _model_validator("knowledge").validate(aggregate)
+        content = dump_ossie_yaml(aggregate)
+        directory = Path(directory)
+        if directory.is_symlink() or not directory.is_dir():
+            raise ValueError(
+                f"Source directory must be an existing directory: {directory}"
+            )
+        with preview_repository(directory):
+            target = safe(directory, relative_path)
+            write_ossie_file(target, content)
+        return target
+
     def owned_paths(self, parameters: dict) -> tuple[str, ...]:
         """Return relative subdirectories owned by this adapter."""
         raw = parameters.get("path", "ossie")
@@ -1152,6 +1214,8 @@ class OssieAdapter:
 
     def read(self, directory: Path, parameters: dict) -> ReadResult:
         """Parse, validate and split Ossie models into canonical records."""
+        from .plugins import OSSIE_MODEL_ROOT
+
         Draft202012Validator(self.parameters_schema).validate(parameters)
         base = Path(directory)
         if not base.is_dir():
@@ -1159,6 +1223,8 @@ class OssieAdapter:
 
         rel_root = safe_name(parameters.get("path", "ossie"))
         root = safe(base, rel_root)
+        stored = rel_root.parts == OSSIE_MODEL_ROOT.parts
+        derived_root = "ossie" if stored else rel_root.as_posix()
         category = category_path(parameters.get("category", "ossie")).as_posix()
         strip_catalog = bool(parameters.get("strip_catalog", False))
 
@@ -1186,9 +1252,9 @@ class OssieAdapter:
             raw = file_path.read_bytes()
             hashes[rel_file] = hashlib.sha256(raw).hexdigest()
             try:
-                model = _normalize_and_validate_model(
-                    _load_raw_document(file_path, raw), rel_file
-                )
+                if stored and (file_path.parent != root or file_path.suffix != ".yaml"):
+                    raise ValueError(f"{rel_file}: Invalid Ossie model carrier path")
+                model = self._decode_document(file_path, raw, rel_file, stored=stored)
             except ValueError as exc:
                 if str(exc).startswith(f"{rel_file}:"):
                     raise
@@ -1302,7 +1368,7 @@ class OssieAdapter:
                 physical_synonyms=synonyms_by_ds,
                 relationship_notes=rel_notes,
             )
-            doc_source_key = f"{rel_root.as_posix()}/__derived__/{category}/{doc_path}"
+            doc_source_key = f"{derived_root}/__derived__/{category}/{doc_path}"
             hashes[doc_source_key] = hashlib.sha256(
                 doc_content.encode("utf-8")
             ).hexdigest()
@@ -1343,7 +1409,7 @@ class OssieAdapter:
             stats["files_hashed"] = len(hashes)
             return ReadResult([], hashes, dict(stats))
         index_content = _render_index_document(index_entries)
-        index_source_key = f"{rel_root.as_posix()}/__derived__/{category}/index.md"
+        index_source_key = f"{derived_root}/__derived__/{category}/index.md"
         hashes[index_source_key] = hashlib.sha256(
             index_content.encode("utf-8")
         ).hexdigest()

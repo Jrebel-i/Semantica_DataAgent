@@ -4,24 +4,205 @@
   "type": "object",
   "properties": {
     "id": {"$ref": "#/$defs/id"},
-    "rules": {
-      "type": "array",
-      "minItems": 1,
-      "items": {
-        "type": "object",
-        "properties": {
-          "id": {"$ref": "#/$defs/id"},
-          "kind": {"enum": ["rule", "exception", "example"]},
-          "content": {"type": "string", "minLength": 1}
-        },
-        "required": ["id", "kind", "content"],
-        "additionalProperties": false
-      }
-    }
+    "rules": {"type": "array"},
+    "ossie_document": {"$ref": "#/$defs/OssieDocument"}
   },
   "$defs": {
-    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "not": {"pattern": "\\n"}}
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "not": {"pattern": "\\n"}},
+    "FieldExtendedMetadata": {
+      "type": "object",
+      "properties": {
+        "default_aggregation": {"type": "string"},
+        "default_time_granularity": {"type": "string"},
+        "hidden": {"type": "boolean"},
+        "group_labels": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
+    "MetricExtendedMetadata": {
+      "type": "object",
+      "properties": {
+        "desired_direction": {"type": "string"},
+        "hidden": {"type": "boolean"},
+        "group_labels": {"type": "array", "items": {"type": "string"}}
+      },
+      "additionalProperties": false
+    },
+    "Dimension": {
+      "type": "object",
+      "properties": {"is_time": {"type": "boolean"}},
+      "additionalProperties": false
+    },
+    "NonportableExtension": {
+      "type": "object",
+      "properties": {"vendor_name": {"type": "string", "minLength": 1}, "data": {"type": "object"}},
+      "required": ["vendor_name", "data"],
+      "additionalProperties": false
+    },
+    "Field": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "expression": {"type": "object"},
+        "dimension": {"$ref": "#/$defs/Dimension"},
+        "label": {"type": "string"},
+        "display_name": {"type": "string"},
+        "description": {"type": "string"},
+        "datatype": {"type": "string"},
+        "ai_context": {},
+        "extended_metadata": {"$ref": "#/$defs/FieldExtendedMetadata"},
+        "nonportable_extensions": {"type": "array", "items": {"$ref": "#/$defs/NonportableExtension"}}
+      },
+      "required": ["name", "expression"],
+      "additionalProperties": false
+    },
+    "Metric": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "expression": {"type": "object"},
+        "display_name": {"type": "string"},
+        "description": {"type": "string"},
+        "datatype": {"type": "string"},
+        "ai_context": {},
+        "extended_metadata": {"$ref": "#/$defs/MetricExtendedMetadata"},
+        "nonportable_extensions": {"type": "array", "items": {"$ref": "#/$defs/NonportableExtension"}}
+      },
+      "required": ["name", "expression"],
+      "additionalProperties": false
+    },
+    "Dataset": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "source": {"type": "string"},
+        "primary_key": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true},
+        "unique_keys": {
+          "type": "array",
+          "items": {"type": "array", "items": {"type": "string"}, "minItems": 1, "uniqueItems": true},
+          "minItems": 1
+        },
+        "description": {"type": "string"},
+        "ai_context": {},
+        "fields": {"type": "array", "items": {"$ref": "#/$defs/Field"}},
+        "metrics": {"type": "array", "items": {"$ref": "#/$defs/Metric"}},
+        "nonportable_extensions": {"type": "array", "items": {"$ref": "#/$defs/NonportableExtension"}}
+      },
+      "required": ["name", "source"],
+      "additionalProperties": false
+    },
+    "Relationship": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "from": {"type": "string"},
+        "to": {"type": "string"},
+        "from_columns": {},
+        "to_columns": {},
+        "cardinality": {"type": "string"},
+        "ai_context": {},
+        "nonportable_extensions": {"type": "array", "items": {"$ref": "#/$defs/NonportableExtension"}}
+      },
+      "required": ["name", "from", "to", "from_columns", "to_columns"],
+      "additionalProperties": false
+    },
+    "SemanticModel": {
+      "type": "object",
+      "properties": {
+        "version": {"const": "0.3.0.dev0"},
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "ai_context": {},
+        "datasets": {"type": "array", "items": {"$ref": "#/$defs/Dataset"}},
+        "relationships": {"type": "array", "items": {"$ref": "#/$defs/Relationship"}},
+        "metrics": {"type": "array", "items": {"$ref": "#/$defs/Metric"}},
+        "nonportable_extensions": {"type": "array", "items": {"$ref": "#/$defs/NonportableExtension"}}
+      },
+      "required": ["version", "name", "datasets"],
+      "additionalProperties": false
+    },
+    "Ontology": {
+      "type": "object",
+      "properties": {
+        "version": {"const": "0.3.0.dev0"},
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "ai_context": {},
+        "requires": {},
+        "ontology": {"type": "array"},
+        "ontology_mappings": {"type": "array", "items": {"$ref": "#/$defs/EmbeddedMapping"}},
+        "annotations": {},
+        "prefixes": {}
+      },
+      "required": ["version", "name", "ontology"],
+      "additionalProperties": false
+    },
+    "EmbeddedMapping": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "semantic_model": {"$ref": "#/$defs/SemanticModel"},
+        "concept_mappings": {"type": "array"}
+      },
+      "required": ["semantic_model", "concept_mappings"],
+      "additionalProperties": false
+    },
+    "DocumentReference": {
+      "type": "object",
+      "properties": {"name": {"type": "string", "minLength": 1}, "iri": {"type": "string", "minLength": 1}},
+      "required": ["name"],
+      "additionalProperties": false
+    },
+    "Mapping": {
+      "type": "object",
+      "properties": {
+        "version": {"const": "0.3.0.dev0"},
+        "name": {"type": "string", "minLength": 1},
+        "description": {"type": "string"},
+        "ontology_ref": {"$ref": "#/$defs/DocumentReference"},
+        "semantic_model_ref": {"$ref": "#/$defs/DocumentReference"},
+        "concept_mappings": {"type": "array"},
+        "nonportable_extensions": {"type": "array", "items": {"$ref": "#/$defs/NonportableExtension"}}
+      },
+      "required": ["version", "name", "ontology_ref", "semantic_model_ref", "concept_mappings"],
+      "additionalProperties": false
+    },
+    "OssieDocument": {
+      "oneOf": [
+        {"$ref": "#/$defs/SemanticModel"},
+        {"$ref": "#/$defs/Ontology"},
+        {"$ref": "#/$defs/Mapping"}
+      ]
+    }
   },
-  "required": ["id", "rules"],
-  "additionalProperties": false
+  "required": [
+    "id",
+    "rules"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"required": ["ossie_document"]},
+      "then": {"properties": {"rules": {"maxItems": 0}}},
+      "else": {
+        "properties": {
+          "rules": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {"$ref": "#/$defs/id"},
+                "kind": {"enum": ["rule", "exception", "example"]},
+                "content": {"type": "string", "minLength": 1}
+              },
+              "required": ["id", "kind", "content"],
+              "additionalProperties": false
+            }
+          }
+        }
+      }
+    }
+  ]
 }
