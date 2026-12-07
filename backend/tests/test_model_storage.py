@@ -241,7 +241,7 @@ def test_duplicate_fields_and_field_outside_root(tmp_path):
     ("name", "data", "message"),
     [
         ("model/datasets/orders.yaml", {}, "invalid model aggregate path"),
-        ("model/overrides/sales.yaml", {}, "reserved"),
+        ("model/overrides/sales.yaml", {}, "id.*required"),
         ("model/datasets/shop/orders.yaml", {"table": TABLE}, "fields.*required"),
     ],
 )
