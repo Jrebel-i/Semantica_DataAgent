@@ -125,7 +125,9 @@ def test_overlay_records_winner_and_inherited_candidate(tmp_path, monkeypatch):
             "attribute": "comment",
             "stage": "build",
             "build_id": None,
-            "candidates": [{"id": "override", "value": None, "provenance": None}],
+            "candidates": [
+                {"id": "override", "value": "已删除字段", "provenance": approved},
+            ],
             "winners": [],
             "rejected_reasons": {"override": "Field shop.orders.gone not found"},
         },
@@ -142,3 +144,239 @@ def test_overlay_records_winner_and_inherited_candidate(tmp_path, monkeypatch):
             "rejected_reasons": {"source": "Superseded by the effective override"},
         },
     ]
+
+
+@pytest.mark.parametrize(
+    ("inherited_layer", "incoming_origin", "verified", "winner", "effective"),
+    [
+        ("L1", "llm", False, "source", "旧口径"),
+        ("L0b", "llm", False, "override", "新口径"),
+        ("L2", "md", True, "override", "新口径"),
+        ("L0a", "human", True, "override", "新口径"),
+    ],
+)
+def test_description_precedence_preserves_origin_and_verification(
+    tmp_path, monkeypatch, inherited_layer, incoming_origin, verified, winner, effective
+):
+    monkeypatch.setattr(
+        "semantica_dataagent.semantic_overrides._load_legacy_sqlite_comments",
+        lambda _: ({}, {}),
+    )
+    defaults = {"confidence": None, "derived_from": [], "evidence_refs": []}
+    inherited = {
+        **defaults,
+        "origin": "md",
+        "verified": False,
+        "layer": inherited_layer,
+    }
+    incoming = {
+        **defaults,
+        "origin": incoming_origin,
+        "verified": verified,
+        "layer": "L1" if verified else "L2",
+    }
+    write(
+        tmp_path,
+        "model/concepts/sales.yaml",
+        {
+            "id": "sales",
+            "concepts": [
+                {
+                    "ref": "concept:sales",
+                    "name": "销售",
+                    "description": "旧口径",
+                    "provenance": {"attributes": {"description": inherited}},
+                }
+            ],
+        },
+    )
+    write(
+        tmp_path,
+        "overrides/semantic_overrides.yaml",
+        {
+            "version": 1,
+            "concepts": {
+                "sales": {
+                    "description": "新口径",
+                    "origin": incoming_origin,
+                    "verified_by_human": verified,
+                }
+            },
+        },
+    )
+    result = apply_overrides_detailed(
+        CanonicalAdapter().read(tmp_path, {}).records, source_dir=tmp_path
+    )
+    fact = result.records[0].data
+    assert (fact["description"], fact["provenance"]["attributes"]["description"]) == (
+        effective,
+        inherited if winner == "source" else incoming,
+    )
+    reason = (
+        {"override": "Lower source layer priority"}
+        if winner == "source"
+        else {"source": "Superseded by the effective override"}
+    )
+    assert [item.model_dump(mode="json") for item in result.adjudications] == [
+        {
+            "fact_ref": "concept:sales",
+            "attribute": "description",
+            "build_id": None,
+            "stage": "build",
+            "candidates": [
+                {"id": "source", "value": "旧口径", "provenance": inherited},
+                {"id": "override", "value": "新口径", "provenance": incoming},
+            ],
+            "winners": [winner],
+            "rejected_reasons": reason,
+        }
+    ]
+
+
+def test_l1_cannot_write_legacy_physical_field(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "semantica_dataagent.semantic_overrides._load_legacy_sqlite_comments",
+        lambda _: ({}, {}),
+    )
+    write(tmp_path, DATASET, {"table": TABLE, "fields": [FIELD]})
+    write(
+        tmp_path,
+        "overrides/semantic_overrides.yaml",
+        {
+            "version": 1,
+            "fields": {
+                "shop.orders.id": {
+                    "database": "shop",
+                    "table": "orders",
+                    "name": "id",
+                    "type": "bigint",
+                }
+            },
+        },
+    )
+    with pytest.raises(
+        ValueError, match=r"fields.shop.orders.id.type cannot be written"
+    ):
+        apply_overrides_detailed(
+            CanonicalAdapter().read(tmp_path, {}).records, source_dir=tmp_path
+        )
+
+
+def test_rejected_relationship_uses_the_resolved_catalog(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "semantica_dataagent.semantic_overrides._load_legacy_sqlite_comments",
+        lambda _: ({}, {}),
+    )
+    write(
+        tmp_path,
+        DATASET,
+        {
+            "table": {**TABLE, "catalog": "warehouse"},
+            "fields": [{**FIELD, "catalog": "warehouse"}],
+        },
+    )
+    join = {
+        "name": "order_link",
+        "from_database": "shop",
+        "from_table": "orders",
+        "from_columns": ["id"],
+        "to_database": "shop",
+        "to_table": "orders",
+        "to_columns": ["id"],
+    }
+    write(
+        tmp_path,
+        "relationships.json",
+        [
+            {
+                **join,
+                "from_catalog": "warehouse",
+                "to_catalog": "warehouse",
+                "origin": "dtb",
+            },
+        ],
+    )
+    write(
+        tmp_path,
+        "overrides/semantic_overrides.yaml",
+        {
+            "version": 1,
+            "relationships": {"order_link": join},
+        },
+    )
+    result = apply_overrides_detailed(
+        CanonicalAdapter().read(tmp_path, {}).records, source_dir=tmp_path
+    )
+    source = {
+        "origin": "dtb",
+        "layer": "L0b",
+        "verified": False,
+        "confidence": None,
+        "derived_from": [],
+        "evidence_refs": [],
+    }
+    override = {**source, "origin": "human", "layer": "L1", "verified": True}
+    assert [item.model_dump(mode="json") for item in result.adjudications] == [
+        {
+            "fact_ref": "relationship:warehouse.shop.orders:warehouse.shop.orders:order_link",
+            "attribute": attribute,
+            "build_id": None,
+            "stage": "build",
+            "candidates": [
+                {"id": "source", "value": ["id"], "provenance": source},
+                {"id": "override", "value": ["id"], "provenance": override},
+            ],
+            "winners": ["source"],
+            "rejected_reasons": {
+                "override": "Class 1: relationships.order_link cannot replace a DTB JOIN"
+            },
+        }
+        for attribute in ("from_columns", "to_columns")
+    ]
+
+
+def test_document_alias_is_applied_before_recording_the_effective_value(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "semantica_dataagent.semantic_overrides._load_legacy_sqlite_comments",
+        lambda _: ({}, {}),
+    )
+    write(
+        tmp_path,
+        "model/concepts/sales.yaml",
+        {
+            "id": "sales",
+            "concepts": [
+                {"ref": "concept:sales", "name": "销售"},
+            ],
+        },
+    )
+    write(
+        tmp_path,
+        "overrides/semantic_overrides.yaml",
+        {
+            "version": 1,
+            "concepts": {
+                "sales": {"references": ["document:rules/old.md"]},
+            },
+        },
+    )
+    records = CanonicalAdapter().read(tmp_path, {}).records
+    before = apply_overrides_detailed(records, source_dir=tmp_path)
+    after = apply_overrides_detailed(
+        records,
+        source_dir=tmp_path,
+        document_aliases={"document:rules/old.md": "document:rules/new.md"},
+    )
+    assert after.records[0].data["references"] == ["document:rules/new.md"]
+    assert after.adjudications[0].candidates[0].value == ["document:rules/new.md"]
+    fingerprints = after.records[0].data["fingerprints"]
+    assert (
+        fingerprints["entry_effective_version"]
+        != before.records[0].data["fingerprints"]["entry_effective_version"]
+    )
+    assert (
+        fingerprints["l0b_inference_fingerprint"]
+        == before.records[0].data["fingerprints"]["l0b_inference_fingerprint"]
+    )

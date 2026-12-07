@@ -78,6 +78,63 @@
           "pattern": "^[0-9a-f]{64}$"
         }
       }
+    },
+    "state": {
+      "type": "object",
+      "required": [
+        "lifecycle",
+        "credibility"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "lifecycle": {
+          "enum": [
+            "active",
+            "suppressed",
+            "retired"
+          ]
+        },
+        "credibility": {
+          "enum": [
+            "verified",
+            "inferred",
+            "stale",
+            "conflicted"
+          ]
+        },
+        "review": {
+          "type": "object",
+          "required": [
+            "status"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "status": {
+              "enum": [
+                "none",
+                "pending_review"
+              ]
+            },
+            "review_started_at": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "review_deadline": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "date-time"
+            },
+            "write_locked": {
+              "type": "boolean"
+            }
+          }
+        }
+      }
     }
   }
 }

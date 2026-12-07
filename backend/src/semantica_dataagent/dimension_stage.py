@@ -3,6 +3,7 @@
 from collections import defaultdict
 from urllib.parse import quote
 
+from .provenance import graph_fact_metadata
 from .refs import MAX_REF_BYTES
 from .stage_contract import StageResult
 
@@ -135,20 +136,16 @@ def write(records, generation, storage):
         ]
     sources = defaultdict(set)
     primary_sources = defaultdict(set)
+    value_metadata = {}
     for record in records:
         if record.kind == "dimension_value":
             item = record.data
             table = (item.get("catalog") or "", item["database"], item["table"])
             sources[table].add(record.source_file)
-            primary_sources[
-                (
-                    item.get("catalog") or "",
-                    item["database"],
-                    item["table"],
-                    item["field"],
-                    item["value"],
-                )
-            ].add(record.source_file)
+            key = (*table, item["field"], item["value"])
+            primary_sources[key].add(record.source_file)
+            if key not in value_metadata:
+                value_metadata[key] = graph_fact_metadata(item)
     for value in values:
         key = (
             value.get("catalog") or "",
@@ -157,6 +154,7 @@ def write(records, generation, storage):
             value["field"],
             value["value"],
         )
+        value.update(value_metadata[key])
         value["source_files"] = sorted(sources[key[:3]])
         value["source_file"] = min(primary_sources[key])
         value["build_id"] = storage.build_id

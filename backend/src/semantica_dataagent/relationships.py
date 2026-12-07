@@ -4,6 +4,7 @@ import re
 from collections import defaultdict
 
 from .markdown import doc_ref, table_name
+from .provenance import graph_fact_metadata
 from .stage_contract import delete_batches
 
 RELATIONSHIP_BATCH_SIZE = 2000
@@ -173,6 +174,7 @@ def _reconcile_foreign_keys(storage, records, generation):
                 "to_table_name": d["to_table"],
                 "props": {
                     **structure_provenance("relationship", d),
+                    **graph_fact_metadata(d),
                     "name": d["name"],
                     "ref": rel_ref,
                     "from_table": from_full,
@@ -202,6 +204,8 @@ def _reconcile_foreign_keys(storage, records, generation):
         WHERE coalesce(b.catalog, '') = row.to_catalog
         MERGE (a)-[r:RELATES_TO {ref: row.props.ref}]->(b)
         ON CREATE SET r = row.props
+        SET r.provenance = row.props.provenance, r.fingerprints = row.props.fingerprints,
+            r.state = row.props.state
         WITH r, row
         WHERE r.name <> row.props.name
            OR r.from_table <> row.props.from_table

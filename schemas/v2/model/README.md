@@ -38,3 +38,19 @@ records 与源文件 SHA-256。派生规则文档有独立内容哈希和源文�
 对上述路径的写权限，供后续写入口调用。`canonical` 是 model 文件的源适配器。
 构建入口拒绝其他适配器对 model 路径的目录归属声明和文件来源声明。仓库写入
 入口与冻结守卫接线由 T9 和 T16 承接。
+
+## 属性来源和版本
+
+事实可通过 `provenance.attributes` 按属性名声明 `origin`、`layer`、
+`verified`、`confidence`、`derived_from`、`evidence_refs`。字段名、类型、
+分区等物理属性只接受 L0a。描述属性的来源优先级为 L1、L2、L0。旧数据的
+实体级来源作为属性来源的默认值。人工审批可以验证来自文档或 LLM 的内容，
+此时属性保留原始来源。
+
+构建根据应用覆盖前的 L0a/L0b 输入生成 `fingerprints.l0b_inference_fingerprint`，
+根据生效属性及其来源生成 `fingerprints.entry_effective_version`。可选的
+`state` 对象独立记录生命周期、可信度和复核状态。
+
+`GET /api/v1/adjudications?fact_ref=…` 使用发布构建的事实引用，联查覆盖、
+审批冲突和变更影响修复的裁决。记录携带属性、候选、胜出候选、拒绝原因与
+构建 ID。审批或修复候选尚未发布时没有胜出候选。

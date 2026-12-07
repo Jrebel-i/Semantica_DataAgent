@@ -2,10 +2,10 @@
 
 import json
 from collections.abc import Mapping
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import BaseModel, JsonValue
-from sqlalchemy import case, func, select, true
+from sqlalchemy import func, select, true
 from sqlalchemy.orm import Session
 
 from .db import (
@@ -17,6 +17,9 @@ from .db import (
 )
 from .provenance import AttributeProvenance
 from .refs import bounded_ref
+
+if TYPE_CHECKING:
+    from .semantic_overrides import _SchemaIndex
 
 
 class Candidate(BaseModel):
@@ -35,16 +38,69 @@ class Adjudication(BaseModel):
     stage: Literal["build", "approval", "tier3"]
 
 
-def override_fact_ref(kind: str, key: str, entry: Mapping) -> str:
-    """Resolve a declared override using the same identity as the build."""
+OVERRIDE_SELECTORS = {
+    "table": frozenset({"catalog", "database", "name"}),
+    "field": frozenset({"catalog", "database", "table", "name"}),
+    "relationship": frozenset(
+        {
+            "name",
+            "from_catalog",
+            "from_database",
+            "from_table",
+            "to_catalog",
+            "to_database",
+            "to_table",
+        }
+    ),
+}
+_OVERRIDE_REVIEW = frozenset(
+    {
+        "origin",
+        "verified_by_human",
+        "dtb_baseline_hash",
+        "dtb_override_hash",
+    }
+)
+
+
+def override_attributes(kind: str, entry: Mapping) -> list[str]:
+    return sorted(
+        entry.keys() - OVERRIDE_SELECTORS.get(kind, frozenset()) - _OVERRIDE_REVIEW
+    )
+
+
+def override_fact_refs(
+    kind: str, key: str, entry: Mapping, schema: "_SchemaIndex"
+) -> list[str]:
+    """Resolve legacy selectors to the same qualified references used by the build."""
     from .knowledge import reference
     from .semantic_overrides import override_metric_ref
 
     if kind == "metric":
-        return bounded_ref(override_metric_ref(key))
-    if kind in {"table", "field", "relationship"}:
-        return reference(kind, entry)
-    return bounded_ref(f"{kind}:{key}")
+        return [bounded_ref(override_metric_ref(key))]
+    if kind in {"table", "field"}:
+        table = entry["name"] if kind == "table" else entry["table"]
+        matches = schema.match_table(entry.get("catalog"), entry["database"], table)
+        if matches:
+            return sorted(
+                {
+                    reference(kind, {**entry, "catalog": catalog})
+                    for catalog, _, _ in matches
+                }
+            )
+        return [reference(kind, entry)]
+    if kind == "relationship":
+        resolved = dict(entry)
+        for end in ("from", "to"):
+            matches = schema.match_table(
+                entry.get(f"{end}_catalog"),
+                entry[f"{end}_database"],
+                entry[f"{end}_table"],
+            )
+            if matches:
+                resolved[f"{end}_catalog"] = matches[0][0]
+        return [reference(kind, resolved)]
+    return [bounded_ref(f"{kind}:{key}")]
 
 
 def current_build(
@@ -80,8 +136,9 @@ def read_adjudications(
         (CorrectionProposal, CorrectionProposal.gate_report),
         (ChangeImpactRun, ChangeImpactRun.analysis_result),
     ):
-        valid_json = case((func.json_valid(payload), payload), else_="{}")
-        decisions = func.json_each(valid_json, "$.adjudications").table_valued("value")
+        decisions = func.json_each(payload, "$.adjudications").table_valued(
+            "key", "value"
+        )
         rows = db.scalars(
             select(decisions.c.value)
             .select_from(model)
@@ -90,7 +147,7 @@ def read_adjudications(
                 model.project_id == project_id,
                 func.json_extract(decisions.c.value, "$.fact_ref") == fact_ref,
             )
-            .order_by(model.id.desc())
+            .order_by(model.created_at.desc(), model.id.desc(), decisions.c.key)
         )
         results.extend(Adjudication.model_validate_json(row) for row in rows)
     return results

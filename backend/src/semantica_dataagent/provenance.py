@@ -49,6 +49,7 @@ _METADATA = frozenset(
         "fingerprints",
         "dtb_baseline_hash",
         "definition_version",
+        "state",
     }
 )
 _INFERRED_KINDS = frozenset(
@@ -96,10 +97,14 @@ def attribute_sources(kind: str, data: Mapping[str, Any]) -> dict[str, dict]:
     declared = data.get("provenance", {}).get("attributes", {})
     physical = PHYSICAL_ATTRIBUTES.get(kind, ())
     origin = data.get("origin") or _SOURCE_ORIGINS.get(data.get("source"), "md")
-    if origin == "human":
+    if origin == "human" or (
+        data.get("source") == "overrides" and data.get("verified_by_human")
+    ):
         layer = "L1"
-    elif origin == "llm" or (
-        origin == "md" and kind in {"concept", "metric_definition"}
+    elif (
+        origin == "llm"
+        or data.get("source") == "overrides"
+        or (origin == "md" and kind in {"concept", "metric_definition"})
     ):
         layer = "L2"
     elif kind in _INFERRED_KINDS:
@@ -109,13 +114,15 @@ def attribute_sources(kind: str, data: Mapping[str, Any]) -> dict[str, dict]:
 
     sources = {}
     for key in fact_values(data):
-        source = AttributeProvenance(
-            origin=origin,
-            layer="L0a" if key in physical else layer,
-            verified=data.get("verified_by_human", False),
-        ).model_dump()
-        source.update(declared.get(key, {}))
-        sources[key] = source
+        sources[key] = {
+            "origin": origin,
+            "layer": "L0a" if key in physical else layer,
+            "verified": data.get("verified_by_human", False),
+            "confidence": None,
+            "derived_from": [],
+            "evidence_refs": [],
+            **declared.get(key, {}),
+        }
     return sources
 
 
@@ -129,59 +136,80 @@ def validate_attribute_sources(kind: str, data: Mapping[str, Any]) -> None:
             raise ValueError(f"provenance.attributes.{key} must be L0a")
 
 
-def finalize_fact(kind: str, data: dict, baseline: Mapping[str, Any]) -> None:
+def finalize_fact(
+    kind: str,
+    data: dict,
+    baseline: Mapping[str, Any],
+    baseline_sources: dict | None = None,
+) -> None:
     from .knowledge import _canonical_sha256
 
-    before = attribute_sources(kind, baseline)
-    after = attribute_sources(kind, data)
-    values = fact_values(data)
-    if data.get("source") == "overrides":
-        prior_values = fact_values(baseline)
-        for key, value in values.items():
-            if key not in prior_values or prior_values[key] != value:
-                after[key] = approved_source()
-            else:
-                after[key] = before[key]
+    if baseline_sources is None:
+        baseline_sources = attribute_sources(kind, baseline)
+    if data == baseline:
+        after = baseline_sources
+    else:
+        after = attribute_sources(kind, data)
     data["provenance"] = {"attributes": after}
+    if "state" in data:
+        data["state"] = FactState.model_validate(data["state"]).model_dump(mode="json")
     data["fingerprints"] = {
         "l0b_inference_fingerprint": _canonical_sha256(
             {
                 key: value
                 for key, value in fact_values(baseline).items()
-                if before[key]["layer"] in {"L0a", "L0b"}
+                if baseline_sources[key]["layer"] in {"L0a", "L0b"}
                 and key not in DESCRIPTIVE_ATTRIBUTES
             }
         ),
-        "entry_effective_version": _canonical_sha256(
-            {"values": values, "provenance": after}
-        ),
+        "entry_effective_version": effective_version(data),
     }
 
 
-def approved_source() -> dict:
-    return AttributeProvenance(origin="human", layer="L1", verified=True).model_dump()
+def effective_version(data: Mapping[str, Any]) -> str:
+    from .knowledge import _canonical_sha256
+
+    return _canonical_sha256(
+        {
+            "values": fact_values(data),
+            "provenance": data["provenance"]["attributes"],
+            "state": data.get("state"),
+        }
+    )
 
 
-def mark_approved(data: dict, *keys: str) -> None:
+def override_source(entry: Mapping[str, Any]) -> AttributeProvenance:
+    origin = entry.get("origin", "human")
+    verified = entry.get("verified_by_human", origin == "human")
+    return AttributeProvenance(
+        origin=origin,
+        verified=verified,
+        layer="L1" if verified or origin == "human" else "L2",
+    )
+
+
+def mark_override(data: dict, entry: Mapping[str, Any], *keys: str) -> None:
     declared = data.get("provenance", {}).get("attributes", {})
-    data["provenance"] = {
-        "attributes": {**declared, **{key: approved_source() for key in keys}}
+    source = override_source(entry).model_dump()
+    data["provenance"] = {"attributes": {**declared, **{key: source for key in keys}}}
+
+
+def graph_fact_metadata(data: Mapping[str, Any]) -> dict[str, str]:
+    """Neo4j properties cannot contain nested maps."""
+    return {
+        key: json.dumps(data[key], ensure_ascii=False, sort_keys=True)
+        for key in ("provenance", "fingerprints", "state")
+        if key in data
     }
 
 
 def graph_properties(data: dict) -> dict:
-    """Neo4j properties cannot contain nested maps."""
-    return {
-        key: json.dumps(value, ensure_ascii=False, sort_keys=True)
-        if key in {"provenance", "fingerprints"}
-        else value
-        for key, value in data.items()
-    }
+    return {**data, **graph_fact_metadata(data)}
 
 
 def read_graph_provenance(data: dict) -> dict:
     result = dict(data)
-    for key in ("provenance", "fingerprints"):
+    for key in ("provenance", "fingerprints", "state"):
         if isinstance(result.get(key), str):
             result[key] = json.loads(result[key])
     return result

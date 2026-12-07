@@ -2138,6 +2138,7 @@ def run_build(build_id):
                 project.project_id,
                 source_dir=project.source_directory,
                 build_id=build_id,
+                document_aliases=rename_aliases,
             )
             records = override_result.records
             stale_overrides = list(override_result.stale_overrides)
@@ -2146,8 +2147,8 @@ def run_build(build_id):
             ]
         else:
             records = table_stage.apply_overrides(records, project.project_id)
+            records = rewrite_document_refs(records, rename_aliases)
         records, filtered_ontology_count = filter_ontology(records, filtered_targets)
-        records = rewrite_document_refs(records, rename_aliases)
         filtered += filtered_ontology_count
         if stale_overrides:
             _record_log(

@@ -1054,7 +1054,9 @@ def _tier3_adjudications(candidates, proposals, build_id, failure_reason):
             if proposal["entity_ref"] == ref
             and proposal["broken_ref"] == item["broken_ref"]
         ]
-        candidate_refs = sorted(set(item["candidates"]) | set(related))
+        candidate_refs = sorted(
+            set(item.get("candidates") or [item["broken_ref"]]) | set(related)
+        )
         reasons = {
             candidate: (
                 "Repair proposed; awaiting publication"
@@ -1069,7 +1071,10 @@ def _tier3_adjudications(candidates, proposals, build_id, failure_reason):
                 attribute="expression"
                 if item.get("reason_type") == _DTB_BASELINE_CHANGED
                 else "dependencies",
-                candidates=[Candidate(id=candidate) for candidate in candidate_refs],
+                candidates=[
+                    Candidate(id=candidate, value=candidate)
+                    for candidate in candidate_refs
+                ],
                 winners=[],
                 rejected_reasons=reasons,
                 build_id=build_id,
@@ -1106,7 +1111,7 @@ def _process_tier3_run(run_id: int) -> None:
         if not candidates:
             return
         build = current_build(db, run.project_id)
-        build_id = build.id if build is not None else None
+        build_id = tier3.get("build_id", build.id if build is not None else None)
         actor = _repair_actor(db, run.project_id)
         if actor is None:
             tier3.update(
@@ -1123,10 +1128,17 @@ def _process_tier3_run(run_id: int) -> None:
         project_id = run.project_id
         tier3.update(
             status="running",
+            build_id=build_id,
             started_at=datetime.now(UTC).isoformat(),
             attempts=int(tier3.get("attempts") or 0) + 1,
         )
         result["tier3"] = tier3
+        result["adjudications"] = _tier3_adjudications(
+            candidates,
+            tier3.get("proposals", ()),
+            build_id,
+            "Repair evaluation is running",
+        )
         run.analysis_result = result
 
     from . import corrections, knowledge_synthesizer
@@ -1253,6 +1265,9 @@ def _process_tier3_run(run_id: int) -> None:
                         saved.append(proposals[-1])
                     tier3_saved["proposals"] = saved
                     result["tier3"] = tier3_saved
+                    result["adjudications"] = _tier3_adjudications(
+                        candidates, saved, build_id, "Repair evaluation is running"
+                    )
                     run.analysis_result = result
 
     with sessions().begin() as db:

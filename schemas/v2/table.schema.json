@@ -6,6 +6,7 @@
   "properties": {
     "provenance": {"$ref": "provenance.schema.json"},
     "fingerprints": {"$ref": "provenance.schema.json#/$defs/fingerprints"},
+    "state": {"$ref": "provenance.schema.json#/$defs/state"},
     "class": {"const": 1},
     "origin": {"enum": ["dtb", "md", "human", "llm"]},
     "verified_by_human": {"type": "boolean"},

@@ -27,7 +27,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import object_session
 
 from . import auto_build, knowledge, markdown, project_context, proposal_suppression
-from .adjudications import Adjudication, Candidate, current_build, override_fact_ref
+from .adjudications import (
+    Adjudication,
+    Candidate,
+    current_build,
+    override_attributes,
+    override_fact_refs,
+)
 from .api_time import UtcDatetime
 from .auth import Requester
 from .auth import current_requester as rest_requester
@@ -66,6 +72,7 @@ from .project_api import (
     project_scope,
 )
 from .project_context import add_queued_build
+from .provenance import override_source
 from .refs import bounded_ref
 from .semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
@@ -2370,7 +2377,9 @@ def _require_current_review(db, project_id: str, requester: Requester) -> User:
     return reviewer
 
 
-def _needs_review(row: CorrectionProposal, reason: str) -> ProposalView:
+def _needs_review(
+    row: CorrectionProposal, reason: str, patch: Mapping | None, origin: str
+) -> ProposalView:
     row.status = "needs_review"
     row.approval_tier = "manual"
     row.batch_id = None
@@ -2380,11 +2389,8 @@ def _needs_review(row: CorrectionProposal, reason: str) -> ProposalView:
     report["approval_conflict"] = reason
     db = object_session(row)
     build = current_build(db, row.project_id) if db is not None else None
-    patch = (
-        json.loads(row.structured_patch)
-        if row.structured_patch
-        else legacy_target_to_patch(row.target, row.patch)
-    )
+    hashes = json.loads(build.entity_hashes or "{}") if build is not None else {}
+    schema = _SchemaIndex.from_entity_hashes(hashes)
     targets = []
     for section, kind in (
         ("tables", "table"),
@@ -2394,22 +2400,26 @@ def _needs_review(row: CorrectionProposal, reason: str) -> ProposalView:
         ("relationships", "relationship"),
     ):
         for key, entry in (patch or {}).get(section, {}).items():
-            ref = override_fact_ref(kind, key, entry)
-            targets.append((ref, "comment" if "comment" in entry else "$entry"))
+            for ref in override_fact_refs(kind, key, entry, schema):
+                targets.extend(
+                    (ref, attribute, entry.get(attribute))
+                    for attribute in override_attributes(kind, entry) or ["$entry"]
+                )
     if not targets:
-        targets.append((bounded_ref(row.target), "$entry"))
+        targets.append((bounded_ref(row.target), "$entry", None))
     candidate_id = f"proposal:{row.id}"
+    provenance = override_source({"origin": origin, "verified_by_human": False})
     report["adjudications"] = [
         Adjudication(
             fact_ref=ref,
             attribute=attribute,
-            candidates=[Candidate(id=candidate_id)],
+            candidates=[Candidate(id=candidate_id, value=value, provenance=provenance)],
             winners=[],
             rejected_reasons={candidate_id: reason},
             build_id=build.id if build else None,
             stage="approval",
         ).model_dump(mode="json")
-        for ref, attribute in targets
+        for ref, attribute, value in targets
     ]
     row.gate_report = json.dumps(report, ensure_ascii=False)
     return ProposalView.model_validate(row)
@@ -2521,7 +2531,9 @@ def _apply_proposal(
         )
         approval_generation = _published_generation(db, row.project_id)
         if not repair_rebase and _generation_conflict(row, approval_generation):
-            return _needs_review(row, _REVIEW_CONFLICT)
+            return _needs_review(
+                row, _REVIEW_CONFLICT, effective_structured, definition_origin
+            )
 
     gate_report = run_l1_gate(
         target=row_target,
@@ -2562,7 +2574,9 @@ def _apply_proposal(
                 override.comment if override is not None else None,
             )
             if row.expected_digest != current_digest or row.source_directory:
-                return _needs_review(row, _REVIEW_CONFLICT)
+                return _needs_review(
+                    row, _REVIEW_CONFLICT, effective_structured, definition_origin
+                )
             if override is None:
                 db.add(
                     MetadataOverride(
@@ -2666,7 +2680,9 @@ def _apply_proposal(
             or _published_generation(db, row.project_id) != approval_generation
             or row.source_directory != project.source_directory_value
         ):
-            return _needs_review(row, _REVIEW_CONFLICT)
+            return _needs_review(
+                row, _REVIEW_CONFLICT, effective_structured, definition_origin
+            )
         if auto_apply:
             if (
                 row.approval_tier != "auto"
@@ -2756,7 +2772,9 @@ def _apply_proposal(
                     _require_current_review(db, row.project_id, requester)
                 published_generation = _published_generation(db, row.project_id)
                 if published_generation != approval_generation:
-                    return _needs_review(row, _REVIEW_CONFLICT)
+                    return _needs_review(
+                        row, _REVIEW_CONFLICT, effective_structured, definition_origin
+                    )
                 if effective_structured and effective_structured.get("metrics"):
                     reviewed_baselines = {
                         key: entry.get("dtb_baseline_hash")
@@ -2766,7 +2784,10 @@ def _apply_proposal(
                         metric_baselines is not None or any(reviewed_baselines.values())
                     ):
                         return _needs_review(
-                            row, "DTB 指标计算基线已变更，请重新提交提案"
+                            row,
+                            "DTB 指标计算基线已变更，请重新提交提案",
+                            effective_structured,
+                            definition_origin,
                         )
                 current_digest = _definition_digest(
                     row.expected_digest["generation"]
@@ -2777,14 +2798,18 @@ def _apply_proposal(
                     base_doc if base_doc is not None else before_content,
                 )
                 if row.expected_digest != current_digest:
-                    return _needs_review(row, _REVIEW_CONFLICT)
+                    return _needs_review(
+                        row, _REVIEW_CONFLICT, effective_structured, definition_origin
+                    )
 
                 current_values = project_context._read_settings(db, row.project_id)
                 current_project = project_context.from_values(
                     current_values, row.project_id
                 )
                 if current_project.source_directory_value != src_dir:
-                    return _needs_review(row, _REVIEW_CONFLICT)
+                    return _needs_review(
+                        row, _REVIEW_CONFLICT, effective_structured, definition_origin
+                    )
                 if auto_apply and not _ontology_route_enabled(db, row_project_id):
                     raise ValueError("Project no longer allows automatic correction")
                 if base_doc is not None and (
