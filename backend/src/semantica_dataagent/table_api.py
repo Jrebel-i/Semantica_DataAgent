@@ -1,5 +1,9 @@
 """Table knowledge REST endpoints and MCP tools."""
 
+import base64
+import binascii
+import hashlib
+import json
 from typing import Annotated, ClassVar, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -170,7 +174,107 @@ def adjudications(
         return read_adjudications(db, context.project_id, context.generation, fact_ref)
 
 
-@router.get("/api/v1/tables", response_model=list[TableView | TableSummary])
+class TablePage(BaseModel):
+    items: list[TableView | TableSummary]
+    total: int
+    next_cursor: str | None = None
+
+
+def _table_sort_key(row: dict) -> tuple[str, str, str, str]:
+    return (
+        row.get("catalog") or "",
+        row.get("database") or "",
+        row.get("name") or "",
+        row.get("ref") or "",
+    )
+
+
+def _table_scope_digest(
+    project_id: str,
+    generation: str,
+    database: str | None,
+    search: str | None,
+    view: Literal["summary", "full"],
+    exact: bool,
+    retrieval_mode: str,
+) -> str:
+    payload = {
+        "database": database,
+        "exact": exact,
+        "generation": generation,
+        "project": project_id,
+        "retrieval_mode": retrieval_mode,
+        "search": search,
+        "view": view,
+    }
+    encoded = json.dumps(
+        payload, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _encode_table_cursor(generation: str, scope: str, row: dict) -> str:
+    payload = {
+        "after": list(_table_sort_key(row)),
+        "generation": generation,
+        "scope": scope,
+        "v": 1,
+    }
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return base64.urlsafe_b64encode(raw.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def _decode_table_cursor(
+    cursor: str, generation: str, scope: str
+) -> tuple[str, str, str, str]:
+    try:
+        padded = cursor + "=" * (-len(cursor) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+        if not isinstance(payload, dict) or payload.get("v") != 1:
+            raise ValueError("Unsupported cursor")
+        after = payload["after"]
+        if (
+            not isinstance(after, list)
+            or len(after) != 4
+            or not all(isinstance(part, str) for part in after)
+        ):
+            raise ValueError("Invalid cursor key")
+        if payload.get("generation") != generation:
+            raise ValueError("Cursor generation changed")
+        if payload.get("scope") != scope:
+            raise ValueError("Cursor scope changed")
+        return tuple(after)
+    except (
+        binascii.Error,
+        json.JSONDecodeError,
+        KeyError,
+        TypeError,
+        ValueError,
+    ) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "Invalid table cursor; remove cursor and restart from the first page"
+                f" ({exc})"
+            ),
+        ) from exc
+
+
+def _exact_table_match(row: dict, search: str) -> bool:
+    needle = search.casefold()
+    catalog = row.get("catalog") or ""
+    database = row.get("database") or ""
+    name = row.get("name") or ""
+    candidates = {name, f"{database}.{name}"}
+    if catalog:
+        candidates.add(f"{catalog}.{database}.{name}")
+    return needle in {candidate.casefold() for candidate in candidates}
+
+
+@router.get(
+    "/api/v1/tables",
+    response_model=list[TableView | TableSummary] | TablePage,
+)
 def tables(
     requester: Annotated[Requester, Depends(current_requester)],
     context: Annotated[
@@ -179,6 +283,9 @@ def tables(
     database: str | None = None,
     search: str | None = None,
     view: Literal["summary", "full"] = "full",
+    page_size: Annotated[int | None, Query(ge=1, le=500)] = None,
+    cursor: str | None = None,
+    exact: bool = False,
 ):
     arguments = {
         "database": database,
@@ -189,7 +296,38 @@ def tables(
         arguments["project_id"] = context.project_id
     if context.retrieval_mode == "structured":
         arguments["subject"] = project_context.evidence_subject(requester)
-    return knowledge.describe(**arguments)
+    rows = knowledge.describe(**arguments)
+    if exact and search:
+        rows = [row for row in rows if _exact_table_match(row, search)]
+    if page_size is None and cursor is None:
+        return rows
+
+    size = 100 if page_size is None else page_size
+    rows.sort(key=_table_sort_key)
+    total = len(rows)
+    scope = _table_scope_digest(
+        context.project_id,
+        context.generation,
+        database,
+        search,
+        view,
+        exact,
+        context.retrieval_mode,
+    )
+    start = 0
+    if cursor:
+        after = _decode_table_cursor(cursor, context.generation, scope)
+        start = next(
+            (index for index, row in enumerate(rows) if _table_sort_key(row) > after),
+            total,
+        )
+    items = rows[start : start + size]
+    next_cursor = (
+        _encode_table_cursor(context.generation, scope, items[-1])
+        if items and start + len(items) < total
+        else None
+    )
+    return TablePage(items=items, total=total, next_cursor=next_cursor)
 
 
 @router.get("/api/v1/tables/{database}/{table}", response_model=TableView)
