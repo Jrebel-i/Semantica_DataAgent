@@ -104,6 +104,18 @@ logger = logging.getLogger(__name__)
 Text = Annotated[str, Field(min_length=1, max_length=20000, pattern=r"\S")]
 TargetKind = Literal["document", "override", "ossie"]
 ProposalSource = Literal["manual", "feedback", "mcp", "evolution", "discovery"]
+ProposalStatus = Literal[
+    "pending",
+    "applying",
+    "approved",
+    "auto_applied",
+    "needs_review",
+    "rejected",
+    "reverted",
+    "reverting",
+    "cancelled",
+    "stale",
+]
 DestinationKind = Literal[
     "historical_ticket", "knowledge_doc", "semantic_override", "ossie_model"
 ]
@@ -1801,6 +1813,7 @@ def _proposal_review_context(db, scope, requester):
 def list_proposals(
     scope: Annotated[project_context.ProjectContext, Depends(project_scope)],
     source: Annotated[ProposalSource | None, Query()] = None,
+    status: Annotated[ProposalStatus | None, Query()] = None,
     destination_kind: Annotated[DestinationKind | None, Query()] = None,
     plan_id: Annotated[str | None, Query()] = None,
     requester: Annotated[Requester | None, Depends(rest_requester)] = None,
@@ -1811,6 +1824,8 @@ def list_proposals(
         )
         if source is not None:
             query = query.filter(CorrectionProposal.source == source)
+        if status is not None:
+            query = query.filter(CorrectionProposal.status == status)
         if plan_id is not None:
             _current_plan(db, scope.project_id, plan_id)
             query = query.filter(CorrectionProposal.plan_id == plan_id)

@@ -6460,6 +6460,15 @@ export interface components {
             /** Upstream */
             upstream: components["schemas"]["EdgeView"][];
         };
+        /** TablePage */
+        TablePage: {
+            /** Items */
+            items: (components["schemas"]["TableView"] | components["schemas"]["TableSummary"])[];
+            /** Next Cursor */
+            next_cursor?: string | null;
+            /** Total */
+            total: number;
+        };
         /** TableSummary */
         TableSummary: {
             /** Catalog */
@@ -7762,6 +7771,7 @@ export interface operations {
             query?: {
                 source?: ("overrides" | "ossie") | null;
                 name?: string | null;
+                status?: ("active" | "stale" | "pending_analysis") | null;
                 page?: number;
                 page_size?: number;
                 project?: string | null;
@@ -8343,6 +8353,7 @@ export interface operations {
         parameters: {
             query?: {
                 source?: ("manual" | "feedback" | "mcp" | "evolution" | "discovery") | null;
+                status?: ("pending" | "applying" | "approved" | "auto_applied" | "needs_review" | "rejected" | "reverted" | "reverting" | "cancelled" | "stale") | null;
                 destination_kind?: ("historical_ticket" | "knowledge_doc" | "semantic_override" | "ossie_model") | null;
                 plan_id?: string | null;
                 project?: string | null;
@@ -12556,6 +12567,9 @@ export interface operations {
                 database?: string | null;
                 search?: string | null;
                 view?: "summary" | "full";
+                page_size?: number | null;
+                cursor?: string | null;
+                exact?: boolean;
                 project?: string | null;
             };
             header?: never;
@@ -12570,7 +12584,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["TableView"] | components["schemas"]["TableSummary"])[];
+                    "application/json": (components["schemas"]["TableView"] | components["schemas"]["TableSummary"])[] | components["schemas"]["TablePage"];
                 };
             };
             /** @description Validation Error */

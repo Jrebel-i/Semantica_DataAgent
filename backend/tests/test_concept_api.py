@@ -206,6 +206,7 @@ def test_list_concepts(api, params, indexes, total):
     [
         {"source": "other"},
         {"source": "discovery"},
+        {"status": "bogus"},
         {"page": 0},
         {"page_size": 0},
         {"page_size": 201},
@@ -241,6 +242,54 @@ def test_empty_graph(api, monkeypatch):
     response = api[0].get(CONCEPTS, headers=api[1])
     assert response.status_code == 200, response.text
     assert response.json() == {"items": [], "total": 0}
+
+
+def test_list_concepts_filters_entity_health_status(api):
+    from semantica_dataagent.db import EntityHealthStatus, sessions
+
+    http, headers = api
+    with sessions().begin() as db:
+        db.add(
+            EntityHealthStatus(
+                project_id="default",
+                entity_ref=ORDERS,
+                status="stale",
+            )
+        )
+        db.add(
+            EntityHealthStatus(
+                project_id="default",
+                entity_ref="concept:ops__orders",
+                status="pending_analysis",
+            )
+        )
+
+    stale = http.get(CONCEPTS, params={"status": "stale"}, headers=headers)
+    assert stale.status_code == 200, stale.text
+    assert stale.json() == {
+        "items": [{"synonyms": [], **LIST_ROWS[2]}],
+        "total": 1,
+    }
+
+    active = http.get(CONCEPTS, params={"status": "active"}, headers=headers)
+    assert active.status_code == 200, active.text
+    assert active.json() == {
+        "items": [{"synonyms": [], **LIST_ROWS[0]}],
+        "total": 1,
+    }
+
+    pending = http.get(CONCEPTS, params={"status": "pending_analysis"}, headers=headers)
+    assert pending.status_code == 200, pending.text
+    assert pending.json() == {
+        "items": [{"synonyms": [], **LIST_ROWS[1]}],
+        "total": 1,
+    }
+
+    empty = http.get(
+        CONCEPTS, params={"status": "active", "name": "missing"}, headers=headers
+    )
+    assert empty.status_code == 200, empty.text
+    assert empty.json() == {"items": [], "total": 0}
 
 
 def test_unreadable_generation_returns_empty_concept_list(

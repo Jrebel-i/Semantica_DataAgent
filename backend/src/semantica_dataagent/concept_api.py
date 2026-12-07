@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from . import knowledge, project_context
 from .auth import Requester, current_requester, current_user
 from .canonical import _load_schema_and_validator
+from .db import EntityHealthStatus, sessions
 from .project_api import project_scope, require_project_permission
 from .project_context import ProjectContext
 from .semantic_overrides import StructureProvenance
@@ -16,6 +17,7 @@ from .semantic_overrides import StructureProvenance
 router = APIRouter()
 
 ConceptSourceFilter = Literal["overrides", "ossie"]
+ConceptStatus = Literal["active", "stale", "pending_analysis"]
 
 
 class MetricProvenance(StructureProvenance):
@@ -215,6 +217,7 @@ def list_concepts(
     scope: Annotated[ProjectContext, Depends(_warehouse_scope)],
     source: ConceptSourceFilter | None = None,
     name: str | None = None,
+    status: ConceptStatus | None = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=200)] = 50,
 ) -> ConceptList:
@@ -224,21 +227,50 @@ def list_concepts(
         "source": source,
         "name": name.lower() if name is not None else None,
     }
-    counts = knowledge.execute(
-        store, _FILTERED_CONCEPTS + "RETURN count(c) AS total", params
-    )
-    total = counts[0]["total"] if counts else 0
     offset = (page - 1) * page_size
-    rows = (
-        knowledge.execute(
-            store, _LIST_CONCEPTS, {**params, "offset": offset, "limit": page_size}
+    if status is None:
+        counts = knowledge.execute(
+            store, _FILTERED_CONCEPTS + "RETURN count(c) AS total", params
         )
-        if offset < total
-        else []
-    )
+        total = counts[0]["total"] if counts else 0
+        rows = (
+            knowledge.execute(
+                store, _LIST_CONCEPTS, {**params, "offset": offset, "limit": page_size}
+            )
+            if offset < total
+            else []
+        )
+    else:
+        candidates = knowledge.execute(
+            store, _LIST_CONCEPTS, {**params, "offset": 0, "limit": 1_000_000}
+        )
+        statuses = _concept_health_statuses(scope.project_id, candidates)
+        filtered = [
+            row for row in candidates if statuses.get(row["ref"], "active") == status
+        ]
+        total = len(filtered)
+        rows = filtered[offset : offset + page_size]
     return ConceptList(
         items=[ConceptSummary.model_validate(row) for row in rows], total=total
     )
+
+
+def _concept_health_statuses(
+    project_id: str, rows: list[dict[str, Any]]
+) -> dict[str, str]:
+    refs = [row["ref"] for row in rows if isinstance(row.get("ref"), str)]
+    if not refs:
+        return {}
+    with sessions()() as db:
+        stored = (
+            db.query(EntityHealthStatus.entity_ref, EntityHealthStatus.status)
+            .filter(
+                EntityHealthStatus.project_id == project_id,
+                EntityHealthStatus.entity_ref.in_(refs),
+            )
+            .all()
+        )
+    return {ref: row_status for ref, row_status in stored}
 
 
 def _mapping(row: dict) -> ConceptMapping:
