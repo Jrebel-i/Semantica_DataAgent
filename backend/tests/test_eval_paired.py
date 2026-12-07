@@ -136,7 +136,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         assert not output.with_suffix(".md").exists()
         assert methods[-1] == "POST"
         return
-    assert main(arguments) == 0
+    assert main(arguments) == 1
     assert seen_modes == ["docs"] * (2 * repeat) + ["hybrid"] * (2 * repeat) + [
         "structured"
     ] * (2 * repeat)

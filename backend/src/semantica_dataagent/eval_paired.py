@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sys
 from collections import Counter
 from urllib.parse import quote
 
@@ -226,6 +227,8 @@ def _render(report):
     lines = [
         "# 三档配对评测",
         "",
+        f"发布判定：{report['release_gate']['reason']}",
+        "",
         "## 运行条件",
         "",
         "```json",
@@ -394,6 +397,10 @@ def run_paired(args):
     first = arms[modes[0]]
     report = {
         "schema_version": 1,
+        "release_gate": {
+            "passed": False,
+            "reason": "不可比：当前仅采集发布代的模式诊断，未比较线上基线与待发布候选",
+        },
         "metadata": {
             **snapshot,
             "project": args.project,
@@ -423,4 +430,5 @@ def run_paired(args):
     markdown, payload = _report_paths(args.report)
     _atomic_write(payload, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     _atomic_write(markdown, _render(report))
-    return 0
+    print(report["release_gate"]["reason"], file=sys.stderr)
+    return 1
