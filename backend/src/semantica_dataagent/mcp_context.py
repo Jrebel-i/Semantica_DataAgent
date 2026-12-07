@@ -39,6 +39,17 @@ TURN_HEADER = "x-dataagent-turn-id"
 PROJECT_HEADER = "x-dataagent-project"
 PROJECT_QUERY = "project"
 EVAL_HEADER = "x-dataagent-eval-token"
+EVAL_MODE_HEADER = "x-dataagent-eval-retrieval-mode"
+EVAL_MODE_QUERY = "eval_retrieval_mode"
+
+_eval_retrieval_mode: ContextVar[str | None] = ContextVar(
+    "mcp_eval_retrieval_mode", default=None
+)
+
+
+def evaluation_retrieval_mode() -> str | None:
+    return _eval_retrieval_mode.get()
+
 
 DEFAULT_EVAL_TTL_SECONDS = 3600
 MAX_EVAL_TTL_SECONDS = 86400
@@ -134,6 +145,7 @@ def bind_mcp_context(
     suppress_trajectory: bool = False,
     evaluation_read_only: bool = False,
     allowed_tools: frozenset[str] | None = None,
+    evaluation_mode: str | None = None,
 ):
     requester_token = _requester.set(requester)
     conversation_token = _conversation_id.set(conversation_id or None)
@@ -144,9 +156,13 @@ def bind_mcp_context(
     suppress_token = _suppress_trajectory.set(suppress_trajectory)
     read_only_token = _evaluation_read_only.set(evaluation_read_only)
     allowed_tools_token = _allowed_tools.set(allowed_tools)
+    mode_token = _eval_retrieval_mode.set(
+        evaluation_mode if evaluation_read_only else None
+    )
     try:
         yield
     finally:
+        _eval_retrieval_mode.reset(mode_token)
         _allowed_tools.reset(allowed_tools_token)
         _evaluation_read_only.reset(read_only_token)
         _suppress_trajectory.reset(suppress_token)
@@ -481,6 +497,22 @@ def resolve_eval_credential(token: str | None) -> EvalCredentialBinding | None:
             return None
         return persisted
     return _load_persisted_eval_credential(token_digest)
+
+
+def generation_bound_eval_credential(
+    token: str | None, project_id: str
+) -> EvalCredentialBinding:
+    """Require an active, dedicated credential for this project's published sample."""
+    from fastapi import HTTPException
+
+    credential = resolve_eval_credential(token)
+    if (
+        credential is None
+        or credential.project_id != project_id
+        or not credential.generation
+    ):
+        raise HTTPException(403, "A generation-bound evaluation credential is required")
+    return credential
 
 
 def resolve_eval_binding(token: str | None) -> tuple[str, str | None] | None:

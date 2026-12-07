@@ -641,6 +641,7 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
 
 
 RetrievalMode = Literal["docs", "hybrid", "structured"]
+RETRIEVAL_MODES = get_args(RetrievalMode)
 RETRIEVAL_MODE_KEY = "knowledge_retrieval_mode"
 STRUCTURED_CATEGORIES_KEY = "structured_categories"
 COVERAGE_THRESHOLD_KEY = "structured_coverage_threshold"
@@ -669,15 +670,14 @@ def evaluation_search_mode(
     project_id: str, requested: RetrievalMode | None
 ) -> RetrievalMode | None:
     """Accept explicit sampling only from the bound read-only eval credential."""
-    if requested is None:
-        return None
     from . import mcp_context
 
     if (
         mcp_context.evaluation_read_only()
         and mcp_context.current_project_id() == project_id
     ):
-        return _parse_retrieval_mode(requested)
+        mode = mcp_context.evaluation_retrieval_mode() or requested
+        return _parse_retrieval_mode(mode) if mode is not None else None
     return None
 
 
@@ -996,12 +996,17 @@ class ProjectContext:
 
     @property
     def active_structured_categories(self) -> frozenset[str]:
+        if evaluation_search_mode(self.project_id, None) is not None:
+            return frozenset()
         if self.configured_retrieval_mode != "structured":
             return frozenset()
         return self.retrieval_gate.admitted_categories
 
     @property
     def retrieval_mode(self) -> RetrievalMode:
+        sample = evaluation_search_mode(self.project_id, None)
+        if sample is not None:
+            return sample
         configured = self.configured_retrieval_mode
         if configured == "structured" and not self.active_structured_categories:
             return "hybrid"
@@ -1011,7 +1016,11 @@ class ProjectContext:
         """Resolve request mode for cursor routing, which only distinguishes docs."""
         configured = self.configured_retrieval_mode
         sample = evaluation_search_mode(self.project_id, requested)
-        if sample == "structured" or (configured == "hybrid" and sample is not None):
+        if sample is not None and (
+            configured == "hybrid"
+            or sample == "structured"
+            or evaluation_search_mode(self.project_id, None) is not None
+        ):
             return sample
         return configured
 
@@ -1035,7 +1044,8 @@ class ProjectContext:
 
     def uses_structured_evidence(self, categories: Iterable[str]) -> bool:
         return self.retrieval_mode == "structured" and (
-            self.active_structured_categories.issuperset(categories)
+            evaluation_search_mode(self.project_id, None) == "structured"
+            or self.active_structured_categories.issuperset(categories)
         )
 
     @property

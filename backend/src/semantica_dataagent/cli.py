@@ -249,6 +249,23 @@ def _parser() -> argparse.ArgumentParser:
     execution.add_argument("--agent", required=True, choices=("pi", "claude", "codex"))
     execution.add_argument("--provider-id", required=True)
     execution.add_argument("--model", required=True)
+    from .project_context import RETRIEVAL_MODES
+
+    execution.add_argument(
+        "--retrieval-mode",
+        choices=(*RETRIEVAL_MODES, "paired"),
+        help="sample a retrieval mode or run all three modes in a paired evaluation",
+    )
+    execution.add_argument(
+        "--generation", help="published generation for mode sampling"
+    )
+    execution.add_argument(
+        "--docs-questions",
+        type=Path,
+        action="append",
+        default=[],
+        help="include an approved passage annotation YAML in mode sampling",
+    )
     execution.add_argument("--only")
     execution.add_argument("--project")
     execution.add_argument("--max-queries", type=int, default=40)
@@ -275,14 +292,12 @@ def _parser() -> argparse.ArgumentParser:
     execution.add_argument(
         "--split",
         choices=("dev", "holdout", "all"),
-        default="dev",
-        help="question set split to run (default: dev; holdout requires explicit opt-in)",
+        help="SQL question split (default: holdout for mode sampling, otherwise dev)",
     )
     execution.add_argument(
         "--repeat",
         type=int,
-        default=1,
-        help="number of independent conversations per question",
+        help="independent conversations per question (default: 3 for mode sampling, otherwise 1)",
     )
     execution.add_argument(
         "--expected-categories",

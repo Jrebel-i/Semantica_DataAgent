@@ -1270,10 +1270,32 @@ async def _start_turn(
             resolved_project = _resolve_ask_project(db, body.project, requester)
             project_id = resolved_project.id
             project_type = resolved_project.type or "warehouse"
-    from .mcp_context import resolve_eval_binding
+    from .mcp_context import (
+        EVAL_HEADER,
+        EVAL_MODE_HEADER,
+        EVAL_MODE_QUERY,
+        generation_bound_eval_credential,
+        resolve_eval_binding,
+    )
+    from .project_context import RETRIEVAL_MODES, generation_is_built
 
-    eval_binding = resolve_eval_binding(request.headers.get("x-dataagent-eval-token"))
+    marker = request.headers.get(EVAL_HEADER)
+    eval_binding = resolve_eval_binding(marker)
     source = "eval" if eval_binding and eval_binding[0] == project_id else "online"
+    mode = request.headers.get(EVAL_MODE_HEADER)
+    sampling_token = None
+    if mode is not None:
+        if mode not in RETRIEVAL_MODES:
+            raise HTTPException(422, "Invalid evaluation retrieval mode")
+        sampling_token = marker
+        credential = generation_bound_eval_credential(sampling_token, project_id)
+        assert credential.generation is not None
+        if not generation_is_built(project_id, credential.generation):
+            raise HTTPException(404, "Generation not found")
+        source = "eval"
+    mcp_url = public_base_url() + "/mcp/"
+    if mode is not None:
+        mcp_url += f"?{EVAL_MODE_QUERY}={mode}"
 
     if body.skill_name is not None and not bool(
         getattr(expected_runner, "supports_skills", False)
@@ -1402,6 +1424,11 @@ async def _start_turn(
 
         workspace = agent_root() / conversation_id
         prompt = body.question.strip()
+        if sampling_token is not None:
+            prompt += (
+                "\n\n本轮为只读评测。需要计算时，返回通过 validate_sql 的完整 SQL"
+                " 代码块及引用，由评测器执行。请直接提交 SQL 答案，无需调用 propose_query。"
+            )
         if staged:
             try:
                 attachments = store_uploads(agent_root(), conversation_id, staged)
@@ -1428,20 +1455,21 @@ async def _start_turn(
             workspace=workspace,
             provider=provider_settings,
             model=model,
-            mcp_url=public_base_url() + "/mcp/",
-            mcp_token=issue_agent_credential(
+            mcp_url=mcp_url,
+            mcp_token=sampling_token
+            or issue_agent_credential(
                 requester.id, conversation_id, turn_id, project_id=project_id
             ),
             turn_id=turn_id,
             effort=body.effort,
             project_type=project_type,
-            knowledge_retrieval_mode=read_retrieval_mode(project_id),
+            knowledge_retrieval_mode=mode or read_retrieval_mode(project_id),
             attachments=tuple(attachments),
             skill=skill_snapshot,
             mounted_skills=mounted_skills,
             skill_secrets=skill_secrets,
         )
-        if source == "eval":
+        if source == "eval" and sampling_token is None:
             from .mcp_context import register_eval_token, unregister_eval_token
 
             register_eval_token(run_request.mcp_token, project_id)

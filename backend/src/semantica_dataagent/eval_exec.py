@@ -4,7 +4,7 @@ import json
 import os
 import time
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from urllib.parse import quote, urlsplit
 
@@ -23,6 +23,7 @@ from .eval import (
     compare_results,
     load_questions,
 )
+from .mcp_context import EVAL_MODE_HEADER
 
 DETAIL_LIMIT = 200
 CLARIFY_MESSAGE = "请按以下口径回答并给出 SQL：{caliber}"
@@ -134,6 +135,25 @@ def _detail(response):
         return None
     text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
     return text[:DETAIL_LIMIT]
+
+
+def _check_evaluation_revision(client, response):
+    if EVAL_MODE_HEADER not in client.headers:
+        return
+    if response.status_code in (401, 403):
+        response.raise_for_status()
+    if response.status_code != 409:
+        return
+    try:
+        payload = response.json()
+    except ValueError:
+        return
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    if isinstance(detail, dict) and detail.get("code") in (
+        "evaluation_generation_changed",
+        "project_revision_changed",
+    ):
+        response.raise_for_status()
 
 
 def _is_collect_only(entry):
@@ -268,6 +288,8 @@ def _ask(client, payload, project=None):
         "clarification": False,
         "via_plan": False,
         "tool_calls": [],
+        "citations": [],
+        "answer_text": None,
     }
     done_sql = None
     planned_sql = None
@@ -281,6 +303,9 @@ def _ask(client, payload, project=None):
             "POST", "/api/v1/conversations/ask", json=payload
         ) as response:
             if not response.is_success:
+                if EVAL_MODE_HEADER in client.headers:
+                    response.raise_for_status()
+                result["stream_error"] = True
                 return result
             event = None
             for line in response.iter_lines():
@@ -317,11 +342,26 @@ def _ask(client, payload, project=None):
                             if event_index > last_clarification_index:
                                 planned_after_clarification = planned
                     elif event == "done":
+                        result["citations"] = (
+                            [
+                                citation
+                                for citation in (data.get("citations") or [])
+                                if isinstance(citation, dict)
+                                and isinstance(citation.get("ref"), str)
+                                and isinstance(citation.get("type"), str)
+                            ]
+                            if isinstance(data.get("citations"), list)
+                            else []
+                        )
+                        if isinstance(data.get("text"), str):
+                            result["answer_text"] = data["text"]
                         answered = _sql(data.get("sql"))
                         if answered:
                             done_sql = answered
                     elif event == "error":
                         result["stream_error"] = True
+    except httpx.HTTPStatusError:
+        raise
     except (httpx.HTTPError, ValueError, TypeError):
         result["stream_error"] = True
         return result
@@ -361,10 +401,12 @@ def _execute(client, sql, project=None):
             params={"project": project} if project is not None else None,
         )
         if not plan.is_success:
+            _check_evaluation_revision(client, plan)
             return failure(_failure(plan.status_code), _detail(plan))
         data = plan.json()
         response = client.post(f"/api/v1/queries/{data['id']}/execute", json={})
         if not response.is_success:
+            _check_evaluation_revision(client, response)
             return failure(_failure(response.status_code), _detail(response))
         result = response.json()
         rows = result["rows"]
@@ -381,6 +423,8 @@ def _execute(client, sql, project=None):
                 or result["row_count"] >= data["execution_limit"],
             },
         }
+    except httpx.HTTPStatusError:
+        raise
     except httpx.TimeoutException:
         return failure("超时")
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
@@ -399,6 +443,7 @@ def _answer(client, question, args, *, collect_only=False):
         project=getattr(args, "project", None),
     )
     tool_calls = list(first["tool_calls"])
+    citations = first["citations"]
     clarification_received = bool(first["clarification"])
     if first["sql"]:
         return {
@@ -411,6 +456,8 @@ def _answer(client, question, args, *, collect_only=False):
             "via_plan": first["via_plan"],
             "conversation_id": first["conversation_id"],
             "tool_calls": tool_calls,
+            "citations": citations,
+            "answer_text": first["answer_text"],
         }
     conversation_id = first["conversation_id"]
     if not clarification_received or not conversation_id:
@@ -424,6 +471,8 @@ def _answer(client, question, args, *, collect_only=False):
             "via_plan": first["via_plan"],
             "conversation_id": conversation_id,
             "tool_calls": tool_calls,
+            "citations": citations,
+            "answer_text": first["answer_text"],
         }
     if collect_only:
         return {
@@ -436,6 +485,8 @@ def _answer(client, question, args, *, collect_only=False):
             "via_plan": first["via_plan"],
             "conversation_id": conversation_id,
             "tool_calls": tool_calls,
+            "citations": citations,
+            "answer_text": first["answer_text"],
         }
     second = _ask(
         client,
@@ -456,6 +507,8 @@ def _answer(client, question, args, *, collect_only=False):
         "via_plan": first["via_plan"] or second["via_plan"],
         "conversation_id": conversation_id,
         "tool_calls": tool_calls,
+        "citations": citations + second["citations"],
+        "answer_text": second["answer_text"],
     }
 
 
@@ -1188,10 +1241,11 @@ def run_report(args):
 
 
 @contextmanager
-def _evaluation_session(client, project_id):
-    response = client.post(
-        "/api/v1/eval-tokens", json={"project_id": project_id or "default"}
-    )
+def _evaluation_session(client, project_id, generation=None):
+    payload = {"project_id": project_id or "default"}
+    if generation is not None:
+        payload["generation"] = generation
+    response = client.post("/api/v1/eval-tokens", json=payload)
     response.raise_for_status()
     token = response.json()["token"]
     try:
@@ -1204,6 +1258,17 @@ def _evaluation_session(client, project_id):
 
 
 def run_cli(args):
+    if getattr(args, "retrieval_mode", None):
+        from .eval_paired import run_paired
+
+        return run_paired(args)
+    if getattr(args, "generation", None) or getattr(args, "docs_questions", None):
+        raise SystemExit("--generation 和 --docs-questions 需要指定 --retrieval-mode")
+    write_report(args.report, evaluate(args))
+    return 0
+
+
+def evaluate(args, *, client=None, questions=None):
     token = os.environ.get(args.token)
     if not token:
         raise SystemExit("指定的 token 环境变量为空或不存在")
@@ -1215,9 +1280,12 @@ def run_cli(args):
             "--collect-unconfirmed 必须与 --skip-reference 一起使用："
             "未确认参考答案只采集，不能发送执行接口"
         )
-    questions = load_questions(args.questions)
+    if questions is None:
+        questions = load_questions(args.questions)
     question_set = _question_set_coverage(questions)
-    repeat = getattr(args, "repeat", 1)
+    repeat = getattr(args, "repeat", None)
+    if repeat is None:
+        repeat = 1
     if not isinstance(repeat, int) or repeat < 1:
         raise SystemExit("--repeat 必须是大于等于 1 的整数")
     split = getattr(args, "split", "dev") or "dev"
@@ -1248,14 +1316,18 @@ def run_cli(args):
     if args.max_queries < 0 or needed > args.max_queries:
         raise SystemExit("题目可能超过 --max-queries 上限")
     entries = []
-    with (
-        httpx.Client(
-            base_url=args.base_url,
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=600,
-        ) as client,
-        _evaluation_session(client, getattr(args, "project", None)),
-    ):
+    with ExitStack() as stack:
+        if client is None:
+            client = stack.enter_context(
+                httpx.Client(
+                    base_url=args.base_url,
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=600,
+                )
+            )
+            stack.enter_context(
+                _evaluation_session(client, getattr(args, "project", None))
+            )
         for question in selected:
             collect_only = not question.answer_confirmed
             reference = (
@@ -1310,6 +1382,12 @@ def run_cli(args):
                     "collect_only": collect_only,
                     "conversation_id": answer["conversation_id"],
                     "tool_calls": answer["tool_calls"],
+                    "citations": answer["citations"],
+                    **(
+                        {"answer_text": answer["answer_text"]}
+                        if getattr(args, "retrieval_mode", None)
+                        else {}
+                    ),
                     "tool_call_sequence": [
                         call["name"] for call in answer["tool_calls"]
                     ],
@@ -1375,6 +1453,7 @@ def run_cli(args):
                     "final_query": display["final_query"],
                     "conversation_id": display["conversation_id"],
                     "tool_calls": display["tool_calls"],
+                    "citations": display["citations"],
                     "tool_call_sequence": display["tool_call_sequence"],
                     "clarified": clarified_runs > 0,
                     "clarified_runs": clarified_runs,
@@ -1546,5 +1625,4 @@ def run_cli(args):
         "questions": entries,
     }
     _recompute_summaries(report)
-    write_report(args.report, report)
-    return 0
+    return report

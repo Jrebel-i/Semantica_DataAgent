@@ -1,0 +1,426 @@
+"""Run generation-bound retrieval sampling and compare the same approved questions."""
+
+import hashlib
+import json
+import os
+from collections import Counter
+from urllib.parse import quote
+
+import httpx
+
+from .eval import _atomic_write, _report_paths, load_questions
+from .eval_docs import load_docs_eval_dataset
+from .eval_exec import (
+    _ask,
+    _cell,
+    _evaluation_session,
+    _verdict,
+    evaluate,
+)
+from .mcp_context import EVAL_MODE_HEADER
+from .project_context import RETRIEVAL_MODES
+
+CITATION_TYPES = ("concept", "metric", "document", "other")
+# The approved non-target document annotations from eval/demo (including the
+# question texts and passage evidence). A different file with reused IDs is
+# not coverage evidence for these scenarios.
+DOC_ONLY_DATASET_SHA256 = (
+    "2bc24d626f95af081ab936c645cca8a13d9f394db8472e52f7e109c0e378a5f5"
+)
+
+
+def _digest(value):
+    return hashlib.sha256(
+        json.dumps(value, ensure_ascii=False, sort_keys=True).encode()
+    ).hexdigest()
+
+
+def _snapshot(client, project):
+    path = f"/api/v1/projects/{quote(project, safe='')}/retrieval"
+    current = client.get(path)
+    current.raise_for_status()
+    history = client.get(path + "/history", params={"limit": 1})
+    history.raise_for_status()
+    settings = current.json()
+    versions = history.json()
+    return {
+        "generation": settings["assessment"]["generation"],
+        "settings": settings["settings"],
+        "settings_sha256": _digest(settings["settings"]),
+        "settings_version_fingerprint": versions[0]["fingerprint"]
+        if versions
+        else None,
+    }
+
+
+def _passage_entries(client, docs, args):
+    entries = []
+    for question in docs:
+        gold = {passage.ref for passage in question.acceptable_passages}
+        runs = []
+        for number in range(1, args.repeat + 1):
+            answer = _ask(
+                client,
+                {
+                    "question": question.question,
+                    "agent": args.agent,
+                    "provider_id": args.provider_id,
+                    "model": args.model,
+                },
+                project=args.project,
+            )
+            matching = sorted(
+                gold
+                & {
+                    citation["ref"]
+                    for citation in answer["citations"]
+                    if citation["type"] == "document"
+                }
+            )
+            scored = bool(gold) and not answer["stream_error"]
+            runs.append(
+                {
+                    "run": number,
+                    "comparison": ("equal" if matching else "different")
+                    if scored
+                    else "uncomparable",
+                    "accepted_citations": matching,
+                    "citations": answer["citations"],
+                    "answer_text": answer["answer_text"],
+                    "sql": answer["sql"],
+                    "clarification_received": answer["clarification"],
+                    "tool_calls": answer["tool_calls"],
+                }
+            )
+        result, comparable_runs = _verdict(runs)
+        entries.append(
+            {
+                "id": question.id,
+                "question": question.question,
+                "category": question.category,
+                "acceptable_passages": [
+                    passage.to_dict() for passage in question.acceptable_passages
+                ],
+                "scored": bool(gold),
+                "scoring": "citation_ref_match",
+                "result": result,
+                "comparable_runs": comparable_runs,
+                "runs": runs,
+            }
+        )
+    return entries
+
+
+def _ratio(numerator, denominator):
+    return {
+        "numerator": numerator,
+        "denominator": denominator,
+        "rate": numerator / denominator if denominator else None,
+    }
+
+
+def _metrics(rows):
+    all_runs = [run for row in rows for run in row["runs"]]
+    counts = Counter(
+        citation["type"] if citation["type"] in CITATION_TYPES else "other"
+        for run in all_runs
+        for citation in run["citations"]
+    )
+    stability = Counter()
+    for row in rows:
+        outcomes = {run["comparison"] for run in row["runs"]}
+        comparable = outcomes & {"equal", "different"}
+        if len(comparable) > 1:
+            stability["volatile"] += 1
+        elif len(row["runs"]) < 2 or "uncomparable" in outcomes:
+            stability["unknown"] += 1
+        else:
+            stability["stable"] += 1
+    return {
+        "pass_rate": _ratio(
+            sum(row["result"] == "correct" for row in rows),
+            sum(row.get("scored", True) for row in rows),
+        ),
+        "clarification_rate": _ratio(
+            sum(run["clarification_received"] for run in all_runs), len(all_runs)
+        ),
+        "citation_sources": {
+            kind: _ratio(counts[kind], counts.total()) for kind in CITATION_TYPES
+        },
+        "stability": {
+            state: stability[state] for state in ("stable", "volatile", "unknown")
+        },
+    }
+
+
+def _delta(before, after):
+    if before is None or after is None:
+        return None
+    return round((after - before) * 100, 10)
+
+
+def _comparison(before, after):
+    baseline_rows = before["questions"] + before["passage_questions"]
+    candidate_rows = after["questions"] + after["passage_questions"]
+    matrix = []
+    baseline_ids = []
+    regressions = []
+    for baseline, candidate in zip(baseline_rows, candidate_rows, strict=True):
+        assert baseline["id"] == candidate["id"]
+        was_pass = baseline["result"] == "correct"
+        is_pass = candidate["result"] == "correct"
+        question_id = baseline["id"]
+        if was_pass:
+            baseline_ids.append(question_id)
+            if not is_pass:
+                regressions.append(question_id)
+        scored = baseline.get("scored", True)
+        matrix.append(
+            {
+                "id": question_id,
+                "baseline_result": baseline["result"],
+                "candidate_result": candidate["result"],
+                "pass_delta_pp": (int(is_pass) - int(was_pass)) * 100
+                if scored
+                else None,
+                "clarification_delta_pp": _delta(
+                    sum(run["clarification_received"] for run in baseline["runs"])
+                    / len(baseline["runs"]),
+                    sum(run["clarification_received"] for run in candidate["runs"])
+                    / len(candidate["runs"]),
+                ),
+            }
+        )
+    deltas = {
+        key: _delta(
+            before["paired_metrics"][key]["rate"], after["paired_metrics"][key]["rate"]
+        )
+        for key in ("pass_rate", "clarification_rate")
+    }
+    thresholds = {"pass_rate_min": -1.0, "clarification_rate_max": 2.0}
+    pass_delta = deltas["pass_rate"]
+    clarification_delta = deltas["clarification_rate"]
+    return {
+        "deltas_pp": deltas,
+        "thresholds_pp": thresholds,
+        "thresholds_met": {
+            "pass_rate": None
+            if pass_delta is None
+            else pass_delta >= thresholds["pass_rate_min"],
+            "clarification_rate": None
+            if clarification_delta is None
+            else clarification_delta <= thresholds["clarification_rate_max"],
+        },
+        "zero_regression": {
+            "definition": "基线组通过的所有题，候选组须继续通过",
+            "baseline_pass_ids": baseline_ids,
+            "denominator": len(baseline_ids),
+            "regression_ids": regressions,
+            "met": not regressions if baseline_ids else None,
+        },
+        "questions": matrix,
+    }
+
+
+def _render(report):
+    lines = [
+        "# 三档配对评测",
+        "",
+        "## 运行条件",
+        "",
+        "```json",
+        json.dumps(report["metadata"], indent=2, ensure_ascii=False),
+        "```",
+        "",
+        "## 四类样本覆盖",
+        "",
+    ]
+    for category, ids in report["sample_coverage"].items():
+        lines.append(f"- {category}：{', '.join(ids) or '缺口（无已确认的样本）'}")
+    for mode, arm in report["modes"].items():
+        lines.extend(["", f"## {mode}", ""])
+        metrics = arm["paired_metrics"]
+        for label, item in (
+            ("通过率", metrics["pass_rate"]),
+            ("澄清率", metrics["clarification_rate"]),
+            *metrics["citation_sources"].items(),
+        ):
+            rate = "—" if item["rate"] is None else f"{item['rate']:.2%}"
+            lines.append(
+                f"- {label}：{item['numerator']}/{item['denominator']}（{rate}）"
+            )
+        lines.append(f"- 重复稳定性：{metrics['stability']}")
+        lines.extend(
+            [
+                "",
+                "### 逐题、逐次结果",
+                "",
+                "| 题号 | 题级结果 | 重复 | 判定 | 澄清 | SQL | 引用 |",
+                "|---|---|---|---|---|---|---|",
+            ]
+        )
+        for row in arm["questions"] + arm["passage_questions"]:
+            for run in row["runs"]:
+                refs = ", ".join(citation["ref"] for citation in run["citations"])
+                lines.append(
+                    f"| {_cell(row['id'])} | {row['result']} | {run['run']} | "
+                    f"{run['comparison']} | {run['clarification_received']} | "
+                    f"{_cell(run['sql'])} | {_cell(refs)} |"
+                )
+    for pair, item in report["comparisons"].items():
+        zero = item["zero_regression"]
+        lines.extend(
+            [
+                "",
+                f"## {pair}",
+                "",
+                f"- 实测变化（百分点）：{item['deltas_pp']}",
+                "- 阈值：通过率至少 −1.0 个百分点，澄清率至多 +2.0 个百分点",
+                f"- 零回归集合（{zero['denominator']} 题）：{', '.join(zero['baseline_pass_ids']) or '空集'}",
+                f"- 退化题号：{', '.join(zero['regression_ids']) or '无'}",
+                "",
+                "| 题号 | 基线 | 候选 | 通过变化（百分点） | 澄清变化（百分点） |",
+                "|---|---|---|---|---|",
+            ]
+        )
+        for row in item["questions"]:
+            lines.append(
+                f"| {_cell(row['id'])} | {row['baseline_result']} | {row['candidate_result']} | "
+                f"{row['pass_delta_pp']} | {row['clarification_delta_pp']} |"
+            )
+    return "\n".join(lines) + "\n"
+
+
+def run_paired(args):
+    if not args.generation:
+        raise SystemExit("检索模式采样需要 --generation")
+    if args.skip_reference or args.collect_unconfirmed:
+        raise SystemExit("检索模式采样需要确认题和参考 SQL")
+    args.split = args.split or "holdout"
+    if args.repeat is None:
+        args.repeat = 3
+    if args.repeat < 1:
+        raise SystemExit("--repeat 必须大于等于 1")
+    args.project = args.project or "default"
+    token = os.environ.get(args.token)
+    if not token:
+        raise SystemExit("指定的 token 环境变量为空或不存在")
+
+    sql_raw = args.questions.read_bytes()
+    questions = load_questions(args.questions, text=sql_raw.decode("utf-8"))
+    question_sets = [
+        {
+            "file": args.questions.name,
+            "sha256": hashlib.sha256(sql_raw).hexdigest(),
+        }
+    ]
+    docs = []
+    ids = {question.id for question in questions}
+    coverage_docs = set()
+    for path in args.docs_questions:
+        dataset = load_docs_eval_dataset(path, text=path.read_bytes().decode("utf-8"))
+        if dataset.project != args.project:
+            raise SystemExit(f"段落题集 {path.name} 与 --project 不一致")
+        question_sets.append(
+            {
+                "file": path.name,
+                "sha256": dataset.sha256,
+                "annotation_generation": dataset.generation,
+            }
+        )
+        for question in dataset.questions:
+            if question.id in ids:
+                raise SystemExit(f"重复题号：{question.id}")
+            ids.add(question.id)
+            docs.append(question)
+            if dataset.sha256 == DOC_ONLY_DATASET_SHA256 and question.answerable:
+                coverage_docs.add(question.id)
+    selected = {item.strip() for item in (args.only or "").split(",") if item.strip()}
+    docs = [question for question in docs if not selected or question.id in selected]
+    sql_selected = selected - {question.id for question in docs}
+    if selected - ids:
+        raise SystemExit("--only 包含未知题号")
+    sql_enabled = not selected or bool(sql_selected)
+    args.only = ",".join(sorted(sql_selected)) if selected else None
+    modes = (
+        RETRIEVAL_MODES if args.retrieval_mode == "paired" else (args.retrieval_mode,)
+    )
+    sql_count = sum(
+        question.answer_confirmed
+        and (args.split == "all" or question.split == args.split)
+        and (not selected or question.id in sql_selected)
+        for question in questions
+    )
+    budget = len(modes) * (sql_count * (args.repeat + 1) + len(docs) * args.repeat)
+    if budget > args.max_queries:
+        raise SystemExit("题目可能超过 --max-queries 上限（三档合计）")
+    if budget == 0:
+        raise SystemExit("所选题集没有可运行的确认题")
+
+    arms = {}
+    with httpx.Client(
+        base_url=args.base_url,
+        headers={"Authorization": f"Bearer {token}"},
+        timeout=600,
+    ) as client:
+        snapshot = _snapshot(client, args.project)
+        if snapshot["generation"] != args.generation:
+            raise SystemExit("--generation 必须是当前发布代（SQL 执行使用当前发布代）")
+        with _evaluation_session(client, args.project, args.generation):
+            for mode in modes:
+                client.headers[EVAL_MODE_HEADER] = mode
+                arm = (
+                    evaluate(args, client=client, questions=questions)
+                    if sql_enabled
+                    else {"questions": []}
+                )
+                arm["passage_questions"] = _passage_entries(client, docs, args)
+                arm["paired_metrics"] = _metrics(
+                    arm["questions"] + arm["passage_questions"]
+                )
+                arms[mode] = arm
+                if _snapshot(client, args.project) != snapshot:
+                    raise SystemExit("发布代或检索配置在评测期间变化，评测已作废")
+
+    comparisons = {
+        f"{before}_to_{after}": _comparison(arms[before], arms[after])
+        for before, after in (
+            ("docs", "hybrid"),
+            ("hybrid", "structured"),
+            ("docs", "structured"),
+        )
+        if before in arms and after in arms
+    }
+    first = arms[modes[0]]
+    report = {
+        "schema_version": 1,
+        "metadata": {
+            **snapshot,
+            "project": args.project,
+            "agent": args.agent,
+            "provider_id": args.provider_id,
+            "model": args.model,
+            "repeat": args.repeat,
+            "split": args.split,
+            "question_sets": question_sets,
+            "question_set_sha256": _digest(question_sets),
+            "question_ids": [
+                row["id"] for row in first["questions"] + first["passage_questions"]
+            ],
+            "sampling_policy_sha256": _digest(
+                {"modes": modes, "settings": snapshot["settings"]}
+            ),
+        },
+        "sample_coverage": {
+            "文档独有": sorted(coverage_docs & {question.id for question in docs}),
+            "多来源冲突": [],
+            "指标版本": [],
+            "JOIN 例外": [],
+        },
+        "modes": arms,
+        "comparisons": comparisons,
+    }
+    markdown, payload = _report_paths(args.report)
+    _atomic_write(payload, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+    _atomic_write(markdown, _render(report))
+    return 0
