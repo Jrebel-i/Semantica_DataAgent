@@ -303,25 +303,27 @@ semantica-dataagent eval-exec \
   --docs-questions eval/demo/docs_questions.yaml \
   --docs-questions eval/demo/docs_non_target_questions.yaml \
   --split all --retrieval-mode paired --repeat 3 \
-  --project default --generation <当前发布代> \
+  --project default --generation <待发布候选代> \
   --base-url http://127.0.0.1:8000 --token DATAAGENT_TOKEN \
   --agent pi --provider-id <provider> --model <model> \
   --max-queries 500 --report "$HOME/wt/sda/scratch/issue-646/paired"
 ```
 
 - `paired` 运行三档。也可以传 `docs`、`hybrid` 或 `structured` 采样单档。`--only` 可以同时选 SQL 和段落题号。配对模式默认重复 3 遍，预算上限按所有档合计估算。
+- `--generation` 是待发布候选代。候选代与当前发布代不同时，本命令只做发布代三档诊断，报告明确标记候选尚未双读并退出非 0；候选代双读由 T15 实现。候选代等于当前发布代时，会对项目实际检索模式再跑一遍，以「当前发布代基线 → 同代重跑」验证退出码路径；只有阈值、零回归和可比性全部满足才退出 0，报告仍注明该结论不是候选发布结论。
 - REST 问答与 SQL 执行沿用原有鉴权。每轮由管理员签发并撤销一个限项目、限 generation、限只读工具的评测凭据。runner 使用它读取知识。问答拒绝没有有效评测凭据的显式采样，生产模式和灰度名单由原设置接口管理。
-- SQL 的规划和执行使用当前发布代。CLI 要求指定当前代，SQL 规划校验评测代与当前代一致，执行复用现有计划版本校验。各档结束后复查发布代、检索设置和最新设置版本。历史代重跑需要先在隔离环境发布该快照。重跑时使用相同的报告元数据，并保持 SQL 数据、重排配置和模型服务环境一致。会话 ID、耗时和模型实际输出可以变化。
+- SQL 的规划和执行使用当前发布代，SQL 规划校验评测代与当前代一致，执行复用现有计划版本校验。各档结束后复查发布代、检索设置和最新设置版本。历史代重跑需要先在隔离环境发布该快照。重跑时使用相同的报告元数据，并保持 SQL 数据、重排配置和模型服务环境一致。会话 ID、耗时和模型实际输出可以变化。候选代与发布代不同时，本命令只读取发布代，候选代检索与 SQL 双读留给 T15。
 
 ### 报告字段和分母
 
 | 字段 | 含义 |
 | --- | --- |
-| `schema_version`, `metadata` | 报告版本、项目、固定 generation、检索设置及其摘要、最新设置版本指纹（没有历史时为 null）、采样策略摘要、runner / provider / model、重复次数、题集 SHA-256 和所选题号。 |
+| `schema_version`, `metadata` | 报告版本、项目、固定 generation、实际检索模式、检索设置及其摘要、最新设置版本指纹（没有历史时为 null）、采样策略摘要、runner / provider / model、重复次数、题集 SHA-256、所选题号、基线代、候选代、候选源提交和 `candidate_read`（候选是否实际双读）。 |
+| `release_gate` | 发布判定及原因。`passed` 只在可比且全部阈值与零回归满足时为真；`blockers` 区分空分母、不可比、指标回退和零回归失败，并决定 stderr 与退出码。`diagnostic_blockers` 只记录三档诊断原因，不参与同代重跑判定。`source` 为 `same_generation_rerun` 时只证明退出码路径，候选发布仍需 T15 双读。 |
 | `modes.<mode>.questions` | 原 exec 报告结构。每题有题级判定和各遍回答文本、SQL、执行状态及结果对比、引用、工具调用和澄清信息。 |
 | `modes.<mode>.passage_questions` | 段落题的可接受段落、每遍引用和判定。评分类型 `citation_ref_match`。精确引用任一金标段落 ref 才算该遍命中。引用事件没有段落正文哈希，回答正文和标注代可用于人工核对。无金标段落的题保留运行记录，排除出通过率分母。 |
 | `modes.<mode>.paired_metrics` | 通过率分母是所选确认 SQL 题和有金标段落的题。只有题级正确计入分子，含未通过及不可比题的总分母固定。澄清率分母是全部运行次数。引用构成分母是全部引用出现次数，`other` 包括表、字段等，零分母的比率为 null。稳定性统计重复结果，单次或证据不足归为 unknown。 |
-| `comparisons` | 候选减基线。包含三对的聚合和逐题百分点变化。题级通过变化以 0/1 判定换算成百分点。通过率下限为 −1.0 个百分点，澄清率增幅上限为 +2.0 个百分点。`thresholds_met` 分别列出是否达标。 |
+| `comparisons` | 候选减基线。包含三档诊断对的聚合和逐题百分点变化；同代重跑时另有 `published_to_candidate`。题级通过变化以 0/1 判定换算成百分点。通过率下限为 −1.0 个百分点，澄清率增幅上限为 +2.0 个百分点。`thresholds_met` 分别列出是否达标，`comparability` 列出不可比题。 |
 | `comparisons.*.zero_regression` | 基线组通过的题号全集及题数。候选组未通过的子集列入 `regression_ids`，需要为空。基线没有通过题时，`met` 为 null。 |
 | `sample_coverage` | 三个现有演示题集里，`nt01`–`nt04` 的金标来自操作文档，对应文档独有场景。多来源冲突、指标版本与 JOIN 例外没有经确认的对应样本。多个可接受段落不证明来源冲突，常规 JOIN 不算例外。只列本次选中的覆盖题。 |
 

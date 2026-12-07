@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import sys
 from collections import Counter
 from urllib.parse import quote
 
@@ -17,6 +18,7 @@ from .eval_exec import (
     _verdict,
     evaluate,
 )
+from .knowledge_refs import parse_ref
 from .mcp_context import EVAL_MODE_HEADER
 from .project_context import RETRIEVAL_MODES
 
@@ -45,6 +47,9 @@ def _snapshot(client, project):
     versions = history.json()
     return {
         "generation": settings["assessment"]["generation"],
+        "effective_mode": settings.get("effective_mode")
+        or settings["settings"].get("knowledge_retrieval_mode")
+        or "hybrid",
         "settings": settings["settings"],
         "settings_sha256": _digest(settings["settings"]),
         "settings_version_fingerprint": versions[0]["fingerprint"]
@@ -69,14 +74,56 @@ def _passage_entries(client, docs, args):
                 },
                 project=args.project,
             )
-            matching = sorted(
-                gold
-                & {
-                    citation["ref"]
-                    for citation in answer["citations"]
-                    if citation["type"] == "document"
-                }
-            )
+            matching = {
+                citation["ref"]
+                for citation in answer["citations"]
+                if citation["type"] == "document" and citation["ref"] in gold
+            }
+            resolution = Counter({"unresolved": 0, "retired": 0, "forbidden": 0})
+            for ref in {
+                citation["ref"]
+                for citation in answer["citations"]
+                if citation["ref"].startswith("knowledge:")
+            }:
+                try:
+                    parsed = parse_ref(ref)
+                    if (
+                        parsed.rev is None
+                        or len(parsed.rev) != 32
+                        or any(char not in "0123456789abcdef" for char in parsed.rev)
+                    ):
+                        raise ValueError("invalid revision")
+                except ValueError:
+                    resolution["unresolved"] += 1
+                    continue
+                response = client.get(
+                    "/api/v1/document", params={"project": args.project, "doc_id": ref}
+                )
+                if response.status_code in (401, 403):
+                    resolution["forbidden"] += 1
+                    continue
+                if response.status_code in (400, 404, 422):
+                    resolution["unresolved"] += 1
+                    continue
+                response.raise_for_status()
+                try:
+                    data = response.json()
+                    if data["ref"] != ref:
+                        raise ValueError("reference mismatch")
+                    lifecycle = data["state"]["lifecycle"]
+                except (ValueError, KeyError, TypeError):
+                    resolution["unresolved"] += 1
+                    continue
+                if lifecycle == "retired":
+                    resolution["retired"] += 1
+                elif lifecycle == "active":
+                    if ref in gold:
+                        matching.add(ref)
+                    document_ref = data.get("doc_ref")
+                    if document_ref in gold:
+                        matching.add(document_ref)
+                else:
+                    resolution["unresolved"] += 1
             scored = bool(gold) and not answer["stream_error"]
             runs.append(
                 {
@@ -84,7 +131,8 @@ def _passage_entries(client, docs, args):
                     "comparison": ("equal" if matching else "different")
                     if scored
                     else "uncomparable",
-                    "accepted_citations": matching,
+                    "accepted_citations": sorted(matching),
+                    "citation_resolution": dict(resolution),
                     "citations": answer["citations"],
                     "answer_text": answer["answer_text"],
                     "sql": answer["sql"],
@@ -147,6 +195,12 @@ def _metrics(rows):
         "citation_sources": {
             kind: _ratio(counts[kind], counts.total()) for kind in CITATION_TYPES
         },
+        "citation_resolution": {
+            kind: sum(
+                run.get("citation_resolution", {}).get(kind, 0) for run in all_runs
+            )
+            for kind in ("unresolved", "retired", "forbidden")
+        },
         "stability": {
             state: stability[state] for state in ("stable", "volatile", "unknown")
         },
@@ -165,16 +219,25 @@ def _comparison(before, after):
     matrix = []
     baseline_ids = []
     regressions = []
+    uncomparable_ids = []
+    scored_rows = 0
     for baseline, candidate in zip(baseline_rows, candidate_rows, strict=True):
         assert baseline["id"] == candidate["id"]
         was_pass = baseline["result"] == "correct"
         is_pass = candidate["result"] == "correct"
         question_id = baseline["id"]
+        scored = baseline.get("scored", True)
+        if scored:
+            scored_rows += 1
+            if (
+                baseline["result"] == "uncomparable"
+                or candidate["result"] == "uncomparable"
+            ):
+                uncomparable_ids.append(question_id)
         if was_pass:
             baseline_ids.append(question_id)
             if not is_pass:
                 regressions.append(question_id)
-        scored = baseline.get("scored", True)
         matrix.append(
             {
                 "id": question_id,
@@ -218,13 +281,57 @@ def _comparison(before, after):
             "regression_ids": regressions,
             "met": not regressions if baseline_ids else None,
         },
+        "comparability": {
+            "definition": "基线与候选都必须给出可比较的题级结果",
+            "denominator": scored_rows,
+            "uncomparable_ids": uncomparable_ids,
+            "met": not uncomparable_ids if scored_rows else None,
+        },
         "questions": matrix,
+    }
+
+
+def _threshold_blockers(comparison):
+    thresholds = comparison["thresholds_met"]
+    zero_regression = comparison["zero_regression"]["met"]
+    comparability = comparison.get("comparability", {"met": True})["met"]
+    blockers = []
+    if (
+        any(value is None for value in (*thresholds.values(), zero_regression))
+        or comparability is None
+    ):
+        blockers.append("必需分母为空")
+    if comparability is False:
+        blockers.append("不可比")
+    if any(value is False for value in thresholds.values()):
+        blockers.append("指标回退")
+    if zero_regression is False:
+        blockers.append("零回归失败")
+    return blockers
+
+
+def _release_decision(comparison):
+    blockers = _threshold_blockers(comparison)
+    return {
+        "passed": not blockers,
+        "reason": (
+            "同代重跑达标（仅验证退出码路径；候选代发布结论由 T15 双读给出）"
+            if not blockers
+            else "同代重跑未通过"
+        ),
+        "blockers": blockers,
     }
 
 
 def _render(report):
     lines = [
         "# 三档配对评测",
+        "",
+        "未经业务审定",
+        "",
+        f"发布判定：{report['release_gate']['reason']}",
+        f"- 判定来源：{report['release_gate']['source']}",
+        f"- 阻断原因：{', '.join(report['release_gate']['blockers']) or '无'}",
         "",
         "## 运行条件",
         "",
@@ -291,6 +398,17 @@ def _render(report):
     return "\n".join(lines) + "\n"
 
 
+def _sample_arm(client, args, questions, docs, sql_enabled):
+    arm = (
+        evaluate(args, client=client, questions=questions)
+        if sql_enabled
+        else {"questions": []}
+    )
+    arm["passage_questions"] = _passage_entries(client, docs, args)
+    arm["paired_metrics"] = _metrics(arm["questions"] + arm["passage_questions"])
+    return arm
+
+
 def run_paired(args):
     if not args.generation:
         raise SystemExit("检索模式采样需要 --generation")
@@ -351,7 +469,8 @@ def run_paired(args):
         and (not selected or question.id in sql_selected)
         for question in questions
     )
-    budget = len(modes) * (sql_count * (args.repeat + 1) + len(docs) * args.repeat)
+    per_mode_queries = sql_count * (args.repeat + 1) + len(docs) * args.repeat
+    budget = len(modes) * per_mode_queries
     if budget > args.max_queries:
         raise SystemExit("题目可能超过 --max-queries 上限（三档合计）")
     if budget == 0:
@@ -364,25 +483,36 @@ def run_paired(args):
         timeout=600,
     ) as client:
         snapshot = _snapshot(client, args.project)
-        if snapshot["generation"] != args.generation:
-            raise SystemExit("--generation 必须是当前发布代（SQL 执行使用当前发布代）")
-        with _evaluation_session(client, args.project, args.generation):
-            for mode in modes:
+        response = client.get("/api/v1/generations", params={"project": args.project})
+        response.raise_for_status()
+        generations = {item["name"]: item for item in response.json()["generations"]}
+        if args.generation not in generations:
+            raise SystemExit(f"待发布候选代不存在：{args.generation}")
+        same_generation = args.generation == snapshot["generation"]
+        release_mode = snapshot["effective_mode"] if same_generation else None
+        run_modes = list(modes)
+        if release_mode is not None and release_mode not in run_modes:
+            run_modes.append(release_mode)
+        budget = len(run_modes) * per_mode_queries + (
+            per_mode_queries if same_generation else 0
+        )
+        if budget > args.max_queries:
+            raise SystemExit("题目可能超过 --max-queries 上限（含同代重跑）")
+        release_comparison = None
+        with _evaluation_session(client, args.project, snapshot["generation"]):
+            for mode in run_modes:
                 client.headers[EVAL_MODE_HEADER] = mode
-                arm = (
-                    evaluate(args, client=client, questions=questions)
-                    if sql_enabled
-                    else {"questions": []}
-                )
-                arm["passage_questions"] = _passage_entries(client, docs, args)
-                arm["paired_metrics"] = _metrics(
-                    arm["questions"] + arm["passage_questions"]
-                )
-                arms[mode] = arm
+                arms[mode] = _sample_arm(client, args, questions, docs, sql_enabled)
+                if _snapshot(client, args.project) != snapshot:
+                    raise SystemExit("发布代或检索配置在评测期间变化，评测已作废")
+            if release_mode is not None:
+                client.headers[EVAL_MODE_HEADER] = release_mode
+                candidate_arm = _sample_arm(client, args, questions, docs, sql_enabled)
+                release_comparison = _comparison(arms[release_mode], candidate_arm)
                 if _snapshot(client, args.project) != snapshot:
                     raise SystemExit("发布代或检索配置在评测期间变化，评测已作废")
 
-    comparisons = {
+    diagnostic_comparisons = {
         f"{before}_to_{after}": _comparison(arms[before], arms[after])
         for before, after in (
             ("docs", "hybrid"),
@@ -391,11 +521,38 @@ def run_paired(args):
         )
         if before in arms and after in arms
     }
+    diagnostic_blockers = sorted(
+        {
+            reason
+            for comparison in diagnostic_comparisons.values()
+            for reason in _threshold_blockers(comparison)
+        }
+    )
+    comparisons = dict(diagnostic_comparisons)
+    if release_comparison is not None:
+        comparisons["published_to_candidate"] = release_comparison
+        release_gate = _release_decision(release_comparison)
+        release_gate["source"] = "same_generation_rerun"
+        release_gate["mode"] = release_mode
+    else:
+        release_gate = {
+            "passed": False,
+            "reason": "不可比：候选代尚未双读（T15）；本票仅验证同代重跑退出码路径",
+            "blockers": ["不可比"],
+            "source": "candidate_double_read_unavailable",
+            "mode": None,
+        }
+    release_gate["diagnostic_blockers"] = diagnostic_blockers
     first = arms[modes[0]]
     report = {
         "schema_version": 1,
+        "release_gate": release_gate,
         "metadata": {
             **snapshot,
+            "baseline_generation": snapshot["generation"],
+            "candidate_generation": args.generation,
+            "candidate_source_commit": generations[args.generation]["source_commit"],
+            "candidate_read": release_comparison is not None,
             "project": args.project,
             "agent": args.agent,
             "provider_id": args.provider_id,
@@ -408,7 +565,12 @@ def run_paired(args):
                 row["id"] for row in first["questions"] + first["passage_questions"]
             ],
             "sampling_policy_sha256": _digest(
-                {"modes": modes, "settings": snapshot["settings"]}
+                {
+                    "modes": run_modes,
+                    "release_mode": release_mode,
+                    "release_rerun": release_comparison is not None,
+                    "settings": snapshot["settings"],
+                }
             ),
         },
         "sample_coverage": {
@@ -423,4 +585,7 @@ def run_paired(args):
     markdown, payload = _report_paths(args.report)
     _atomic_write(payload, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     _atomic_write(markdown, _render(report))
-    return 0
+    print(report["release_gate"]["reason"], file=sys.stderr)
+    for reason in report["release_gate"]["blockers"]:
+        print(reason, file=sys.stderr)
+    return 0 if report["release_gate"]["passed"] else 1

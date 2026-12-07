@@ -257,7 +257,9 @@ def _parser() -> argparse.ArgumentParser:
         help="sample a retrieval mode or run all three modes in a paired evaluation",
     )
     execution.add_argument(
-        "--generation", help="published generation for mode sampling"
+        "--generation",
+        help="candidate generation for paired sampling; the published generation "
+        "enables a same-generation rerun self-check",
     )
     execution.add_argument(
         "--docs-questions",
