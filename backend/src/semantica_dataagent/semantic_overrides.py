@@ -549,6 +549,47 @@ def load_overrides_file(root: Path) -> tuple[dict[str, Any], str | None]:
     return normalize_override_document(parsed), sha
 
 
+def migrate_override_file(root: Path) -> dict[str, Any]:
+    """Copy the legacy file to individually versioned model entries."""
+    from . import revisions
+
+    document, digest = load_overrides_file(root)
+    expected = {}
+    for section in _SECTION_KEYS:
+        for key, value in document[section].items():
+            identifier = (
+                "override-"
+                + hashlib.sha256(
+                    json.dumps([section, key], ensure_ascii=False).encode("utf-8")
+                ).hexdigest()
+            )
+            path = Path("model/overrides") / f"{identifier}.yaml"
+            data = {"id": identifier, "section": section, "key": key, "value": value}
+            expected[path] = data
+            current = revisions.read(root, path)
+            if current is None:
+                revisions.append(
+                    root, path, data, expected_rev=None, owner="overrides_adapter"
+                )
+            elif current.data != data:
+                raise ValueError(
+                    f"{path}: existing override differs from migration source"
+                )
+    _, latest_digest = load_overrides_file(root)
+    if digest != latest_digest:
+        raise ValueError("Override migration source changed during migration")
+    actual = {
+        path: revision.data
+        for path, revision in revisions.active_entries(root, kind="overrides")
+    }
+    differences = [
+        f"{path}: {'missing' if path not in actual else 'unexpected' if path not in expected else 'changed'}"
+        for path in sorted(expected.keys() | actual.keys())
+        if expected.get(path) != actual.get(path)
+    ]
+    return {"before": len(expected), "after": len(actual), "differences": differences}
+
+
 def dump_overrides_yaml(doc: dict[str, Any]) -> str:
     """Serialize a normalized semantic override document deterministically to YAML."""
     normalized = normalize_override_document(doc)
@@ -1214,9 +1255,12 @@ def _conflicting_dtb_relationship(entry, schema: _SchemaIndex, keys) -> bool:
     from_cols, to_cols = entry["from_columns"], entry["to_columns"]
     if not from_cols or len(from_cols) != len(to_cols):
         return False
-    return _relationship_key(
-        {**entry, "from_catalog": from_keys[0][0], "to_catalog": to_keys[0][0]}
-    ) in keys
+    return (
+        _relationship_key(
+            {**entry, "from_catalog": from_keys[0][0], "to_catalog": to_keys[0][0]}
+        )
+        in keys
+    )
 
 
 def _render_metrics_markdown(metrics: dict[str, dict[str, Any]]) -> str:
