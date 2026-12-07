@@ -69,6 +69,30 @@ spec:
                   name: dataagent-gateway
                   key: agent-key
                   optional: true
+            - name: DINGTALK_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: dataagent-dingtalk
+                  key: client-id
+                  optional: true
+            - name: DINGTALK_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: dataagent-dingtalk
+                  key: client-secret
+                  optional: true
+            - name: DINGTALK_REDIRECT_URI
+              valueFrom:
+                secretKeyRef:
+                  name: dataagent-dingtalk
+                  key: redirect-uri
+                  optional: true
+            - name: DINGTALK_ALLOWED_CORP_IDS
+              valueFrom:
+                secretKeyRef:
+                  name: dataagent-dingtalk
+                  key: allowed-corp-ids
+                  optional: true
             - name: DATAAGENT_DB_PATH
               value: /data/dataagent.db
             - name: DATAAGENT_AGENT_ROOT

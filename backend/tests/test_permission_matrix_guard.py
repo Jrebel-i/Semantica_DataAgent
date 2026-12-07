@@ -19,6 +19,10 @@ from fastapi.testclient import TestClient
 REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     # Public / self-authenticated / signed / anonymous links
     ("GET", "/healthz"): "public",
+    ("GET", "/api/v1/auth/status"): "public",
+    ("GET", "/api/v1/auth/dingtalk/start"): "public",
+    ("POST", "/api/v1/auth/dingtalk/callback"): "public",
+    ("POST", "/api/v1/auth/logout"): "authenticated_self",
     ("GET", "/api/v1/shared/{share_id}"): "anonymous_share",
     (
         "GET",
@@ -28,6 +32,9 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/mcp"): "mcp_redirect",
     ("DELETE", "/mcp"): "mcp_redirect",
     ("GET", "/api/v1/me"): "authenticated_self",
+    ("GET", "/api/v1/me/mcp-sa"): "authenticated_self",
+    ("POST", "/api/v1/me/mcp-sa"): "authenticated_self",
+    ("DELETE", "/api/v1/me/mcp-sa/{sa_id}"): "authenticated_self",
     ("GET", "/api/v1/me/dtb-token"): "authenticated_self",
     ("PUT", "/api/v1/me/dtb-token"): "authenticated_self",
     ("GET", "/api/v1/me/agent-defaults/{agent_profile_id}"): "authenticated_self",

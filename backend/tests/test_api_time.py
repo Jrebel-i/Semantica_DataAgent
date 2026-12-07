@@ -692,3 +692,15 @@ def test_provenance_approval_times_use_utc():
     ).model_dump(mode="json")
     assert payload["reviewed_at"] == "2026-01-01T00:00:00Z"
     assert payload["reverted_at"] == "2026-01-02T00:00:00Z"
+
+
+def test_mcp_sa_and_dingtalk_login_times_use_utc(client):
+    c, admin_token = client
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    created = c.post("/api/v1/me/mcp-sa", headers=headers, json={"name": "cli-sa"})
+    assert created.status_code == 201, created.text
+    assert not utc_failures(created.json()), created.text
+
+    listed = c.get("/api/v1/me/mcp-sa", headers=headers)
+    assert listed.status_code == 200, listed.text
+    assert not utc_failures(listed.json()), listed.text

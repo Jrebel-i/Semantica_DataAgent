@@ -74,6 +74,8 @@ class AdminUserView(BaseModel):
     projects: list[AdminUserProjectView]
     platform_role_ids: list[str]
     project_bindings: list[AdminUserProjectBindingView]
+    dingtalk_bound: bool = False
+    email: str | None = None
 
 
 class AdminUserIssued(AdminUserView):
@@ -220,6 +222,8 @@ def user_view(db, row: User) -> AdminUserView:
         projects=projects,
         platform_role_ids=platform_role_ids,
         project_bindings=project_bindings,
+        dingtalk_bound=bool(row.dingtalk_union_id),
+        email=row.email,
     )
 
 

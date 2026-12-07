@@ -35,6 +35,20 @@ function copyEventExecCommand(result = true) {
 
 beforeEach(() => {
   history.replaceState(null, "", "/mcp-access");
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    writable: true,
+    value: vi.fn((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    })),
+  });
 });
 
 afterEach(() => {
@@ -183,4 +197,81 @@ test("downloads the authenticated skill using the attachment filename", async ()
   await waitFor(() => expect(downloaded).toBe("dataagent-retrieval-SKILL.md"));
   expect(URL.createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:skill");
+});
+
+test("creates and revokes user MCP SA credentials in DingTalk session mode", async () => {
+  const saList: Array<{
+    id: string;
+    name: string;
+    token_prefix: string;
+    status: "active" | "revoked";
+    created_at: string;
+    last_used_at: string | null;
+    revoked_at: string | null;
+  }> = [];
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === "/api/v1/me/mcp-sa" && (!init?.method || init.method === "GET")) {
+      return new Response(JSON.stringify(saList), { status: 200 });
+    }
+    if (url === "/api/v1/me/mcp-sa" && init?.method === "POST") {
+      const body = JSON.parse(String(init.body)) as { name: string };
+      const created = {
+        id: "sa-1",
+        name: body.name,
+        token_prefix: "sda_sa_1234567",
+        status: "active" as const,
+        created_at: "2026-12-07T10:00:00Z",
+        last_used_at: null,
+        revoked_at: null,
+      };
+      saList.push(created);
+      return new Response(
+        JSON.stringify({ ...created, token: "sda_sa_1234567890secret" }),
+        { status: 201 },
+      );
+    }
+    if (url === "/api/v1/me/mcp-sa/sa-1" && init?.method === "DELETE") {
+      saList[0] = {
+        ...saList[0],
+        status: "revoked",
+        revoked_at: "2026-12-07T10:05:00Z",
+      };
+      return new Response(null, { status: 204 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal("fetch", fetcher);
+
+  render(
+    <McpAccessPage
+      token="sda_sess_web_only"
+      authMethod="session"
+      messages={getMessages("zh")}
+    />,
+  );
+
+  // Web session token must never be exposed in MCP commands.
+  expect(screen.getByLabelText("Claude Code 命令").textContent).toContain(
+    "<YOUR_MCP_SA_TOKEN>",
+  );
+  expect(screen.getByLabelText("Claude Code 命令").textContent).not.toContain(
+    "sda_sess_web_only",
+  );
+
+  fireEvent.change(screen.getByLabelText("名称"), {
+    target: { value: "Claude Laptop" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "生成 SA 凭据" }));
+
+  expect(
+    await screen.findByText(/SA 凭据已生成并自动填入下方配置命令/),
+  ).toBeTruthy();
+  expect(screen.getByLabelText("Claude Code 命令").textContent).toContain(
+    "sda_sa_1234567890secret",
+  );
+  expect(await screen.findByText("Claude Laptop")).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: /吊\s*销/ }));
+  expect(await screen.findByText("SA 凭据已吊销")).toBeTruthy();
 });

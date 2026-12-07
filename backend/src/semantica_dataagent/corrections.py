@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 
 from . import auto_build, knowledge, markdown, project_context, proposal_suppression
 from .api_time import UtcDatetime
-from .auth import Requester, digest
+from .auth import Requester
 from .auth import current_requester as rest_requester
 from .build_queue import active_build
 from .clarification import _owned_conversation
@@ -2348,12 +2348,10 @@ def _check_approval_snapshot(
 
 
 def _require_current_review(db, project_id: str, requester: Requester) -> User:
-    reviewer = db.get(User, requester.id)
-    if (
-        reviewer is None
-        or reviewer.status != "active"
-        or reviewer.credential_digest != digest(requester.token)
-    ):
+    from .auth import verify_active_user_credential
+
+    reviewer = verify_active_user_credential(db, requester)
+    if reviewer is None:
         raise HTTPException(401, "Invalid token")
     project = db.get(Project, project_id)
     if project is None:
