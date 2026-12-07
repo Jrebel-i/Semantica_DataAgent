@@ -10,6 +10,11 @@ from .plugins import parse_task
 from .refs import bounded_ref
 from .stage_contract import StageResult, delete_batches
 
+# Synthetic catalog inserted only into sqlglot's in-memory schema so mixed
+# qualified and unqualified table names resolve at the same depth. It never
+# names a storage key; test_project_context_guard allowlists this exact value.
+_UNQUALIFIED_CATALOG_PREFIX = "__sda_unqualified__"
+
 
 def vector_texts(records) -> list[str]:
     """Return embedding texts for all task records."""
@@ -155,7 +160,7 @@ class _ParserSchema(dict):
         items = list(super().items())
         if not any(name.count(".") == 2 for name, _ in items):
             return items
-        prefix = "__sda_unqualified__"
+        prefix = _UNQUALIFIED_CATALOG_PREFIX
         while any(name.startswith(prefix + ".") for name, _ in items):
             prefix += "_"
         return [
@@ -185,7 +190,7 @@ def _parse_with_schema(task, preliminary, schema):
     dialect = task.data.get("dialect", task.data.get("type", "hive"))
     if dialect == "sql":
         dialect = "hive"
-    prefix = "__sda_unqualified__"
+    prefix = _UNQUALIFIED_CATALOG_PREFIX
     while any(name.startswith(prefix + ".") for name in task_schema):
         prefix += "_"
     mapping = {name: f"{prefix}.{name}" for name in task_schema if name.count(".") == 1}

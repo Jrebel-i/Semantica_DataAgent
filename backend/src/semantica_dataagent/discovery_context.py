@@ -27,6 +27,11 @@ BINDING_PAGE_SIZE = 100
 DEFAULT_SEMANTIC_TOP_K = 12
 MAX_SEMANTIC_TOP_K = 50
 
+# Neo4j constraint names must not carry the project storage prefix. The legacy
+# name is kept only so deployed databases can drop it during the rename.
+_BACKFILL_CONSTRAINT = "reconciliation_backfill_key"
+_LEGACY_BACKFILL_CONSTRAINT = "sda_reconciliation_backfill_key"
+
 _STATUS = """
 MATCH (m:SDAReconciliationBackfill {generation:$generation, ref:$marker_ref})
 RETURN m.needs_reconciliation AS needs_reconciliation,
@@ -367,10 +372,17 @@ def backfill(project: project_context.ProjectContext) -> BackfillState:
     graph = knowledge.graph(project.values)
     try:
         # A single marker serializes concurrent replacement of the same overlay.
+        # Drop the pre-rename constraint before creating its replacement; an
+        # equivalent constraint under another name blocks CREATE CONSTRAINT.
         knowledge.execute(
             graph,
-            """
-            CREATE CONSTRAINT sda_reconciliation_backfill_key IF NOT EXISTS
+            f"DROP CONSTRAINT {_LEGACY_BACKFILL_CONSTRAINT} IF EXISTS",
+            {},
+        )
+        knowledge.execute(
+            graph,
+            f"""
+            CREATE CONSTRAINT {_BACKFILL_CONSTRAINT} IF NOT EXISTS
             FOR (m:SDAReconciliationBackfill) REQUIRE (m.generation, m.ref) IS UNIQUE
             """,
             {},

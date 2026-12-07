@@ -21,6 +21,14 @@ PROJECT_SETTING_KEYS = {
 STORAGE_PREFIX = "sda_"
 BUILD_QUEUE_NAMES = {"enqueue_build", "add_queued_build"}
 
+# Exact literals that contain the storage prefix but never name storage.
+ALLOWED_PREFIX_LITERALS = {
+    # sqlglot-only synthetic catalog; see task_stage._UNQUALIFIED_CATALOG_PREFIX.
+    ("task_stage.py", "__sda_unqualified__"),
+    # Dropped during the one-time constraint rename; never created under this name.
+    ("discovery_context.py", "sda_reconciliation_backfill_key"),
+}
+
 
 def _allowed(path: Path) -> bool:
     return path == ENTRY or MIGRATIONS in path.parents
@@ -47,7 +55,10 @@ def _violations(path: Path, source: str) -> list[str]:
                 found.append(
                     f"{path.name}:{node.lineno}: direct project setting {value!r}"
                 )
-            if STORAGE_PREFIX in value:
+            if (
+                STORAGE_PREFIX in value
+                and (path.name, value) not in ALLOWED_PREFIX_LITERALS
+            ):
                 found.append(
                     f"{path.name}:{node.lineno}: direct storage prefix {value!r}"
                 )
@@ -97,6 +108,17 @@ def scan(root: Path = SOURCE_ROOT) -> list[str]:
 def test_project_level_reads_only_use_the_context_entry():
     violations = scan()
     assert not violations, "\n".join(violations)
+
+
+def test_guard_allows_only_the_known_non_storage_literals(tmp_path: Path):
+    allowed = tmp_path / "task_stage.py"
+    assert not _violations(allowed, 'prefix = "__sda_unqualified__"\n')
+    assert not _violations(
+        tmp_path / "discovery_context.py",
+        'legacy = "sda_reconciliation_backfill_key"\n',
+    )
+    assert _violations(allowed, 'prefix = "sda_reconciliation_backfill_key"\n')
+    assert _violations(tmp_path / "other.py", 'prefix = "__sda_unqualified__"\n')
 
 
 @pytest.mark.parametrize(
