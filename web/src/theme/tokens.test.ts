@@ -68,9 +68,12 @@ const antTokenCases = [
   ["lineHeight", antThemeConfig.token?.lineHeight, 1.5],
 ] as const;
 
-test.each(antTokenCases)("antd token %s 映射到视觉规范", (_name, actual, expected) => {
-  expect(actual).toBe(expected);
-});
+test.each(antTokenCases)(
+  "antd token %s 映射到视觉规范",
+  (_name, actual, expected) => {
+    expect(actual).toBe(expected);
+  },
+);
 
 test("component tokens keep the registry surface quiet", () => {
   expect(antThemeConfig.components?.Table?.headerBg).toBe(palette.paper);
@@ -90,4 +93,3 @@ test("theme CSS mirrors palette, reading typography, focus and reduced motion", 
   expect(css).toContain("@media (prefers-reduced-motion: reduce)");
   expect(css).not.toMatch(/url\(["']?https?:/i);
 });
-

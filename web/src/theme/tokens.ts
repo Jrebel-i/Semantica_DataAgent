@@ -61,4 +61,3 @@ export const antThemeConfig: ThemeConfig = {
     Tabs: { itemSelectedColor: palette.primary, inkBarColor: palette.primary },
   },
 };
-

@@ -10,4 +10,3 @@ export interface ThemeProviderProps {
 export function ThemeProvider({ children }: ThemeProviderProps) {
   return <ConfigProvider theme={antThemeConfig}>{children}</ConfigProvider>;
 }
-
