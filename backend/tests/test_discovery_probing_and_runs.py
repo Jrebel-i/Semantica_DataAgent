@@ -2814,8 +2814,9 @@ def test_run_request_rejects_boolean_fetch_timeout(env, timeout):
     assert "整数参数不接受布尔值" in error["msg"]
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["merge", "legacy"])
 def test_verified_fk_merged_when_llm_bundles_with_pending_override(
-    env, monkeypatch: pytest.MonkeyPatch
+    env, monkeypatch: pytest.MonkeyPatch, legacy
 ):
     from semantica_dataagent import knowledge, knowledge_synthesizer
     from semantica_dataagent.db import CorrectionProposal, Provider, sessions
@@ -2830,36 +2831,49 @@ def test_verified_fk_merged_when_llm_bundles_with_pending_override(
     monkeypatch.setattr(knowledge, "dimension_values", lambda *args, **kwargs: [])
     monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
 
-    # Seed an existing pending table override on shop.dwd_orders and an LLM provider
-    with sessions().begin() as db:
-        db.add(
-            CorrectionProposal(
-                id="pend-tbl-orders",
-                project_id="default",
-                owner_id=owner_id,
-                target="table:shop.dwd_orders",
-                patch="version: 1\n",
-                original="",
-                diff="diff",
-                reason="订单明细表说明",
-                status="pending",
-                source="manual",
-                target_kind="override",
-                structured_patch=json.dumps(
-                    {
-                        "version": 1,
-                        "tables": {
-                            "shop.dwd_orders": {
-                                "database": "shop",
-                                "name": "dwd_orders",
-                                "comment": "订单明细表说明",
-                            }
-                        },
-                    },
-                    ensure_ascii=False,
-                ),
+    target = "table:shop.dwd_orders"
+    comment = "订单明细表说明"
+    table_patch = {
+        "version": 1,
+        "tables": {
+            "shop.dwd_orders": {
+                "database": "shop",
+                "name": "dwd_orders",
+                "comment": comment,
+            }
+        },
+    }
+    if legacy:
+        proposal_id = "pend-tbl-orders"
+        with sessions().begin() as db:
+            db.add(
+                CorrectionProposal(
+                    id=proposal_id,
+                    project_id="default",
+                    owner_id=owner_id,
+                    target=target,
+                    patch="version: 1\n",
+                    original="",
+                    diff="diff",
+                    reason=comment,
+                    status="pending",
+                    source="manual",
+                    target_kind="override",
+                    structured_patch=json.dumps(table_patch, ensure_ascii=False),
+                )
             )
+    else:
+        submitted = client.post(
+            "/api/v1/corrections",
+            headers=_headers(admin_token),
+            json={"target": target, "reason": comment, "structured_patch": table_patch},
         )
+        assert submitted.status_code == 201, submitted.text
+        seeded = submitted.json()
+        assert seeded["status"] == "pending"
+        proposal_id = seeded["id"]
+
+    with sessions().begin() as db:
         db.add(
             Provider(
                 id="prov-bundle",
@@ -3029,22 +3043,43 @@ def test_verified_fk_merged_when_llm_bundles_with_pending_override(
     )
     assert resp.status_code == 202, resp.text
     detail = _wait_run_terminal(client, admin_token, resp.json()["id"])
-    assert detail["status"] == "completed", detail
     assert detail["fk_candidates_verified"] == 1
     assert detail["duplicates_skipped"] == 0
-    assert detail["proposals_created"] == 0
-    assert detail["proposals_merged"] == 1
-    assert detail["merged_proposal_ids"] == ["pend-tbl-orders"]
-
     props = client.get("/api/v1/corrections", headers=_headers(admin_token)).json()
-    assert len(props) == 1
-    [proposal] = props
-    assert proposal["id"] == "pend-tbl-orders"
+    if legacy:
+        assert detail["status"] == "partial", detail
+        assert detail["proposals_merged"] == 0
+        assert detail["merged_proposal_ids"] == []
+        assert detail["proposals_created"] == 1
+        [failed] = [c for c in detail["candidates"] if c["decision"] == "failed"]
+        assert failed["target"] == target
+        assert failed["reason"] == f"提案 {proposal_id} 缺少审批基线，请重新提交"
+        assert len(props) == 2
+        by_id = {proposal["id"]: proposal for proposal in props}
+        original = by_id[proposal_id]
+        assert original["status"] == "pending"
+        assert original["structured_patch"] == table_patch
+        [fk_id] = detail["proposal_ids"]
+        proposal = by_id[fk_id]
+
+        approval = client.post(
+            f"/api/v1/corrections/{proposal_id}/approve", headers=_headers(admin_token)
+        )
+        assert approval.status_code == 200, approval.text
+        assert approval.json()["status"] == "needs_review"
+        assert (
+            approval.json()["gate_report"]["approval_conflict"]
+            == "目标或发布代已变更，请重新查看差异并提交提案"
+        )
+    else:
+        assert detail["status"] == "completed", detail
+        assert detail["proposals_created"] == 0
+        assert detail["proposals_merged"] == 1
+        assert detail["merged_proposal_ids"] == [proposal_id]
+        [proposal] = props
+        assert proposal["id"] == proposal_id
+        assert proposal["structured_patch"]["tables"] == table_patch["tables"]
     assert proposal["status"] == "pending"
-    assert (
-        "fk_shop_dwd_orders__shop_dim_user__user_id"
-        in (proposal["structured_patch"]["relationships"])
-    )
     edge = proposal["structured_patch"]["relationships"][
         "fk_shop_dwd_orders__shop_dim_user__user_id"
     ]
@@ -3053,7 +3088,10 @@ def test_verified_fk_merged_when_llm_bundles_with_pending_override(
         "probed",
     )
     trigger = proposal["evidence"]["trigger_evidence"]
-    assert trigger["fk_probe_evidence"][0]["inclusion_rate"] == 0.95
+    if legacy:
+        assert trigger["inclusion_rate"] == 0.95
+    else:
+        assert trigger["fk_probe_evidence"][0]["inclusion_rate"] == 0.95
 
 
 @pytest.mark.parametrize(
@@ -4362,8 +4400,33 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
             "diff",
             "reason",
             "gate_report",
+            "original",
+            "expected_digest",
         }:
             assert after[key] == before[key], key
+        assert before["original"] == ""
+        assert yaml.safe_load(after["original"]) == {"version": 1}
+        previous_digest = before["expected_digest"]
+        assert previous_digest["keys"] == [
+            ["tables", table_key, attr] for attr in ("comment", "database", "name")
+        ]
+        keys = previous_digest["keys"] + [
+            ["fields", field_key, attr]
+            for attr in ("comment", "database", "name", "table")
+        ]
+        generation = previous_digest["generation"]
+        # The new field has no existing override. The unrelated city table
+        # contributes neither a key nor a value to the approval digest.
+        encoded = json.dumps(
+            [generation, [[key, []] for key in keys]],
+            sort_keys=True,
+            ensure_ascii=False,
+        )
+        assert after["expected_digest"] == {
+            "generation": generation,
+            "keys": keys,
+            "definition_hash": hashlib.sha256(encoded.encode()).hexdigest(),
+        }
         patch = json.loads(after["structured_patch"])
         assert patch["tables"][table_key]["comment"] == "订单明细表"
         assert field_key in patch["fields"]
@@ -4650,7 +4713,7 @@ def test_discovery_concept_kind_and_referenced_tables_units():
 
 
 @pytest.mark.parametrize("existing_concept", [False, True], ids=["new", "update"])
-def test_discovery_queues_concept_proposals_for_review(
+def test_discovery_applies_new_concepts_and_queues_updates_for_review(
     env, monkeypatch, existing_concept
 ):
     from semantica_dataagent import knowledge
@@ -4708,7 +4771,17 @@ def test_discovery_queues_concept_proposals_for_review(
     assert proposal["source"] == "discovery"
     assert proposal["target"] == target
     assert proposal["target_kind"] == "override"
-    assert proposal["structured_patch"]["concepts"] == patch["concepts"]
+    expected = patch["concepts"][slug]
+    if existing_concept:
+        assert proposal["status"] == "pending"
+        assert proposal["approval_tier"] == "manual"
+        assert proposal["approval_origin"] is None
+    else:
+        assert proposal["status"] == "auto_applied"
+        assert proposal["approval_tier"] == "auto"
+        assert proposal["approval_origin"] == "auto_l1"
+        expected = {**expected, "origin": "llm", "verified_by_human": False}
+    assert proposal["structured_patch"]["concepts"] == {slug: expected}
 
 
 def test_discovery_concept_is_deduplicated_while_pending_and_in_cooldown(
