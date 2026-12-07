@@ -64,10 +64,9 @@ call `request_clarification` before answering:
 - Do not clarify when a retrieved document already resolves the meaning, when
   only one document is relevant, or when the question itself names the source.
 
-If the question moves from document definitions to warehouse computation, follow
-`dataagent-retrieval` and pass the exact published metric refs as `metric_refs`
-to `propose_query`. Document refs remain citations. When the planner returns
-`binding_ambiguous`, clarify the metric definition before resubmitting.
+If the question requires computation beyond the available documents, explain
+which part the documents support, cite the relevant references, and state what
+cannot be answered in this project.
 
 ## Corrections and knowledge gaps
 

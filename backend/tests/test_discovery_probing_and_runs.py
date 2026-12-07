@@ -4784,12 +4784,34 @@ def test_discovery_applies_new_concepts_and_queues_updates_for_review(
     assert proposal["structured_patch"]["concepts"] == {slug: expected}
 
 
+@pytest.fixture
+def manual_concept_review(env):
+    from semantica_dataagent import project_context
+    from semantica_dataagent.db import sessions
+
+    # The retry scenarios start from a rejected proposal with no published patch.
+    with sessions().begin() as db:
+        project_context.write_project_setting_value(
+            db, "default", project_context.ONTOLOGY_AUTO_APPLY_ENABLED_KEY, "false"
+        )
+    return env
+
+
+def _reject_concept_proposal(client, admin_token, proposal_id):
+    response = client.post(
+        f"/api/v1/corrections/{proposal_id}/reject", headers=_headers(admin_token)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "rejected"
+
+
 def test_discovery_concept_is_deduplicated_while_pending_and_in_cooldown(
-    env, monkeypatch
+    manual_concept_review, monkeypatch
 ):
     from semantica_dataagent import knowledge
     from semantica_dataagent.db import CorrectionProposal, sessions
 
+    env = manual_concept_review
     client, admin_token, owner_id, _, _ = env
     monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "50")
     monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
@@ -4808,10 +4830,7 @@ def test_discovery_concept_is_deduplicated_while_pending_and_in_cooldown(
     assert second["duplicates_skipped"] == 1
     assert second["candidates"][0]["decision"] == "deduplicated"
 
-    with sessions().begin() as db:
-        row = db.get(CorrectionProposal, proposal_id)
-        row.status = "rejected"
-        row.reviewed_at = datetime.now(UTC).replace(tzinfo=None)
+    _reject_concept_proposal(client, admin_token, proposal_id)
 
     third = _run_concept_discovery(
         client, admin_token, owner_id, slug=slug, patch=patch
@@ -4823,10 +4842,13 @@ def test_discovery_concept_is_deduplicated_while_pending_and_in_cooldown(
         assert db.query(CorrectionProposal).count() == 1
 
 
-def test_discovery_rejected_concept_retries_only_on_real_new_evidence(env, monkeypatch):
+def test_discovery_rejected_concept_retries_only_on_real_new_evidence(
+    manual_concept_review, monkeypatch
+):
     from semantica_dataagent import knowledge
     from semantica_dataagent.db import CorrectionProposal, sessions
 
+    env = manual_concept_review
     client, admin_token, owner_id, _, _ = env
     monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "50")
     monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
@@ -4872,10 +4894,7 @@ def test_discovery_rejected_concept_retries_only_on_real_new_evidence(env, monke
         for table in cluster["tables"]
     } == {"shop.dwd_orders"}
 
-    with sessions().begin() as db:
-        row = db.get(CorrectionProposal, proposal_id)
-        row.status = "rejected"
-        row.reviewed_at = datetime.now(UTC).replace(tzinfo=None)
+    _reject_concept_proposal(client, admin_token, proposal_id)
 
     unchanged = _run_concept_discovery(
         client, admin_token, owner_id, slug=slug, patch=patch
@@ -4924,11 +4943,11 @@ def test_discovery_rejected_concept_retries_only_on_real_new_evidence(env, monke
     ],
 )
 def test_discovery_tableless_chinese_concept_retries_only_with_related_growth(
-    env, monkeypatch, change, expected_proposals
+    manual_concept_review, monkeypatch, change, expected_proposals
 ):
     from semantica_dataagent import knowledge
-    from semantica_dataagent.db import CorrectionProposal, sessions
 
+    env = manual_concept_review
     client, admin_token, owner_id, _, _ = env
     monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "50")
     monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
@@ -4985,10 +5004,7 @@ def test_discovery_tableless_chinese_concept_retries_only_with_related_growth(
     assert first_clusters == expected_clusters
     assert evidence["distinct_callers"] == (8 if with_busier_cluster else 3)
 
-    with sessions().begin() as db:
-        row = db.get(CorrectionProposal, proposal_id)
-        row.status = "rejected"
-        row.reviewed_at = datetime.now(UTC).replace(tzinfo=None)
+    _reject_concept_proposal(client, admin_token, proposal_id)
 
     extra_rows = [[new_sql, "EOF", f"u{i}"] for i in range(4, 7)] if new_sql else []
     if change == "more_callers_with_unrelated_cluster":
@@ -5017,10 +5033,7 @@ def test_discovery_tableless_chinese_concept_retries_only_with_related_growth(
         )
         assert orders_cluster["distinct_callers"] == 6
     if change == "more_callers_with_unrelated_cluster":
-        with sessions().begin() as db:
-            row = db.get(CorrectionProposal, retried["proposal_ids"][0])
-            row.status = "rejected"
-            row.reviewed_at = datetime.now(UTC).replace(tzinfo=None)
+        _reject_concept_proposal(client, admin_token, retried["proposal_ids"][0])
         _stub_discovery_history(
             env,
             monkeypatch,
@@ -5091,10 +5104,12 @@ def test_discovery_tableless_chinese_concept_uses_its_synthesis_batch(env, monke
     assert evidence["distinct_callers"] == 3
 
 
-def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
+def test_discovery_tableless_concept_evidence_stays_scoped(
+    manual_concept_review, monkeypatch
+):
     from semantica_dataagent import knowledge
-    from semantica_dataagent.db import CorrectionProposal, sessions
 
+    env = manual_concept_review
     client, admin_token, owner_id, _, _ = env
     monkeypatch.setenv("DATAAGENT_SYNTH_BATCH_SIZE", "50")
     monkeypatch.setattr(knowledge, "search", lambda *args, **kwargs: [])
@@ -5134,10 +5149,7 @@ def test_discovery_tableless_concept_evidence_stays_scoped(env, monkeypatch):
     assert len(clusters) == 1
     assert "order_id" in clusters[0]["template_sql"]
 
-    with sessions().begin() as db:
-        row = db.get(CorrectionProposal, detail["proposal_ids"][0])
-        row.status = "rejected"
-        row.reviewed_at = datetime.now(UTC).replace(tzinfo=None)
+    _reject_concept_proposal(client, admin_token, detail["proposal_ids"][0])
 
     unrelated_new_rows = [
         *rows,
