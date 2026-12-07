@@ -335,6 +335,8 @@ def resolve_knowledge_ref(root: Path, ref: str) -> ResolvedKnowledge:
     parsed = parse_ref(ref)
     if parsed.kind != "knowledge" or not _valid_model_path(parsed.id):
         raise ValueError(f"Invalid knowledge reference: {ref!r}")
+    if parsed.rev is not None and not _REV.fullmatch(parsed.rev):
+        raise ValueError(f"Invalid knowledge reference: {ref!r}")
     resolved = _resolve_override(parsed, Path(root)) or _resolve_rule(
         parsed, Path(root)
     )

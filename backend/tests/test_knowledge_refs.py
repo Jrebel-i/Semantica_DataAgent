@@ -192,6 +192,8 @@ def test_resolve_tracks_head_and_retires_superseded_revisions(tmp_path):
         resolve_knowledge_ref(tmp_path, "knowledge:orders/missing")
     with pytest.raises(ValueError, match="Invalid knowledge reference"):
         resolve_knowledge_ref(tmp_path, "document:model/orders/policy.md")
+    with pytest.raises(ValueError, match="Invalid knowledge reference"):
+        resolve_knowledge_ref(tmp_path, "knowledge:orders/policy@short")
 
 
 def test_removed_rule_resolves_from_its_last_published_revision(tmp_path):
