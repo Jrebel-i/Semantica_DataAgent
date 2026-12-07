@@ -35,6 +35,7 @@ SCHEMAS = Path(__file__).resolve().parent / "schemas" / "v2"
 if not SCHEMAS.exists():
     SCHEMAS = Path(__file__).resolve().parents[3] / "schemas" / "v2"
 MODEL_ROOT = "model"
+REVISION_ROOT = Path(MODEL_ROOT, "revisions")
 # Number of path components after model/ (including the kind directory).
 MODEL_PATH_DEPTHS = {
     "datasets": 3,
@@ -207,7 +208,7 @@ def _model_files(directory: Path, *, excluded: Path | None = None) -> Iterator[P
 
 
 def _read_model(directory: Path) -> ReadResult:
-    from .revisions import REVISION_ROOT, active_entries, head_path
+    from .revisions import active_entries, head_path
 
     root = directory / MODEL_ROOT
     if root.is_symlink():
@@ -272,7 +273,10 @@ def _read_model(directory: Path) -> ReadResult:
 
 
 def _legacy_files(directory: Path) -> Iterator[Path]:
-    for root, directories, files in directory.walk():
+    def raise_error(error: OSError) -> None:
+        raise error
+
+    for root, directories, files in directory.walk(on_error=raise_error):
         ignored = {".git"}
         if root == directory:
             ignored.update(("overrides", "dtb", "dimensions", MODEL_ROOT))

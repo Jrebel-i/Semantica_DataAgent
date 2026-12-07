@@ -2050,6 +2050,7 @@ def test_revision_rollback_only_reaches_queries_after_successful_cutover(
     source = tmp_path / "source"
     source.mkdir()
     entry = Path("model/datasets/shop/orders.yaml")
+    rule = Path("model/knowledge/sales/orders.yaml")
 
     def payload(comment):
         return {
@@ -2059,6 +2060,16 @@ def test_revision_rollback_only_reaches_queries_after_successful_cutover(
 
     first = revisions.append(
         source, entry, payload("original"), expected_rev=None, owner="approval"
+    )
+    original_rule = revisions.append(
+        source,
+        rule,
+        {
+            "id": "orders",
+            "rules": [{"id": "cutoff", "kind": "rule", "content": "Original rule"}],
+        },
+        expected_rev=None,
+        owner="approval",
     )
     graph, vectors = _InMemoryGraph(), _InMemoryVectors()
     settings = _wire_stores(monkeypatch, source, graph, vectors)
@@ -2077,22 +2088,53 @@ def test_revision_rollback_only_reaches_queries_after_successful_cutover(
             json.loads(current["fingerprints"]),
         )
 
+    def current_rule():
+        [document] = [
+            node["props"]
+            for node in graph.nodes
+            if "SDADocument" in node["labels"]
+            and node["props"]["generation"] == settings["knowledge_generation"]
+            and node["props"]["ref"] == "document:model/orders/cutoff.md"
+        ]
+        return document["content"], json.loads(document["revision"])
+
     original_build = _run_build(settings, "full")
     assert original_build["status"] == "succeeded", original_build["error"]
     original = current_table()
     assert original[:2] == ("original", first.metadata)
+    assert current_rule() == ("# rule: cutoff\n\nOriginal rule", original_rule.metadata)
 
     second = revisions.append(
         source, entry, payload("corrected"), expected_rev=first.rev, owner="approval"
+    )
+    corrected_rule = revisions.append(
+        source,
+        rule,
+        {
+            "id": "orders",
+            "rules": [{"id": "cutoff", "kind": "rule", "content": "Corrected rule"}],
+        },
+        expected_rev=original_rule.rev,
+        owner="approval",
     )
     published = _run_build(settings, "incremental")
     assert published["status"] == "succeeded", published["error"]
     before = current_table()
     assert before[:2] == ("corrected", second.metadata)
+    before_rule = ("# rule: cutoff\n\nCorrected rule", corrected_rule.metadata)
+    assert current_rule() == before_rule
     rolled_back = revisions.rollback(
         source, entry, first.rev, expected_rev=second.rev, owner="approval"
     )
+    rolled_back_rule = revisions.rollback(
+        source,
+        rule,
+        original_rule.rev,
+        expected_rev=corrected_rule.rev,
+        owner="approval",
+    )
     assert current_table() == before
+    assert current_rule() == before_rule
 
     def fail_rows(*args):
         raise RuntimeError("injected build failure")
@@ -2103,6 +2145,7 @@ def test_revision_rollback_only_reaches_queries_after_successful_cutover(
     assert failed["status"] == "failed"
     assert settings["knowledge_generation"] == published["generation"]
     assert current_table() == before
+    assert current_rule() == before_rule
 
     rebuilt = _run_build(settings, "incremental")
     assert rebuilt["status"] == "succeeded", rebuilt["error"]
@@ -2110,6 +2153,10 @@ def test_revision_rollback_only_reaches_queries_after_successful_cutover(
     assert settings["knowledge_generation"] == rebuilt["generation"]
     comment, metadata, fingerprints = current_table()
     assert (comment, metadata) == ("original", rolled_back.metadata)
+    assert current_rule() == (
+        "# rule: cutoff\n\nOriginal rule",
+        rolled_back_rule.metadata,
+    )
     assert (
         fingerprints["l0b_inference_fingerprint"]
         == before[2]["l0b_inference_fingerprint"]

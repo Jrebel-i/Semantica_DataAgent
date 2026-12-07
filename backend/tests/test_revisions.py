@@ -166,3 +166,64 @@ def test_same_aggregate_identity_cannot_start_a_second_chain(tmp_path):
     assert error.value.status_code == 409
     assert revisions.read(tmp_path, other_path) is None
     assert revisions.history(tmp_path, ENTRY) == [first]
+
+
+def test_revision_rejects_changes_to_inference_inputs(tmp_path):
+    import pytest
+
+    from semantica_dataagent import revisions
+
+    path = Path("model/datasets/shop/orders.yaml")
+    initial = {
+        "table": {"database": "shop", "name": "orders", "comment": "订单"},
+        "fields": [
+            {
+                "database": "shop",
+                "table": "orders",
+                "name": "id",
+                "type": "string",
+                "comment": "编号",
+                "partition": False,
+            }
+        ],
+    }
+    first = revisions.append(
+        tmp_path, path, initial, expected_rev=None, owner="approval"
+    )
+    physical_change = {
+        **initial,
+        "fields": [{**initial["fields"][0], "type": "bigint"}],
+    }
+    with pytest.raises(ValueError, match="L0a/L0b inference inputs"):
+        revisions.append(
+            tmp_path, path, physical_change, expected_rev=first.rev, owner="approval"
+        )
+    assert revisions.history(tmp_path, path) == [first]
+
+
+def test_unreadable_committed_object_does_not_fall_back_to_legacy(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    from semantica_dataagent import revisions
+
+    legacy = tmp_path / ENTRY
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(yaml.safe_dump(payload("legacy")))
+    saved = revisions.append(
+        tmp_path, ENTRY, payload("new"), expected_rev=None, owner="approval"
+    )
+    obj = tmp_path / revisions.OBJECTS / Path(*ENTRY.parts[1:]) / f"{saved.rev}.yaml"
+    read_bytes = Path.read_bytes
+
+    def fail_revision(path):
+        if path == obj:
+            raise PermissionError("injected unreadable revision")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", fail_revision)
+    with pytest.raises(ValueError, match="unreadable revision"):
+        CanonicalAdapter().read(tmp_path, {})
+    with pytest.raises(ValueError, match="unreadable revision"):
+        revisions.read(tmp_path, ENTRY)

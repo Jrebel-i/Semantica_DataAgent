@@ -67,14 +67,21 @@ records 与源文件 SHA-256。派生规则文档有独立内容哈希和源文�
   对象。对象包含 `revision.{rev,supersedes_rev,generation}` 和完整 `data`。
 - `model/revisions/heads/<类别>/<聚合路径片段>` 保存当前源链头的 revision ID。
   同一源目录锁内先提交对象，再原子替换链头。读取和按 ID 还原只承认从链头
-  可达的对象。写入中断时上一个链头仍可读，重试可使用同一个预期链头。
+  可达的对象。若替换链头前中断，上一个链头仍可读，重试可使用同一个
+  预期链头。若中断发生在替换之后，重试前应重新读取链头。
 - `append` 和 `rollback` 要求传入调用者读取的 `expected_rev`。
   未版本化条目用 `None` 开启链。预期链头已变化时抛出
   `RevisionConflict`（HTTP 409）。回滚复制目标的完整内容，并将当前链头
   作为前驱。owner 使用 `approval` 或 `evolution`，登记在
   `plugins.MODEL_REVISION_WRITERS`。
+- 已有聚合的 L0a/L0b 推断输入由原来源维护。revision 写入口校验这些输入
+  保持一致。通用上传保护 revision 对象和链头，以及会递归恢复这些文件
+  的上传目标。普通聚合可上传到 `model/datasets` 等子目录。
 - Canonical 读取源链头，将实际链头文件记为该聚合投影的来源，并校验
   原有 schema 和引用。T4 事实的生效版本包含 revision ID，推断指纹
   继续取合并前的推断输入。已构建节点通过现有 `generation` 属性关联
   发布代。源 revision 的 `generation` 保留为 `null`，因为同一个源
   revision 可被多次构建。写入与历史读取均不触发构建或切代。
+
+写接口自行取得源目录锁。接线时须在 `source_directory.repository()` 的
+持锁区外调用，或由统一的写事务复用同一次加锁。

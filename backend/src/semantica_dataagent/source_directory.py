@@ -244,6 +244,18 @@ def _classify(root, target, paths, delete_target):
     return sorted(added), sorted(overwritten), sorted(unchanged), sorted(deleted)
 
 
+def _protect_revisions(root, target, paths, rollback_root, replace):
+    from .canonical import REVISION_ROOT
+
+    if any((target / path).is_relative_to(REVISION_ROOT) for path in paths):
+        raise ValueError("Revision storage requires a registered model writer")
+    if rollback_root.is_relative_to(REVISION_ROOT) or (
+        REVISION_ROOT.is_relative_to(rollback_root)
+        and (replace or safe(root, REVISION_ROOT).exists())
+    ):
+        raise ValueError("Upload and recovery cannot replace revision storage")
+
+
 def preview(
     root,
     target,
@@ -260,6 +272,7 @@ def preview(
     if replace and delete_target.parent != relative(category_root):
         raise ValueError("Replacement requires a knowledge category")
     paths = _upload_paths(files)
+    _protect_revisions(root, target, paths, delete_target, replace)
     if append_only and replace:
         raise ValueError("Append-only uploads cannot replace files")
     for path in paths:
@@ -322,6 +335,7 @@ def upload(
     if replace and delete_target.parent != relative(category_root):
         raise ValueError("Replacement requires a knowledge category")
     paths = _upload_paths(files)
+    _protect_revisions(root, target, paths, delete_target, replace)
     if append_only and replace:
         raise ValueError("Append-only uploads cannot replace files")
     for path in paths:

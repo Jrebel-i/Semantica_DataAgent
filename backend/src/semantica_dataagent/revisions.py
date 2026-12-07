@@ -3,6 +3,7 @@
 import fcntl
 import os
 import re
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -16,6 +17,7 @@ from starlette.exceptions import HTTPException
 
 from .canonical import (
     MODEL_ROOT,
+    REVISION_ROOT,
     _model_files,
     _model_validator,
     load_model_yaml,
@@ -24,8 +26,8 @@ from .canonical import (
     validate_model_entry,
 )
 from .plugins import require_model_writer
+from .source_directory import safe
 
-REVISION_ROOT = Path(MODEL_ROOT, "revisions")
 HEADS = REVISION_ROOT / "heads"
 OBJECTS = REVISION_ROOT / "objects"
 _REV = re.compile(r"[0-9a-f]{32}")
@@ -60,17 +62,10 @@ def _entry_kind(path: Path) -> str:
     return kind
 
 
-def _safe(root: Path, path: Path) -> Path:
-    current = root
-    for part in path.parts:
-        current /= part
-        if current.is_symlink():
-            raise ValueError(f"{current}: symlinks are not supported in model/")
-    return current
-
-
 def _read_optional(path: Path) -> bytes | None:
     try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError(f"{path}: expected a regular model file")
         return path.read_bytes()
     except FileNotFoundError:
         return None
@@ -81,7 +76,7 @@ def head_path(path: Path) -> Path:
 
 
 def _head(root: Path, path: Path) -> str | None:
-    target = _safe(root, head_path(path))
+    target = safe(root, head_path(path))
     raw = _read_optional(target)
     if raw is None:
         return None
@@ -94,13 +89,16 @@ def _head(root: Path, path: Path) -> str | None:
 def _object_path(root: Path, path: Path, rev: str) -> Path:
     if not _REV.fullmatch(rev):
         raise ValueError(f"{path}: invalid revision {rev!r}")
-    return _safe(root, OBJECTS.joinpath(*path.parts[1:], f"{rev}.yaml"))
+    return safe(root, OBJECTS.joinpath(*path.parts[1:], f"{rev}.yaml"))
 
 
 def _load(root: Path, path: Path, kind: str, rev: str) -> Revision:
     target = _object_path(root, path, rev)
     try:
-        obj = load_model_yaml(target.read_bytes())
+        raw = _read_optional(target)
+        if raw is None:
+            raise ValueError("missing committed revision object")
+        obj = load_model_yaml(raw)
         _model_validator("revision").validate(obj)
         metadata = obj["revision"]
         if metadata["rev"] != rev:
@@ -124,7 +122,7 @@ def _files_if_present(directory: Path) -> Iterator[Path]:
 def active_entries(
     root: Path, *, kind: str | None = None
 ) -> Iterator[tuple[Path, Revision]]:
-    heads = _safe(root, HEADS if kind is None else HEADS / kind)
+    heads = safe(root, HEADS if kind is None else HEADS / kind)
     for target in _files_if_present(heads):
         if target.name.startswith(_TEMP_PREFIX) and target.suffix == ".tmp":
             continue
@@ -218,7 +216,7 @@ def _save_revision(
 
 
 def _publish_head(root: Path, path: Path, revision: Revision) -> None:
-    target = _safe(root, head_path(path))
+    target = safe(root, head_path(path))
     _write_file(root, target, f"{revision.rev}\n".encode("ascii"), immutable=False)
 
 
@@ -233,13 +231,14 @@ def _checked_head(root: Path, path: Path, expected_rev: str | None) -> str | Non
 
 def _require_unique_entry(root: Path, path: Path, kind: str, data: dict) -> None:
     identity = model_entry_identity(kind, data)
-    active = dict(active_entries(root, kind=kind))
-    for other, revision in active.items():
+    active = set()
+    for other, revision in active_entries(root, kind=kind):
+        active.add(other)
         if other != path and model_entry_identity(kind, revision.data) == identity:
             raise RevisionConflict(
                 f"{path}: aggregate identity already used by {other}"
             )
-    for target in _files_if_present(_safe(root, Path(MODEL_ROOT, kind))):
+    for target in _files_if_present(safe(root, Path(MODEL_ROOT, kind))):
         other = target.relative_to(root)
         if other == path or other in active:
             continue
@@ -250,6 +249,18 @@ def _require_unique_entry(root: Path, path: Path, kind: str, data: dict) -> None
             raise RevisionConflict(
                 f"{path}: aggregate identity already used by {other}"
             )
+
+
+def _inference_versions(kind: str, data: dict, path: Path) -> dict[str | None, str]:
+    from .knowledge import _canonical_sha256, _model_record_ref
+    from .provenance import attribute_sources, inference_inputs
+
+    result = {}
+    for record in validate_model_entry(kind, data, path.as_posix()):
+        sources = attribute_sources(record.kind, record.data)
+        if inputs := inference_inputs(record.data, sources):
+            result[_model_record_ref(record)] = _canonical_sha256(inputs)
+    return result
 
 
 def append(
@@ -266,13 +277,17 @@ def append(
             prior = _load(root, path, kind, head).data
         else:
             _require_unique_entry(root, path, kind, data)
-            raw = _read_optional(_safe(root, path))
+            raw = _read_optional(safe(root, path))
             prior = load_model_yaml(raw) if raw is not None else None
             if raw is not None:
                 validate_model_entry(kind, prior, path.as_posix())
         if prior is not None:
             if model_entry_identity(kind, prior) != model_entry_identity(kind, data):
                 raise ValueError(f"{path}: revision changes aggregate identity")
+            if kind != "knowledge" and _inference_versions(
+                kind, prior, path
+            ) != _inference_versions(kind, data, path):
+                raise ValueError(f"{path}: revision changes L0a/L0b inference inputs")
             if head is None:
                 head = _save_revision(root, path, None, prior).rev
         revision = _save_revision(root, path, head, data)

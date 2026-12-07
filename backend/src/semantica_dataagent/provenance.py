@@ -137,6 +137,14 @@ def validate_attribute_sources(kind: str, data: Mapping[str, Any]) -> None:
             raise ValueError(f"provenance.attributes.{key} must be L0a")
 
 
+def inference_inputs(data: Mapping[str, Any], sources: Mapping[str, dict]) -> dict:
+    return {
+        key: value
+        for key, value in fact_values(data).items()
+        if sources[key]["layer"] in {"L0a", "L0b"} and key not in DESCRIPTIVE_ATTRIBUTES
+    }
+
+
 def finalize_fact(
     kind: str,
     data: dict,
@@ -156,12 +164,7 @@ def finalize_fact(
         data["state"] = FactState.model_validate(data["state"]).model_dump(mode="json")
     data["fingerprints"] = {
         "l0b_inference_fingerprint": _canonical_sha256(
-            {
-                key: value
-                for key, value in fact_values(baseline).items()
-                if baseline_sources[key]["layer"] in {"L0a", "L0b"}
-                and key not in DESCRIPTIVE_ATTRIBUTES
-            }
+            inference_inputs(baseline, baseline_sources)
         ),
         "entry_effective_version": effective_version(data),
     }
