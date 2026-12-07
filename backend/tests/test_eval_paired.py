@@ -276,6 +276,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
             kind: {"numerator": repeat * 2, "denominator": repeat * 8, "rate": 0.25}
             for kind in ("concept", "metric", "document", "other")
         },
+        "citation_resolution": {"unresolved": 0, "retired": 0, "forbidden": 0},
         "stability": {
             "stable": 2 if repeat == 3 else 0,
             "volatile": 0,

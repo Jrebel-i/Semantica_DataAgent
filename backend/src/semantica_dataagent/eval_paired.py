@@ -192,6 +192,12 @@ def _metrics(rows):
         "citation_sources": {
             kind: _ratio(counts[kind], counts.total()) for kind in CITATION_TYPES
         },
+        "citation_resolution": {
+            kind: sum(
+                run.get("citation_resolution", {}).get(kind, 0) for run in all_runs
+            )
+            for kind in ("unresolved", "retired", "forbidden")
+        },
         "stability": {
             state: stability[state] for state in ("stable", "volatile", "unknown")
         },
