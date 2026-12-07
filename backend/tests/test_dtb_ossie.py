@@ -1963,3 +1963,38 @@ def test_snapshot_replay_is_byte_identical_with_reordered_rows(tmp_path):
         path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
     assert convert(tmp_path / "second") == initial
+
+
+def test_snapshot_row_identity_tracks_content_and_groups_cells(tmp_path):
+    import json
+    import shutil
+    from pathlib import Path
+
+    from semantica_dataagent.dtb_snapshot import DtbSnapshotReader
+
+    source = Path(__file__).with_name("fixtures") / "dtb_source"
+    replay = tmp_path / "replay"
+    shutil.copytree(source, replay)
+    path = replay / "dimensions/dim_airport/current/rows.jsonl"
+    original = path.read_bytes().splitlines()[0]
+    changed = json.loads(original)
+    changed["airport_name"] = "不同机场"
+    path.write_bytes(
+        original + b"\n" + original + b"\n" + json.dumps(changed).encode() + b"\n"
+    )
+
+    records = DtbSnapshotReader().read(replay).records
+    airport = [
+        record.data
+        for record in records
+        if record.kind == "dimension_value" and record.data["table"] == "dim_airport"
+    ]
+    original_ids = [row["row_id"] for row in airport if row["value"] == "浦东机场"]
+    assert len(original_ids) == 2
+    assert original_ids[0] == original_ids[1]
+    changed_id = next(row["row_id"] for row in airport if row["value"] == "不同机场")
+    assert changed_id != original_ids[0]
+    assert {row["row_id"] for row in airport if row["value"] == " PVG "} == {
+        original_ids[0],
+        changed_id,
+    }

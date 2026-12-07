@@ -166,8 +166,9 @@ def _apply_hybrid_dimensions(
             label
             for key, label in (
                 ("remote_truncated", "远端维值已截断"),
-                ("remote_limit_reached", "达到远端行数上限，可能还有未取到的值"),
-                ("row_count_differs", "返回行数与分区统计不一致"),
+                ("remote_limit_uncertain", "达到远端行数上限，可能还有未取到的值"),
+                ("partition_count_differs", "返回行数与分区统计不一致"),
+                ("snapshot_count_differs", "读取行数与快照记录数不一致"),
                 ("reader_row_limit_reached", "达到快照读取行数上限"),
                 ("unreadable_rows", "部分维值行无法读取"),
             )
@@ -341,6 +342,13 @@ def _apply_hybrid_dimensions(
             seen_entries.add(dedup)
             _validate_dimension_entry(item)
             exported.append(item)
+
+    for key, matching_datasets in datasets_by_key.items():
+        if not _is_dimension_table(key) or key in observations:
+            continue
+        for ds in matching_datasets:
+            _dimension_extension(ds, {"dimensions": {"missing_values": "not_observed"}})
+            _append_instructions(ds, "本次没有可读的维值快照，缺失维值未观测。")
 
     stats["high_cardinality_tables"] = len(high_card_tables)
     stats["dimension_values"] = len(exported)
@@ -1591,6 +1599,12 @@ class DtbPluginPuller:
             _append_instructions(
                 converted.document,
                 f"本次最多查询 {max_tables} 张维表，范围外维值未观测。",
+            )
+        if metadata_limit := dtb_counts.get("metadata_query_row_limit"):
+            pull_metadata["metadata_query_row_limit"] = metadata_limit
+            _append_instructions(
+                converted.document,
+                f"网关元数据查询每项最多返回 {metadata_limit} 行，超出范围的表、列或任务可能未观测。",
             )
         if item_failures:
             pull_metadata["unobserved_dimension_tables"] = [

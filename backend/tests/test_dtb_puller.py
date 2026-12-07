@@ -431,8 +431,8 @@ def test_max_tables_selects_first_tables_by_name_and_scopes_queries():
     assert fake.limits["task"] == [0]
     assert fake.limits["table"] == [0]
     assert fake.limits["stats"] == [0]
-    assert fake.limits["dim_dim_a"] == [100]
-    assert fake.limits["dim_dim_b"] == [100]
+    assert fake.limits["dim_dim_a"] == [101]
+    assert fake.limits["dim_dim_b"] == [101]
     assert not any(path.startswith("/api/data-map") for _, path in fake.paths)
 
 
@@ -447,11 +447,12 @@ def test_unpartitioned_table_reads_the_full_table_with_limit():
 
     assert counts["failures"] == []
     assert fake.sqls["dim_dim_a"][-1] == (
-        "SELECT * FROM hive.dimensions.dim_a ORDER BY 1 LIMIT 100"
+        "SELECT * FROM hive.dimensions.dim_a ORDER BY 1 LIMIT 101"
     )
     meta = json.loads(files["dimensions/dim_a/meta.json"])
     assert meta["partition_field"] is None
     assert meta["record_count"] == 2
+    assert meta["truncated"] is False
 
 
 def test_partitioned_table_reads_only_the_latest_partition():
@@ -473,7 +474,7 @@ def test_partitioned_table_reads_only_the_latest_partition():
 
     assert counts["failures"] == []
     assert (
-        "WHERE day_num = '20261105' ORDER BY 1, 2 LIMIT 100"
+        "WHERE day_num = '20261105' ORDER BY 1, 2 LIMIT 101"
         in fake.sqls["dim_dim_a"][-1]
     )
     meta = json.loads(files["dimensions/dim_a/meta.json"])
@@ -495,7 +496,7 @@ def test_dimension_at_the_row_limit_is_marked_truncated():
         ),
         dimension_rows={
             "dim_a": [["id", "day_num"]]
-            + [[str(index), "20261105"] for index in range(100)]
+            + [[str(index), "20261105"] for index in range(101)]
         },
     )
 
@@ -739,7 +740,7 @@ def test_gateway_plugin_handles_dimension_row_limit(run_plugin):
     artifact = run_plugin(fake, {"dimension_row_limit": 2, "low_cardinality_limit": 1})
 
     assert artifact.failures == []
-    assert fake.limits["dim_dim_a"] == [2]
+    assert fake.limits["dim_dim_a"] == [3]
     assert sorted(value["value"] for value in artifact.dimension_values) == ["1", "2"]
 
 
@@ -920,7 +921,7 @@ def test_dimension_pull_retries_a_midstream_failure_with_stable_artifacts(run_pl
         ],
         stats=PARTITION_HEADER + "\n",
         dimension_rows={
-            "dim_a": [["id"], ["1"], ["2"]],
+            "dim_a": [["id"], ["1"], ["2"], ["3"]],
             "dim_b": [["id"], ["a"], ["b"]],
         },
     )
@@ -952,13 +953,21 @@ def test_dimension_pull_retries_a_midstream_failure_with_stable_artifacts(run_pl
     observed = snapshot_metadata(dim_a, "dimensions")
     assert observed["rows_observed"] == 2
     assert observed["remote_limit_reached"] is True
-    assert observed["remote_truncated"] is False
+    assert observed["remote_truncated"] is True
     assert observed["missing_values"] == "not_observed"
-    assert "可能还有未取到的值" in dim_a["ai_context"]["instructions"]
+    assert "远端维值已截断" in dim_a["ai_context"]["instructions"]
     assert (
         snapshot_metadata(dim_a["fields"][0], "dimension_values")["display_sampled"]
         is True
     )
+    complete_model = yaml.safe_load(next(iter(expected.ossie_models.values())))
+    dim_b = next(
+        ds for ds in complete_model["datasets"] if ds["source"] == "dimensions.dim_b"
+    )
+    exact_limit = snapshot_metadata(dim_b, "dimensions")
+    assert exact_limit["remote_limit_reached"] is True
+    assert exact_limit["remote_truncated"] is False
+    assert exact_limit["missing_values"] == "absent_in_scope"
     assert len(partial.dimension_values) == 2
     assert len(retried.dimension_values) == 4
     assert not retried.failures
@@ -966,4 +975,4 @@ def test_dimension_pull_retries_a_midstream_failure_with_stable_artifacts(run_pl
     assert retried.tasks == expected.tasks
     assert retried.dimension_values == expected.dimension_values
     assert "ORDER BY a.task_id" in fake.sqls["task"][-1]
-    assert "ORDER BY 1 LIMIT 2" in fake.sqls["dim_dim_a"][-1]
+    assert "ORDER BY 1 LIMIT 3" in fake.sqls["dim_dim_a"][-1]

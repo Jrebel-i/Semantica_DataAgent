@@ -517,7 +517,11 @@ class DtbSnapshotReader:
                 "remote_truncated": bool(meta.get("truncated")),
                 "remote_row_limit": meta.get("row_limit"),
                 "remote_limit_reached": bool(meta.get("row_limit_reached")),
-                "row_count_differs": bool(meta.get("row_count_differs")),
+                "remote_limit_uncertain": bool(
+                    meta.get("row_limit_uncertain", meta.get("row_limit_reached"))
+                ),
+                "partition_count_differs": bool(meta.get("row_count_differs")),
+                "snapshot_count_differs": False,
                 "partition": meta.get("latest_partition"),
                 "partition_field": meta.get("partition_field"),
             }
@@ -533,6 +537,8 @@ class DtbSnapshotReader:
             meta_source = meta_path.relative_to(base).as_posix()
             rows_source = rows_path.relative_to(base).as_posix()
 
+            record_count = meta.get("record_count")
+
             def _row_stream(
                 _rows_path=rows_path,
                 _hashes=hashes,
@@ -541,6 +547,7 @@ class DtbSnapshotReader:
                 _limit=limit,
                 _rows_source=rows_source,
                 _observation=observation,
+                _record_count=record_count,
             ):
                 seen_columns = set()
                 rows_read = 0
@@ -589,6 +596,9 @@ class DtbSnapshotReader:
                         digest.update(chunk)
                 _hashes[_rows_source] = digest.hexdigest()
                 _observation["rows_observed"] = rows_read
+                _observation["snapshot_count_differs"] = (
+                    _record_count is not None and _record_count != rows_read
+                )
                 _stats["dimension_rows"] += rows_read
                 for column in _columns - seen_columns:
                     _stats["dimension_columns_without_rows"] += 1

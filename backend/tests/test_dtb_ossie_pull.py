@@ -1107,7 +1107,7 @@ def test_puller_plugin_validates_credentials_limits_and_partial_failures(monkeyp
         assert dtb_counts["failures"] == [
             {"table": "dim_bad", "reason": "multiple_partition_fields"}
         ]
-    assert any("LIMIT 250" in sql for sql in observed_sqls)
+    assert any("LIMIT 251" in sql for sql in observed_sqls)
 
     observed_sqls.clear()
     artifact = plugin.pull(
@@ -1122,7 +1122,7 @@ def test_puller_plugin_validates_credentials_limits_and_partial_failures(monkeyp
             secrets={"token": "tok"},
         )
     )
-    assert any("LIMIT 321" in sql for sql in observed_sqls)
+    assert any("LIMIT 322" in sql for sql in observed_sqls)
     assert artifact.failures == [
         PullItemFailure(
             kind="dimension_table",

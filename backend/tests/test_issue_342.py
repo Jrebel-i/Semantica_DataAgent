@@ -29,20 +29,27 @@ def test_dtb_dimension_records_keep_catalog_and_default_identity(tmp_path):
         )
     records = DtbSnapshotReader()._dimensions(tmp_path, {}, {}, Counter())
     items = {r.data["value"]: r.data for r in records}
+
+    def assert_content_id(value: str, prefix: str) -> None:
+        assert value.startswith(prefix)
+        digest = value[len(prefix):]
+        assert len(digest) == 64
+        assert all(character in "0123456789abcdef" for character in digest)
+
     assert (
         items["hive"]["catalog"],
         items["hive"]["database"],
         items["hive"]["table"],
-        items["hive"]["row_id"],
-    ) == ("hive", "shop", "orders", "hive.shop.orders:1")
-    assert items["internal"]["row_id"] == "internal.shop.orders:1"
+    ) == ("hive", "shop", "orders")
+    assert_content_id(items["hive"]["row_id"], "hive.shop.orders:")
+    assert_content_id(items["internal"]["row_id"], "internal.shop.orders:")
     assert (items["qualified"]["catalog"], items["qualified"]["database"]) == (
         "hive",
         "shop",
     )
     assert items["qualified_db"]["catalog"] == "hive"
     assert "catalog" not in items["default"]
-    assert items["default"]["row_id"] == "shop.orders:1"
+    assert_content_id(items["default"]["row_id"], "shop.orders:")
 
 
 def test_dimension_groups_and_incremental_selection_are_catalog_scoped():
