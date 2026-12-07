@@ -20,6 +20,7 @@ from .ossie_source import (
     OSSIE_TARGET_VERSION,
     RELATIONSHIP_EXTENSION_KEYS,
     SEMANTICA_VENDOR_NAME,
+    _copy_json_object,
     extract_single_column,
     validate_ossie_schema,
 )
@@ -343,7 +344,7 @@ def _build_metrics(metric_rows, allowed_refs: set[str] | None) -> list[dict[str,
         metric = {
             "name": props["ref"].removeprefix("metric:"),
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": props["dialect"], "expression": props["expression"]}
                 ]
             },
@@ -361,6 +362,7 @@ def validate_ossie_document(document: dict[str, Any]) -> None:
         document,
         context="Exported Ossie document failed schema validation",
         error_cls=OssieExportError,
+        semantic_only=True,
     )
 
 
@@ -546,16 +548,41 @@ def export_ossie_document(
     return document
 
 
+class _OssieYamlDumper(yaml.SafeDumper):
+    """Keep version strings explicit even when YAML would already infer a string."""
+
+
+def _represent_ossie_string(dumper: _OssieYamlDumper, value: str) -> yaml.ScalarNode:
+    style = "'" if re.fullmatch(r"v?\d+(?:\.[0-9A-Za-z-]+)+", value) else None
+    return dumper.represent_scalar("tag:yaml.org,2002:str", value, style=style)
+
+
+_OssieYamlDumper.add_representer(str, _represent_ossie_string)
+
+
+def dump_ossie_yaml(document: dict[str, Any]) -> str:
+    return yaml.dump(
+        document,
+        Dumper=_OssieYamlDumper,
+        allow_unicode=True,
+        sort_keys=False,
+        default_flow_style=False,
+    )
+
+
 def serialize_ossie(document: dict[str, Any], fmt: ExportFormat = "yaml") -> str:
-    """Serialize a validated Ossie document as deterministic YAML or JSON."""
-    validate_ossie_document(document)
+    """Serialize a validated interchange document as deterministic YAML or JSON."""
+    try:
+        document = _copy_json_object(document, "Ossie export")
+    except ValueError as exc:
+        raise OssieExportError(str(exc)) from exc
+    validate_ossie_schema(
+        document,
+        context="Exported Ossie document failed schema validation",
+        error_cls=OssieExportError,
+    )
     if fmt == "yaml":
-        return yaml.safe_dump(
-            document,
-            allow_unicode=True,
-            sort_keys=False,
-            default_flow_style=False,
-        )
+        return dump_ossie_yaml(document)
     if fmt == "json":
         return json.dumps(document, ensure_ascii=False, indent=2) + "\n"
     raise ValueError(f"Unsupported Ossie export format: {fmt!r}")

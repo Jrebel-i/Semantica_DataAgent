@@ -13,18 +13,30 @@ from . import project_context
 from .canonical import MODEL_ROOT, Record, model_file_kind
 
 MODEL_SOURCE_ADAPTER = "canonical"
-MODEL_WRITERS = frozenset({"approval", "evolution"})
+OSSIE_MODEL_ROOT = Path(MODEL_ROOT, "knowledge", "ossie")
+OSSIE_MODEL_WRITER = "ossie_adapter"
+MODEL_WRITERS = frozenset({"approval", "evolution", OSSIE_MODEL_WRITER})
+
+
+def _is_ossie_model_file(path: Path) -> bool:
+    return path.parent == OSSIE_MODEL_ROOT and path.suffix == ".yaml"
 
 
 def require_model_writer(path: Path, writer: str) -> None:
     """Check the ownership contract before a model writer stages a change."""
     model_file_kind(path)
-    if writer not in MODEL_WRITERS:
+    if writer not in MODEL_WRITERS or (
+        writer == OSSIE_MODEL_WRITER and not _is_ossie_model_file(path)
+    ):
         raise ValueError(f"{path}: {writer!r} has no model write ownership")
 
 
 def check_model_source_path(path: Path, adapter_id: str) -> None:
     """Reject source ownership claims and provenance in model/ from rival adapters."""
+    if adapter_id == "ossie" and (
+        path == OSSIE_MODEL_ROOT or _is_ossie_model_file(path)
+    ):
+        return
     if path.parts[:1] == (MODEL_ROOT,) and adapter_id != MODEL_SOURCE_ADAPTER:
         raise ValueError(
             f"Source adapter {adapter_id!r} claims {path}, owned by {MODEL_SOURCE_ADAPTER!r}"
