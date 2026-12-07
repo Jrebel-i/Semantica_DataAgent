@@ -1,0 +1,40 @@
+# model/ 分文件存储契约
+
+每个文件存放一个聚合根。路径从项目源目录起算，仅接受 UTF-8 的单文档
+`.yaml` 文件。路径决定聚合类别。目录和文件名供浏览，移动或重命名文件时
+保留内容中的身份即可保留对象身份。路径下的隐藏文件、符号链接、未知类别、
+重复 YAML 键和无效内容会导致读取失败。
+
+| 路径 | 聚合根与身份 | 文件内容与投影 |
+| --- | --- | --- |
+| `model/datasets/<db>/<table>.yaml` | 表的 canonical ref，含可选 catalog | `table` 与 `fields`。字段的 catalog、database、table 必须和父表相符。 |
+| `model/metrics/<category>/<name>.yaml` | `metric.ref` | `metric` 与 `variants`。主口径和各变体均使用现有指标定义 schema，各有独立 ref。 |
+| `model/concepts/<domain>.yaml` | 文件内的 `id` | `concepts` 保存本域概念及映射，概念各有独立 ref。 |
+| `model/knowledge/<category>/<topic>.yaml` | 文件内的 `id` | `rules` 保存带 ID 的规则、例外和示例。各条目投影为只读文档 `document:model/<topic-id>/<rule-id>.md`。 |
+| `model/overrides/<scope>.yaml` | 保留给 T9 | T3 拒绝读取此处的文件。 |
+
+例如，`model/concepts/commerce.yaml` 可以包含：
+
+```yaml
+id: sales
+concepts:
+  - ref: concept:orders
+    name: 订单
+    maps_to:
+      - ref: table:shop.orders
+```
+
+`CanonicalAdapter.read` 按文件路径排序，保留文档内数组顺序，产生 canonical
+records 与源文件 SHA-256。派生规则文档有独立内容哈希和源文件路径。
+`knowledge.read_sources` 在来源目录共享锁内合并已启用的适配器结果。只要
+重复 ID 涉及 model 记录，就报告双边路径。概念映射及文档引用、指标依赖及
+粒度字段、替换关系和证据指针在完整来源记录中解析。悬空引用报告发起文件，
+缺失的证据章节也报告目标文档路径。旧 overrides 在后续阶段应用。
+`datasets` 中的表和字段使用当前 canonical schema，来源间属性裁决由 T4 承接。
+
+## Ownership
+
+`plugins.require_model_writer` 注册审批流（`approval`）与演化通道（`evolution`）
+对上述路径的写权限，供后续写入口调用。`canonical` 是 model 文件的源适配器。
+构建入口拒绝其他适配器对 model 路径的目录归属声明和文件来源声明。仓库写入
+入口与冻结守卫接线由 T9 和 T16 承接。
