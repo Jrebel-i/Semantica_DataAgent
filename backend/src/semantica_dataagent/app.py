@@ -1455,7 +1455,7 @@ def read_document(
     section_ref: str | None = None,
     evidence_token: str | None = None,
 ) -> dict:
-    """Read a document or the exact section authorized by a structured result."""
+    """Read a document, knowledge entry, or the exact signed section."""
     return _read_document(
         doc_id,
         section,

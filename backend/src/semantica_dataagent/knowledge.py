@@ -1382,6 +1382,11 @@ def ensure_build_indexes(store):
             ("generation", "ref"),
         ),
         (
+            project_context.index_name("document_generation_knowledge_ref"),
+            document,
+            ("generation", "knowledge_ref"),
+        ),
+        (
             project_context.index_name("concept_generation_ref"),
             concept,
             ("generation", "ref"),
@@ -3283,6 +3288,51 @@ def mark_ambiguity(results, query):
     return results
 
 
+def _expose_knowledge_refs(results):
+    """Expose the structured id/rev carried by a document or chunk hit."""
+    from .knowledge_refs import entries_from_data
+
+    for hit in results:
+        entries = entries_from_data(hit)
+        if not entries:
+            continue
+        hit["knowledge"] = entries
+        hit["knowledge_refs"] = [item["ref"] for item in entries]
+        if len(entries) == 1:
+            hit["knowledge_ref"] = entries[0]["ref"]
+            hit["state"] = entries[0].get("state")
+    return results
+
+
+def _attach_evidence_pointers(hits, project, subject, rollout=()):
+    """Attach signed section pointers to the final search hits."""
+    pointers = _section_pointers(
+        project,
+        [hit["ref"] for hit in hits if hit["type"] in {"concept", "metric"}],
+        subject,
+        rollout=rollout,
+    )
+    for hit in hits:
+        if hit["ref"] in pointers:
+            hit["evidence"] = pointers[hit["ref"]]
+    for hit in hits:
+        refs = hit.get("knowledge_refs") or []
+        section_ref = hit.get("section_ref")
+        if not refs or not section_ref or "evidence" in hit:
+            continue
+        hit["evidence"] = [
+            {
+                "doc_ref": ref,
+                "section_ref": section_ref,
+                "evidence_token": project_context.evidence_token(
+                    project, subject, ref, section_ref
+                ),
+            }
+            for ref in refs
+        ]
+    return hits
+
+
 def _scope_for_item(item):
     """Return the search scope a graph item belongs to."""
     ref = item.get("ref", "")
@@ -3981,6 +4031,7 @@ def _search_with_meta(
         outcome, project_id=project.project_id, scope=scope
     )
     final_hits = mark_ambiguity(results, query)[:top_k]
+    _expose_knowledge_refs(final_hits)
     for hit in final_hits:
         if hit["type"] == "metric" and isinstance(hit.get("grain_json"), str):
             try:
@@ -3988,15 +4039,7 @@ def _search_with_meta(
             except json.JSONDecodeError:
                 logger.warning("Invalid metric grain JSON for %s", hit["ref"])
     if effective_mode == "structured" and subject:
-        pointers = _section_pointers(
-            project,
-            [hit["ref"] for hit in final_hits if hit["type"] in {"concept", "metric"}],
-            subject,
-            rollout=admitted,
-        )
-        for hit in final_hits:
-            if hit["ref"] in pointers:
-                hit["evidence"] = pointers[hit["ref"]]
+        _attach_evidence_pointers(final_hits, project, subject, admitted)
     return SearchResult(
         hits=final_hits,
         project_id=project.project_id,

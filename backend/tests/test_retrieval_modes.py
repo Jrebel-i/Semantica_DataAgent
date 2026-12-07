@@ -321,3 +321,106 @@ def test_retrieval_settings_accept_structured_categories_array(settings_client):
     )
     assert response.status_code == 200, response.text
     assert response.json()["settings"]["structured_categories"] == '["orders"]'
+
+
+def test_structured_document_hits_expose_revision_bound_knowledge_evidence(monkeypatch):
+    import json
+
+    monkeypatch.setattr(project_context.time, "time", lambda: 1000)
+    project = project_context.from_values({"knowledge_generation": "current"})
+    first = {
+        "id": "orders/policy",
+        "rev": "a" * 32,
+        "ref": "knowledge:orders/policy@" + "a" * 32,
+        "state": {
+            "lifecycle": "active",
+            "credibility": "verified",
+            "review": {"status": "none"},
+        },
+        "document_ref": "document:model/orders/policy.md",
+    }
+    second = {
+        "id": "orders/example",
+        "rev": "b" * 32,
+        "ref": "knowledge:orders/example@" + "b" * 32,
+        "state": {
+            "lifecycle": "active",
+            "credibility": "verified",
+            "review": {"status": "none"},
+        },
+        "document_ref": "document:model/orders/example.md",
+    }
+    hit = {
+        "ref": "document:model/orders.md#chunk-1",
+        "type": "document",
+        "section_ref": "section:" + "c" * 64,
+        "knowledge": json.dumps([first, second], ensure_ascii=False),
+    }
+    [exposed] = knowledge._expose_knowledge_refs([hit])
+    assert exposed["knowledge"] == [first, second]
+    assert exposed["knowledge_refs"] == [first["ref"], second["ref"]]
+    assert "knowledge_ref" not in exposed
+    [evidenced] = knowledge._attach_evidence_pointers(
+        [exposed], project, "user:alice"
+    )
+    assert [
+        (item["doc_ref"], item["section_ref"]) for item in evidenced["evidence"]
+    ] == [
+        (first["ref"], hit["section_ref"]),
+        (second["ref"], hit["section_ref"]),
+    ]
+    for evidence, item in zip(evidenced["evidence"], (first, second), strict=True):
+        assert project_context.valid_evidence_token(
+            project,
+            "user:alice",
+            item["ref"],
+            hit["section_ref"],
+            evidence["evidence_token"],
+        )
+        assert not project_context.valid_evidence_token(
+            project,
+            "user:alice",
+            item["document_ref"],
+            hit["section_ref"],
+            evidence["evidence_token"],
+        )
+
+
+def test_single_knowledge_hit_exposes_status_for_the_cited_entry(monkeypatch):
+    import json
+
+    monkeypatch.setattr(project_context.time, "time", lambda: 1000)
+    project = project_context.from_values({"knowledge_generation": "current"})
+    item = {
+        "id": "orders/policy",
+        "rev": "a" * 32,
+        "ref": "knowledge:orders/policy@" + "a" * 32,
+        "state": {
+            "lifecycle": "retired",
+            "credibility": "verified",
+            "review": {"status": "none"},
+        },
+        "document_ref": "document:model/orders/policy.md",
+    }
+    hit = {
+        "ref": "document:model/orders/policy.md#chunk-1",
+        "type": "document",
+        "section_ref": "section:" + "c" * 64,
+        "knowledge": json.dumps([item], ensure_ascii=False),
+    }
+    [exposed] = knowledge._expose_knowledge_refs([hit])
+    assert exposed["knowledge_ref"] == item["ref"]
+    assert exposed["knowledge_refs"] == [item["ref"]]
+    assert exposed["state"] == item["state"]
+    [evidenced] = knowledge._attach_evidence_pointers(
+        [exposed], project, "user:alice"
+    )
+    assert evidenced["evidence"] == [
+        {
+            "doc_ref": item["ref"],
+            "section_ref": hit["section_ref"],
+            "evidence_token": project_context.evidence_token(
+                project, "user:alice", item["ref"], hit["section_ref"]
+            ),
+        }
+    ]

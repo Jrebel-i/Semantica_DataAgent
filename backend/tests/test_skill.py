@@ -108,6 +108,7 @@ def test_skill_download_selects_by_project_type(client, approved_rollout):
 
 def test_mcp_prompt_and_capabilities_expose_the_same_skill(client, approved_rollout):
     from fastapi.security import HTTPAuthorizationCredentials
+
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import _authenticated
     from semantica_dataagent.mcp_context import bind_mcp_context
@@ -214,3 +215,14 @@ def test_skill_source_is_a_valid_agent_skill():
     assert "do not write SQL or call `propose_query` in that turn" in normalized
     assert "different representations of the same field" in normalized
     assert "Do not clarify when" in normalized
+
+
+@pytest.mark.parametrize("project_type", ["warehouse", "document"])
+def test_structured_skill_accepts_knowledge_refs_and_retired_entries(project_type):
+    from semantica_dataagent.skill import read_skill
+
+    structured = read_skill(project_type, "structured")
+    assert "`knowledge:<id>@<rev>`" in structured
+    assert "derived `document:` ref" in structured
+    assert "state.lifecycle: retired" in structured
+    assert "do not report a broken reference" not in structured.lower()
