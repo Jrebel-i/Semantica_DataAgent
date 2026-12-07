@@ -207,7 +207,7 @@ def _model_files(directory: Path, *, excluded: Path | None = None) -> Iterator[P
 
 
 def _read_model(directory: Path) -> ReadResult:
-    from .revisions import REVISION_ROOT, active_entries
+    from .revisions import REVISION_ROOT, active_entries, head_path
 
     root = directory / MODEL_ROOT
     if root.is_symlink():
@@ -241,6 +241,7 @@ def _read_model(directory: Path) -> ReadResult:
                 raw = path.read_bytes()
                 data = load_model_yaml(raw)
             else:
+                source = head_path(relative).as_posix()
                 data = revision.data
                 raw = json.dumps(
                     [revision.metadata, data], ensure_ascii=False, sort_keys=True
@@ -270,6 +271,15 @@ def _read_model(directory: Path) -> ReadResult:
     return ReadResult(records, hashes)
 
 
+def _legacy_files(directory: Path) -> Iterator[Path]:
+    for root, directories, files in directory.walk():
+        ignored = {".git"}
+        if root == directory:
+            ignored.update(("overrides", "dtb", "dimensions", MODEL_ROOT))
+        directories[:] = [name for name in directories if name not in ignored]
+        yield from (root / name for name in files if name not in ignored)
+
+
 class CanonicalAdapter:
     id = "canonical"
     version = "1.0.0"
@@ -288,12 +298,7 @@ class CanonicalAdapter:
         records, hashes = model.records, model.hashes
         base_resolved = directory.resolve()
         excluded = tuple(path.resolve() for path in _EXCLUDED_ROOTS.get())
-        for path in sorted(directory.rglob("*")):
-            parts = path.relative_to(directory).parts
-            if ".git" in parts or (
-                parts and parts[0] in {"overrides", "dtb", "dimensions", MODEL_ROOT}
-            ):
-                continue
+        for path in sorted(_legacy_files(directory)):
             if not path.is_file() or path.suffix.lower() not in {
                 ".json",
                 ".csv",

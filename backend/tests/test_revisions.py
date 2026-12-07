@@ -144,3 +144,25 @@ def test_two_concurrent_writers_with_same_head_get_one_409(tmp_path):
         (first.rev, None, payload("initial")),
         (winner.rev, first.rev, winner.data),
     ]
+
+
+def test_same_aggregate_identity_cannot_start_a_second_chain(tmp_path):
+    import pytest
+
+    from semantica_dataagent import revisions
+
+    first = revisions.append(
+        tmp_path, ENTRY, payload("first chain"), expected_rev=None, owner="approval"
+    )
+    other_path = ENTRY.with_name("renamed.yaml")
+    with pytest.raises(revisions.RevisionConflict, match="aggregate identity") as error:
+        revisions.append(
+            tmp_path,
+            other_path,
+            payload("second chain"),
+            expected_rev=None,
+            owner="evolution",
+        )
+    assert error.value.status_code == 409
+    assert revisions.read(tmp_path, other_path) is None
+    assert revisions.history(tmp_path, ENTRY) == [first]

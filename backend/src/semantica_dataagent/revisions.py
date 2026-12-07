@@ -33,10 +33,8 @@ _TEMP_PREFIX = ".revision-"
 
 
 class RevisionConflict(HTTPException):
-    def __init__(self, path: Path, expected: str | None, actual: str | None):
-        super().__init__(
-            409, f"{path}: expected revision {expected}, current revision {actual}"
-        )
+    def __init__(self, detail: str):
+        super().__init__(409, detail)
 
 
 @dataclass(frozen=True)
@@ -78,12 +76,12 @@ def _read_optional(path: Path) -> bytes | None:
         return None
 
 
-def _head_path(path: Path) -> Path:
+def head_path(path: Path) -> Path:
     return HEADS.joinpath(*path.parts[1:])
 
 
 def _head(root: Path, path: Path) -> str | None:
-    target = _safe(root, _head_path(path))
+    target = _safe(root, head_path(path))
     raw = _read_optional(target)
     if raw is None:
         return None
@@ -115,16 +113,22 @@ def _load(root: Path, path: Path, kind: str, rev: str) -> Revision:
     return Revision(rev, metadata["supersedes_rev"], obj["data"])
 
 
-def active_entries(root: Path) -> Iterator[tuple[Path, Revision]]:
-    heads = _safe(root, HEADS)
+def _files_if_present(directory: Path) -> Iterator[Path]:
     try:
-        heads.stat()
+        directory.stat()
     except FileNotFoundError:
         return
-    for target in sorted(_model_files(heads)):
+    yield from sorted(_model_files(directory))
+
+
+def active_entries(
+    root: Path, *, kind: str | None = None
+) -> Iterator[tuple[Path, Revision]]:
+    heads = _safe(root, HEADS if kind is None else HEADS / kind)
+    for target in _files_if_present(heads):
         if target.name.startswith(_TEMP_PREFIX) and target.suffix == ".tmp":
             continue
-        path = Path(MODEL_ROOT) / target.relative_to(heads)
+        path = Path(MODEL_ROOT) / target.relative_to(root / HEADS)
         current = read(root, path)
         if current is not None:
             yield path, current
@@ -214,15 +218,38 @@ def _save_revision(
 
 
 def _publish_head(root: Path, path: Path, revision: Revision) -> None:
-    target = _safe(root, _head_path(path))
+    target = _safe(root, head_path(path))
     _write_file(root, target, f"{revision.rev}\n".encode("ascii"), immutable=False)
 
 
 def _checked_head(root: Path, path: Path, expected_rev: str | None) -> str | None:
     head = _head(root, path)
     if head != expected_rev:
-        raise RevisionConflict(path, expected_rev, head)
+        raise RevisionConflict(
+            f"{path}: expected revision {expected_rev}, current revision {head}"
+        )
     return head
+
+
+def _require_unique_entry(root: Path, path: Path, kind: str, data: dict) -> None:
+    identity = model_entry_identity(kind, data)
+    active = dict(active_entries(root, kind=kind))
+    for other, revision in active.items():
+        if other != path and model_entry_identity(kind, revision.data) == identity:
+            raise RevisionConflict(
+                f"{path}: aggregate identity already used by {other}"
+            )
+    for target in _files_if_present(_safe(root, Path(MODEL_ROOT, kind))):
+        other = target.relative_to(root)
+        if other == path or other in active:
+            continue
+        _entry_kind(other)
+        stored = load_model_yaml(target.read_bytes())
+        validate_model_entry(kind, stored, other.as_posix())
+        if model_entry_identity(kind, stored) == identity:
+            raise RevisionConflict(
+                f"{path}: aggregate identity already used by {other}"
+            )
 
 
 def append(
@@ -238,6 +265,7 @@ def append(
         if head is not None:
             prior = _load(root, path, kind, head).data
         else:
+            _require_unique_entry(root, path, kind, data)
             raw = _read_optional(_safe(root, path))
             prior = load_model_yaml(raw) if raw is not None else None
             if raw is not None:
