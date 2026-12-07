@@ -26,6 +26,13 @@ from sqlglot import exp
 
 from .canonical import Record
 from .db import MetadataOverride, sessions
+from .provenance import (
+    FACT_KINDS,
+    attribute_sources,
+    finalize_fact,
+    mark_approved,
+    validate_attribute_sources,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1090,6 +1097,14 @@ def strip_review_metadata(entry: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in entry.items() if key not in _REVIEW_ATTRIBUTES}
 
 
+def _is_dtb_inference(record: Record, attributes: tuple[str, ...]) -> bool:
+    sources = attribute_sources(record.kind, record.data)
+    return any(
+        sources.get(key, {}).get("origin") == "dtb" and sources[key]["layer"] == "L0b"
+        for key in attributes
+    )
+
+
 def _dtb_records(root: Path, project_id: str) -> list[Record]:
     from .plugins import configured
 
@@ -1222,19 +1237,24 @@ def _apply_entity_overlay(
 ) -> None:
     if "comment" in entry and entry["comment"] is not None:
         rec.data["comment"] = entry["comment"]
+        mark_approved(rec.data, "comment")
     if "display_name" in entry:
         rec.data["display_name"] = entry["display_name"]
+        mark_approved(rec.data, "display_name")
     if entry.get("synonyms"):
         rec.data["synonyms"] = list(entry["synonyms"])
+        mark_approved(rec.data, "synonyms")
     if entry.get("instructions"):
         rec.data["instructions"] = entry["instructions"]
+        mark_approved(rec.data, "instructions")
     desc = _compose_search_description(
         rec.data.get("description"),
         entry.get("synonyms"),
         entry.get("instructions"),
     )
-    if desc:
+    if desc and desc != rec.data.get("description"):
         rec.data["description"] = desc
+        mark_approved(rec.data, "description")
     _attach_override_source(rec)
     for lk in _legacy_key_variants(rec.data.get("catalog"), *legacy_parts):
         matched_legacy_keys.add(lk)
@@ -1253,9 +1273,6 @@ def apply_overrides_detailed(
         doc, _ = load_overrides_file(resolved_dir)
 
     legacy_tables, legacy_fields = _load_legacy_sqlite_comments(project_id)
-    has_yaml = any(doc[s] for s in _SECTION_KEYS)
-    if not has_yaml and not legacy_tables and not legacy_fields:
-        return OverrideApplyResult(records=records)
 
     copied = [
         Record(
@@ -1327,6 +1344,7 @@ def apply_overrides_detailed(
         ):
             if lk not in matched_table_legacy_keys and lk in legacy_tables:
                 rec.data["comment"] = legacy_tables[lk]
+                mark_approved(rec.data, "comment")
                 applied_count += 1
                 break
     for rec in field_records:
@@ -1338,6 +1356,7 @@ def apply_overrides_detailed(
         ):
             if lk not in matched_field_legacy_keys and lk in legacy_fields:
                 rec.data["comment"] = legacy_fields[lk]
+                mark_approved(rec.data, "comment")
                 applied_count += 1
                 break
 
@@ -1345,7 +1364,8 @@ def apply_overrides_detailed(
     dtb_relation_keys = {
         _relationship_key(r.data)
         for r in copied
-        if r.kind == "relationship" and r.data.get("origin") == "dtb"
+        if r.kind == "relationship"
+        and _is_dtb_inference(r, ("from_columns", "to_columns"))
     }
     rel_index_by_key: dict[tuple[str, str, str, str, str, str, str], int] = {}
     concepts_by_ref: dict[str, Record] = {}
@@ -1406,6 +1426,7 @@ def apply_overrides_detailed(
         rel_data.update(
             structure_provenance("relationship", {"source": "overrides", **entry})
         )
+        rel_data["source"] = "overrides"
         new_rec = Record(
             "relationship",
             rel_data,
@@ -1434,7 +1455,10 @@ def apply_overrides_detailed(
         if existing is not None and "dialect" not in entry:
             entry = {**entry, "dialect": existing.data["dialect"]}
         baseline = entry.get("dtb_baseline_hash")
-        if baseline and (existing is None or existing.data.get("origin") != "dtb"):
+        has_dtb_baseline = existing is not None and _is_dtb_inference(
+            existing, _CALCULATION_ATTRIBUTES
+        )
+        if baseline and not has_dtb_baseline:
             stale_overrides.append(
                 {
                     "kind": "metric",
@@ -1443,7 +1467,7 @@ def apply_overrides_detailed(
                 }
             )
             continue
-        if existing is not None and existing.data.get("origin") == "dtb":
+        if existing is not None and has_dtb_baseline:
             binds_calculation = (
                 any(
                     attr in entry and entry[attr] != existing.data.get(attr)
@@ -1657,6 +1681,12 @@ def apply_overrides_detailed(
             project_id,
             json.dumps(materialized_metrics, ensure_ascii=False, sort_keys=True),
         )
+    for index, rec in enumerate(copied):
+        if rec.kind in FACT_KINDS:
+            baseline = records[index].data if index < len(records) else {}
+            validate_attribute_sources(rec.kind, baseline)
+            finalize_fact(rec.kind, rec.data, baseline)
+
     return OverrideApplyResult(
         records=copied,
         stale_overrides=stale_overrides,

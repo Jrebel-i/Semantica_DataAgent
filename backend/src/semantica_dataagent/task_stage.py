@@ -7,6 +7,7 @@ import sqlglot
 from sqlglot import exp
 
 from .plugins import parse_task
+from .provenance import graph_properties
 from .refs import bounded_ref
 from .stage_contract import StageResult, delete_batches
 
@@ -638,7 +639,12 @@ def write_column_lineage(
             if source in schema.get(upstream, []) and target in schema.get(
                 downstream, []
             ):
-                rows.append({**record.data, **_provenance(record, storage.build_id)})
+                rows.append(
+                    {
+                        **graph_properties(record.data),
+                        **_provenance(record, storage.build_id),
+                    }
+                )
     delete_batches(
         storage.execute,
         "MATCH (:SDAField {generation:$generation})-[r:FIELD_DEPENDS_ON]->(:SDAField {generation:$generation})",

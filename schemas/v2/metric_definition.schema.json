@@ -4,6 +4,8 @@
   "title": "metric_definition",
   "type": "object",
   "properties": {
+    "provenance": {"$ref": "provenance.schema.json"},
+    "fingerprints": {"$ref": "provenance.schema.json#/$defs/fingerprints"},
     "class": {"const": 2},
     "origin": {"enum": ["dtb", "md", "human", "llm"]},
     "verified_by_human": {"type": "boolean"},

@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/provenance.schema.json",
+  "type": "object",
+  "required": [
+    "attributes"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "attributes": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "origin",
+          "layer"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "origin": {
+            "enum": [
+              "dtb",
+              "md",
+              "human",
+              "llm"
+            ]
+          },
+          "layer": {
+            "enum": [
+              "L0a",
+              "L0b",
+              "L1",
+              "L2"
+            ]
+          },
+          "verified": {
+            "type": "boolean"
+          },
+          "confidence": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1
+          },
+          "derived_from": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "fingerprints": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "l0b_inference_fingerprint",
+        "entry_effective_version"
+      ],
+      "properties": {
+        "l0b_inference_fingerprint": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "entry_effective_version": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

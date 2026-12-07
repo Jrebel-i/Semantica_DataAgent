@@ -17,6 +17,8 @@ from jsonschema import Draft202012Validator, ValidationError, validate
 from openpyxl import load_workbook
 from referencing import Registry, Resource
 
+from .provenance import validate_attribute_sources
+
 KINDS = {
     "tables": "table",
     "fields": "field",
@@ -74,9 +76,15 @@ class ReadResult:
 
 
 @cache
+def _provenance_registry() -> Registry:
+    schema = json.loads((SCHEMAS / "provenance.schema.json").read_bytes())
+    return Registry().with_resource(schema["$id"], Resource.from_contents(schema))
+
+
+@cache
 def _load_schema_and_validator(kind: str) -> tuple[dict, Draft202012Validator]:
     schema = json.loads((SCHEMAS / f"{kind}.schema.json").read_text())
-    return schema, Draft202012Validator(schema)
+    return schema, Draft202012Validator(schema, registry=_provenance_registry())
 
 
 def model_file_kind(path: Path) -> str:
@@ -113,7 +121,7 @@ class _ModelYamlLoader(_SafeYamlLoader):
 @cache
 def _model_validator(kind: str) -> Draft202012Validator:
     schema = json.loads((SCHEMAS / MODEL_ROOT / f"{kind}.schema.json").read_bytes())
-    registry = Registry()
+    registry = _provenance_registry()
     for record_kind in ("table", "field", "metric_definition", "concept"):
         record_schema, _ = _load_schema_and_validator(record_kind)
         registry = registry.with_resource(
@@ -209,6 +217,7 @@ def _read_model(directory: Path) -> ReadResult:
             projected = _project_model(kind, data, source)
             hashes[source] = hashlib.sha256(raw).hexdigest()
             for record in projected:
+                validate_attribute_sources(record.kind, record.data)
                 if record.source_key:
                     hashes[record.source_key] = hashlib.sha256(
                         record.data["content"].encode("utf-8")
@@ -299,6 +308,7 @@ class CanonicalAdapter:
                             if isinstance(row.get(col_key), str):
                                 row[col_key] = json.loads(row[col_key])
                     validator.validate(row)
+                    validate_attribute_sources(kind, row)
                     records.append(
                         Record(kind, row, path.relative_to(directory).as_posix())
                     )
