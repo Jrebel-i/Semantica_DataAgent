@@ -267,6 +267,19 @@ def _comparison(before, after):
     }
 
 
+def _threshold_blockers(comparison):
+    values = [
+        *comparison["thresholds_met"].values(),
+        comparison["zero_regression"]["met"],
+    ]
+    blockers = []
+    if any(value is None for value in values):
+        blockers.append("必需分母为空")
+    if any(value is False for value in values):
+        blockers.append("指标回退")
+    return blockers
+
+
 def _render(report):
     lines = [
         "# 三档配对评测",
@@ -443,12 +456,20 @@ def run_paired(args):
         )
         if before in arms and after in arms
     }
+    diagnostic_blockers = sorted(
+        {
+            reason
+            for comparison in comparisons.values()
+            for reason in _threshold_blockers(comparison)
+        }
+    )
     first = arms[modes[0]]
     report = {
         "schema_version": 1,
         "release_gate": {
             "passed": False,
             "reason": "不可比：当前仅采集发布代的模式诊断，未比较线上基线与待发布候选",
+            "diagnostic_blockers": diagnostic_blockers,
         },
         "metadata": {
             **snapshot,
@@ -483,4 +504,6 @@ def run_paired(args):
     _atomic_write(payload, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     _atomic_write(markdown, _render(report))
     print(report["release_gate"]["reason"], file=sys.stderr)
+    for reason in diagnostic_blockers:
+        print(reason, file=sys.stderr)
     return 1

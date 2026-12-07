@@ -16,6 +16,38 @@ SQL = "SELECT COUNT(DISTINCT id) AS order_count FROM shop.orders"
 
 
 @pytest.mark.parametrize(
+    ("comparison", "reason"),
+    [
+        (
+            {
+                "thresholds_met": {"pass_rate": None, "clarification_rate": True},
+                "zero_regression": {"met": True},
+            },
+            "必需分母为空",
+        ),
+        (
+            {
+                "thresholds_met": {"pass_rate": False, "clarification_rate": True},
+                "zero_regression": {"met": True},
+            },
+            "指标回退",
+        ),
+        (
+            {
+                "thresholds_met": {"pass_rate": True, "clarification_rate": True},
+                "zero_regression": {"met": True},
+            },
+            None,
+        ),
+    ],
+)
+def test_threshold_decision_requires_nonempty_passing_metrics(comparison, reason):
+    assert eval_paired._threshold_blockers(comparison) == (
+        [] if reason is None else [reason]
+    )
+
+
+@pytest.mark.parametrize(
     ("status", "body", "expected", "classification"),
     [
         (200, {"state": {"lifecycle": "active"}}, "correct", None),
