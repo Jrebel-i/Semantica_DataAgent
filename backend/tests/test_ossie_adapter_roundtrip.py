@@ -239,3 +239,36 @@ def test_invalid_json_values_fail_before_export_or_legacy_normalization(tmp_path
     source.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(ValueError, match="JSON values"):
         adapter.read_document(source)
+
+
+@pytest.mark.parametrize("slot", ["fields", "metrics"])
+@pytest.mark.parametrize(
+    "expression",
+    [
+        {},
+        {"sql": ""},
+        {"sql": "value", "unexpected": True},
+        {"dialects": [{"dialect": "ANSI_SQL", "expression": "value"}]},
+        {"nonportable_dialects": []},
+        {"nonportable_dialects": [{"dialect": "ANSI_SQL"}]},
+        {"nonportable_dialects": [{"dialect": "", "expression": "value"}]},
+        {"nonportable_dialects": [{"dialect": "ANSI_SQL", "expression": ""}]},
+    ],
+)
+def test_canonical_rejects_invalid_ossie_carrier_expressions(
+    tmp_path, slot, expression
+):
+    adapter = OssieAdapter()
+    document = adapter.read_document(
+        next(path for path in DOCUMENTS if path.name == "minimal.yaml")
+    )
+    document["datasets"][0][slot] = [
+        {"name": "example", "expression": {"sql": "value"}}
+    ]
+    carrier = adapter.write_model(tmp_path, "example", document)
+    aggregate = yaml.safe_load(carrier.read_text(encoding="utf-8"))
+    aggregate["ossie_document"]["datasets"][0][slot][0]["expression"] = expression
+    carrier.write_text(yaml.safe_dump(aggregate), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="ossie_document"):
+        CanonicalAdapter().read(tmp_path, {})
