@@ -450,6 +450,11 @@ def test_apply_overrides_attaches_entry_identity_to_each_projected_record(
             },
         }
     ]
+    table_item = entries_from_data(table.data)[0]
+    table_properties = graph_properties(table.data)
+    assert table_properties["knowledge_ref"] == table_item["ref"]
+    assert table_properties["knowledge_refs"] == [table_item["ref"]]
+    assert json.loads(table_properties["knowledge"]) == [table_item]
     assert entries_from_data(document.data) == [
         {
             "id": metric_version.data["id"],
@@ -463,3 +468,10 @@ def test_apply_overrides_attaches_entry_identity_to_each_projected_record(
             "document_ref": metrics_document_ref(),
         }
     ]
+    document_items = entries_from_data(document.data)
+    document_properties = graph_properties(document.data)
+    assert document_properties["knowledge_ref"] == document_items[0]["ref"]
+    assert document_properties["knowledge_refs"] == [
+        item["ref"] for item in document_items
+    ]
+    assert json.loads(document_properties["knowledge"]) == document_items
