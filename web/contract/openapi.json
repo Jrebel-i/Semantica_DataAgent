@@ -1662,6 +1662,85 @@
         "title": "Body_ask_with_attachments_api_v1_conversations_ask_with_attachments_post",
         "type": "object"
       },
+      "BuildBoundaryView": {
+        "properties": {
+          "auto_build": {
+            "default": true,
+            "title": "Auto Build",
+            "type": "boolean"
+          },
+          "effective_source_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effective Source Commit"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "last_build_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Build Id"
+          },
+          "retry_allowed": {
+            "default": false,
+            "title": "Retry Allowed",
+            "type": "boolean"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "const": "auto_build_disabled",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "BuildBoundaryView",
+        "type": "object"
+      },
       "BuildLog": {
         "properties": {
           "level": {
@@ -2000,6 +2079,236 @@
           "health"
         ],
         "title": "CategoryDecision",
+        "type": "object"
+      },
+      "CategoryFreezeIncrement": {
+        "properties": {
+          "category_paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Category Paths",
+            "type": "array"
+          },
+          "commit_count": {
+            "title": "Commit Count",
+            "type": "integer"
+          },
+          "commits": {
+            "items": {
+              "$ref": "#/components/schemas/SourceCommitStamp"
+            },
+            "title": "Commits",
+            "type": "array"
+          },
+          "paths": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Paths",
+            "type": "array"
+          },
+          "recalculated": {
+            "title": "Recalculated",
+            "type": "boolean"
+          },
+          "requested_source_commit": {
+            "title": "Requested Source Commit",
+            "type": "string"
+          },
+          "source_commit": {
+            "title": "Source Commit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "requested_source_commit",
+          "source_commit",
+          "recalculated",
+          "commit_count"
+        ],
+        "title": "CategoryFreezeIncrement",
+        "type": "object"
+      },
+      "CategoryFreezeMatrix": {
+        "properties": {
+          "build": {
+            "$ref": "#/components/schemas/BuildBoundaryView"
+          },
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryFreezeView"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "frozen_categories": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Frozen Categories",
+            "type": "array"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "source_head": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Head"
+          }
+        },
+        "required": [
+          "project_id",
+          "build"
+        ],
+        "title": "CategoryFreezeMatrix",
+        "type": "object"
+      },
+      "CategoryFreezeRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted_entries": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 1000,
+            "title": "Accepted Entries",
+            "type": "array"
+          },
+          "source_commit": {
+            "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
+            "title": "Source Commit",
+            "type": "string"
+          }
+        },
+        "required": [
+          "source_commit"
+        ],
+        "title": "CategoryFreezeRequest",
+        "type": "object"
+      },
+      "CategoryFreezeView": {
+        "properties": {
+          "accepted_entries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Accepted Entries",
+            "type": "array"
+          },
+          "build": {
+            "$ref": "#/components/schemas/BuildBoundaryView"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "document_tree": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Document Tree"
+          },
+          "frozen_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frozen At"
+          },
+          "frozen_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Frozen By"
+          },
+          "increment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CategoryFreezeIncrement"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reviewed_source_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed Source Commit"
+          },
+          "source_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Commit"
+          },
+          "source_tree": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Tree"
+          },
+          "state": {
+            "enum": [
+              "document_authority",
+              "frozen",
+              "structured_authority"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "write_locked": {
+            "title": "Write Locked",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "category",
+          "state",
+          "write_locked",
+          "build"
+        ],
+        "title": "CategoryFreezeView",
         "type": "object"
       },
       "CategoryView": {
@@ -11506,6 +11815,30 @@
         "title": "SourceCommit",
         "type": "object"
       },
+      "SourceCommitStamp": {
+        "properties": {
+          "commit": {
+            "title": "Commit",
+            "type": "string"
+          },
+          "date": {
+            "format": "date-time",
+            "title": "Date",
+            "type": "string"
+          },
+          "subject": {
+            "title": "Subject",
+            "type": "string"
+          }
+        },
+        "required": [
+          "commit",
+          "date",
+          "subject"
+        ],
+        "title": "SourceCommitStamp",
+        "type": "object"
+      },
       "SourceContent": {
         "properties": {
           "content": {
@@ -18449,6 +18782,166 @@
           }
         ],
         "summary": "Set Project Auto Build"
+      }
+    },
+    "/api/v1/projects/{project_id}/category-freezes": {
+      "get": {
+        "operationId": "get_category_freezes_api_v1_projects__project_id__category_freezes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryFreezeMatrix"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Category Freezes"
+      }
+    },
+    "/api/v1/projects/{project_id}/category-freezes/{category}/freeze": {
+      "post": {
+        "operationId": "freeze_category_endpoint_api_v1_projects__project_id__category_freezes__category__freeze_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "category",
+            "required": true,
+            "schema": {
+              "title": "Category",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CategoryFreezeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryFreezeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Freeze Category Endpoint"
+      }
+    },
+    "/api/v1/projects/{project_id}/category-freezes/{category}/unfreeze": {
+      "post": {
+        "operationId": "unfreeze_category_endpoint_api_v1_projects__project_id__category_freezes__category__unfreeze_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "category",
+            "required": true,
+            "schema": {
+              "title": "Category",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CategoryFreezeView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Unfreeze Category Endpoint"
       }
     },
     "/api/v1/projects/{project_id}/delegatable-roles": {

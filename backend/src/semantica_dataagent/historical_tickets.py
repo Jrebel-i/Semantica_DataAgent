@@ -1158,30 +1158,20 @@ def delete_historical_ticket(
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from None
 
-    _, rel_dir = _tickets_rel_dir(scope.project_id)
+    md_root, rel_dir = _tickets_rel_dir(scope.project_id)
     rel_file = f"{rel_dir}/{safe_slug}.md"
 
     with source_directory.repository(src_dir) as root:
         dest = source_directory.safe(root, source_directory.relative(rel_file))
         if not dest.is_file():
             raise HTTPException(404, detail="Historical ticket not found")
-        dest.unlink()
-        try:
-            source_directory.git(root, "rev-parse", "--verify", "HEAD")
-            has_head = True
-        except ValueError:
-            has_head = False
-        if has_head:
-            source_directory.git(root, "add", "-A", "--", rel_file)
-            source_directory.git(
-                root,
-                "commit",
-                "--quiet",
-                "--allow-empty",
-                "-m",
-                f"删除历史工单 {safe_slug}.md",
-                author=author,
-            )
+        source_directory.delete(
+            root,
+            rel_file,
+            author,
+            md_root,
+            message=f"删除历史工单 {safe_slug}.md",
+        )
 
     auto_build.request_upload_build(scope.project_id, author)
     return Response(status_code=204)

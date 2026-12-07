@@ -1421,6 +1421,14 @@ def write_dtb_ossie_output(
     tasks_target = safe(out_root, rel_tasks)
     if not tasks_target.parent.resolve().is_relative_to(out_resolved):
         raise ValueError("Tasks output path escapes output directory")
+    from .source_freeze import guard_source_paths
+
+    guard_paths = [ossie_target.relative_to(out_root)]
+    if result.dimension_values:
+        guard_paths.append(rel_dim)
+    if result.tasks:
+        guard_paths.append(rel_tasks)
+    guard_source_paths(out_root, guard_paths, operation="convert_dtb_ossie")
     write_ossie_file(ossie_target, result.ossie_content)
 
     written: dict[str, Path] = {"ossie": ossie_target}
