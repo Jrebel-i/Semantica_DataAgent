@@ -205,7 +205,9 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
         approval = c.post(f"/api/v1/corrections/{proposal_id}/approve", headers=auth)
         assert approval.status_code == 200, approval.text
         approval_sha = approval.json()["commit_sha"]
-        assert load_overrides_file(root)[0]["metrics"] == {"order-total": metric}
+        assert load_overrides_file(root)[0]["metrics"] == {
+            "order-total": {**metric, "origin": "md", "verified_by_human": True}
+        }
         # A later unrelated upload changes the build SHA, but retains the proposal.
         assert upload(c, auth, "default", "later.md", "# Later").status_code == 200
         publication = _run_build(settings, "incremental")

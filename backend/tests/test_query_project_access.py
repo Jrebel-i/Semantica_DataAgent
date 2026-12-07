@@ -193,12 +193,14 @@ def add_query(
     rows: str | None = None,
 ) -> str:
     from semantica_dataagent.db import QueryExecution, sessions
+    from semantica_dataagent.plan_gate import project_revision
 
     query_id = uuid.uuid4().hex
     plan = {"project_id": project_id, "execution_limit": 100}
     if source:
         plan["source"] = source
     with sessions().begin() as db:
+        plan["project_revision"] = project_revision(db, project_id).token()
         db.add(
             QueryExecution(
                 id=query_id,
@@ -659,10 +661,6 @@ def test_active_member_keeps_all_entrances_working(
 def test_conversation_query_retries_after_execution_failure(
     client, executor, conversation_runner, monkeypatch, failures
 ):
-    import asyncio
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-
     from semantica_dataagent import query_api
     from semantica_dataagent.plugins import ExecutorError
 
@@ -674,14 +672,9 @@ def test_conversation_query_retries_after_execution_failure(
     query_id = state["conversation_plan"]
     execute_path = f"{detail_path}/turns/{state['turn_id']}/queries/{query_id}/execute"
     plugin, config = query_api._config()
-    running, finish = Event(), Event()
 
     async def wait(key):
-        if len(executor) <= failures:
-            raise ExecutorError("test execution failure")
-        running.set()
-        assert await asyncio.to_thread(finish.wait, 10)
-        return {"columns": ["v"], "data": [[1]]}
+        raise ExecutorError("test execution failure")
 
     monkeypatch.setattr(plugin, "wait", wait)
     monkeypatch.setattr(query_api, "_config", lambda: (plugin, config))
@@ -696,10 +689,9 @@ def test_conversation_query_retries_after_execution_failure(
         )
 
     statuses = [plan_status()]
-    for _ in range(failures):
-        response = c.post(execute_path, headers=auth)
-        assert response.status_code == 502, response.text
-        statuses.append(plan_status())
+    response = c.post(execute_path, headers=auth)
+    assert response.status_code == 502, response.text
+    statuses.append(plan_status())
 
     other = c.post(
         "/api/v1/tokens",
@@ -712,32 +704,34 @@ def test_conversation_query_retries_after_execution_failure(
     direct = c.post(f"/api/v1/queries/{query_id}/execute", headers=auth, json={})
     assert direct.status_code == 403
 
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        retry = pool.submit(c.post, execute_path, headers=auth)
-        try:
-            assert running.wait(5), retry.result().text
-            duplicate = c.post(execute_path, headers=auth)
-            assert duplicate.status_code == 409, duplicate.text
-            statuses.append(plan_status())
-        finally:
-            finish.set()
-        response = retry.result()
-
-    assert response.status_code == 200, response.text
-    assert '"rows": [[1]]' in response.text
-    assert "event: done" in response.text
-    assert c.post(execute_path, headers=auth).status_code == 409
-    statuses.append(plan_status())
-    assert statuses == ["planned", *["failed"] * failures, "running", "succeeded"]
-    assert len(executor) == failures + 1
+    for _ in range(failures):
+        retry = c.post(execute_path, headers=auth)
+        assert retry.status_code == 409, retry.text
+        assert retry.json()["detail"] == {
+            "code": "replan_required",
+            "message": "执行失败，请重新规划",
+        }
+    assert plan_status() == "failed"
+    assert statuses == ["planned", "failed"]
+    assert len(executor) == 1
 
 
 @pytest.mark.parametrize(
-    ("plan_status", "project_read"),
-    [("failed", True), ("failed", False), ("planned", True)],
+    ("plan_status", "project_read", "expected_status", "expected_code"),
+    [
+        ("failed", True, 409, "replan_required"),
+        ("failed", False, 404, None),
+        ("planned", True, 200, None),
+    ],
 )
 def test_legacy_failed_turn_retries_only_with_project_read(
-    client, executor, conversation_runner, plan_status, project_read
+    client,
+    executor,
+    conversation_runner,
+    plan_status,
+    project_read,
+    expected_status,
+    expected_code,
 ):
     from semantica_dataagent.db import QueryExecution, Turn, sessions
 
@@ -765,14 +759,19 @@ def test_legacy_failed_turn_retries_only_with_project_read(
         return
 
     result = c.post(path, headers=auth)
-    assert result.status_code == 200, result.text
-    detail = c.get(f"/api/v1/conversations/{state['conversation_id']}", headers=auth)
-    assert detail.json()["turns"][0]["error"] is None
+    assert result.status_code == expected_status, result.text
+    if expected_code is not None:
+        assert result.json()["detail"]["code"] == expected_code
+    if expected_status == 200:
+        detail = c.get(
+            f"/api/v1/conversations/{state['conversation_id']}", headers=auth
+        )
+        assert detail.json()["turns"][0]["error"] is None
 
 
 @pytest.mark.parametrize(
     ("age_minutes", "expected_status"),
-    [(5, 200), (60, 410)],
+    [(5, 409), (60, 410)],
     ids=["within-ttl", "expired"],
 )
 def test_failed_conversation_plan_retry_respects_confirmation_ttl(
@@ -801,8 +800,11 @@ def test_failed_conversation_plan_retry_respects_confirmation_ttl(
         assert response.json() == {"detail": "查询确认已过期"}
         assert executor == []
     else:
-        assert "event: query_result" in response.text
-        assert len(executor) == 1
+        assert response.json()["detail"] == {
+            "code": "replan_required",
+            "message": "执行失败，请重新规划",
+        }
+        assert executor == []
 
 
 @pytest.mark.parametrize("status", ["running", "succeeded"])
@@ -1047,7 +1049,7 @@ def test_legacy_non_default_plan_without_project_id_stays_denied(
     assert_rejected_audit("download_link_created", "rejected_404")
 
 
-def test_legacy_default_conversation_plan_without_project_id_still_works(
+def test_legacy_default_conversation_plan_without_project_id_requires_fresh_revision(
     client, executor, conversation_runner
 ):
     c, admin = client
@@ -1065,7 +1067,11 @@ def test_legacy_default_conversation_plan_without_project_id_still_works(
         f"/queries/{state['planned']}/execute",
         headers=headers(member["token"]),
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == {
+        "code": "project_revision_changed",
+        "message": "项目知识已更新，请重新规划",
+    }
 
     response = c.get(
         f"/api/v1/queries/{state['download_id']}/download",
@@ -1084,7 +1090,7 @@ def test_legacy_default_conversation_plan_without_project_id_still_works(
     assert response.status_code == 200, response.text
     assert response.content == b"v\n1\n"
 
-    assert len(executor) == 1
+    assert executor == []
 
 
 @pytest.mark.parametrize(
@@ -1247,7 +1253,9 @@ def test_missing_bound_conversation_fails_closed(client, executor):
         json.dumps({"source": "mcp", "execution_limit": 100}),
     ],
 )
-def test_provably_default_legacy_plans_still_work(client, executor, plan_data):
+def test_provably_default_legacy_plans_require_fresh_revision(
+    client, executor, plan_data
+):
     c, admin = client
     member = create_member(c, admin, DEFAULT_PROJECT_ID)
     assert (
@@ -1268,7 +1276,12 @@ def test_provably_default_legacy_plans_still_work(client, executor, plan_data):
         headers=headers(member["token"]),
         json={},
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"] == {
+        "code": "project_revision_changed",
+        "message": "项目知识已更新，请重新规划",
+    }
+    assert executor == []
 
     response = c.get(
         f"/api/v1/queries/{succeeded}/download",

@@ -277,6 +277,8 @@ def _mock_extraction_graph(
     monkeypatch.setattr(knowledge, "read_graph", lambda *args: object())
 
     def execute(graph, query, parameters):
+        if "SDAReconciliationBackfill" in query:
+            return []
         if "MATCH (c:SDAConcept" in query:
             return []
         assert "source_file:$doc_path" in query

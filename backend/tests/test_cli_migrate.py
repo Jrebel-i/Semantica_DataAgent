@@ -158,7 +158,14 @@ def test_migrate_creates_pending_builds_table(database):
                 "PRAGMA table_info(project_pending_builds)"
             ).fetchall()
         }
-    assert columns == {"project_id", "due_at", "requested_by", "requested_at"}
+    assert columns == {
+        "project_id",
+        "due_at",
+        "requested_by",
+        "requested_at",
+        "correction_batch_id",
+        "upload_requested",
+    }
 
 
 def test_migrate_backs_up_before_upgrade_and_is_repeatable(database, capsys):
@@ -946,8 +953,6 @@ def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database, c
     from fastapi.testclient import TestClient
     from semantica_dataagent.app import app
     from semantica_dataagent.db import (
-        Build,
-        CorrectionProposal,
         GenerationPointer,
         KnowledgeGeneration,
         ProjectMember,
@@ -982,21 +987,31 @@ def test_migrate_0045_preserves_existing_records_and_exposes_catalog(database, c
                 1,
             ),
         )
+        db.execute(
+            "INSERT INTO builds "
+            "(project_id, status, started_at, counts, parse_failures, stale_overrides) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            ("default", "succeeded", "2026-01-01T00:00:00Z", "{}", "[]", "[]"),
+        )
+        db.execute(
+            "INSERT INTO correction_proposals "
+            "(id, owner_id, target, patch, original, diff, reason, status, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (
+                "kept-proposal",
+                "kept-id",
+                "document:sample",
+                "new",
+                "old",
+                "diff",
+                "reason",
+                "pending",
+                "2026-01-01T00:00:00Z",
+            ),
+        )
     with sessions().begin() as db:
         db.add_all(
             [
-                Build(
-                    status="succeeded", started_at="2026-01-01T00:00:00Z", counts="{}"
-                ),
-                CorrectionProposal(
-                    id="kept-proposal",
-                    owner_id="kept-id",
-                    target="document:sample",
-                    patch="new",
-                    original="old",
-                    diff="diff",
-                    reason="reason",
-                ),
                 KnowledgeGeneration(name="kept-generation"),
                 GenerationPointer(id=42, generation="kept-generation"),
                 ProjectMember(project_id="default", token_id="kept-id", role="admin"),
