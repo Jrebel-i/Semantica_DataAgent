@@ -3741,9 +3741,7 @@ def revert(
                     .splitlines()
                     if line.strip()
                 ]
-                guard_source_paths(
-                    root, changed_paths, operation="correction_revert"
-                )
+                guard_source_paths(root, changed_paths, operation="correction_revert")
                 _write_revert_journal(
                     root,
                     proposal_id,
