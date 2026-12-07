@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable
@@ -19,12 +20,18 @@ from .db import (
     CoverageStatement,
     KnowledgeGeneration,
     Project,
+    ProjectSetting,
     sessions,
 )
 from .discovery_plans import identity
 from .proposal_suppression import trigger_evidence
 
 Disposition = Literal["expressed", "no_slot", "kept_in_doc", "conflict", "deferred"]
+NARRATIVE_RATIO_LIMIT = 0.2
+EMPTY_DENOMINATOR_BLOCKER = "必需分母为空，不得产生通过结论"
+NARRATIVE_LIMIT_BLOCKER = "保留为叙述条目占比超过 20%，不得产生通过结论"
+STATEMENT_MANIFEST_KEY = "coverage_statement_manifest"
+STATEMENT_MANIFEST_SCHEMA = 1
 
 # Index sections are only reconciliation inputs. No chunks or vectors are created.
 DOCUMENT_UNITS = """
@@ -62,6 +69,9 @@ class CategoryCoverage(BaseModel):
     counts: Counts = Field(default_factory=Counts)
     denominator: int = 0
     reconciled_statement_ratio: float | None = None
+    narrative_ratio: float | None = None
+    narrative_limit_exceeded: bool = False
+    admission_blockers: list[str] = Field(default_factory=list)
     health: Health = Field(default_factory=Health)
 
 
@@ -69,6 +79,9 @@ class CoverageReport(BaseModel):
     project_id: str
     generation: str
     categories: dict[str, CategoryCoverage]
+    statement_manifest_version: str | None = None
+    statement_manifest_commit: str | None = None
+    complete_scan_rounds: int = 0
 
 
 _DISPOSITION_PRIORITY = {
@@ -80,8 +93,10 @@ _DISPOSITION_PRIORITY = {
 }
 
 
-def summarize(documents, scans) -> dict[str, CategoryCoverage]:
+def summarize(documents, scans, manifest=None) -> dict[str, CategoryCoverage]:
+    """Merge the stored statement list with the current generation's observations."""
     categories: dict[str, CategoryCoverage] = defaultdict(CategoryCoverage)
+    dispositions_by_category: dict[str, dict[str, Disposition]] = defaultdict(dict)
     # A statement duplicated across overlapping chunks in the same section counts once.
     for doc_ref, (category, units) in documents.items():
         summary = categories[category]
@@ -95,7 +110,17 @@ def summarize(documents, scans) -> dict[str, CategoryCoverage]:
                 dispositions[key] = max(
                     previous, disposition, key=_DISPOSITION_PRIORITY.__getitem__
                 )
-        summary.denominator += len(dispositions)
+        dispositions_by_category[category].update(dispositions)
+    # The stored statement list is the fixed denominator. Current-generation
+    # observations update dispositions and add increments, but never remove
+    # statements when a document disappears or a scan is invalidated.
+    for category, entries in (manifest or {}).items():
+        categories[category]
+        for key, disposition in entries.items():
+            dispositions_by_category[category].setdefault(key, disposition)
+    for category, dispositions in dispositions_by_category.items():
+        summary = categories[category]
+        summary.denominator = len(dispositions)
         for disposition in dispositions.values():
             setattr(
                 summary.counts, disposition, getattr(summary.counts, disposition) + 1
@@ -105,7 +130,133 @@ def summarize(documents, scans) -> dict[str, CategoryCoverage]:
             summary.reconciled_statement_ratio = (
                 summary.counts.expressed / summary.denominator
             )
+            summary.narrative_ratio = summary.counts.kept_in_doc / summary.denominator
+            summary.narrative_limit_exceeded = (
+                summary.narrative_ratio > NARRATIVE_RATIO_LIMIT
+            )
+        else:
+            summary.admission_blockers.append(EMPTY_DENOMINATOR_BLOCKER)
+        if summary.narrative_limit_exceeded:
+            summary.admission_blockers.append(NARRATIVE_LIMIT_BLOCKER)
     return dict(categories)
+
+
+def _empty_manifest() -> dict:
+    return {"schema_version": STATEMENT_MANIFEST_SCHEMA, "statements": {}}
+
+
+def _read_statement_manifest(db, project_id: str) -> dict:
+    row = db.get(ProjectSetting, (project_id, STATEMENT_MANIFEST_KEY))
+    if row is None:
+        return _empty_manifest()
+    try:
+        data = json.loads(row.value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("invalid coverage statement manifest") from exc
+    if (
+        not isinstance(data, dict)
+        or data.get("schema_version") != STATEMENT_MANIFEST_SCHEMA
+        or not isinstance(data.get("statements"), dict)
+        or not isinstance(data.get("rounds", {}), dict)
+    ):
+        raise ValueError("invalid coverage statement manifest")
+    return data
+
+
+def _write_statement_manifest(db, project_id: str, manifest: dict) -> None:
+    value = json.dumps(
+        manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+    )
+    row = db.get(ProjectSetting, (project_id, STATEMENT_MANIFEST_KEY))
+    if row is None:
+        db.add(
+            ProjectSetting(
+                project_id=project_id, key=STATEMENT_MANIFEST_KEY, value=value
+            )
+        )
+    else:
+        row.value = value
+
+
+def _merge_statement_manifest(
+    manifest: dict, chunk: dict, statements, observed_at_ns: int
+) -> bool:
+    category = chunk.get("category")
+    if not category:
+        return False
+    bucket = manifest["statements"].setdefault(category, {})
+    changed = False
+    for statement in statements:
+        key = statement["statement_key"]
+        previous = bucket.get(key)
+        if previous is not None and previous.get("observed_at_ns", -1) > observed_at_ns:
+            continue
+        bucket[key] = {
+            "doc_ref": chunk["document_ref"],
+            "unit_ref": chunk["chunk_ref"],
+            "disposition": statement["disposition"],
+            "observed_at_ns": observed_at_ns,
+        }
+        changed = True
+    return changed
+
+
+def _merge_scan_round(
+    manifest: dict,
+    round_id: str | None,
+    chunk: dict,
+    observed_at_ns: int,
+    *,
+    complete: bool,
+) -> bool:
+    if not round_id:
+        return False
+    rounds = manifest.setdefault("rounds", {})
+    entry = rounds.setdefault(
+        round_id, {"observed_at_ns": observed_at_ns, "units": [], "failed": False}
+    )
+    entry["observed_at_ns"] = max(entry.get("observed_at_ns", 0), observed_at_ns)
+    unit = [chunk["document_ref"], chunk["chunk_ref"]]
+    if unit not in entry["units"]:
+        entry["units"].append(unit)
+    if not complete:
+        entry["failed"] = True
+    if len(rounds) > 200:
+        keep = sorted(
+            rounds.items(), key=lambda item: item[1].get("observed_at_ns", 0)
+        )[-200:]
+        manifest["rounds"] = dict(keep)
+    return True
+
+
+def statement_manifest_version(manifest: dict) -> str | None:
+    entries = manifest.get("statements") or {}
+    keys = sorted(
+        (category, key)
+        for category, statements in entries.items()
+        for key in statements
+    )
+    if not keys:
+        return None
+    encoded = json.dumps(keys, ensure_ascii=False, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()[:16]
+
+
+def complete_scan_rounds(
+    manifest: dict, required_units: Iterable[tuple[str, str]]
+) -> int:
+    """Count rounds that covered every current input unit without a failure skip."""
+    required = frozenset(required_units)
+    if not required:
+        return 0
+    rounds = manifest.get("rounds") or {}
+    return sum(
+        1
+        for entry in rounds.values()
+        if isinstance(entry, dict)
+        and not entry.get("failed")
+        and required <= {tuple(unit) for unit in entry.get("units", [])}
+    )
 
 
 def record_batch(
@@ -113,6 +264,8 @@ def record_batch(
     generation: str,
     observed_at_ns: int,
     observations: Iterable[tuple[dict, list[dict] | None]],
+    *,
+    round_id: str | None = None,
 ) -> None:
     with sessions()() as db, db.begin():
         db.execute(text("BEGIN IMMEDIATE"))
@@ -126,6 +279,8 @@ def record_batch(
             or project_context.generation_access_error(version, project_id) is not None
         ):
             return
+        manifest = _read_statement_manifest(db, project_id)
+        manifest_changed = False
         for chunk, statements in observations:
             key = {
                 "project_id": project_id,
@@ -148,6 +303,13 @@ def record_batch(
             )
             if updated.rowcount == 0:
                 continue
+            manifest_changed |= _merge_scan_round(
+                manifest,
+                round_id,
+                chunk,
+                observed_at_ns,
+                complete=statements is not None,
+            )
             db.execute(delete(CoverageStatement).filter_by(**key))
             if statements is None:
                 continue
@@ -157,6 +319,11 @@ def record_batch(
                     .values(**key, category=chunk["category"], **statement)
                     .on_conflict_do_nothing()
                 )
+            manifest_changed |= _merge_statement_manifest(
+                manifest, chunk, statements, observed_at_ns
+            )
+        if manifest_changed:
+            _write_statement_manifest(db, project_id, manifest)
 
 
 def statement_record(disposition: Disposition, draft) -> dict:
@@ -222,7 +389,25 @@ def read_report(
             .order_by(Build.id.desc())
             .limit(1)
         )
-    categories = defaultdict(CategoryCoverage, summarize(documents, scans))
+        manifest = _read_statement_manifest(db, project.project_id)
+        manifest_commit = db.scalar(
+            select(Build.source_commit)
+            .filter_by(**scope, status="succeeded")
+            .order_by(Build.id.desc())
+            .limit(1)
+        )
+    manifest_categories = {
+        name: {
+            key: entry.get("disposition", "deferred")
+            for key, entry in entries.items()
+            if isinstance(entry, dict)
+        }
+        for name, entries in (manifest.get("statements") or {}).items()
+        if category in (None, name) and isinstance(entries, dict)
+    }
+    categories = defaultdict(
+        CategoryCoverage, summarize(documents, scans, manifest_categories)
+    )
     for row in knowledge.execute(
         graph,
         """
@@ -283,7 +468,16 @@ def read_report(
     if complete:
         for source_category, summary in categories.items():
             summary.health.needs_reconciliation = unresolved.get(source_category, 0)
-    return CoverageReport(**scope, categories=dict(categories))
+    required_units = {
+        (doc_ref, unit) for doc_ref, (_, units) in documents.items() for unit in units
+    }
+    return CoverageReport(
+        **scope,
+        categories=dict(categories),
+        statement_manifest_version=statement_manifest_version(manifest),
+        statement_manifest_commit=manifest_commit,
+        complete_scan_rounds=complete_scan_rounds(manifest, required_units),
+    )
 
 
 def retention_approval(project_id: str, chunk: dict, statement: str) -> str | None:
@@ -346,8 +540,11 @@ def _disposition(draft) -> Disposition | None:
 class ScanPage:
     """Collect complete units across the model batches of one source page."""
 
-    def __init__(self, chunks: list[dict], observed_at_ns: int):
+    def __init__(
+        self, chunks: list[dict], observed_at_ns: int, round_id: str | None = None
+    ):
         self.observed_at_ns = observed_at_ns
+        self.round_id = round_id
         self.chunks = {chunk["chunk_ref"]: chunk for chunk in chunks}
         self.remaining = Counter(chunk["chunk_ref"] for chunk in chunks)
         self.statements: dict[str, list[dict]] = defaultdict(list)
@@ -398,7 +595,13 @@ class ScanPage:
             if unit in complete or invalidate
         ]
         if observations:
-            record_batch(project_id, generation, self.observed_at_ns, observations)
+            record_batch(
+                project_id,
+                generation,
+                self.observed_at_ns,
+                observations,
+                round_id=self.round_id,
+            )
 
 
 def definition_refs(graph, project: project_context.ProjectContext, batch) -> list[str]:

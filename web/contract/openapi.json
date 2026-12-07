@@ -2013,6 +2013,13 @@
       },
       "CategoryCoverage": {
         "properties": {
+          "admission_blockers": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Admission Blockers",
+            "type": "array"
+          },
           "counts": {
             "$ref": "#/components/schemas/Counts"
           },
@@ -2023,6 +2030,22 @@
           },
           "health": {
             "$ref": "#/components/schemas/Health"
+          },
+          "narrative_limit_exceeded": {
+            "default": false,
+            "title": "Narrative Limit Exceeded",
+            "type": "boolean"
+          },
+          "narrative_ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Narrative Ratio"
           },
           "reconciled_statement_ratio": {
             "anyOf": [
@@ -3255,6 +3278,11 @@
             "title": "Categories",
             "type": "object"
           },
+          "complete_scan_rounds": {
+            "default": 0,
+            "title": "Complete Scan Rounds",
+            "type": "integer"
+          },
           "generation": {
             "title": "Generation",
             "type": "string"
@@ -3262,6 +3290,28 @@
           "project_id": {
             "title": "Project Id",
             "type": "string"
+          },
+          "statement_manifest_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement Manifest Commit"
+          },
+          "statement_manifest_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement Manifest Version"
           }
         },
         "required": [
