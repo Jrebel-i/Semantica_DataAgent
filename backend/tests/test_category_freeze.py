@@ -213,9 +213,14 @@ def test_freeze_binds_source_commit_and_recalculates_increment(freeze_env):
     assert body["source_commit"] == first
     assert body["reviewed_source_commit"] == first
     assert body["accepted_entries"] == ["document:sales/a.md"]
+    assert body["write_locked"] is True
     assert body["increment"]["recalculated"] is False
     assert body["increment"]["commit_count"] == 0
     assert body["document_tree"]
+    assert body["frozen_at"].endswith("Z")
+    assert body["build_at_freeze"]["generation"] is not None
+    assert body["build_at_freeze"]["auto_build"] is False
+    assert body["build_at_freeze"]["warning"] == "auto_build_disabled"
 
     matrix = _matrix(client, headers)
     assert _category(matrix, "sales")["source_commit"] == first
@@ -225,6 +230,7 @@ def test_freeze_binds_source_commit_and_recalculates_increment(freeze_env):
     repeated_unfreeze = _unfreeze(client, headers, "sales")
     assert repeated_unfreeze.status_code == 200
     assert repeated_unfreeze.json()["state"] == "document_authority"
+    assert repeated_unfreeze.json()["write_locked"] is False
     assert (
         _upload(client, headers, "knowledge/sales", {"a.md": "two\n"}).status_code
         == 200
@@ -245,6 +251,57 @@ def test_freeze_binds_source_commit_and_recalculates_increment(freeze_env):
     assert repeated.status_code == 200
     assert repeated.json()["frozen_at"] == body["frozen_at"]
     assert repeated.json()["source_commit"] == second
+
+
+def test_refreeze_reports_source_advanced_after_freeze(freeze_env):
+    client, headers, root = freeze_env
+    assert (
+        _upload(client, headers, "knowledge/sales", {"a.md": "one\n"}).status_code
+        == 200
+    )
+    first = _head(root)
+    assert _freeze(client, headers, "sales", first).status_code == 200
+
+    assert (
+        _upload(client, headers, "knowledge/metrics", {"m.md": "m\n"}).status_code
+        == 200
+    )
+    advanced = _head(root)
+    assert advanced != first
+
+    repeated = _freeze(client, headers, "sales", first)
+    assert repeated.status_code == 409, repeated.text
+    assert repeated.json()["detail"] == {
+        "code": "category_freeze_source_advanced",
+        "category": "sales",
+        "state": "frozen",
+        "source_commit": first,
+        "current_source_commit": advanced,
+        "suggested_action": "unfreeze_category_first",
+    }
+
+    assert _unfreeze(client, headers, "sales").status_code == 200
+    refreshed = _freeze(client, headers, "sales", first)
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["source_commit"] == advanced
+    assert refreshed.json()["increment"]["recalculated"] is True
+    assert refreshed.json()["increment"]["commit_count"] == 1
+
+
+def test_freeze_rejects_category_not_committed_in_head(freeze_env):
+    client, headers, root = freeze_env
+    assert (
+        _upload(client, headers, "knowledge/sales", {"a.md": "one\n"}).status_code
+        == 200
+    )
+    commit = _head(root)
+    untracked = root / "knowledge" / "untracked"
+    untracked.mkdir(parents=True)
+    (untracked / "u.md").write_text("u\n", encoding="utf-8")
+
+    frozen = _freeze(client, headers, "untracked", commit)
+    assert frozen.status_code == 409, frozen.text
+    assert "not committed" in frozen.json()["detail"]
 
 
 def test_structured_authority_blocks_writes_until_explicit_transition(freeze_env):
@@ -268,6 +325,7 @@ def test_structured_authority_blocks_writes_until_explicit_transition(freeze_env
 
     matrix = _matrix(client, headers)
     assert _category(matrix, "sales")["state"] == "structured_authority"
+    assert _category(matrix, "sales")["write_locked"] is True
     assert matrix["frozen_categories"] == ["sales"]
     assert (
         client.get(
@@ -360,6 +418,12 @@ def test_frozen_write_rejection_has_complete_detail_and_reads_stay_open(freeze_e
         _upload(client, headers, "knowledge/sales", {"a.md": "next\n"}).status_code
         == 200
     )
+    replaced = _upload(
+        client, headers, "knowledge/sales", {"c.md": "replacement\n"}, replace=True
+    )
+    assert replaced.status_code == 200, replaced.text
+    assert not (root / "knowledge/sales/a.md").exists()
+    assert (root / "knowledge/sales/c.md").read_text() == "replacement\n"
 
 
 def test_historical_ticket_post_patch_delete_are_guarded(freeze_env, monkeypatch):
@@ -426,6 +490,17 @@ def test_historical_ticket_post_patch_delete_are_guarded(freeze_env, monkeypatch
     assert [item["slug"] for item in listed.json()["items"]] == [slug]
 
     assert _unfreeze(client, headers, "historical-tickets").status_code == 200
+    created_after_unfreeze = client.post(
+        "/api/v1/historical-tickets",
+        headers=headers,
+        json={
+            "title": "解冻后新增工单",
+            "reference_sql": "SELECT COUNT(1) FROM dm.dm_after_unfreeze",
+            "dialect": "doris",
+        },
+    )
+    assert created_after_unfreeze.status_code == 201, created_after_unfreeze.text
+    created_slug = created_after_unfreeze.json()["slug"]
     assert (
         client.patch(
             f"/api/v1/historical-tickets/{slug}",
@@ -438,6 +513,81 @@ def test_historical_ticket_post_patch_delete_are_guarded(freeze_env, monkeypatch
         client.delete(f"/api/v1/historical-tickets/{slug}", headers=headers).status_code
         == 204
     )
+    assert (
+        client.delete(
+            f"/api/v1/historical-tickets/{created_slug}", headers=headers
+        ).status_code
+        == 204
+    )
+
+
+def test_proposal_submit_reject_and_retry_stay_open_while_frozen(
+    freeze_env, monkeypatch
+):
+    client, headers, root = freeze_env
+    assert (
+        _upload(client, headers, "knowledge/sales", {"a.md": "old\n"}).status_code
+        == 200
+    )
+    assert (
+        _upload(client, headers, "knowledge/sales", {"b.md": "old b\n"}).status_code
+        == 200
+    )
+    _patch_knowledge(monkeypatch)
+    commit = _head(root)
+    assert _freeze(client, headers, "sales", commit).status_code == 200
+
+    created = _submit_document(client, headers, patch="frozen draft\n")
+    assert created.status_code == 201, created.text
+    rejected = client.post(
+        f"/api/v1/corrections/{created.json()['id']}/reject", headers=headers
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["status"] == "rejected"
+
+    retried = _submit_document(
+        client, headers, path="knowledge/sales/b.md", patch="frozen retry\n"
+    )
+    assert retried.status_code == 201, retried.text
+    assert retried.json()["status"] == "pending"
+    assert (root / "knowledge/sales/a.md").read_text() == "old\n"
+    assert _head(root) == commit
+
+
+def test_frozen_category_allows_all_generated_upload_noop(freeze_env, monkeypatch):
+    from semantica_dataagent import knowledge
+
+    client, headers, root = freeze_env
+    assert (
+        _upload(client, headers, "knowledge/sales", {"a.md": "a\n"}).status_code == 200
+    )
+    assert _freeze(client, headers, "sales", _head(root)).status_code == 200
+
+    generated = b"generated body\n"
+    digest = knowledge.canonical_markdown_hash(generated)
+    monkeypatch.setattr(
+        knowledge,
+        "published_generated_origins",
+        lambda project_id: {
+            "origins": [
+                {
+                    "canonical_byte_hash": digest,
+                    "source_key": "",
+                    "derived_path": "",
+                }
+            ]
+        },
+    )
+    response = _upload(
+        client,
+        headers,
+        "knowledge/sales",
+        {"generated.md": generated.decode()},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["commit"] is None
+    assert response.json()["skipped_generated"] == ["knowledge/sales/generated.md"]
+    assert not (root / "knowledge/sales/generated.md").exists()
 
 
 def test_correction_apply_revert_and_override_regression(freeze_env, monkeypatch):
@@ -660,6 +810,26 @@ def test_cli_convert_entry_is_guarded_but_ossie_output_is_allowed(freeze_env):
         "paths": ["knowledge/sales/freeze_model.yaml"],
         "suggested_action": "unfreeze_category",
     }
+
+    with pytest.raises(source_freeze.CategoryFrozenError) as subdir_info:
+        write_dtb_ossie_output(
+            result,
+            root / "knowledge" / "sales",
+            ossie_path="ossie",
+            model_name="subdir_model",
+        )
+    assert subdir_info.value.detail["paths"] == [
+        "knowledge/sales/ossie/subdir_model.yaml"
+    ]
+
+    assert _unfreeze(client, headers, "sales").status_code == 200
+    unfrozen = write_dtb_ossie_output(
+        result,
+        root / "knowledge" / "sales",
+        ossie_path="ossie",
+        model_name="subdir_model",
+    )
+    assert unfrozen["ossie"].is_file()
 
 
 def test_interrupted_freeze_leaves_no_half_record(freeze_env, monkeypatch):

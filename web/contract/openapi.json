@@ -2207,6 +2207,16 @@
           "build": {
             "$ref": "#/components/schemas/BuildBoundaryView"
           },
+          "build_at_freeze": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BuildBoundaryView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "category": {
             "title": "Category",
             "type": "string"

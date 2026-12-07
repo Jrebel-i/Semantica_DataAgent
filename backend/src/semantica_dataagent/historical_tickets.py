@@ -1158,7 +1158,7 @@ def delete_historical_ticket(
     except ValueError as exc:
         raise HTTPException(422, detail=str(exc)) from None
 
-    md_root, rel_dir = _tickets_rel_dir(scope.project_id)
+    _, rel_dir = _tickets_rel_dir(scope.project_id)
     rel_file = f"{rel_dir}/{safe_slug}.md"
 
     with source_directory.repository(src_dir) as root:
@@ -1169,7 +1169,6 @@ def delete_historical_ticket(
             root,
             rel_file,
             author,
-            md_root,
             message=f"删除历史工单 {safe_slug}.md",
         )
 

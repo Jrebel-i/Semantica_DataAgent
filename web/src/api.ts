@@ -3234,6 +3234,7 @@ export interface components {
             /** Accepted Entries */
             accepted_entries?: string[];
             build: components["schemas"]["BuildBoundaryView"];
+            build_at_freeze?: components["schemas"]["BuildBoundaryView"] | null;
             /** Category */
             category: string;
             /** Document Tree */

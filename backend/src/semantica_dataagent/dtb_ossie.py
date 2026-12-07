@@ -1423,12 +1423,20 @@ def write_dtb_ossie_output(
         raise ValueError("Tasks output path escapes output directory")
     from .source_freeze import guard_source_paths
 
-    guard_paths = [ossie_target.relative_to(out_root)]
+    guard_root = out_resolved
+    for candidate in (out_resolved, *out_resolved.parents):
+        if (candidate / ".git").is_dir():
+            guard_root = candidate
+            break
+    guard_targets = [ossie_target]
     if result.dimension_values:
-        guard_paths.append(rel_dim)
+        guard_targets.append(dim_target)
     if result.tasks:
-        guard_paths.append(rel_tasks)
-    guard_source_paths(out_root, guard_paths, operation="convert_dtb_ossie")
+        guard_targets.append(tasks_target)
+    guard_paths = [
+        Path(target).resolve().relative_to(guard_root) for target in guard_targets
+    ]
+    guard_source_paths(guard_root, guard_paths, operation="convert_dtb_ossie")
     write_ossie_file(ossie_target, result.ossie_content)
 
     written: dict[str, Path] = {"ossie": ossie_target}

@@ -2337,13 +2337,6 @@ def upload_sources(
         if name.endswith(".md")
     }
     with source_repository(scope.project_id) as root:
-        from .source_freeze import guard_source_paths
-
-        guard_source_paths(
-            root,
-            [target / source.relative(name) for name in files],
-            operation="source_upload",
-        )
         documents, skipped_generated = upload_extraction.filter_generated_upload(
             scope.project_id, documents, requester.id
         )
@@ -2370,6 +2363,18 @@ def upload_sources(
                             existing.read_bytes()
                         )
             files = kept_files
+        if files:
+            # The primitive guard below remains the enforcement point.  This
+            # precheck only avoids writing an extraction journal for a write
+            # that is already rejected, and runs after generated attachments
+            # are skipped so an all-generated upload stays a successful no-op.
+            from .source_freeze import guard_source_paths
+
+            guard_source_paths(
+                root,
+                [target / source.relative(name) for name in files],
+                operation="source_upload",
+            )
         journal_prepared = False
         if documents:
             category_base = source.relative(category_root)

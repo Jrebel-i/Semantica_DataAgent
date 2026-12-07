@@ -348,7 +348,13 @@ def _override_upload_entries(files):
             document = normalize_override_document(parsed)
             candidates = [
                 (section, key, value)
-                for section in ("tables", "fields", "relationships", "metrics", "concepts")
+                for section in (
+                    "tables",
+                    "fields",
+                    "relationships",
+                    "metrics",
+                    "concepts",
+                )
                 for key, value in document[section].items()
             ]
         for section, key, value in candidates:
@@ -684,7 +690,6 @@ def delete(
     root,
     target,
     author,
-    category_root="knowledge",
     *,
     message=None,
 ):
@@ -698,7 +703,6 @@ def delete(
         raise ValueError("Token name cannot be represented as a git author")
     if _inside_override_model(path):
         raise ValueError("Semantic overrides must be changed through model/overrides")
-    del category_root
     dest = safe(root, path)
     if not dest.is_file():
         raise ValueError("Source file not found")

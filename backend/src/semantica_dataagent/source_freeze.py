@@ -4,6 +4,13 @@ The record lives in ``project_settings`` so freezing needs no schema migration
 and no file under ``model/`` that the canonical loader would scan.  A missing
 record means every category is ``document_authority``.  A malformed record is
 never treated as unfrozen: guards fail closed until it is repaired.
+
+C25 mapping for this category-level workflow: lifecycle state is exposed as
+``CategoryFreezeView.state``, review audit metadata is ``reviewed_source_commit``
+plus ``frozen_at``/``frozen_by``, and the write gate is the derived
+``write_locked`` flag.  These remain category records rather than SemanticModel
+object fields because the freeze binds a Markdown category and its source tree,
+not an individual Ossie object.
 """
 
 from __future__ import annotations
@@ -70,6 +77,17 @@ class CategoryFreezeIncrement(BaseModel):
     category_paths: list[str] = Field(default_factory=list)
 
 
+class BuildBoundaryView(BaseModel):
+    state: str
+    last_build_id: int | None = None
+    effective_source_commit: str | None = None
+    generation: str | None = None
+    auto_build: bool = True
+    error: str | None = None
+    retry_allowed: bool = False
+    warning: WarningCode | None = None
+
+
 class _StoredCategoryFreeze(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -82,6 +100,7 @@ class _StoredCategoryFreeze(BaseModel):
     frozen_at: UtcDatetime
     frozen_by: str
     increment: CategoryFreezeIncrement
+    build_at_freeze: BuildBoundaryView | None = None
 
 
 class _CategoryFreezeStore(BaseModel):
@@ -89,17 +108,6 @@ class _CategoryFreezeStore(BaseModel):
 
     version: Literal[1] = 1
     categories: dict[str, _StoredCategoryFreeze] = Field(default_factory=dict)
-
-
-class BuildBoundaryView(BaseModel):
-    state: str
-    last_build_id: int | None = None
-    effective_source_commit: str | None = None
-    generation: str | None = None
-    auto_build: bool = True
-    error: str | None = None
-    retry_allowed: bool = False
-    warning: WarningCode | None = None
 
 
 class CategoryFreezeView(BaseModel):
@@ -114,6 +122,7 @@ class CategoryFreezeView(BaseModel):
     frozen_at: UtcDatetime | None = None
     frozen_by: str | None = None
     increment: CategoryFreezeIncrement | None = None
+    build_at_freeze: BuildBoundaryView | None = None
     build: BuildBoundaryView
 
 
@@ -489,6 +498,7 @@ def _view(
         frozen_at=record.frozen_at,
         frozen_by=record.frozen_by,
         increment=record.increment,
+        build_at_freeze=record.build_at_freeze,
         build=build,
     )
 
@@ -554,6 +564,13 @@ def freeze_category(
         document_tree = _tree_hash(
             root, f"HEAD:{_category_relative(project_id, category).as_posix()}"
         )
+        if source_tree is None:
+            raise HTTPException(409, "Could not read the source tree at HEAD")
+        if document_tree is None:
+            raise HTTPException(
+                409, "Knowledge category is not committed in the current source HEAD"
+            )
+        build_snapshot = _build_boundary(project_id)
         with sessions().begin() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             store = _load_store(db, project_id, operation="freeze")
@@ -565,6 +582,18 @@ def freeze_category(
                     existing.reviewed_source_commit,
                 }
                 if existing.state == "frozen" and same_entries and same_commit:
+                    if existing.source_commit != head:
+                        raise HTTPException(
+                            409,
+                            {
+                                "code": "category_freeze_source_advanced",
+                                "category": category,
+                                "state": existing.state,
+                                "source_commit": existing.source_commit,
+                                "current_source_commit": head,
+                                "suggested_action": "unfreeze_category_first",
+                            },
+                        )
                     record = existing
                 else:
                     raise HTTPException(
@@ -596,6 +625,7 @@ def freeze_category(
                     frozen_at=datetime.now(UTC),
                     frozen_by=actor,
                     increment=increment,
+                    build_at_freeze=build_snapshot,
                 )
                 store.categories[category] = record
                 _save_store(db, project_id, store)
