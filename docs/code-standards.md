@@ -136,6 +136,16 @@ Python 3.12 / uv；Node 24 / pnpm 10；开发机 WSL2 Linux；存储运行在 k8
 
 `tests/test_agents_size.py` 检查根目录 AGENTS.md 不超过 16,000 字节；每次改动都运行。`tests/test_data_ignore.py` 使用 `git check-ignore` 检查 `data/` 下的业务数据不会进入 git；每次改动都运行。`web check:types` 同时比较后端 OpenAPI、快照与生成类型。
 
+修改文档对账、发现提案合并、审批摘要或 DTB 仲裁时，将以下点名用例纳入守护批次（#673）。它们同时覆盖有审批基线的 FK 合并、旧提案被拒绝合并后 FK 单独入队、覆盖键扩展以及新概念的审批来源。
+
+```sh
+cd backend
+PYTHONPATH=src ./.venv/bin/python -m pytest -q \
+  tests/test_discovery_probing_and_runs.py::test_verified_fk_merged_when_llm_bundles_with_pending_override \
+  'tests/test_discovery_probing_and_runs.py::test_discovery_merges_override_coverage[merge]' \
+  'tests/test_discovery_probing_and_runs.py::test_discovery_applies_new_concepts_and_queues_updates_for_review[new]'
+```
+
 ## Red check 复验做法
 
 后端通过 uv 可编辑安装；复制 worktree 时复制的 `backend/.venv` 仍指向原 worktree 源码，直接运行会测到原代码并假通过。在 Linux / WSL 的副本中删除复制的虚拟环境并重建，再应用回退补丁和运行测试：
