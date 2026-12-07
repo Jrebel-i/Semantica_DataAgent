@@ -4,6 +4,7 @@ import pytest
 from test_model_storage import FIELD, TABLE, write
 
 from semantica_dataagent.canonical import CanonicalAdapter
+from semantica_dataagent.relationship_identity import relationship_ref
 from semantica_dataagent.semantic_overrides import apply_overrides_detailed
 
 DATASET = "model/datasets/shop/orders.yaml"
@@ -262,7 +263,10 @@ def test_l1_cannot_write_legacy_physical_field(tmp_path, monkeypatch):
         )
 
 
-def test_rejected_relationship_uses_the_resolved_catalog(tmp_path, monkeypatch):
+@pytest.mark.parametrize("override_name", ["order_link", "renamed_link"])
+def test_rejected_relationship_uses_the_resolved_catalog(
+    tmp_path, monkeypatch, override_name
+):
     monkeypatch.setattr(
         "semantica_dataagent.semantic_overrides._load_legacy_sqlite_comments",
         lambda _: ({}, {}),
@@ -301,12 +305,17 @@ def test_rejected_relationship_uses_the_resolved_catalog(tmp_path, monkeypatch):
         "overrides/semantic_overrides.yaml",
         {
             "version": 1,
-            "relationships": {"order_link": join},
+            "relationships": {override_name: {**join, "name": override_name}},
         },
     )
     result = apply_overrides_detailed(
         CanonicalAdapter().read(tmp_path, {}).records, source_dir=tmp_path
     )
+    endpoint = ("warehouse", "shop", "orders")
+    expected_ref = relationship_ref(endpoint, endpoint, [("id", "id")])
+    [relationship] = [rec.data for rec in result.records if rec.kind == "relationship"]
+    assert relationship["identity"] == {"id": expected_ref}
+    assert "identity" not in relationship["provenance"]["attributes"]
     source = {
         "origin": "dtb",
         "layer": "L0b",
@@ -318,7 +327,7 @@ def test_rejected_relationship_uses_the_resolved_catalog(tmp_path, monkeypatch):
     override = {**source, "origin": "human", "layer": "L1", "verified": True}
     assert [item.model_dump(mode="json") for item in result.adjudications] == [
         {
-            "fact_ref": "relationship:warehouse.shop.orders:warehouse.shop.orders:order_link",
+            "fact_ref": expected_ref,
             "attribute": attribute,
             "build_id": None,
             "stage": "build",
@@ -328,11 +337,51 @@ def test_rejected_relationship_uses_the_resolved_catalog(tmp_path, monkeypatch):
             ],
             "winners": ["source"],
             "rejected_reasons": {
-                "override": "Class 1: relationships.order_link cannot replace a DTB JOIN"
+                "override": f"Class 1: relationships.{override_name} cannot replace a DTB JOIN"
             },
         }
         for attribute in ("from_columns", "to_columns")
     ]
+
+
+def test_incomplete_relationship_override_is_stale_without_a_fact_ref(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "semantica_dataagent.semantic_overrides._load_legacy_sqlite_comments",
+        lambda _: ({}, {}),
+    )
+    write(tmp_path, DATASET, {"table": TABLE, "fields": [FIELD]})
+    write(
+        tmp_path,
+        "overrides/semantic_overrides.yaml",
+        {
+            "version": 1,
+            "relationships": {
+                "order_link": {
+                    "name": "order_link",
+                    "from_database": "shop",
+                    "from_table": "orders",
+                    "from_columns": ["id", "id"],
+                    "to_database": "shop",
+                    "to_table": "orders",
+                    "to_columns": ["id"],
+                }
+            },
+        },
+    )
+    result = apply_overrides_detailed(
+        CanonicalAdapter().read(tmp_path, {}).records, source_dir=tmp_path
+    )
+    assert result.stale_overrides == [
+        {
+            "kind": "relationship",
+            "key": "order_link",
+            "reason": "relationship 'order_link': from_columns and to_columns must be equal non-empty",
+        }
+    ]
+    assert result.adjudications == []
+    assert all(rec.kind != "relationship" for rec in result.records)
 
 
 def test_document_alias_is_applied_before_recording_the_effective_value(

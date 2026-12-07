@@ -16,6 +16,7 @@ from sqlglot.optimizer.scope import ScopeType, traverse_scope
 
 from . import knowledge, project_context
 from .db import Build, sessions
+from .relationship_identity import relationship_ref
 from .table_catalog import resolve_table, table_lookup
 
 # Keys shared above both limits do not identify a relationship.
@@ -212,10 +213,20 @@ def _relationship_table_name(rel, side):
     return rel[f"{side}_table"]
 
 
+def _relationship_endpoint(rel, side):
+    table = rel[f"{side}_table"]
+    if f"{side}_database" in rel:
+        return rel.get(f"{side}_catalog"), rel[f"{side}_database"], table
+    prefix, _, table = table.rpartition(".")
+    catalog, _, database = prefix.rpartition(".")
+    return catalog, database, table
+
+
 def _relationship_ref(rel):
-    return rel.get("ref") or (
-        f"relationship:{_relationship_table_name(rel, 'from')}:"
-        f"{_relationship_table_name(rel, 'to')}:{rel['name']}"
+    return rel.get("ref") or relationship_ref(
+        _relationship_endpoint(rel, "from"),
+        _relationship_endpoint(rel, "to"),
+        list(zip(rel["from_columns"], rel["to_columns"], strict=True)),
     )
 
 

@@ -23,6 +23,7 @@ from .discovery_executor import (
     execute_readonly_dtb_query,
 )
 from .query_history_miner import JoinPairSignal
+from .relationship_identity import relationship_ref
 
 logger = logging.getLogger(__name__)
 
@@ -137,8 +138,10 @@ class FkCandidate:
         return re.sub(r"[^A-Za-z0-9_.-]+", "_", raw)[:120]
 
     def target_ref(self) -> str:
-        return (
-            f"relationship:{self.from_table}:{self.to_table}:{self.relationship_key()}"
+        return relationship_ref(
+            (self.from_catalog, self.from_database, self.from_table_name),
+            (self.to_catalog, self.to_database, self.to_table_name),
+            list(zip(self.from_columns, self.to_columns, strict=True)),
         )
 
     def normalized_pair_key(self) -> frozenset[tuple[tuple[str, str], tuple[str, str]]]:
