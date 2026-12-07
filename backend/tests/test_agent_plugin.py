@@ -10,6 +10,7 @@ from threading import Event
 from typing import ClassVar
 
 import pytest
+
 from semantica_dataagent.agent_plugin import (
     EVENT_DETAIL_LIMIT,
     EventParser,
@@ -143,6 +144,23 @@ def test_done_event_is_the_single_place_that_builds_sql_and_citations():
         "citations": [{"ref": "table:shop.orders", "type": "table"}],
     }
     assert error_event("boom").type == ERROR
+
+
+def test_done_event_extracts_knowledge_and_legacy_document_citations():
+    text = (
+        "依据 knowledge:orders/rule-1@0123456789abcdef 和 "
+        "document:model/orders/rule-1.md#chunk-1, 重复 "
+        "knowledge:orders/rule-1@0123456789abcdef."
+    )
+    assert done_event(text, "stop").data == {
+        "text": text,
+        "stop_reason": "stop",
+        "sql": [],
+        "citations": [
+            {"ref": "knowledge:orders/rule-1@0123456789abcdef", "type": "knowledge"},
+            {"ref": "document:model/orders/rule-1.md#chunk-1", "type": "document"},
+        ],
+    }
 
 
 def test_event_parser_accumulates_text_and_reports_errors_by_default():
