@@ -249,9 +249,11 @@ def _parser() -> argparse.ArgumentParser:
     execution.add_argument("--agent", required=True, choices=("pi", "claude", "codex"))
     execution.add_argument("--provider-id", required=True)
     execution.add_argument("--model", required=True)
+    from .project_context import RETRIEVAL_MODES
+
     execution.add_argument(
         "--retrieval-mode",
-        choices=("docs", "hybrid", "structured", "paired"),
+        choices=(*RETRIEVAL_MODES, "paired"),
         help="sample a retrieval mode or run all three modes in a paired evaluation",
     )
     execution.add_argument(
@@ -290,8 +292,7 @@ def _parser() -> argparse.ArgumentParser:
     execution.add_argument(
         "--split",
         choices=("dev", "holdout", "all"),
-        default="dev",
-        help="question set split to run (default: dev; holdout requires explicit opt-in)",
+        help="SQL question split (default: holdout for mode sampling, otherwise dev)",
     )
     execution.add_argument(
         "--repeat",

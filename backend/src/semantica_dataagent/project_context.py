@@ -641,6 +641,7 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
 
 
 RetrievalMode = Literal["docs", "hybrid", "structured"]
+RETRIEVAL_MODES = get_args(RetrievalMode)
 RETRIEVAL_MODE_KEY = "knowledge_retrieval_mode"
 STRUCTURED_CATEGORIES_KEY = "structured_categories"
 COVERAGE_THRESHOLD_KEY = "structured_coverage_threshold"

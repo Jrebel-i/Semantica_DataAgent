@@ -1274,10 +1274,10 @@ async def _start_turn(
         EVAL_HEADER,
         EVAL_MODE_HEADER,
         EVAL_MODE_QUERY,
+        generation_bound_eval_credential,
         resolve_eval_binding,
-        resolve_eval_credential,
     )
-    from .project_context import generation_is_built
+    from .project_context import RETRIEVAL_MODES, generation_is_built
 
     marker = request.headers.get(EVAL_HEADER)
     eval_binding = resolve_eval_binding(marker)
@@ -1285,18 +1285,11 @@ async def _start_turn(
     mode = request.headers.get(EVAL_MODE_HEADER)
     sampling_token = None
     if mode is not None:
-        if mode not in ("docs", "hybrid", "structured"):
+        if mode not in RETRIEVAL_MODES:
             raise HTTPException(422, "Invalid evaluation retrieval mode")
         sampling_token = marker
-        credential = resolve_eval_credential(sampling_token)
-        if (
-            credential is None
-            or credential.project_id != project_id
-            or not credential.generation
-        ):
-            raise HTTPException(
-                403, "A generation-bound evaluation credential is required"
-            )
+        credential = generation_bound_eval_credential(sampling_token, project_id)
+        assert credential.generation is not None
         if not generation_is_built(project_id, credential.generation):
             raise HTTPException(404, "Generation not found")
         source = "eval"

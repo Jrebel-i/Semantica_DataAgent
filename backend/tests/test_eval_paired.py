@@ -170,6 +170,10 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
     }
     comparison = report["comparisons"]["hybrid_to_structured"]
     assert comparison["deltas_pp"] == {"pass_rate": -50, "clarification_rate": 100}
+    assert comparison["thresholds_met"] == {
+        "pass_rate": False,
+        "clarification_rate": False,
+    }
     assert comparison["zero_regression"]["baseline_pass_ids"] == ["d01", "nt03"]
     assert comparison["zero_regression"]["regression_ids"] == ["nt03"]
     assert comparison["questions"] == [
@@ -192,3 +196,32 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         "| nt03 | correct | wrong | -100 | 100.0 |"
         in output.with_suffix(".md").read_text()
     )
+
+
+@pytest.mark.parametrize(
+    "path", ["/api/v1/queries/plan", "/api/v1/queries/test/execute"]
+)
+@pytest.mark.parametrize(
+    "code",
+    ["evaluation_generation_changed", "project_revision_changed", "metric_stale"],
+)
+def test_snapshot_errors_abort_and_metric_rejections_stay_per_question(path, code):
+    from semantica_dataagent.eval_exec import _execute
+
+    def reply(request):
+        if request.url.path == path:
+            return httpx.Response(409, json={"detail": {"code": code}})
+        return httpx.Response(200, json={"id": "test", "execution_limit": 100})
+
+    with httpx.Client(
+        base_url="http://test",
+        headers={EVAL_MODE_HEADER: "hybrid"},
+        transport=httpx.MockTransport(reply),
+    ) as client:
+        if code == "metric_stale":
+            result = _execute(client, SQL, "default")
+            assert result["status"] == "failed"
+            assert "metric_stale" in result["detail"]
+        else:
+            with pytest.raises(httpx.HTTPStatusError, match="409"):
+                _execute(client, SQL, "default")

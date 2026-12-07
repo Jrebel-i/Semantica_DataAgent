@@ -499,6 +499,22 @@ def resolve_eval_credential(token: str | None) -> EvalCredentialBinding | None:
     return _load_persisted_eval_credential(token_digest)
 
 
+def generation_bound_eval_credential(
+    token: str | None, project_id: str
+) -> EvalCredentialBinding:
+    """Require an active, dedicated credential for this project's published sample."""
+    from fastapi import HTTPException
+
+    credential = resolve_eval_credential(token)
+    if (
+        credential is None
+        or credential.project_id != project_id
+        or not credential.generation
+    ):
+        raise HTTPException(403, "A generation-bound evaluation credential is required")
+    return credential
+
+
 def resolve_eval_binding(token: str | None) -> tuple[str, str | None] | None:
     """Return ``(project_id, generation)`` when ``token`` is an active eval token or marker."""
     if not token:

@@ -11,6 +11,7 @@ import logging
 import os
 import time
 import uuid
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from itertools import groupby, pairwise
@@ -652,7 +653,25 @@ async def plan(
     project = request.query_params.get("project")
     with sessions()() as db:
         resolved_project_id = _resolve_plan_project_id(db, project, user)
-    return await _create_plan(body, user, source="rest", project_id=resolved_project_id)
+    from .mcp_context import (
+        EVAL_HEADER,
+        EVAL_MODE_HEADER,
+        generation_bound_eval_credential,
+    )
+
+    expected_generation = None
+    if EVAL_MODE_HEADER in request.headers:
+        credential = generation_bound_eval_credential(
+            request.headers.get(EVAL_HEADER), resolved_project_id
+        )
+        expected_generation = credential.generation
+    return await _create_plan(
+        body,
+        user,
+        source="rest",
+        project_id=resolved_project_id,
+        expected_generation=expected_generation,
+    )
 
 
 async def _create_plan(
@@ -663,6 +682,7 @@ async def _create_plan(
     *,
     source: PlanSource,
     project_id=None,
+    expected_generation: str | None = None,
 ):
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
     _require_sql_execute_permission(
@@ -672,8 +692,25 @@ async def _create_plan(
     with sessions()() as db:
         db.connection().exec_driver_sql("BEGIN")
         revision = project_revision(db, resolved_project_id)
+        if (
+            expected_generation is not None
+            and revision.generation != expected_generation
+        ):
+            raise HTTPException(
+                409,
+                {
+                    "code": "evaluation_generation_changed",
+                    "message": "评测发布代已切换",
+                },
+            )
+    knowledge_snapshot = (
+        project_context.bind_generation(resolved_project_id, expected_generation)
+        if expected_generation is not None
+        else nullcontext()
+    )
     try:
-        tables, latest_partition = _partition_analysis(tree, project_id=project_id)
+        with knowledge_snapshot:
+            tables, latest_partition = _partition_analysis(tree, project_id=project_id)
     except HTTPException:
         _call_config(resolved_project_id)
         raise
@@ -740,7 +777,15 @@ async def _create_plan(
                 conversation_id=conversation_id,
                 turn_id=turn_id,
                 plan_data=json.dumps(
-                    {**plan_data, "project_revision": revision.token()},
+                    {
+                        **plan_data,
+                        "project_revision": revision.token(),
+                        **(
+                            {"evaluation_generation": expected_generation}
+                            if expected_generation
+                            else {}
+                        ),
+                    },
                     ensure_ascii=False,
                 ),
             )
@@ -974,7 +1019,14 @@ async def _execute(
         stage = "validate_sql"
         tree = _validate_sql(sql)
         stage = "table_catalog"
-        tables = _tables_and_partitions(tree, project_id=project_id)
+        generation = saved_plan.get("evaluation_generation")
+        knowledge_snapshot = (
+            project_context.bind_generation(project_id, generation)
+            if generation is not None
+            else nullcontext()
+        )
+        with knowledge_snapshot:
+            tables = _tables_and_partitions(tree, project_id=project_id)
         cap = min(
             config.get("download_limit", 100000),
             saved_plan.get("execution_limit", config.get("download_limit", 100000)),

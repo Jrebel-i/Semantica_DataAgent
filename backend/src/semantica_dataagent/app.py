@@ -1901,7 +1901,7 @@ class MCPAuthentication:
                 evaluation_mode = request.query_params.get(EVAL_MODE_QUERY)
                 if evaluation_mode is not None and (
                     not bound_generation
-                    or evaluation_mode not in ("docs", "hybrid", "structured")
+                    or evaluation_mode not in project_context.RETRIEVAL_MODES
                 ):
                     await JSONResponse(
                         {"detail": "Invalid generation-bound evaluation mode"},

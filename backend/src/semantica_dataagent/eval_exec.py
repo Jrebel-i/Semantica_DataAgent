@@ -137,6 +137,25 @@ def _detail(response):
     return text[:DETAIL_LIMIT]
 
 
+def _check_evaluation_revision(client, response):
+    if EVAL_MODE_HEADER not in client.headers:
+        return
+    if response.status_code in (401, 403):
+        response.raise_for_status()
+    if response.status_code != 409:
+        return
+    try:
+        payload = response.json()
+    except ValueError:
+        return
+    detail = payload.get("detail") if isinstance(payload, dict) else None
+    if isinstance(detail, dict) and detail.get("code") in (
+        "evaluation_generation_changed",
+        "project_revision_changed",
+    ):
+        response.raise_for_status()
+
+
 def _is_collect_only(entry):
     """True for an answer_confirmed=false question collected without a reference."""
     return bool(entry.get("collect_only"))
@@ -270,6 +289,7 @@ def _ask(client, payload, project=None):
         "via_plan": False,
         "tool_calls": [],
         "citations": [],
+        "answer_text": None,
     }
     done_sql = None
     planned_sql = None
@@ -333,6 +353,8 @@ def _ask(client, payload, project=None):
                             if isinstance(data.get("citations"), list)
                             else []
                         )
+                        if isinstance(data.get("text"), str):
+                            result["answer_text"] = data["text"]
                         answered = _sql(data.get("sql"))
                         if answered:
                             done_sql = answered
@@ -379,10 +401,12 @@ def _execute(client, sql, project=None):
             params={"project": project} if project is not None else None,
         )
         if not plan.is_success:
+            _check_evaluation_revision(client, plan)
             return failure(_failure(plan.status_code), _detail(plan))
         data = plan.json()
         response = client.post(f"/api/v1/queries/{data['id']}/execute", json={})
         if not response.is_success:
+            _check_evaluation_revision(client, response)
             return failure(_failure(response.status_code), _detail(response))
         result = response.json()
         rows = result["rows"]
@@ -399,6 +423,8 @@ def _execute(client, sql, project=None):
                 or result["row_count"] >= data["execution_limit"],
             },
         }
+    except httpx.HTTPStatusError:
+        raise
     except httpx.TimeoutException:
         return failure("超时")
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
@@ -431,6 +457,7 @@ def _answer(client, question, args, *, collect_only=False):
             "conversation_id": first["conversation_id"],
             "tool_calls": tool_calls,
             "citations": citations,
+            "answer_text": first["answer_text"],
         }
     conversation_id = first["conversation_id"]
     if not clarification_received or not conversation_id:
@@ -445,6 +472,7 @@ def _answer(client, question, args, *, collect_only=False):
             "conversation_id": conversation_id,
             "tool_calls": tool_calls,
             "citations": citations,
+            "answer_text": first["answer_text"],
         }
     if collect_only:
         return {
@@ -458,6 +486,7 @@ def _answer(client, question, args, *, collect_only=False):
             "conversation_id": conversation_id,
             "tool_calls": tool_calls,
             "citations": citations,
+            "answer_text": first["answer_text"],
         }
     second = _ask(
         client,
@@ -479,6 +508,7 @@ def _answer(client, question, args, *, collect_only=False):
         "conversation_id": conversation_id,
         "tool_calls": tool_calls,
         "citations": citations + second["citations"],
+        "answer_text": second["answer_text"],
     }
 
 
@@ -1353,6 +1383,11 @@ def evaluate(args, *, client=None, questions=None):
                     "conversation_id": answer["conversation_id"],
                     "tool_calls": answer["tool_calls"],
                     "citations": answer["citations"],
+                    **(
+                        {"answer_text": answer["answer_text"]}
+                        if getattr(args, "retrieval_mode", None)
+                        else {}
+                    ),
                     "tool_call_sequence": [
                         call["name"] for call in answer["tool_calls"]
                     ],

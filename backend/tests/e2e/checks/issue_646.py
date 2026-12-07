@@ -18,6 +18,7 @@ MODEL = "issue-646-model"
 QUESTION = "我们现在一共有多少笔交易订单？"
 SQL = "SELECT COUNT(DISTINCT id) AS order_count FROM shop.orders"
 PASSAGE = "document:operations/products.md#chunk-2"
+METRIC = "metric:i646-order-count"
 SETTINGS = "/api/v1/projects/default/retrieval"
 
 
@@ -30,9 +31,12 @@ def _model_response(request):
         message["content"] for message in messages if message["role"] == "tool"
     ]
     if tool_results:
-        found = PASSAGE in json.dumps(tool_results, ensure_ascii=False)
+        evidence = json.dumps(tool_results, ensure_ascii=False)
+        found = PASSAGE in evidence
         is_sql = QUESTION in json.dumps(question, ensure_ascii=False)
         text = f"证据：{PASSAGE}" if found else "缺少文档证据。"
+        if METRIC in evidence:
+            text += f"\n指标：{METRIC}"
         if found and is_sql:
             text += f"\n```sql\n{SQL}\n```"
         delta = {"role": "assistant", "content": text}
@@ -47,22 +51,25 @@ def _model_response(request):
             "role": "assistant",
             "tool_calls": [
                 {
-                    "id": "call_issue646_search",
-                    "index": 0,
+                    "id": f"call_issue646_search_{index}",
+                    "index": index,
                     "type": "function",
                     "function": {
                         "name": search,
-                        "arguments": json.dumps(
-                            {
-                                "query": "商品以什么编号进行识别",
-                                "scope": "docs",
-                                "category": "operations",
-                                "top_k": 20,
-                            },
-                            ensure_ascii=False,
-                        ),
+                        "arguments": json.dumps(arguments, ensure_ascii=False),
                     },
                 }
+                for index, arguments in enumerate(
+                    (
+                        {
+                            "query": "商品以什么编号进行识别",
+                            "scope": "docs",
+                            "category": "operations",
+                            "top_k": 20,
+                        },
+                        {"query": "订单去重计数", "scope": "metrics", "top_k": 5},
+                    )
+                )
             ],
         }
         finish = "tool_calls"
@@ -195,7 +202,7 @@ def _publish_sql_fixture(ctx):
     partition["partition"] = False
     fields_path.write_text(json.dumps(fields, ensure_ascii=False), encoding="utf-8")
     metric = {
-        "ref": "metric:i646-order-count",
+        "ref": METRIC,
         "name": "订单去重计数",
         "dialect": "hive",
         "expression": "COUNT(DISTINCT id)",
@@ -227,12 +234,44 @@ def check_paired_retrieval(ctx):
         },
     ).raise_for_status()
     before = [ctx.rest.get(path).json() for path in (SETTINGS, SETTINGS + "/history")]
-    denied = ctx.rest.post(
-        "/api/v1/conversations/ask",
-        json={"question": QUESTION, "project": "default", "agent": "pi"},
-        headers={"X-Dataagent-Eval-Retrieval-Mode": "structured"},
+    ask = {"question": QUESTION, "project": "default", "agent": "pi"}
+    sample_headers = {"X-Dataagent-Eval-Retrieval-Mode": "structured"}
+    assert (
+        ctx.rest.post(
+            "/api/v1/conversations/ask", json=ask, headers=sample_headers
+        ).status_code
+        == 403
     )
-    assert denied.status_code == 403, denied.text
+    for bound in (None, ctx.generation, generation):
+        issued = ctx.rest.post(
+            "/api/v1/eval-tokens", json={"project_id": "default", "generation": bound}
+        )
+        issued.raise_for_status()
+        token = issued.json()["token"]
+        headers = {**sample_headers, "X-Dataagent-Eval-Token": token}
+        try:
+            if bound is None:
+                denied = ctx.rest.post(
+                    "/api/v1/conversations/ask", json=ask, headers=headers
+                )
+                assert denied.status_code == 403, denied.text
+            elif bound != generation:
+                denied = ctx.rest.post(
+                    "/api/v1/queries/plan",
+                    params={"project": "default"},
+                    json={"sql": SQL},
+                    headers=headers,
+                )
+                assert denied.status_code == 409, denied.text
+                assert (
+                    denied.json()["detail"]["code"] == "evaluation_generation_changed"
+                )
+        finally:
+            ctx.rest.post(
+                "/api/v1/eval-tokens/revoke", json={"token": token}
+            ).raise_for_status()
+        denied = ctx.rest.post("/api/v1/conversations/ask", json=ask, headers=headers)
+        assert denied.status_code == 403, denied.text
 
     suite = Path(__file__).resolve().parents[4] / "eval/demo"
     report_dir = ctx.config.scratch / f"reports-{ctx.config.generation}"
@@ -299,6 +338,24 @@ def check_paired_retrieval(ctx):
     assert comparison["deltas_pp"] == {"pass_rate": -100, "clarification_rate": 0}
     assert (
         first["modes"]["hybrid"]["paired_metrics"]["citation_sources"]["document"][
+            "numerator"
+        ]
+        == 6
+    )
+    assert (
+        first["modes"]["docs"]["paired_metrics"]["citation_sources"]["metric"][
+            "numerator"
+        ]
+        == 0
+    )
+    assert (
+        first["modes"]["hybrid"]["paired_metrics"]["citation_sources"]["metric"][
+            "numerator"
+        ]
+        == 6
+    )
+    assert (
+        first["modes"]["structured"]["paired_metrics"]["citation_sources"]["metric"][
             "numerator"
         ]
         == 6

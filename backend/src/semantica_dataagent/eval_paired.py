@@ -18,8 +18,8 @@ from .eval_exec import (
     evaluate,
 )
 from .mcp_context import EVAL_MODE_HEADER
+from .project_context import RETRIEVAL_MODES
 
-MODES = ("docs", "hybrid", "structured")
 CITATION_TYPES = ("concept", "metric", "document", "other")
 # The approved non-target document annotations from eval/demo (including the
 # question texts and passage evidence). A different file with reused IDs is
@@ -86,6 +86,7 @@ def _passage_entries(client, docs, args):
                     else "uncomparable",
                     "accepted_citations": matching,
                     "citations": answer["citations"],
+                    "answer_text": answer["answer_text"],
                     "sql": answer["sql"],
                     "clarification_received": answer["clarification"],
                     "tool_calls": answer["tool_calls"],
@@ -101,6 +102,7 @@ def _passage_entries(client, docs, args):
                     passage.to_dict() for passage in question.acceptable_passages
                 ],
                 "scored": bool(gold),
+                "scoring": "citation_ref_match",
                 "result": result,
                 "comparable_runs": comparable_runs,
                 "runs": runs,
@@ -195,9 +197,20 @@ def _comparison(before, after):
         )
         for key in ("pass_rate", "clarification_rate")
     }
+    thresholds = {"pass_rate_min": -1.0, "clarification_rate_max": 2.0}
+    pass_delta = deltas["pass_rate"]
+    clarification_delta = deltas["clarification_rate"]
     return {
         "deltas_pp": deltas,
-        "thresholds_pp": {"pass_rate_min": -1.0, "clarification_rate_max": 2.0},
+        "thresholds_pp": thresholds,
+        "thresholds_met": {
+            "pass_rate": None
+            if pass_delta is None
+            else pass_delta >= thresholds["pass_rate_min"],
+            "clarification_rate": None
+            if clarification_delta is None
+            else clarification_delta <= thresholds["clarification_rate_max"],
+        },
         "zero_regression": {
             "definition": "基线组通过的所有题，候选组须继续通过",
             "baseline_pass_ids": baseline_ids,
@@ -283,6 +296,7 @@ def run_paired(args):
         raise SystemExit("检索模式采样需要 --generation")
     if args.skip_reference or args.collect_unconfirmed:
         raise SystemExit("检索模式采样需要确认题和参考 SQL")
+    args.split = args.split or "holdout"
     if args.repeat is None:
         args.repeat = 3
     if args.repeat < 1:
@@ -328,7 +342,9 @@ def run_paired(args):
         raise SystemExit("--only 包含未知题号")
     sql_enabled = not selected or bool(sql_selected)
     args.only = ",".join(sorted(sql_selected)) if selected else None
-    modes = MODES if args.retrieval_mode == "paired" else (args.retrieval_mode,)
+    modes = (
+        RETRIEVAL_MODES if args.retrieval_mode == "paired" else (args.retrieval_mode,)
+    )
     sql_count = sum(
         question.answer_confirmed
         and (args.split == "all" or question.split == args.split)
