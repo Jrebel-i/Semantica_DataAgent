@@ -426,6 +426,55 @@ def _columns(tree, aliases: dict[str, str]) -> set[tuple[str | None, str]]:
     return found
 
 
+def extract_tables_and_fields(
+    sql: str, dialect: str = "hive"
+) -> tuple[list[str], list[str]]:
+    """Extract referenced tables and columns (or table.*) from a SQL query via sqlglot."""
+    dialect_name = dialect.lower() if dialect else "hive"
+    if dialect_name not in DIALECTS:
+        dialect_name = "hive"
+    try:
+        tree = sqlglot.parse_one(sql, read=dialect_name)
+    except (sqlglot.errors.SqlglotError, ValueError) as exc:
+        raise ValueError(f"Invalid reference_sql: {exc}") from None
+    if tree is None:
+        raise ValueError("reference_sql cannot be empty")
+    cte_names = {
+        cte.alias_or_name.lower()
+        for cte in tree.find_all(exp.CTE)
+        if getattr(cte, "alias_or_name", None)
+    }
+    _, aliases = _table_aliases(tree)
+    ordered_tables: list[str] = []
+    for table in tree.find_all(exp.Table):
+        if not table.name:
+            continue
+        full = ".".join(
+            part for part in (table.catalog, table.db, table.name) if part
+        ).lower()
+        if full in cte_names and not table.db:
+            continue
+        if full not in ordered_tables:
+            ordered_tables.append(full)
+    # Remove CTE aliases from alias map so fields qualify cleanly against real tables.
+    real_aliases = {k: v for k, v in aliases.items() if v not in cte_names}
+    ordered_fields: list[str] = []
+    for owner, name in sorted(
+        _columns(tree, real_aliases), key=lambda item: (item[0] or "", item[1])
+    ):
+        if owner in cte_names:
+            continue
+        resolved_owner = owner or (
+            ordered_tables[0] if len(ordered_tables) == 1 else None
+        )
+        qualified = f"{resolved_owner}.{name}" if resolved_owner else name
+        if qualified not in ordered_fields:
+            ordered_fields.append(qualified)
+    if not ordered_fields and ordered_tables:
+        ordered_fields = [f"{table}.*" for table in ordered_tables]
+    return ordered_tables, ordered_fields
+
+
 def _filter_requirements(tree) -> list[tuple]:
     _, aliases = _table_aliases(tree)
     clauses = list(tree.find_all(exp.Where)) + list(tree.find_all(exp.Having))

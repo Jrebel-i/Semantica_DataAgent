@@ -39,7 +39,7 @@ from .db import (
     sessions,
 )
 from .discovery_filters import DiscoveryFilterConfigError
-from .eval_questions import extract_tables_and_fields
+from .eval import extract_tables_and_fields
 from .markdown import doc_ref
 from .semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
