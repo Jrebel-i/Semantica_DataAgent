@@ -76,3 +76,69 @@ def test_l1_edit_changes_effective_version_only(tmp_path, monkeypatch):
     assert json.dumps(build("人工复核"), sort_keys=True) == json.dumps(
         third, sort_keys=True
     )
+
+
+def test_overlay_records_winner_and_inherited_candidate(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "semantica_dataagent.semantic_overrides._load_legacy_sqlite_comments",
+        lambda _: ({}, {}),
+    )
+    write(tmp_path, DATASET, {"table": TABLE, "fields": [FIELD]})
+    write(
+        tmp_path,
+        "overrides/semantic_overrides.yaml",
+        {
+            "version": 1,
+            "fields": {
+                "shop.orders.id": {
+                    "database": "shop",
+                    "table": "orders",
+                    "name": "id",
+                    "comment": "人工确认",
+                },
+                "shop.orders.gone": {
+                    "database": "shop",
+                    "table": "orders",
+                    "name": "gone",
+                    "comment": "已删除字段",
+                },
+            },
+        },
+    )
+    records = CanonicalAdapter().read(tmp_path, {}).records
+    result = apply_overrides_detailed(records, source_dir=tmp_path)
+    inherited = {
+        "origin": "md",
+        "layer": "L0a",
+        "verified": False,
+        "confidence": None,
+        "derived_from": [],
+        "evidence_refs": [],
+    }
+    approved = {**inherited, "origin": "human", "layer": "L1", "verified": True}
+    assert [
+        record.model_dump(mode="json")
+        for record in getattr(result, "adjudications", ())
+    ] == [
+        {
+            "fact_ref": "field:shop.orders.gone",
+            "attribute": "comment",
+            "stage": "build",
+            "build_id": None,
+            "candidates": [{"id": "override", "value": None, "provenance": None}],
+            "winners": [],
+            "rejected_reasons": {"override": "Field shop.orders.gone not found"},
+        },
+        {
+            "fact_ref": "field:shop.orders.id",
+            "attribute": "comment",
+            "stage": "build",
+            "build_id": None,
+            "candidates": [
+                {"id": "source", "value": FIELD["comment"], "provenance": inherited},
+                {"id": "override", "value": "人工确认", "provenance": approved},
+            ],
+            "winners": ["override"],
+            "rejected_reasons": {"source": "Superseded by the effective override"},
+        },
+    ]

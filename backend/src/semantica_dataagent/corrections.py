@@ -24,8 +24,10 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, ValidationInfo, field_validator, model_validator
 from sqlalchemy import and_, case, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import object_session
 
 from . import auto_build, knowledge, markdown, project_context, proposal_suppression
+from .adjudications import Adjudication, Candidate, current_build, override_fact_ref
 from .api_time import UtcDatetime
 from .auth import Requester
 from .auth import current_requester as rest_requester
@@ -64,6 +66,7 @@ from .project_api import (
     project_scope,
 )
 from .project_context import add_queued_build
+from .refs import bounded_ref
 from .semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
     GateReport,
@@ -2375,6 +2378,39 @@ def _needs_review(row: CorrectionProposal, reason: str) -> ProposalView:
     row.reviewer_name = None
     report = json.loads(row.gate_report or "{}")
     report["approval_conflict"] = reason
+    db = object_session(row)
+    build = current_build(db, row.project_id) if db is not None else None
+    patch = (
+        json.loads(row.structured_patch)
+        if row.structured_patch
+        else legacy_target_to_patch(row.target, row.patch)
+    )
+    targets = []
+    for section, kind in (
+        ("tables", "table"),
+        ("fields", "field"),
+        ("metrics", "metric"),
+        ("concepts", "concept"),
+        ("relationships", "relationship"),
+    ):
+        for key, entry in (patch or {}).get(section, {}).items():
+            ref = override_fact_ref(kind, key, entry)
+            targets.append((ref, "comment" if "comment" in entry else "$entry"))
+    if not targets:
+        targets.append((bounded_ref(row.target), "$entry"))
+    candidate_id = f"proposal:{row.id}"
+    report["adjudications"] = [
+        Adjudication(
+            fact_ref=ref,
+            attribute=attribute,
+            candidates=[Candidate(id=candidate_id)],
+            winners=[],
+            rejected_reasons={candidate_id: reason},
+            build_id=build.id if build else None,
+            stage="approval",
+        ).model_dump(mode="json")
+        for ref, attribute in targets
+    ]
     row.gate_report = json.dumps(report, ensure_ascii=False)
     return ProposalView.model_validate(row)
 
