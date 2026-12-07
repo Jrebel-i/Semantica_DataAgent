@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/api/v1/adjudications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Adjudications */
+        get: operations["adjudications_api_v1_adjudications_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/roles": {
         parameters: {
             query?: never;
@@ -2471,6 +2488,28 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** Adjudication */
+        Adjudication: {
+            /** Attribute */
+            attribute: string;
+            /** Build Id */
+            build_id: number | null;
+            /** Candidates */
+            candidates: components["schemas"]["Candidate"][];
+            /** Fact Ref */
+            fact_ref: string;
+            /** Rejected Reasons */
+            rejected_reasons: {
+                [key: string]: string;
+            };
+            /**
+             * Stage
+             * @enum {string}
+             */
+            stage: "build" | "approval" | "tier3";
+            /** Winners */
+            winners: string[];
+        };
         /** AdminUserCreate */
         AdminUserCreate: {
             /** Name */
@@ -2848,6 +2887,30 @@ export interface components {
             /** System Default Profile Id */
             system_default_profile_id: string | null;
         };
+        /** AttributeProvenance */
+        AttributeProvenance: {
+            /** Confidence */
+            confidence?: number | null;
+            /** Derived From */
+            derived_from?: string[];
+            /** Evidence Refs */
+            evidence_refs?: string[];
+            /**
+             * Layer
+             * @enum {string}
+             */
+            layer: "L0a" | "L0b" | "L1" | "L2";
+            /**
+             * Origin
+             * @enum {string}
+             */
+            origin: "dtb" | "md" | "human" | "llm";
+            /**
+             * Verified
+             * @default false
+             */
+            verified: boolean;
+        };
         /** AuthStatusView */
         AuthStatusView: {
             /** Dingtalk Enabled */
@@ -3007,6 +3070,13 @@ export interface components {
             status: "queued" | "running" | "succeeded" | "failed" | "cancelled";
             /** Triggered By */
             triggered_by: string | null;
+        };
+        /** Candidate */
+        Candidate: {
+            /** Id */
+            id: string;
+            provenance?: components["schemas"]["AttributeProvenance"] | null;
+            value?: components["schemas"]["JsonValue"];
         };
         /** CardinalityBatch */
         CardinalityBatch: {
@@ -4173,6 +4243,13 @@ export interface components {
             /** Upstream */
             upstream: string;
         };
+        /** EntryFingerprints */
+        EntryFingerprints: {
+            /** Entry Effective Version */
+            entry_effective_version: string;
+            /** L0B Inference Fingerprint */
+            l0b_inference_fingerprint: string;
+        };
         /** EvalQuestionCreate */
         EvalQuestionCreate: {
             /**
@@ -4614,6 +4691,7 @@ export interface components {
             dimension_too_many?: boolean | null;
             /** Display Name */
             display_name?: string | null;
+            fingerprints?: components["schemas"]["EntryFingerprints"] | null;
             /** Instructions */
             instructions?: string | null;
             /** Name */
@@ -4622,6 +4700,10 @@ export interface components {
             origin?: ("dtb" | "md" | "human" | "llm") | null;
             /** Partition */
             partition: boolean;
+            /** @description Source layer and evidence by attribute name. */
+            provenance?: components["schemas"]["Provenance"] | null;
+            /** Ref */
+            ref?: string | null;
             /** Synonyms */
             synonyms?: string[] | null;
             /** Type */
@@ -4915,6 +4997,7 @@ export interface components {
              */
             updated_at: string;
         };
+        JsonValue: unknown;
         /** McpServiceAccountCreate */
         McpServiceAccountCreate: {
             /** Name */
@@ -5530,6 +5613,13 @@ export interface components {
              * @default document
              */
             target_kind: string;
+        };
+        /** Provenance */
+        Provenance: {
+            /** Attributes */
+            attributes: {
+                [key: string]: components["schemas"]["AttributeProvenance"];
+            };
         };
         /** ProvenanceApproval */
         ProvenanceApproval: {
@@ -6707,6 +6797,38 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    adjudications_api_v1_adjudications_get: {
+        parameters: {
+            query: {
+                fact_ref: string;
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Adjudication"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_roles_api_v1_admin_roles_get: {
         parameters: {
             query?: never;

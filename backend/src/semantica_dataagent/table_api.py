@@ -10,18 +10,36 @@ from pydantic import (
     Field,
     SerializerFunctionWrapHandler,
     model_serializer,
+    model_validator,
 )
 
 from . import knowledge, project_context
+from .adjudications import Adjudication, read_adjudications
 from .auth import Requester, current_requester
+from .db import sessions
 from .project_api import project_permission_scope
 from .project_context import DEFAULT_PROJECT_ID, ProjectContext
+from .provenance import (
+    EntryFingerprints,
+    Provenance,
+    attribute_sources,
+    read_graph_provenance,
+)
 from .semantic_overrides import StructureProvenance
 
 router = APIRouter()
 
 
 class FieldView(StructureProvenance):
+    ref: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    provenance: Provenance | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+        description="Source layer and evidence by attribute name.",
+    )
+    fingerprints: EntryFingerprints | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     name: str
     display_name: str | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -38,6 +56,23 @@ class FieldView(StructureProvenance):
     dimension_count: int | None = None
     dimension_too_many: bool | None = None
     dimension_samples: list[str] | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _attribute_sources(cls, value):
+        if not isinstance(value, dict):
+            return value
+        field = read_graph_provenance(value)
+        if "provenance" not in field and field.get("origin"):
+            # Builds published before the attribute extension only stored entity sources.
+            observable = {"class", "origin", "verified_by_human", *cls.model_fields}
+            legacy = {
+                key: value
+                for key, value in field.items()
+                if key in observable and key != "ref"
+            }
+            field["provenance"] = {"attributes": attribute_sources("field", legacy)}
+        return field
 
 
 class _OmitOptionalResponseFields(BaseModel):
@@ -122,6 +157,17 @@ class TableView(_OmitOptionalResponseFields, StructureProvenance):
     fields: list[FieldView]
     documents: list[DocumentLink | DocumentEvidence]
     relationships: list[RelationshipLink] | None = None
+
+
+@router.get("/api/v1/adjudications", response_model=list[Adjudication])
+def adjudications(
+    context: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.read"))
+    ],
+    fact_ref: Annotated[str, Query(min_length=1)],
+):
+    with sessions()() as db:
+        return read_adjudications(db, context.project_id, context.generation, fact_ref)
 
 
 @router.get("/api/v1/tables", response_model=list[TableView | TableSummary])

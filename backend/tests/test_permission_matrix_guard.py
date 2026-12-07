@@ -211,6 +211,7 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
         "/api/v1/projects/{project_id}/evolution/runs/{run_id}",
     ): "project:evolution.manage",
     # Knowledge read, browse, search, builds, source uploads, corrections, gaps, historical tickets, eval questions
+    ("GET", "/api/v1/adjudications"): "project:knowledge.read",
     ("GET", "/api/v1/tables"): "project:knowledge.read",
     ("GET", "/api/v1/tables/{database}/{table}"): "project:knowledge.read",
     ("GET", "/api/v1/table-lineage"): "project:knowledge.read",
