@@ -1,5 +1,8 @@
 """REST list contract checks for issue #713."""
 
+import base64
+import json
+
 pytest_plugins = ["test_api"]
 
 TABLES = "/api/v1/tables"
@@ -85,6 +88,26 @@ def test_tables_cursor_rejects_changed_scope_and_invalid_values(client, monkeypa
     assert first.status_code == 200, first.text
     cursor = first.json()["next_cursor"]
     assert cursor
+
+    repeated = http.get(
+        TABLES, params={"page_size": 5, "cursor": cursor}, headers=headers
+    )
+    assert repeated.status_code == 200, repeated.text
+    assert (
+        repeated.json()
+        == http.get(
+            TABLES, params={"page_size": 5, "cursor": cursor}, headers=headers
+        ).json()
+    )
+
+    raw = json.loads(
+        base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+    )
+    raw["generation"] = "another-generation"
+    forged = base64.urlsafe_b64encode(json.dumps(raw).encode()).decode().rstrip("=")
+    assert (
+        http.get(TABLES, params={"cursor": forged}, headers=headers).status_code == 422
+    )
 
     changed = http.get(
         TABLES,
