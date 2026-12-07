@@ -695,7 +695,12 @@ class RetrievalForbidden(ValueError):
 def parse_structured_categories(raw: str | None) -> frozenset[str]:
     if not raw:
         return frozenset()
-    categories = json.loads(raw)
+    try:
+        categories = json.loads(raw)
+    except json.JSONDecodeError:
+        raise ValueError(
+            "structured_categories must be a JSON array of category names"
+        ) from None
     if not isinstance(categories, list) or any(
         not isinstance(category, str) or not category.strip() for category in categories
     ):
