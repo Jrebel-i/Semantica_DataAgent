@@ -778,7 +778,9 @@ def test_frozen_repository_allows_build_retry(freeze_env, monkeypatch):
     assert matrix["build"]["error"] == "candidate build failed"
 
 
-def test_cli_convert_entry_is_guarded_but_ossie_output_is_allowed(freeze_env):
+def test_cli_convert_entry_is_guarded_but_ossie_output_is_allowed(
+    freeze_env, monkeypatch
+):
     from semantica_dataagent import source_freeze
     from semantica_dataagent.dtb_ossie import DtbOssieResult, write_dtb_ossie_output
 
@@ -821,6 +823,7 @@ def test_cli_convert_entry_is_guarded_but_ossie_output_is_allowed(freeze_env):
     assert subdir_info.value.detail["paths"] == [
         "knowledge/sales/ossie/subdir_model.yaml"
     ]
+    assert not (root / "knowledge" / "sales" / "ossie").exists()
 
     assert _unfreeze(client, headers, "sales").status_code == 200
     unfrozen = write_dtb_ossie_output(
@@ -830,6 +833,15 @@ def test_cli_convert_entry_is_guarded_but_ossie_output_is_allowed(freeze_env):
         model_name="subdir_model",
     )
     assert unfrozen["ossie"].is_file()
+
+    monkeypatch.chdir(root.parent)
+    relative = write_dtb_ossie_output(result, Path("standalone-output"))
+    assert (
+        relative["ossie"].resolve()
+        == (
+            root.parent / "standalone-output" / "ossie" / "dtb_semantic_model.yaml"
+        ).resolve()
+    )
 
 
 def test_interrupted_freeze_leaves_no_half_record(freeze_env, monkeypatch):

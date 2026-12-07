@@ -1401,7 +1401,6 @@ def write_dtb_ossie_output(
     out_root = Path(output_dir)
     if out_root.is_symlink():
         raise ValueError("output_dir cannot be a symlink")
-    out_root.mkdir(parents=True, exist_ok=True)
     out_resolved = out_root.resolve()
 
     rel_ossie = safe_name(ossie_path)
@@ -1437,6 +1436,7 @@ def write_dtb_ossie_output(
         Path(target).resolve().relative_to(guard_root) for target in guard_targets
     ]
     guard_source_paths(guard_root, guard_paths, operation="convert_dtb_ossie")
+    out_root.mkdir(parents=True, exist_ok=True)
     write_ossie_file(ossie_target, result.ossie_content)
 
     written: dict[str, Path] = {"ossie": ossie_target}
