@@ -219,3 +219,87 @@ def test_skill_discovery_only_in_docs_and_hybrid(project_type):
     assert "read_category_index" not in structured
     assert "evidence_token" in structured
     assert "section_ref" in structured
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "orders",
+        '["orders"',
+        '"orders"',
+        '{"orders": true}',
+        "[1]",
+        "[null]",
+        '[""]',
+        '["  "]',
+    ],
+)
+def test_parse_structured_categories_rejects_non_category_arrays(raw):
+    with pytest.raises(
+        ValueError,
+        match="^structured_categories must be a JSON array of category names$",
+    ):
+        project_context.parse_structured_categories(raw)
+
+
+def test_parse_structured_categories_accepts_a_json_array_string():
+    assert project_context.parse_structured_categories('["orders", "in"]') == frozenset(
+        {"orders", "in"}
+    )
+
+
+def test_parse_coverage_threshold_rejects_non_number_with_friendly_error():
+    with pytest.raises(
+        ValueError,
+        match="^structured_coverage_threshold must be a number from 0 to 1$",
+    ):
+        project_context.parse_coverage_threshold("not-a-number")
+
+
+@pytest.fixture
+def settings_client(tmp_path, monkeypatch):
+    from cryptography.fernet import Fernet
+    from fastapi.testclient import TestClient
+
+    from semantica_dataagent.app import app
+    from semantica_dataagent.cli import initialize
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "retrieval-modes.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    token = initialize()
+    with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
+        yield client
+
+
+@pytest.mark.parametrize(
+    ("key", "value", "detail"),
+    [
+        (
+            "structured_categories",
+            "orders",
+            "structured_categories must be a JSON array of category names",
+        ),
+        (
+            "structured_coverage_threshold",
+            "not-a-number",
+            "structured_coverage_threshold must be a number from 0 to 1",
+        ),
+    ],
+)
+def test_retrieval_settings_reject_bare_values_with_friendly_422(
+    settings_client, key, value, detail
+):
+    response = settings_client.put(
+        "/api/v1/projects/default/retrieval", json={key: value}
+    )
+    assert response.status_code == 422
+    assert response.json() == {"detail": detail}
+
+
+def test_retrieval_settings_accept_structured_categories_array(settings_client):
+    response = settings_client.put(
+        "/api/v1/projects/default/retrieval",
+        json={"structured_categories": '["orders"]'},
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["settings"]["structured_categories"] == '["orders"]'
