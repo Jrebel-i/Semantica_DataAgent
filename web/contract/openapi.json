@@ -11750,6 +11750,45 @@
         "title": "TableLineageView",
         "type": "object"
       },
+      "TablePage": {
+        "properties": {
+          "items": {
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/TableView"
+                },
+                {
+                  "$ref": "#/components/schemas/TableSummary"
+                }
+              ]
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "TablePage",
+        "type": "object"
+      },
       "TableSummary": {
         "properties": {
           "catalog": {
@@ -14256,6 +14295,27 @@
           },
           {
             "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "active",
+                    "stale",
+                    "pending_analysis"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "in": "query",
             "name": "page",
             "required": false,
             "schema": {
@@ -15220,6 +15280,34 @@
                 }
               ],
               "title": "Source"
+            }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "pending",
+                    "applying",
+                    "approved",
+                    "auto_applied",
+                    "needs_review",
+                    "rejected",
+                    "reverted",
+                    "reverting",
+                    "cancelled",
+                    "stale"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
             }
           },
           {
@@ -22282,6 +22370,50 @@
           },
           {
             "in": "query",
+            "name": "page_size",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maximum": 500,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Page Size"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          },
+          {
+            "in": "query",
+            "name": "exact",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Exact",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "project",
             "required": false,
             "schema": {
@@ -22302,18 +22434,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/components/schemas/TableView"
+                  "anyOf": [
+                    {
+                      "items": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/TableView"
+                          },
+                          {
+                            "$ref": "#/components/schemas/TableSummary"
+                          }
+                        ]
                       },
-                      {
-                        "$ref": "#/components/schemas/TableSummary"
-                      }
-                    ]
-                  },
-                  "title": "Response Tables Api V1 Tables Get",
-                  "type": "array"
+                      "type": "array"
+                    },
+                    {
+                      "$ref": "#/components/schemas/TablePage"
+                    }
+                  ],
+                  "title": "Response Tables Api V1 Tables Get"
                 }
               }
             },
