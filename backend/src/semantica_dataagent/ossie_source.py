@@ -215,7 +215,9 @@ def _decode_legacy_extensions(extensions: list[Any]) -> list[Any]:
         raw_data = ext_copy.get("data")
         if isinstance(raw_data, str):
             try:
-                parsed = json.loads(raw_data)
+                parsed = json.loads(
+                    raw_data, object_pairs_hook=_reject_duplicate_json_keys
+                )
             except json.JSONDecodeError as exc:
                 raise ValueError(
                     f"Invalid JSON string in extension data: {exc}"
@@ -224,7 +226,7 @@ def _decode_legacy_extensions(extensions: list[Any]) -> list[Any]:
                 raise ValueError(  # noqa: TRY004 - file contents, not an argument type
                     "Extension data JSON string must decode to an object"
                 )
-            ext_copy["data"] = parsed
+            ext_copy["data"] = _copy_json_object(parsed, "Extension data")
         normalized.append(ext_copy)
     return normalized
 
@@ -252,6 +254,19 @@ def _normalize_dialects(model: dict[str, Any]) -> None:
                 expression["nonportable_dialects"] = expression.pop("dialects")
 
 
+def _copy_json_object(value: dict[str, Any], context: str) -> dict[str, Any]:
+    """Copy an exchange object while rejecting values that cannot round-trip through JSON."""
+    try:
+        document = json.loads(json.dumps(value, ensure_ascii=False, allow_nan=False))
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ValueError(f"{context}: Ossie document must contain JSON values") from exc
+    if document != value:
+        raise ValueError(
+            f"{context}: Ossie document must contain JSON values and string keys"
+        )
+    return document
+
+
 def _normalize_and_validate_model(raw_obj: Any, source_rel: str) -> dict[str, Any]:
     if isinstance(raw_obj, list):
         raise ValueError(  # noqa: TRY004 - file contents, not an argument type
@@ -265,17 +280,7 @@ def _normalize_and_validate_model(raw_obj: Any, source_rel: str) -> dict[str, An
         raise ValueError(
             f"{source_rel}: Multi-model Ossie files are not supported; split each semantic model into its own file"
         )
-    try:
-        document = json.loads(json.dumps(raw_obj, ensure_ascii=False, allow_nan=False))
-    except (TypeError, ValueError, RecursionError) as exc:
-        raise ValueError(
-            f"{source_rel}: Ossie document must contain JSON values"
-        ) from exc
-    if document != raw_obj:
-        raise ValueError(
-            f"{source_rel}: Ossie document must contain JSON values and string keys"
-        )
-    model, wrapped = _unwrap_model(document, source_rel)
+    model, wrapped = _unwrap_model(_copy_json_object(raw_obj, source_rel), source_rel)
     kind = _document_kind(model)
     if kind != "semantic":
         if kind == "ontology" and isinstance(model.get("ontology_mappings"), list):
@@ -1155,10 +1160,7 @@ class OssieAdapter:
     }
 
     @staticmethod
-    def _decode_document(
-        path: Path, raw: bytes, label: str, *, stored: bool
-    ) -> dict[str, Any]:
-        document = _load_raw_document(path, raw)
+    def _decode_document(document: Any, label: str, *, stored: bool) -> dict[str, Any]:
         if stored:
             try:
                 _model_validator("knowledge").validate(document)
@@ -1177,7 +1179,8 @@ class OssieAdapter:
         stored = (
             path.parent.parts[-len(OSSIE_MODEL_ROOT.parts) :] == OSSIE_MODEL_ROOT.parts
         )
-        return self._decode_document(path, path.read_bytes(), str(path), stored=stored)
+        document = _load_raw_document(path, path.read_bytes())
+        return self._decode_document(document, str(path), stored=stored)
 
     def write_model(self, directory: Path, key: str, document: dict[str, Any]) -> Path:
         """Atomically persist one normalized exchange document to its owned model/ slot."""
@@ -1204,13 +1207,20 @@ class OssieAdapter:
             )
         with preview_repository(directory):
             target = safe(directory, relative_path)
+            if target.exists():
+                self.read_document(target)
             write_ossie_file(target, content)
         return target
 
     def owned_paths(self, parameters: dict) -> tuple[str, ...]:
         """Return relative subdirectories owned by this adapter."""
+        from .plugins import OSSIE_MODEL_ROOT
+
         raw = parameters.get("path", "ossie")
-        return (raw,) if isinstance(raw, str) and raw else ()
+        if not isinstance(raw, str) or not raw:
+            return ()
+        carrier = OSSIE_MODEL_ROOT.as_posix()
+        return (carrier, "ossie") if raw == carrier else (raw, carrier)
 
     def read(self, directory: Path, parameters: dict) -> ReadResult:
         """Parse, validate and split Ossie models into canonical records."""
@@ -1223,12 +1233,17 @@ class OssieAdapter:
 
         rel_root = safe_name(parameters.get("path", "ossie"))
         root = safe(base, rel_root)
-        stored = rel_root.parts == OSSIE_MODEL_ROOT.parts
-        derived_root = "ossie" if stored else rel_root.as_posix()
+        carrier_root = safe(base, OSSIE_MODEL_ROOT)
+        carrier_only = root == carrier_root
+        derived_root = "ossie" if carrier_only else rel_root.as_posix()
         category = category_path(parameters.get("category", "ossie")).as_posix()
         strip_catalog = bool(parameters.get("strip_catalog", False))
 
-        model_files = _collect_model_files(base, rel_root)
+        stored_files = _collect_model_files(base, OSSIE_MODEL_ROOT)
+        raw_files = [] if carrier_only else _collect_model_files(base, rel_root)
+        model_files = [(path, True) for path in stored_files] + [
+            (path, False) for path in raw_files
+        ]
         hashes: dict[str, str] = {}
         stats: Counter[str] = Counter(concepts=0, metric_definitions=0)
         if not model_files:
@@ -1242,39 +1257,54 @@ class OssieAdapter:
         linked_concepts: dict[str, Record] = {}
         doc_records: list[Record] = []
         index_entries: list[dict[str, str]] = []
-        seen_models: dict[str, tuple[str | None, str]] = {}
+        seen_models: dict[tuple[bool, str], tuple[str | None, str]] = {}
         used_doc_stems: set[str] = set()
         model_source_files: list[str] = []
 
-        for file_path in model_files:
+        for file_path, stored in model_files:
             rel_file = file_path.relative_to(base).as_posix()
-            instance_id = _ossie_instance_id(file_path, root)
+            instance_id = None if stored else _ossie_instance_id(file_path, root)
             raw = file_path.read_bytes()
-            hashes[rel_file] = hashlib.sha256(raw).hexdigest()
             try:
-                if stored and (file_path.parent != root or file_path.suffix != ".yaml"):
-                    raise ValueError(f"{rel_file}: Invalid Ossie model carrier path")
-                model = self._decode_document(file_path, raw, rel_file, stored=stored)
+                document = _load_raw_document(file_path, raw)
+                if stored:
+                    if file_path.parent != carrier_root or file_path.suffix != ".yaml":
+                        raise ValueError(
+                            f"{rel_file}: Invalid Ossie model carrier path"
+                        )
+                    if (
+                        isinstance(document, dict)
+                        and "rules" in document
+                        and "ossie_document" not in document
+                    ):
+                        # Keep existing T3 rule aggregates under canonical ownership.
+                        continue
+                model = self._decode_document(document, rel_file, stored=stored)
             except ValueError as exc:
                 if str(exc).startswith(f"{rel_file}:"):
                     raise
                 raise ValueError(f"{rel_file}: {exc}") from exc
 
+            hashes[rel_file] = hashlib.sha256(raw).hexdigest()
             kind = _document_kind(model)
             if kind != "semantic":
                 stats[f"{kind}_documents"] += 1
                 continue
 
             model_name = model["name"]
-            if model_name in seen_models:
-                prev_inst, prev_file = seen_models[model_name]
+            identity = (stored, model_name)
+            if identity in seen_models:
+                prev_inst, prev_file = seen_models[identity]
                 if prev_inst is not None or instance_id is not None:
                     raise ValueError(
                         f"Duplicate Ossie model name: {model_name!r} "
                         f"({prev_inst or 'root'}: {prev_file} vs {instance_id or 'root'}: {rel_file})"
                     )
                 raise ValueError(f"Duplicate Ossie model name: {model_name!r}")
-            seen_models[model_name] = (instance_id, rel_file)
+            seen_models[identity] = (instance_id, rel_file)
+            if not stored and (True, model_name) in seen_models:
+                stats["shadowed_exchange_models"] += 1
+                continue
             model_source_files.append(rel_file)
             stats["models"] += 1
 

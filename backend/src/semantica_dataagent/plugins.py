@@ -26,7 +26,7 @@ def require_model_writer(path: Path, writer: str) -> None:
     """Check the ownership contract before a model writer stages a change."""
     model_file_kind(path)
     if writer not in MODEL_WRITERS or (
-        (writer == OSSIE_MODEL_WRITER) != _is_ossie_model_file(path)
+        writer == OSSIE_MODEL_WRITER and not _is_ossie_model_file(path)
     ):
         raise ValueError(f"{path}: {writer!r} has no model write ownership")
 

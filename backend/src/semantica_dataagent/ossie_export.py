@@ -20,6 +20,7 @@ from .ossie_source import (
     OSSIE_TARGET_VERSION,
     RELATIONSHIP_EXTENSION_KEYS,
     SEMANTICA_VENDOR_NAME,
+    _copy_json_object,
     extract_single_column,
     validate_ossie_schema,
 )
@@ -571,6 +572,10 @@ def dump_ossie_yaml(document: dict[str, Any]) -> str:
 
 def serialize_ossie(document: dict[str, Any], fmt: ExportFormat = "yaml") -> str:
     """Serialize a validated interchange document as deterministic YAML or JSON."""
+    try:
+        document = _copy_json_object(document, "Ossie export")
+    except ValueError as exc:
+        raise OssieExportError(str(exc)) from exc
     validate_ossie_schema(
         document,
         context="Exported Ossie document failed schema validation",

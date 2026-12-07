@@ -135,20 +135,36 @@ def test_model_carrier_is_read_by_normal_source_pipeline(tmp_path):
     document = adapter.read_document(
         next(path for path in DOCUMENTS if path.name == "minimal.yaml")
     )
-    path = adapter.write_model(tmp_path, "minimal", document)
+    path = adapter.write_model(
+        tmp_path, "minimal", {**document, "description": "persisted"}
+    )
+    raw_dir = tmp_path / "ossie"
+    raw_dir.mkdir()
+    shutil.copyfile(
+        next(path for path in DOCUMENTS if path.name == "minimal.json"),
+        raw_dir / "minimal.json",
+    )
+    rule_path = path.with_name("legacy.yaml")
+    rule_path.write_text(
+        "id: legacy\nrules: [{id: previous, kind: rule, content: existing}]\n",
+        encoding="utf-8",
+    )
     values = with_source_directory({"_project_type": "warehouse"}, tmp_path)
     records, hashes, _, _ = read_sources(
         values,
         [
             ("source", CanonicalAdapter(), True, {}),
-            ("source", adapter, True, {"path": OSSIE_MODEL_ROOT.as_posix()}),
+            ("source", adapter, True, {}),
         ],
     )
     rel = path.relative_to(tmp_path).as_posix()
-    assert rel in hashes
-    assert any(
-        record.kind == "table" and record.source_file == rel for record in records
-    )
+    assert {
+        rel,
+        "ossie/minimal.json",
+        rule_path.relative_to(tmp_path).as_posix(),
+    } <= hashes.keys()
+    assert {record.source_file for record in records if record.kind == "table"} == {rel}
+    assert any(r.data.get("path") == "legacy/previous.md" for r in records)
     assert any(
         record.kind == "document" and record.source_file == rel for record in records
     )
@@ -174,7 +190,52 @@ def test_model_carrier_enforces_writer_scope_and_rolls_back_failed_validation(tm
 
     with pytest.raises(ValueError, match="no model write ownership"):
         require_model_writer(Path("model/datasets/demo/sale.yaml"), "ossie_adapter")
-    with pytest.raises(ValueError, match="no model write ownership"):
-        require_model_writer(path.relative_to(tmp_path), "approval")
+    assert require_model_writer(path.relative_to(tmp_path), "approval") is None
     with pytest.raises(ValueError, match="owned by 'canonical'"):
         check_model_source_path(Path("model/knowledge/other/note.yaml"), "ossie")
+
+
+@pytest.mark.parametrize(
+    "existing",
+    [
+        "id: legacy\nrules: [{id: rule, kind: rule, content: existing}]\n",
+        "ossie_document: [broken",
+    ],
+    ids=["old-rules", "damaged-yaml"],
+)
+def test_writer_preserves_existing_noncarrier_or_damaged_file(tmp_path, existing):
+    adapter = OssieAdapter()
+    document = adapter.read_document(
+        next(path for path in DOCUMENTS if path.name == "minimal.yaml")
+    )
+    path = tmp_path / OSSIE_MODEL_ROOT / "minimal.yaml"
+    path.parent.mkdir(parents=True)
+    path.write_text(existing, encoding="utf-8")
+    before = path.read_bytes()
+    with pytest.raises(ValueError, match="Missing ossie_document|Invalid YAML"):
+        adapter.write_model(tmp_path, "minimal", document)
+    assert path.read_bytes() == before
+
+
+def test_invalid_json_values_fail_before_export_or_legacy_normalization(tmp_path):
+    from semantica_dataagent.ossie_export import OssieExportError
+
+    adapter = OssieAdapter()
+    document = adapter.read_document(
+        next(path for path in DOCUMENTS if path.name == "minimal.yaml")
+    )
+    document["nonportable_extensions"] = [
+        {"vendor_name": "UNKNOWN", "data": {"nested": [float("nan")]}}
+    ]
+    for fmt in ("yaml", "json"):
+        with pytest.raises(OssieExportError, match="JSON values"):
+            serialize_ossie(document, fmt)
+    document["version"] = "0.2"
+    del document["nonportable_extensions"]
+    document["custom_extensions"] = [
+        {"vendor_name": "UNKNOWN", "data": '{"nested": [NaN]}'}
+    ]
+    source = tmp_path / "legacy.json"
+    source.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(ValueError, match="JSON values"):
+        adapter.read_document(source)
