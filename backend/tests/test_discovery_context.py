@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 from cryptography.fernet import Fernet
+
 from semantica_dataagent import discovery_context, knowledge, project_context
 from semantica_dataagent.app import app
 from semantica_dataagent.db import CorrectionProposal, sessions
@@ -237,6 +238,7 @@ class _BackfillGraph:
         self.markers: dict[tuple[str, str], int] = {}
         self.category_counts: dict[tuple[str, str], dict[str, int]] = {}
         self.write_queries: list[str] = []
+        self.constraint_queries: list[str] = []
         self.closed = False
 
     def close(self) -> None:
@@ -259,7 +261,8 @@ def _install_backfill(monkeypatch: pytest.MonkeyPatch, graph: _BackfillGraph) ->
                     ),
                 }
             ]
-        if "CREATE CONSTRAINT" in query:
+        if "CREATE CONSTRAINT" in query or "DROP CONSTRAINT" in query:
+            graph.constraint_queries.append(query)
             return []
         if "REFERENCED_BY" in query and "WHERE NOT EXISTS" in query:
             return list(graph.reference_edges)
@@ -329,6 +332,19 @@ def test_backfill_writes_backfilled_label_and_replaces_same_generation(
     assert all(row["owner_ref"] != "concept:orders" for row in graph.backfilled[key])
     assert graph.markers[key] == 0
     assert len(graph.write_queries) == 2
+
+
+def test_backfill_migrates_legacy_constraint_name(database, monkeypatch):
+    graph = _BackfillGraph()
+    _install_backfill(monkeypatch, graph)
+
+    discovery_context.backfill(_project())
+
+    assert len(graph.constraint_queries) == 2
+    drop, create = graph.constraint_queries
+    assert "DROP CONSTRAINT sda_reconciliation_backfill_key IF EXISTS" in drop
+    assert "CREATE CONSTRAINT reconciliation_backfill_key IF NOT EXISTS" in create
+    assert "sda_reconciliation_backfill_key" not in create
 
 
 @pytest.mark.parametrize("unmatched_rows", [0, 2], ids=["no-match", "ambiguous-match"])
