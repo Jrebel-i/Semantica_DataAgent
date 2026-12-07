@@ -685,20 +685,26 @@ def resolve_plan_bindings(
     allow_manual: bool,
     requested_mode: str,
     metric_refs: list[str] | None,
+    generation: str | None = None,
 ) -> tuple[list[Binding], list[str]]:
-    """Resolve declared or inferred metrics from the current published generation."""
+    """Resolve declared or inferred metrics from the requested generation.
+
+    ``generation`` lets a generation-bound evaluation plan against a candidate
+    while normal queries keep using the published generation from ``revision``.
+    """
     if requested_mode == "manual":
         if source != "rest" or not allow_manual or metric_refs is not None:
             _reject("manual_not_allowed", "手工模式仅适用于有取数权限的 REST 手工查询")
         return [], []
     scopes, tables = _query_sources(tree)
-    if not tables or not revision.generation:
+    target_generation = generation or revision.generation
+    if not tables or not target_generation:
         _binding_unresolved("当前 SQL 没有可绑定的已发布指标")
     if revision.unpublished_build_id is not None:
         _reject("project_revision_changed", "知识库正在更新，请重新规划", 409)
     try:
         physical, metrics, relationships = _load_published(
-            project_id, revision.generation, tables
+            project_id, target_generation, tables
         )
     except Exception as exc:
         raise HTTPException(503, "无法读取已发布指标") from exc
@@ -1031,8 +1037,15 @@ def evaluate_plan_gate(
     expected_revision: list | None,
     *,
     claim: bool = False,
+    generation: str | None = None,
 ) -> None:
-    """Check health and publication in the transaction that writes or claims a plan."""
+    """Check health and publication in the transaction that writes or claims a plan.
+
+    ``generation`` selects the metric version source for the claim check.  It is
+    separate from the publication revision token: evaluation runs must keep
+    rejecting a publication-pointer change while validating the candidate's own
+    metric versions.
+    """
     for binding in bindings:
         health = db.get(EntityHealthStatus, (project_id, binding.metric_ref))
         if health is not None and health.status in {"stale", "pending_analysis"}:
@@ -1048,7 +1061,7 @@ def evaluate_plan_gate(
     if claim and bindings:
         versions = _published_metric_versions(
             project_id,
-            revision.generation,
+            generation or revision.generation,
             [binding.metric_ref for binding in bindings],
         )
         for binding in bindings:

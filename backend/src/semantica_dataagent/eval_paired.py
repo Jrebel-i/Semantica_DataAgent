@@ -19,7 +19,7 @@ from .eval_exec import (
     evaluate,
 )
 from .knowledge_refs import parse_ref
-from .mcp_context import EVAL_MODE_HEADER
+from .mcp_context import EVAL_BASELINE_HEADER, EVAL_MODE_HEADER
 from .project_context import RETRIEVAL_MODES
 
 CITATION_TYPES = ("concept", "metric", "document", "other")
@@ -310,20 +310,69 @@ def _threshold_blockers(comparison):
     return blockers
 
 
-def _release_decision(comparison):
-    blockers = _threshold_blockers(comparison)
+def _evidence_blockers(evidence):
+    checks = (
+        ("baseline_generation", "缺少基线代"),
+        ("candidate_generation", "缺少候选代"),
+        ("source_commit", "缺少源提交"),
+        ("actual_mode", "缺少实际模式"),
+        ("execution_environment", "缺少执行环境"),
+    )
+    blockers = []
+    for key, label in checks:
+        if not evidence.get(key):
+            blockers.append(label)
+    return blockers
+
+
+def _execution_environment(args):
     return {
-        "passed": not blockers,
-        "reason": (
-            "同代重跑达标（仅验证退出码路径；候选代发布结论由 T15 双读给出）"
-            if not blockers
-            else "同代重跑未通过"
-        ),
-        "blockers": blockers,
+        "base_url": args.base_url,
+        "project": args.project,
+        "agent": args.agent,
+        "provider_id": args.provider_id,
+        "model": args.model,
     }
 
 
+def _generation_records(client, project):
+    response = client.get("/api/v1/generations", params={"project": project})
+    response.raise_for_status()
+    return {item["name"]: item for item in response.json()["generations"]}
+
+
+def _append_arm(lines, title, arm):
+    lines.extend(["", f"## {title}", ""])
+    metrics = arm["paired_metrics"]
+    for label, item in (
+        ("通过率", metrics["pass_rate"]),
+        ("澄清率", metrics["clarification_rate"]),
+        *metrics["citation_sources"].items(),
+    ):
+        rate = "—" if item["rate"] is None else f"{item['rate']:.2%}"
+        lines.append(f"- {label}：{item['numerator']}/{item['denominator']}（{rate}）")
+    lines.append(f"- 重复稳定性：{metrics['stability']}")
+    lines.extend(
+        [
+            "",
+            "### 逐题、逐次结果",
+            "",
+            "| 题号 | 题级结果 | 重复 | 判定 | 澄清 | SQL | 引用 |",
+            "|---|---|---|---|---|---|---|",
+        ]
+    )
+    for row in arm["questions"] + arm["passage_questions"]:
+        for run in row["runs"]:
+            refs = ", ".join(citation["ref"] for citation in run["citations"])
+            lines.append(
+                f"| {_cell(row['id'])} | {row['result']} | {run['run']} | "
+                f"{run['comparison']} | {run['clarification_received']} | "
+                f"{_cell(run['sql'])} | {_cell(refs)} |"
+            )
+
+
 def _render(report):
+    evidence = report["evidence"]
     lines = [
         "# 三档配对评测",
         "",
@@ -332,6 +381,11 @@ def _render(report):
         f"发布判定：{report['release_gate']['reason']}",
         f"- 判定来源：{report['release_gate']['source']}",
         f"- 阻断原因：{', '.join(report['release_gate']['blockers']) or '无'}",
+        f"- 基线代：{evidence.get('baseline_generation') or '缺失'}",
+        f"- 候选代：{evidence.get('candidate_generation') or '缺失'}",
+        f"- 源提交：{evidence.get('source_commit') or '缺失'}",
+        f"- 实际模式：{evidence.get('actual_mode') or '缺失'}",
+        f"- 执行环境：{json.dumps(evidence.get('execution_environment') or {}, ensure_ascii=False)}",
         "",
         "## 运行条件",
         "",
@@ -345,35 +399,9 @@ def _render(report):
     for category, ids in report["sample_coverage"].items():
         lines.append(f"- {category}：{', '.join(ids) or '缺口（无已确认的样本）'}")
     for mode, arm in report["modes"].items():
-        lines.extend(["", f"## {mode}", ""])
-        metrics = arm["paired_metrics"]
-        for label, item in (
-            ("通过率", metrics["pass_rate"]),
-            ("澄清率", metrics["clarification_rate"]),
-            *metrics["citation_sources"].items(),
-        ):
-            rate = "—" if item["rate"] is None else f"{item['rate']:.2%}"
-            lines.append(
-                f"- {label}：{item['numerator']}/{item['denominator']}（{rate}）"
-            )
-        lines.append(f"- 重复稳定性：{metrics['stability']}")
-        lines.extend(
-            [
-                "",
-                "### 逐题、逐次结果",
-                "",
-                "| 题号 | 题级结果 | 重复 | 判定 | 澄清 | SQL | 引用 |",
-                "|---|---|---|---|---|---|---|",
-            ]
-        )
-        for row in arm["questions"] + arm["passage_questions"]:
-            for run in row["runs"]:
-                refs = ", ".join(citation["ref"] for citation in run["citations"])
-                lines.append(
-                    f"| {_cell(row['id'])} | {row['result']} | {run['run']} | "
-                    f"{run['comparison']} | {run['clarification_received']} | "
-                    f"{_cell(run['sql'])} | {_cell(refs)} |"
-                )
+        _append_arm(lines, mode, arm)
+    for mode, arm in report.get("candidate_modes", {}).items():
+        _append_arm(lines, f"候选代 · {mode}", arm)
     for pair, item in report["comparisons"].items():
         zero = item["zero_regression"]
         lines.extend(
@@ -477,40 +505,56 @@ def run_paired(args):
         raise SystemExit("所选题集没有可运行的确认题")
 
     arms = {}
+    candidate_arms = {}
     with httpx.Client(
         base_url=args.base_url,
         headers={"Authorization": f"Bearer {token}"},
         timeout=600,
     ) as client:
         snapshot = _snapshot(client, args.project)
-        response = client.get("/api/v1/generations", params={"project": args.project})
-        response.raise_for_status()
-        generations = {item["name"]: item for item in response.json()["generations"]}
+        generations = _generation_records(client, args.project)
         if args.generation not in generations:
             raise SystemExit(f"待发布候选代不存在：{args.generation}")
+        candidate_record = generations[args.generation]
         same_generation = args.generation == snapshot["generation"]
-        release_mode = snapshot["effective_mode"] if same_generation else None
+        release_mode = snapshot["effective_mode"]
         run_modes = list(modes)
-        if release_mode is not None and release_mode not in run_modes:
+        if release_mode not in run_modes:
             run_modes.append(release_mode)
-        budget = len(run_modes) * per_mode_queries + (
-            per_mode_queries if same_generation else 0
-        )
+        budget = 2 * len(run_modes) * per_mode_queries
         if budget > args.max_queries:
-            raise SystemExit("题目可能超过 --max-queries 上限（含同代重跑）")
-        release_comparison = None
-        with _evaluation_session(client, args.project, snapshot["generation"]):
-            for mode in run_modes:
-                client.headers[EVAL_MODE_HEADER] = mode
-                arms[mode] = _sample_arm(client, args, questions, docs, sql_enabled)
-                if _snapshot(client, args.project) != snapshot:
-                    raise SystemExit("发布代或检索配置在评测期间变化，评测已作废")
-            if release_mode is not None:
-                client.headers[EVAL_MODE_HEADER] = release_mode
-                candidate_arm = _sample_arm(client, args, questions, docs, sql_enabled)
-                release_comparison = _comparison(arms[release_mode], candidate_arm)
-                if _snapshot(client, args.project) != snapshot:
-                    raise SystemExit("发布代或检索配置在评测期间变化，评测已作废")
+            raise SystemExit("题目可能超过 --max-queries 上限（含候选代双读）")
+        try:
+            client.headers[EVAL_BASELINE_HEADER] = snapshot["generation"]
+            with _evaluation_session(client, args.project, snapshot["generation"]):
+                for mode in run_modes:
+                    client.headers[EVAL_MODE_HEADER] = mode
+                    arms[mode] = _sample_arm(client, args, questions, docs, sql_enabled)
+                    if _snapshot(client, args.project) != snapshot:
+                        raise SystemExit("发布代或检索配置在评测期间变化，评测已作废")
+            with _evaluation_session(client, args.project, args.generation):
+                for mode in run_modes:
+                    client.headers[EVAL_MODE_HEADER] = mode
+                    candidate_arms[mode] = _sample_arm(
+                        client, args, questions, docs, sql_enabled
+                    )
+                    if (
+                        _generation_records(client, args.project).get(args.generation)
+                        != candidate_record
+                    ):
+                        raise SystemExit("候选代在评测期间变化，评测已作废")
+                    if _snapshot(client, args.project) != snapshot:
+                        raise SystemExit("发布代或检索配置在评测期间变化，评测已作废")
+        finally:
+            client.headers.pop(EVAL_BASELINE_HEADER, None)
+
+        candidate_record_after = _generation_records(client, args.project).get(
+            args.generation
+        )
+        if candidate_record_after != candidate_record:
+            raise SystemExit("候选代在评测期间变化，评测已作废")
+        if _snapshot(client, args.project) != snapshot:
+            raise SystemExit("发布代或检索配置在评测期间变化，评测已作废")
 
     diagnostic_comparisons = {
         f"{before}_to_{after}": _comparison(arms[before], arms[after])
@@ -529,30 +573,60 @@ def run_paired(args):
         }
     )
     comparisons = dict(diagnostic_comparisons)
-    if release_comparison is not None:
-        comparisons["published_to_candidate"] = release_comparison
-        release_gate = _release_decision(release_comparison)
-        release_gate["source"] = "same_generation_rerun"
-        release_gate["mode"] = release_mode
+    for mode in run_modes:
+        key = (
+            "published_to_candidate"
+            if mode == release_mode
+            else f"published_{mode}_to_candidate"
+        )
+        comparisons[key] = _comparison(arms[mode], candidate_arms[mode])
+    release_comparison = comparisons["published_to_candidate"]
+    execution_environment = _execution_environment(args)
+    evidence = {
+        "baseline_generation": snapshot["generation"],
+        "candidate_generation": args.generation,
+        "source_commit": candidate_record.get("source_commit"),
+        "actual_mode": release_mode,
+        "execution_environment": execution_environment,
+    }
+    evidence_blockers = _evidence_blockers(evidence)
+    blockers = _threshold_blockers(release_comparison)
+    for reason in evidence_blockers:
+        if reason not in blockers:
+            blockers.append(reason)
+    passed = not blockers
+    if evidence_blockers:
+        reason = "发布证据不完整"
+    elif passed:
+        reason = "同代重跑达标" if same_generation else "候选代双读达标"
     else:
-        release_gate = {
-            "passed": False,
-            "reason": "不可比：候选代尚未双读（T15）；本票仅验证同代重跑退出码路径",
-            "blockers": ["不可比"],
-            "source": "candidate_double_read_unavailable",
-            "mode": None,
-        }
+        reason = "同代重跑未通过" if same_generation else "候选代双读未通过"
+    release_gate = {
+        "passed": passed,
+        "reason": reason,
+        "blockers": blockers,
+        "source": "same_generation_rerun"
+        if same_generation
+        else "candidate_double_read",
+        "mode": release_mode,
+    }
     release_gate["diagnostic_blockers"] = diagnostic_blockers
     first = arms[modes[0]]
     report = {
         "schema_version": 1,
         "release_gate": release_gate,
+        "evidence": evidence,
         "metadata": {
             **snapshot,
             "baseline_generation": snapshot["generation"],
             "candidate_generation": args.generation,
-            "candidate_source_commit": generations[args.generation]["source_commit"],
-            "candidate_read": release_comparison is not None,
+            "baseline_source_commit": generations.get(snapshot["generation"], {}).get(
+                "source_commit"
+            ),
+            "candidate_source_commit": candidate_record.get("source_commit"),
+            "actual_mode": release_mode,
+            "execution_environment": execution_environment,
+            "candidate_read": True,
             "project": args.project,
             "agent": args.agent,
             "provider_id": args.provider_id,
@@ -568,7 +642,7 @@ def run_paired(args):
                 {
                     "modes": run_modes,
                     "release_mode": release_mode,
-                    "release_rerun": release_comparison is not None,
+                    "candidate_read": True,
                     "settings": snapshot["settings"],
                 }
             ),
@@ -580,6 +654,7 @@ def run_paired(args):
             "JOIN 例外": [],
         },
         "modes": arms,
+        "candidate_modes": candidate_arms,
         "comparisons": comparisons,
     }
     markdown, payload = _report_paths(args.report)

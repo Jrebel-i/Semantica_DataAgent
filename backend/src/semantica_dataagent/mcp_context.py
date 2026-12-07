@@ -41,6 +41,7 @@ PROJECT_QUERY = "project"
 EVAL_HEADER = "x-dataagent-eval-token"
 EVAL_MODE_HEADER = "x-dataagent-eval-retrieval-mode"
 EVAL_MODE_QUERY = "eval_retrieval_mode"
+EVAL_BASELINE_HEADER = "x-dataagent-eval-baseline-generation"
 
 _eval_retrieval_mode: ContextVar[str | None] = ContextVar(
     "mcp_eval_retrieval_mode", default=None

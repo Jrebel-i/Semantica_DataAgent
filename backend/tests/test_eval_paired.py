@@ -16,7 +16,11 @@ import pytest
 
 from semantica_dataagent import eval_paired
 from semantica_dataagent.cli import main
-from semantica_dataagent.mcp_context import EVAL_HEADER, EVAL_MODE_HEADER
+from semantica_dataagent.mcp_context import (
+    EVAL_BASELINE_HEADER,
+    EVAL_HEADER,
+    EVAL_MODE_HEADER,
+)
 
 SUITE = Path(__file__).resolve().parents[2] / "eval/demo"
 PASSAGE = "document:operations/products.md#chunk-2"
@@ -329,11 +333,7 @@ def test_empty_passage_denominator_cannot_pass():
         "zero_regression": {"met": None},
         "comparability": {"met": None},
     }
-    assert eval_paired._release_decision(comparison) == {
-        "passed": False,
-        "reason": "同代重跑未通过",
-        "blockers": ["必需分母为空"],
-    }
+    assert eval_paired._threshold_blockers(comparison) == ["必需分母为空"]
 
 
 def test_uncomparable_pair_cannot_pass():
@@ -356,11 +356,7 @@ def test_metric_regression_cannot_pass():
         "zero_regression": {"met": True},
         "comparability": {"met": True},
     }
-    assert eval_paired._release_decision(comparison) == {
-        "passed": False,
-        "reason": "同代重跑未通过",
-        "blockers": ["指标回退"],
-    }
+    assert eval_paired._threshold_blockers(comparison) == ["指标回退"]
 
 
 def test_zero_regression_failure_cannot_pass():
@@ -369,11 +365,29 @@ def test_zero_regression_failure_cannot_pass():
         "zero_regression": {"met": False},
         "comparability": {"met": True},
     }
-    assert eval_paired._release_decision(comparison) == {
-        "passed": False,
-        "reason": "同代重跑未通过",
-        "blockers": ["零回归失败"],
+    assert eval_paired._threshold_blockers(comparison) == ["零回归失败"]
+
+
+@pytest.mark.parametrize(
+    ("missing", "blocker"),
+    [
+        ("baseline_generation", "缺少基线代"),
+        ("candidate_generation", "缺少候选代"),
+        ("source_commit", "缺少源提交"),
+        ("actual_mode", "缺少实际模式"),
+        ("execution_environment", "缺少执行环境"),
+    ],
+)
+def test_release_evidence_requires_all_five_elements(missing, blocker):
+    evidence = {
+        "baseline_generation": "published",
+        "candidate_generation": "candidate",
+        "source_commit": "abc123",
+        "actual_mode": "docs",
+        "execution_environment": {"model": "m"},
     }
+    evidence[missing] = None
+    assert eval_paired._evidence_blockers(evidence) == [blocker]
 
 
 @pytest.mark.parametrize(
@@ -390,6 +404,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
 ):
     seen_modes = []
     token_bodies = []
+    plan_tokens = []
     methods = []
     settings = {
         "knowledge_retrieval_mode": "docs",
@@ -432,11 +447,13 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         body = json.loads(request.content)
         if path == "/api/v1/eval-tokens":
             token_bodies.append(body)
-            return httpx.Response(201, json={"token": "test-eval"})
+            return httpx.Response(
+                201, json={"token": f"test-eval-{body['generation']}"}
+            )
         if path == "/api/v1/eval-tokens/revoke":
-            assert body == {"token": "test-eval"}
+            assert body["token"].startswith("test-eval-")
             return httpx.Response(204)
-        assert request.headers[EVAL_HEADER] == "test-eval"
+        assert request.headers[EVAL_BASELINE_HEADER] == "test_snapshot"
         if path == "/api/v1/conversations/ask":
             mode = request.headers[EVAL_MODE_HEADER]
             seen_modes.append(mode)
@@ -468,6 +485,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
             )
             return httpx.Response(200, text=stream)
         if path == "/api/v1/queries/plan":
+            plan_tokens.append(request.headers[EVAL_HEADER])
             return httpx.Response(200, json={"id": "plan", "execution_limit": 100})
         assert path == "/api/v1/queries/plan/execute"
         return httpx.Response(
@@ -508,6 +526,8 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         "paired",
         "--repeat",
         str(repeat),
+        "--max-queries",
+        "100",
     ]
     if candidate == "missing":
         with pytest.raises(SystemExit, match="待发布候选代不存在"):
@@ -521,17 +541,20 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         assert not output.with_suffix(".md").exists()
         assert methods[-1] == "POST"
         return
-    expected_exit = 0 if candidate == "test_snapshot" else 1
-    assert main(arguments) == expected_exit
-    expected_modes = (
-        ["docs"] * (2 * repeat)
-        + ["hybrid"] * (2 * repeat)
-        + ["structured"] * (2 * repeat)
-    )
-    if candidate == "test_snapshot":
-        expected_modes += ["docs"] * (2 * repeat)
+    assert main(arguments) == 0
+    expected_modes = [
+        mode for mode in ("docs", "hybrid", "structured") for _ in range(2 * repeat)
+    ]
+    expected_modes *= 2
     assert seen_modes == expected_modes
-    assert token_bodies == [{"project_id": "default", "generation": "test_snapshot"}]
+    assert token_bodies == [
+        {"project_id": "default", "generation": "test_snapshot"},
+        {"project_id": "default", "generation": candidate},
+    ]
+    assert set(plan_tokens) == {
+        "test-eval-test_snapshot",
+        f"test-eval-{candidate}",
+    }
     assert set(methods) == {"GET", "POST"}
     report = json.loads(output.with_suffix(".json").read_text())
     metadata = report["metadata"]
@@ -541,7 +564,16 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
     assert metadata["candidate_source_commit"] == (
         "candidate-sha" if candidate == "candidate" else "base-sha"
     )
-    assert metadata["candidate_read"] is (candidate == "test_snapshot")
+    assert metadata["baseline_source_commit"] == "base-sha"
+    assert metadata["candidate_read"] is True
+    assert metadata["actual_mode"] == "docs"
+    assert metadata["execution_environment"] == {
+        "base_url": "http://test",
+        "project": "default",
+        "agent": "pi",
+        "provider_id": "provider",
+        "model": "model",
+    }
     assert metadata["settings_version_fingerprint"] == "setting-version"
     assert metadata["model"] == "model"
     assert metadata["repeat"] == repeat
@@ -595,19 +627,26 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         in output.with_suffix(".md").read_text()
     )
     release = report["release_gate"]
-    if candidate == "test_snapshot":
-        assert release["passed"] is True
-        assert release["source"] == "same_generation_rerun"
-        assert release["blockers"] == []
-        assert report["comparisons"]["published_to_candidate"]["thresholds_met"] == {
-            "pass_rate": True,
-            "clarification_rate": True,
-        }
-    else:
-        assert release["passed"] is False
-        assert release["source"] == "candidate_double_read_unavailable"
-        assert release["blockers"] == ["不可比"]
-        assert "published_to_candidate" not in report["comparisons"]
+    assert release["passed"] is True
+    assert release["source"] == (
+        "same_generation_rerun"
+        if candidate == "test_snapshot"
+        else "candidate_double_read"
+    )
+    assert release["blockers"] == []
+    assert release["mode"] == "docs"
+    assert report["evidence"] == {
+        "baseline_generation": "test_snapshot",
+        "candidate_generation": candidate,
+        "source_commit": "candidate-sha" if candidate == "candidate" else "base-sha",
+        "actual_mode": "docs",
+        "execution_environment": metadata["execution_environment"],
+    }
+    assert report["candidate_modes"].keys() == {"docs", "hybrid", "structured"}
+    assert report["comparisons"]["published_to_candidate"]["thresholds_met"] == {
+        "pass_rate": True,
+        "clarification_rate": True,
+    }
 
 
 class _PairedCLIHandler(BaseHTTPRequestHandler):
@@ -629,12 +668,13 @@ class _PairedCLIHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         path = urlsplit(self.path).path
         if path == "/api/v1/generations":
+            candidate_source = getattr(self.server, "candidate_source_commit", None)
             return self._json(
                 200,
                 {
                     "generations": [
                         {"name": "test_snapshot", "source_commit": "base-sha"},
-                        {"name": "candidate", "source_commit": "candidate-sha"},
+                        {"name": "candidate", "source_commit": candidate_source},
                     ]
                 },
             )
@@ -658,8 +698,11 @@ class _PairedCLIHandler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         body = self._body()
         if path == "/api/v1/eval-tokens":
-            return self._json(201, {"token": "test-eval"})
+            generation = body.get("generation")
+            self.server.token_bodies.append(body)
+            return self._json(201, {"token": f"test-eval-{generation}"})
         if path == "/api/v1/eval-tokens/revoke":
+            assert body["token"].startswith("test-eval-")
             self.send_response(204)
             self.end_headers()
             return
@@ -667,6 +710,15 @@ class _PairedCLIHandler(BaseHTTPRequestHandler):
             mode = self.headers.get(EVAL_MODE_HEADER)
             if mode == "docs":
                 self.server.docs_asks += 1
+            candidate = self.headers.get(EVAL_HEADER) == "test-eval-candidate"
+            if candidate and mode in self.server.candidate_error_modes:
+                payload = b"event: error\ndata: {}\n\n"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
             is_sql = body["question"] == "我们现在一共有多少笔交易订单？"
             citations = (
                 [
@@ -684,16 +736,21 @@ class _PairedCLIHandler(BaseHTTPRequestHandler):
                 and self.server.docs_asks > self.server.regress_after_docs_asks
             ):
                 citations = []
+            if candidate and self.server.regress_candidate_modes:
+                citations = []
+                sql = "SELECT 999 AS order_count FROM shop.orders" if is_sql else None
+            else:
+                sql = SQL if is_sql else None
             stream = (
                 "event: clarification\ndata: {}\n\n" if mode == "structured" else ""
             )
-            if is_sql and mode == "structured":
-                stream += f"event: query_plan\ndata: {json.dumps({'sql': SQL})}\n\n"
+            if sql and mode == "structured":
+                stream += f"event: query_plan\ndata: {json.dumps({'sql': sql})}\n\n"
             stream += (
                 "event: done\ndata: "
                 + json.dumps(
                     {
-                        "sql": [{"sql": SQL}] if is_sql else [],
+                        "sql": [{"sql": sql}] if sql else [],
                         "citations": citations,
                     }
                 )
@@ -707,20 +764,35 @@ class _PairedCLIHandler(BaseHTTPRequestHandler):
             self.wfile.write(payload)
             return
         if path == "/api/v1/queries/plan":
-            return self._json(200, {"id": "plan", "execution_limit": 100})
-        if path == "/api/v1/queries/plan/execute":
+            self.server.plan_tokens.append(self.headers.get(EVAL_HEADER))
+            assert self.headers.get(EVAL_BASELINE_HEADER) == "test_snapshot"
+            plan_id = "plan" if body.get("sql") == SQL else "wrong"
+            return self._json(200, {"id": plan_id, "execution_limit": 100})
+        if path in ("/api/v1/queries/plan/execute", "/api/v1/queries/wrong/execute"):
+            rows = [[5]] if path.endswith("plan/execute") else [[999]]
             return self._json(
                 200,
-                {"columns": ["order_count"], "rows": [[5]], "row_count": 1},
+                {"columns": ["order_count"], "rows": rows, "row_count": 1},
             )
         self.send_error(404)
 
 
 @contextmanager
-def _paired_cli_server(*, regress_after_docs_asks=None):
+def _paired_cli_server(
+    *,
+    regress_after_docs_asks=None,
+    regress_candidate_modes=False,
+    candidate_error_modes=(),
+    candidate_source_commit="candidate-sha",
+):
     server = ThreadingHTTPServer(("127.0.0.1", 0), _PairedCLIHandler)
     server.docs_asks = 0
     server.regress_after_docs_asks = regress_after_docs_asks
+    server.regress_candidate_modes = regress_candidate_modes
+    server.candidate_error_modes = set(candidate_error_modes)
+    server.candidate_source_commit = candidate_source_commit
+    server.token_bodies = []
+    server.plan_tokens = []
     thread = Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -731,7 +803,7 @@ def _paired_cli_server(*, regress_after_docs_asks=None):
         thread.join()
 
 
-def _run_paired_cli(base_url, generation, report):
+def _run_paired_cli(base_url, generation, report, *, only="d01,nt03"):
     executable = Path(sys.executable).with_name("semantica-dataagent")
     assert executable.exists(), executable
     return subprocess.run(
@@ -743,7 +815,7 @@ def _run_paired_cli(base_url, generation, report):
             "--docs-questions",
             str(SUITE / "docs_non_target_questions.yaml"),
             "--only",
-            "d01,nt03",
+            only,
             "--split",
             "all",
             "--base-url",
@@ -764,6 +836,8 @@ def _run_paired_cli(base_url, generation, report):
             "paired",
             "--repeat",
             "1",
+            "--max-queries",
+            "100",
         ],
         env={**os.environ, "ISSUE695_CLI_TOKEN": "test-admin"},
         capture_output=True,
@@ -773,19 +847,35 @@ def _run_paired_cli(base_url, generation, report):
     )
 
 
-def test_paired_cli_process_returns_success_only_for_same_generation_pass(tmp_path):
+def test_paired_cli_process_reads_both_generations_and_returns_real_exit_code(tmp_path):
     with _paired_cli_server() as base_url:
         passed = _run_paired_cli(base_url, "test_snapshot", tmp_path / "passed")
     with _paired_cli_server(regress_after_docs_asks=2) as base_url:
         regressed = _run_paired_cli(base_url, "test_snapshot", tmp_path / "regressed")
     with _paired_cli_server() as base_url:
-        blocked = _run_paired_cli(base_url, "candidate", tmp_path / "blocked")
+        candidate_passed = _run_paired_cli(
+            base_url, "candidate", tmp_path / "candidate"
+        )
+    with _paired_cli_server(regress_after_docs_asks=2) as base_url:
+        candidate_regressed = _run_paired_cli(
+            base_url, "candidate", tmp_path / "candidate_regressed"
+        )
+    with _paired_cli_server(candidate_source_commit=None) as base_url:
+        missing_source = _run_paired_cli(
+            base_url, "candidate", tmp_path / "missing_source"
+        )
     assert passed.returncode == 0, passed.stderr
     assert regressed.returncode == 1, regressed.stderr
-    assert blocked.returncode == 1, blocked.stderr
+    assert candidate_passed.returncode == 0, candidate_passed.stderr
+    assert candidate_regressed.returncode == 1, candidate_regressed.stderr
+    assert missing_source.returncode == 1, missing_source.stderr
     passed_report = json.loads((tmp_path / "passed.json").read_text())
     regressed_report = json.loads((tmp_path / "regressed.json").read_text())
-    blocked_report = json.loads((tmp_path / "blocked.json").read_text())
+    candidate_report = json.loads((tmp_path / "candidate.json").read_text())
+    candidate_regressed_report = json.loads(
+        (tmp_path / "candidate_regressed.json").read_text()
+    )
+    missing_source_report = json.loads((tmp_path / "missing_source.json").read_text())
     assert passed_report["release_gate"]["passed"] is True
     assert passed_report["metadata"]["candidate_read"] is True
     assert "指标回退" in passed_report["release_gate"]["diagnostic_blockers"]
@@ -794,9 +884,53 @@ def test_paired_cli_process_returns_success_only_for_same_generation_pass(tmp_pa
     assert "零回归失败" not in passed.stderr
     assert regressed_report["release_gate"]["passed"] is False
     assert "指标回退" in regressed.stderr
-    assert blocked_report["release_gate"]["passed"] is False
-    assert blocked_report["metadata"]["candidate_read"] is False
-    assert "不可比" in blocked.stderr
+    assert candidate_report["release_gate"]["passed"] is True
+    assert candidate_report["release_gate"]["reason"] == "候选代双读达标"
+    assert candidate_report["release_gate"]["blockers"] == []
+    assert candidate_report["release_gate"]["source"] == "candidate_double_read"
+    assert candidate_report["release_gate"]["mode"] == "docs"
+    assert candidate_report["metadata"]["candidate_read"] is True
+    assert candidate_report["evidence"]["source_commit"] == "candidate-sha"
+    assert candidate_regressed_report["release_gate"]["passed"] is False
+    assert candidate_regressed_report["metadata"]["candidate_read"] is True
+    assert missing_source_report["release_gate"]["passed"] is False
+    assert missing_source_report["release_gate"]["reason"] == "发布证据不完整"
+    assert "缺少源提交" in missing_source_report["release_gate"]["blockers"]
+
+
+def test_candidate_three_mode_degradation_still_fails(tmp_path):
+    with _paired_cli_server(regress_candidate_modes=True) as base_url:
+        result = _run_paired_cli(base_url, "candidate", tmp_path / "three_modes")
+    assert result.returncode == 1, result.stderr
+    report = json.loads((tmp_path / "three_modes.json").read_text())
+    assert report["release_gate"]["passed"] is False
+    assert report["release_gate"]["source"] == "candidate_double_read"
+    for mode in ("docs", "hybrid", "structured"):
+        key = (
+            "published_to_candidate"
+            if mode == "docs"
+            else f"published_{mode}_to_candidate"
+        )
+        regression = report["comparisons"][key]["zero_regression"]
+        assert regression["baseline_pass_ids"]
+        assert set(regression["regression_ids"]) == set(regression["baseline_pass_ids"])
+
+
+def test_candidate_uncomparable_questions_refuse_release(tmp_path):
+    with _paired_cli_server(candidate_error_modes={"docs"}) as base_url:
+        result = _run_paired_cli(
+            base_url,
+            "candidate",
+            tmp_path / "uncomparable",
+            only="nt03",
+        )
+    assert result.returncode == 1, result.stderr
+    report = json.loads((tmp_path / "uncomparable.json").read_text())
+    assert report["release_gate"]["passed"] is False
+    assert "不可比" in report["release_gate"]["blockers"]
+    assert report["comparisons"]["published_to_candidate"]["comparability"][
+        "uncomparable_ids"
+    ] == ["nt03"]
 
 
 @pytest.mark.parametrize(
