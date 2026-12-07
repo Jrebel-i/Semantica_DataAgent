@@ -795,7 +795,9 @@ os.register_at_fork(after_in_child=_turn_work.clear)
 
 
 def conversation_has_work(conversation_id: str) -> bool:
-    return any(work.conversation_id == conversation_id for work in _turn_work.values())
+    return any(
+        work.conversation_id == conversation_id for work in tuple(_turn_work.values())
+    )
 
 
 def start_turn_work(
@@ -1225,7 +1227,8 @@ def patch_conversation(
             db, conversation_id, requester, allow_archived=False
         )
         if body.archived is True and (
-            db.query(Turn)
+            conversation_has_work(conversation_id)
+            or db.query(Turn)
             .filter_by(conversation_id=conversation_id, status="running")
             .first()
             or db.query(QueryExecution)
@@ -1270,7 +1273,8 @@ def delete_conversation(
         )
         turns = db.query(Turn).filter_by(conversation_id=conversation_id)
         if (
-            turns.filter_by(status="running").first()
+            conversation_has_work(conversation_id)
+            or turns.filter_by(status="running").first()
             or db.query(QueryExecution)
             .filter_by(conversation_id=conversation_id, status="running")
             .first()
@@ -1572,6 +1576,7 @@ async def _start_turn(
     skill_snapshot = None
     mounted_skills: tuple = ()
     skill_secrets: dict[str, str] = {}
+    committed_turn_id = None
     try:
         if bool(getattr(expected_runner, "supports_skills", False)):
             skill_snapshot, mounted_skills, skill_secrets = secret_stack.enter_context(
@@ -1695,6 +1700,7 @@ async def _start_turn(
                         "Could not save concept selection for turn %s", turn_id
                     )
 
+        committed_turn_id = turn_id
         workspace = agent_root() / conversation_id
         prompt = body.question.strip()
         if sampling_token is not None:
@@ -1747,20 +1753,7 @@ async def _start_turn(
 
             register_eval_token(run_request.mcp_token, project_id)
             secret_stack.callback(unregister_eval_token, run_request.mcp_token)
-        start_turn_work(
-            conversation_id,
-            turn_id,
-            lambda work: _run_stream(
-                run_request,
-                runner,
-                work,
-                request.headers.get("x-dataagent-eval-token", ""),
-                start_seq=len(initial_events),
-                project_id=project_id,
-                cleanup_stack=secret_stack,
-            ),
-        )
-        return _stream_response(
+        response = _stream_response(
             _subscribe(
                 conversation_id,
                 turn_id,
@@ -1771,8 +1764,33 @@ async def _start_turn(
                 },
             )
         )
+        eval_token = request.headers.get("x-dataagent-eval-token", "")
+        start_turn_work(
+            conversation_id,
+            turn_id,
+            lambda work: _run_stream(
+                run_request,
+                runner,
+                work,
+                eval_token,
+                start_seq=len(initial_events),
+                project_id=project_id,
+                cleanup_stack=secret_stack,
+            ),
+        )
+        return response
     except BaseException:
-        secret_stack.close()
+        try:
+            if committed_turn_id is not None:
+                with sessions()() as db:
+                    turn = db.get(Turn, committed_turn_id)
+                    running = turn is not None and turn.status == "running"
+                if running:
+                    _finish_turn(
+                        committed_turn_id, "failed", None, "Agent preparation failed"
+                    )
+        finally:
+            secret_stack.close()
         raise
 
 

@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import signal
 import stat
 from collections import deque
 from collections.abc import AsyncIterator, Coroutine, Iterable
@@ -861,18 +862,29 @@ async def drain_stream(stream, lines: deque[str]) -> None:
         lines.append(line.decode("utf-8", "replace").rstrip("\n"))
 
 
-async def stop_process(process) -> None:
+async def stop_process(process, *, process_group: bool) -> None:
     if process.returncode is not None:
         return
-    try:
-        process.terminate()
-    except ProcessLookupError:
-        return
+
+    def stop(force: bool = False) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            if process_group:
+                os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+            elif force:
+                process.kill()
+            else:
+                process.terminate()
+
+    stop()
     try:
         await asyncio.wait_for(process.wait(), timeout=5)
     except TimeoutError:
-        process.kill()
+        stop(force=True)
         await process.wait()
+    else:
+        if process_group:
+            # The CLI can exit before its descendants handle SIGTERM.
+            stop(force=True)
 
 
 @asynccontextmanager
@@ -883,8 +895,8 @@ async def agent_process(
     env,
     header: bytes | None = None,
     stdin_open: bool = False,
-    start_new_session: bool = False,
 ) -> AsyncIterator[AgentProcess]:
+    process_group = os.name == "posix"
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=str(cwd),
@@ -894,7 +906,7 @@ async def agent_process(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
-        start_new_session=start_new_session,
+        start_new_session=process_group,
         limit=STREAM_LIMIT,
     )
     stderr: deque[str] = deque(maxlen=80)
@@ -913,7 +925,7 @@ async def agent_process(
         async def cleanup():
             try:
                 if process.returncode is None:
-                    await stop_process(process)
+                    await stop_process(process, process_group=process_group)
             finally:
                 drain.cancel()
                 with contextlib.suppress(asyncio.CancelledError):

@@ -301,7 +301,6 @@ class PiRunner:
                 env=env,
                 header=exec_header,
                 stdin_open=True,
-                start_new_session=True,
             ) as process:
                 parser = PiEventParser()
                 secrets = request_secrets(request)

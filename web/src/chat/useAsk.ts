@@ -334,6 +334,11 @@ export function useAsk({
         throw new Error(body?.detail || t.askError);
       }
       confirmationAccepted = true;
+      setTurns((current) =>
+        current.map((item) =>
+          item.id === turn.id ? { ...item, status: "running" } : item,
+        ),
+      );
       await readSse(response, (name, data) => {
         if (sequence !== askSequence.current) return;
         if (name === "query_result") {
@@ -353,7 +358,17 @@ export function useAsk({
               return {
                 ...item,
                 status: "running",
-                events: [...events, { seq: events.length, type: name, data }],
+                events: [
+                  ...events,
+                  {
+                    seq:
+                      typeof data.seq === "number"
+                        ? data.seq
+                        : (events.at(-1)?.seq ?? -1) + 1,
+                    type: name,
+                    data,
+                  },
+                ],
               };
             }),
           );

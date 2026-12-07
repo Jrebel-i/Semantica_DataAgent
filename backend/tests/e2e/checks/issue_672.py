@@ -3,6 +3,9 @@
 import asyncio
 import json
 import os
+import signal
+import socket
+import subprocess
 import sys
 import threading
 import time
@@ -207,9 +210,14 @@ def test_cancel_reaps_local_runner_process(service, tmp_path, monkeypatch, agent
     binary = tmp_path / agent_id
     binary.write_text(
         f"#!{sys.executable}\n"
-        "import os, signal\n"
+        "import os, signal, subprocess, sys\n"
         "from pathlib import Path\n"
-        f"Path({str(pid_file)!r}).write_text(str(os.getpid()))\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import signal; signal.pause()'])\n"
+        "def stop(*args):\n"
+        "    child.wait()\n"
+        "    raise SystemExit(0)\n"
+        "signal.signal(signal.SIGTERM, stop)\n"
+        f"Path({str(pid_file)!r}).write_text(f'{{os.getpid()}} {{child.pid}}')\n"
         "signal.pause()\n"
     )
     binary.chmod(0o700)
@@ -236,13 +244,51 @@ def test_cancel_reaps_local_runner_process(service, tmp_path, monkeypatch, agent
             f"/api/v1/conversations/{ids['conversation_id']}"
         ).json()
         time.sleep(0.01)
-    pid = int(pid_file.read_text())
-    reply = client.post(
-        f"/api/v1/conversations/{ids['conversation_id']}/turns/{ids['turn_id']}/cancel"
-    )
-    assert reply.json() == {"status": "cancelled"}
-    with pytest.raises(ProcessLookupError):
-        os.kill(pid, 0)
+    pid, child_pid = map(int, pid_file.read_text().split())
+    try:
+        reply = client.post(
+            f"/api/v1/conversations/{ids['conversation_id']}/turns/{ids['turn_id']}/cancel"
+        )
+        assert reply.json() == {"status": "cancelled"}
+        for process in (pid, child_pid):
+            with pytest.raises(ProcessLookupError):
+                os.kill(process, 0)
+    finally:
+        # Release the fixture even when testing a broken cleanup path.
+        try:
+            os.kill(child_pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+
+
+def test_preparation_failure_releases_conversation(service, monkeypatch):
+    from semantica_dataagent import conversation_api
+
+    client, runner, payload = service
+    with monkeypatch.context() as fault:
+
+        def fail(*args, **kwargs):
+            raise OSError("fixture credential store unavailable")
+
+        fault.setattr(conversation_api, "issue_agent_credential", fail)
+        assert (
+            client.post(
+                "/api/v1/conversations/ask", json={**payload, "question": "prepare"}
+            ).status_code
+            == 500
+        )
+    (item,) = client.get("/api/v1/conversations").json()
+    path = f"/api/v1/conversations/{item['id']}"
+    assert client.get(path).json()["turns"][0]["status"] == "failed"
+    assert runner.calls == 0
+    client.post(
+        "/api/v1/conversations/ask",
+        json={**payload, "question": "finish", "conversation_id": item["id"]},
+    ).raise_for_status()
+    assert [turn["status"] for turn in client.get(path).json()["turns"]] == [
+        "failed",
+        "completed",
+    ]
 
 
 def test_history_and_share_keep_distinct_outcomes(service):
@@ -394,7 +440,8 @@ def test_eval_three_turns_without_sse_subscriber(service):
 
 
 def test_startup_marks_abandoned_turn_cancelled(tmp_path, monkeypatch):
-    from semantica_dataagent import agent_runner
+    from pathlib import Path
+
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
     from semantica_dataagent.db import Turn, sessions
@@ -404,38 +451,76 @@ def test_startup_marks_abandoned_turn_cancelled(tmp_path, monkeypatch):
     monkeypatch.setenv("DATAAGENT_AGENT_ROOT", str(tmp_path / "agents"))
     monkeypatch.setenv("DATAAGENT_AGENT_MODE", "local")
     token = initialize()
-    runner = ScriptedRunner("pi")
-    monkeypatch.setitem(agent_runner.RUNNERS, "pi", runner)
-    with running_service(app, token) as client:
-        provider = client.post(
-            "/api/v1/providers",
-            json={
-                "name": "Scripted",
-                "base_url": "http://127.0.0.1:1",
-                "models": ["fixture"],
-            },
-        )
-        provider.raise_for_status()
-        path, turn_id = start_and_disconnect(
-            client,
-            runner,
-            {
-                "agent": "pi",
-                "provider_id": provider.json()["id"],
-                "model": "fixture",
-            },
-        )
-    assert runner.closed.is_set()
-    # Recreate the durable state left by a hard kill before shutdown cleanup.
-    with sessions().begin() as db:
-        from semantica_dataagent.db import TurnEvent
+    script = """
+import runpy, socket, sys, uvicorn
+from semantica_dataagent.agent_runner import RUNNERS
+from semantica_dataagent.app import app
+RUNNERS["pi"] = runpy.run_path(sys.argv[1])["ScriptedRunner"]("pi")
+with socket.socket(fileno=int(sys.argv[2])) as listener:
+    uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[listener])
+"""
+    with socket.socket() as listener, (tmp_path / "server.log").open("w") as log:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        fd = listener.fileno()
+        with subprocess.Popen(
+            [sys.executable, "-c", script, str(Path(__file__).resolve()), str(fd)],
+            pass_fds=(fd,),
+            stdout=log,
+            stderr=subprocess.STDOUT,
+        ) as server:
+            try:
+                with httpx.Client(
+                    base_url=f"http://127.0.0.1:{listener.getsockname()[1]}",
+                    headers={"Authorization": f"Bearer {token}"},
+                    timeout=4,
+                ) as client:
+                    deadline = time.monotonic() + 15
+                    while True:
+                        try:
+                            client.get(
+                                "/api/v1/conversations", timeout=0.2
+                            ).raise_for_status()
+                            break
+                        except httpx.TransportError:
+                            assert server.poll() is None and time.monotonic() < deadline
+                    provider = client.post(
+                        "/api/v1/providers",
+                        json={
+                            "name": "Scripted",
+                            "base_url": "http://127.0.0.1:1",
+                            "models": ["fixture"],
+                        },
+                    )
+                    provider.raise_for_status()
+                    with client.stream(
+                        "POST",
+                        "/api/v1/conversations/ask",
+                        json={
+                            "agent": "pi",
+                            "provider_id": provider.json()["id"],
+                            "model": "fixture",
+                            "question": "hold",
+                        },
+                    ) as response:
+                        response.raise_for_status()
+                        lines = response.iter_lines()
+                        ids = json.loads(
+                            next(
+                                line[6:] for line in lines if line.startswith("data: ")
+                            )
+                        )
+                        path = f"/api/v1/conversations/{ids['conversation_id']}"
+                        turn_id = ids["turn_id"]
+                        assert "event: text_delta" in lines
+            finally:
+                server.kill()
+                assert server.wait(timeout=5) == -signal.SIGKILL
 
-        turn = db.get(Turn, turn_id)
-        turn.status, turn.finished_at, turn.error = "running", None, None
-        db.query(TurnEvent).filter_by(turn_id=turn_id, type="cancelled").delete()
+    with sessions()() as db:
+        assert db.get(Turn, turn_id).status == "running"
     with running_service(app, token) as client:
         turn = client.get(path).json()["turns"][0]
         assert turn["status"] == "cancelled"
         assert turn["error"] == "app_restarted"
         assert turn["events"][-1]["data"]["cancelled_by"] is None
-    assert runner.calls == 1
