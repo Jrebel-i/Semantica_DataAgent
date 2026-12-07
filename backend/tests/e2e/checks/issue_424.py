@@ -5,7 +5,7 @@ import sqlite3
 import time
 from contextlib import closing
 
-import yaml
+from checks.override_store import has_overrides, replace_overrides
 
 CONCEPT_SLUG = "flights__booking"
 CONCEPT_REF = f"concept:{CONCEPT_SLUG}"
@@ -44,8 +44,10 @@ def _accounting(ctx, build_id):
 
 
 def check_yaml_ontology_incremental_build(ctx):
-    path = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
-    ctx.require(not path.exists(), "use a disposable demo source without overrides")
+    ctx.require(
+        not has_overrides(ctx.source_dir),
+        "use a disposable demo source without overrides",
+    )
     initial_hashes, _ = _accounting(ctx, ctx.build_id)
     ctx.require(
         any(ref.startswith("table:") for ref in initial_hashes),
@@ -64,15 +66,8 @@ def check_yaml_ontology_incremental_build(ctx):
         },
     }
 
-    def write_overrides():
-        path.write_text(
-            yaml.safe_dump(doc, allow_unicode=True, sort_keys=False), encoding="utf-8"
-        )
-
-    created_directory = not path.parent.exists()
-    path.parent.mkdir(exist_ok=True)
     try:
-        write_overrides()
+        replace_overrides(ctx.source_dir, doc)
         full_id = _build(ctx, "full")
         added, _ = _accounting(ctx, full_id)
         ctx.require(
@@ -85,7 +80,7 @@ def check_yaml_ontology_incremental_build(ctx):
         )
 
         doc["concepts"][CONCEPT_SLUG]["synonyms"] = ["机票订位"]
-        write_overrides()
+        replace_overrides(ctx.source_dir, doc)
         edited_id = _build(ctx, "incremental")
         edited, affected = _accounting(ctx, edited_id)
         ctx.require(
@@ -99,7 +94,7 @@ def check_yaml_ontology_incremental_build(ctx):
         )
 
         del doc["concepts"][CONCEPT_SLUG]
-        write_overrides()
+        replace_overrides(ctx.source_dir, doc)
         deleted_id = _build(ctx, "incremental")
         deleted, affected = _accounting(ctx, deleted_id)
         expected_removed = {CONCEPT_REF, METRIC_REF}
@@ -122,6 +117,4 @@ def check_yaml_ontology_incremental_build(ctx):
             "delete_build": deleted_id,
         }
     finally:
-        path.unlink(missing_ok=True)
-        if created_directory:
-            path.parent.rmdir()
+        replace_overrides(ctx.source_dir, {})

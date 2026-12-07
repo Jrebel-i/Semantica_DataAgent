@@ -561,18 +561,24 @@ def test_auto_apply_recovers_same_batch_across_process_death(
         if checkpoint == "proposal":
             corrections._apply_auto_proposal = kill_after(lambda *_: None)
         elif checkpoint == "write":
-            corrections._atomic_write = kill_after(corrections._atomic_write)
+            from semantica_dataagent import revisions
+
+            revisions._write_revision = kill_after(revisions._write_revision)
         elif checkpoint == "finalize":
             corrections._finalize = kill_after(corrections._finalize)
         else:
-            real_git = corrections.git
+            from semantica_dataagent import source_directory
 
-            def crashing_git(root, *args, **kwargs):
-                if args[0] == checkpoint:
-                    return kill_after(real_git)(root, *args, **kwargs)
-                return real_git(root, *args, **kwargs)
+            def crashing(real_git):
+                def crashing_git(root, *args, **kwargs):
+                    if args[0] == checkpoint:
+                        return kill_after(real_git)(root, *args, **kwargs)
+                    return real_git(root, *args, **kwargs)
 
-            corrections.git = crashing_git
+                return crashing_git
+
+            corrections.git = crashing(corrections.git)
+            source_directory.git = crashing(source_directory.git)
         propose(requester)
         os._exit(2)
     _, status = os.waitpid(pid, 0)

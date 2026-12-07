@@ -6,9 +6,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
-import yaml
 from checks.issue_423 import _build
 from checks.issue_429 import _set_retention
+from checks.override_store import replace_overrides
+
 from semantica_dataagent import discovery_doc_source, discovery_runner
 from semantica_dataagent.auth import Requester
 from semantica_dataagent.db import (
@@ -85,23 +86,19 @@ def check_statement_coverage(ctx):
             ensure_ascii=False,
         )
     )
-    overrides = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
-    overrides.parent.mkdir(exist_ok=True)
-    overrides.write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "metrics": {
-                    "stale-coverage": {
-                        "name": "Coverage stale fixture",
-                        "expression": "COUNT(id)",
-                        "dialect": "doris",
-                        "table": "shop.absent_coverage_table",
-                        "concept_ref": "absent-coverage-concept",
-                    }
-                },
+    replace_overrides(
+        ctx.source_dir,
+        {
+            "metrics": {
+                "stale-coverage": {
+                    "name": "Coverage stale fixture",
+                    "expression": "COUNT(id)",
+                    "dialect": "doris",
+                    "table": "shop.absent_coverage_table",
+                    "concept_ref": "absent-coverage-concept",
+                }
             }
-        )
+        },
     )
     _set_retention(ctx, 3)
     _build(ctx, "full")

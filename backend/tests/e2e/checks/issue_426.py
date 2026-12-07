@@ -6,10 +6,17 @@ from pathlib import Path
 
 import yaml
 from checks.issue_423 import _build
+from checks.override_store import has_overrides, read_overrides, replace_overrides
 from neo4j import GraphDatabase
 
-OVERRIDE = Path("overrides/semantic_overrides.yaml")
-FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "issue_426" / OVERRIDE
+OVERRIDE = "model/overrides"
+FIXTURE = (
+    Path(__file__).resolve().parents[1]
+    / "fixtures"
+    / "issue_426"
+    / "overrides"
+    / "semantic_overrides.yaml"
+)
 CONCEPT = "concept:retail-orders"
 METRIC = "metric:retail-order-count"
 SALES = "concept:sales__orders"
@@ -105,16 +112,16 @@ def _assert_metrics(ctx, driver, generation, expected_metrics):
 def _check_ossie(ctx, driver):
     # The first build has no old physical endpoints to satisfy L2.
     _assert_maps(ctx, driver, ctx.generation, OSSIE_MAPS)
-    path = ctx.source_dir / OVERRIDE
-    ctx.require(not path.exists(), "use a disposable copy of the issue_425 fixture")
+    ctx.require(
+        not has_overrides(ctx.source_dir),
+        "use a disposable copy of the issue_425 fixture",
+    )
     ctx.rest.put(
         "/api/v1/settings", json={"values": {"generation_retention": "1"}}
     ).raise_for_status()
 
-    created_directory = not path.parent.exists()
-    path.parent.mkdir(exist_ok=True)
     try:
-        path.write_bytes(FIXTURE.read_bytes())
+        replace_overrides(ctx.source_dir, yaml.safe_load(FIXTURE.read_bytes()))
         build = _build(ctx, "full")
         generation = _current_generation(ctx)
         ctx.require(
@@ -231,9 +238,9 @@ def _check_ossie(ctx, driver):
             == expected_tables,
             f"ontology changed the table and field listing: {tables}",
         )
-        overrides = yaml.safe_load(path.read_bytes())
+        overrides = read_overrides(ctx.source_dir)
         overrides["concepts"]["retail-orders"].update(synonyms=["成交"], maps_to=[])
-        path.write_text(yaml.safe_dump(overrides, allow_unicode=True), encoding="utf-8")
+        replace_overrides(ctx.source_dir, overrides)
         edited = _build(ctx, "incremental")
         new_generation = _current_generation(ctx)
         ctx.require(
@@ -268,9 +275,7 @@ def _check_ossie(ctx, driver):
             "ontology_nodes": len(new_nodes),
         }
     finally:
-        path.unlink(missing_ok=True)
-        if created_directory:
-            path.parent.rmdir()
+        replace_overrides(ctx.source_dir, {})
 
 
 def _check_legacy(ctx, driver):

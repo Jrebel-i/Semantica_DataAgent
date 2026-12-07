@@ -6,6 +6,7 @@ from hashlib import sha256
 from checks.issue_423 import _build
 from checks.issue_426 import _current_generation
 from checks.issue_429 import _observe_publish, _set_retention
+from checks.override_store import has_overrides, replace_overrides
 
 from semantica_dataagent.markdown import section_instances
 
@@ -28,14 +29,14 @@ def check_evidence_snapshots(ctx):
     path = directory / "orders.md"
     concepts = ctx.source_dir / "concepts.json"
     metrics = ctx.source_dir / "metric_definitions.json"
-    overrides = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
     ctx.require(
         not any(
             fixture.exists() or fixture.is_symlink()
-            for fixture in (directory, concepts, metrics, overrides)
+            for fixture in (directory, concepts, metrics)
         ),
         "use a disposable source without an issue-634 category, canonical ontology files, or semantic overrides",
     )
+    ctx.require(not has_overrides(ctx.source_dir))
     first, second = section_instances(DOC, SOURCE)
 
     def declaration(attribute, section, start, end, body):
@@ -167,7 +168,6 @@ def check_evidence_snapshots(ctx):
 
     directory.mkdir()
     try:
-        overrides.parent.mkdir(exist_ok=True)
         _write_json(
             concepts,
             [
@@ -231,8 +231,8 @@ def check_evidence_snapshots(ctx):
             ("incremental", {"evidence": []}, {"evidence": []}),
             ("full", {"evidence": replacement}, {"evidence": metric_replacement}),
         ]:
-            _write_json(
-                overrides,
+            replace_overrides(
+                ctx.source_dir,
                 {
                     "concepts": {
                         "evidence-orders": {"name": "覆盖订单", **entry},
@@ -267,6 +267,7 @@ def check_evidence_snapshots(ctx):
             "recreated": recreated,
         }
     finally:
-        for fixture in (path, concepts, metrics, overrides):
+        for fixture in (path, concepts, metrics):
             fixture.unlink(missing_ok=True)
+        replace_overrides(ctx.source_dir, {})
         directory.rmdir()

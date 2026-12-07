@@ -1,8 +1,8 @@
 """Verify metric overlays and database filters against the published ontology."""
 
-import yaml
 from checks.issue_423 import _build
 from checks.issue_426 import _current_generation, _edges, _nodes
+from checks.override_store import has_overrides, read_overrides, replace_overrides
 from neo4j import GraphDatabase
 
 SALES = "concept:sales__orders"
@@ -16,36 +16,29 @@ def check_metric_overlay_and_database_filter(ctx):
         ctx.config.generation.startswith("e2e489"),
         "use an e2e489-prefixed generation with a disposable issue_425 fixture copy",
     )
-    path = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
     ctx.require(
         (ctx.source_dir / "ossie" / "ops.yaml").is_file()
         and (ctx.source_dir / "ossie" / "sales.yaml").is_file()
-        and not path.exists(),
+        and not has_overrides(ctx.source_dir),
         "use a disposable copy of the issue_425 fixture without overrides",
     )
     filter_response = ctx.rest.get("/api/v1/filters")
     filter_response.raise_for_status()
     filters = filter_response.json()
-    created_directory = not path.parent.exists()
-    path.parent.mkdir(exist_ok=True)
     try:
-        path.write_text(
-            yaml.safe_dump(
-                {
-                    "version": 1,
-                    "metrics": {
-                        "sales__orders__count": {
-                            "name": "有效订单数",
-                            "expression": "COUNT(DISTINCT id)",
-                            "concept_ref": "sales__orders",
-                            "table": "retail.dw.orders",
-                            "grain": "order",
-                        }
-                    },
-                },
-                allow_unicode=True,
-            ),
-            encoding="utf-8",
+        replace_overrides(
+            ctx.source_dir,
+            {
+                "metrics": {
+                    "sales__orders__count": {
+                        "name": "有效订单数",
+                        "expression": "COUNT(DISTINCT id)",
+                        "concept_ref": "sales__orders",
+                        "table": "retail.dw.orders",
+                        "grain": "order",
+                    }
+                }
+            },
         )
         with GraphDatabase.driver(
             ctx.config.neo4j_uri,
@@ -72,7 +65,7 @@ def check_metric_overlay_and_database_filter(ctx):
                 "source_key": "ossie/sales.yaml",
                 "source_files": [
                     "ossie/sales.yaml",
-                    path.relative_to(ctx.source_dir).as_posix(),
+                    "model/overrides",
                 ],
                 "build_id": overlaid["id"],
             }
@@ -109,7 +102,7 @@ def check_metric_overlay_and_database_filter(ctx):
                 f"excluded dataset produced a dangling warning: {filtered['logs']}",
             )
 
-            overrides = yaml.safe_load(path.read_bytes())
+            overrides = read_overrides(ctx.source_dir)
             surviving_target = "field:retail.dw.orders.id"
             overrides["concepts"] = {
                 "ops__orders": {"maps_to": [{"ref": surviving_target}]},
@@ -118,9 +111,7 @@ def check_metric_overlay_and_database_filter(ctx):
                     "maps_to": [{"ref": "field:retail.ops.orders.id"}],
                 },
             }
-            path.write_text(
-                yaml.safe_dump(overrides, allow_unicode=True), encoding="utf-8"
-            )
+            replace_overrides(ctx.source_dir, overrides)
             retargeted = _build(ctx, "full")
             generation = _current_generation(ctx)
             reintroduced = {node["ref"]: node for _, node in _nodes(driver, generation)}
@@ -144,7 +135,5 @@ def check_metric_overlay_and_database_filter(ctx):
             "retargeted_build": retargeted["id"],
         }
     finally:
-        path.unlink(missing_ok=True)
-        if created_directory:
-            path.parent.rmdir()
+        replace_overrides(ctx.source_dir, {})
         ctx.rest.put("/api/v1/filters", json=filters).raise_for_status()

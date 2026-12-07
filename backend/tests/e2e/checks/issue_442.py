@@ -16,10 +16,12 @@ from checks._conversation import (
     delegated_answer,
     sql_blocks,
 )
+from checks.override_store import has_overrides
 from neo4j import GraphDatabase
-from semantica_dataagent import knowledge
 from sqlglot import exp, parse_one
 from sqlglot.errors import ParseError
+
+from semantica_dataagent import knowledge
 
 CARRIER = "concept:carrier"
 SALES = "field:flights.flight.sales_carrier"
@@ -174,7 +176,7 @@ def _legacy_hits(ctx):
 def check_legacy_search_contract(ctx):
     """Use the same queries and expectations in both fixture builds."""
     hits = _legacy_hits(ctx)
-    if not (ctx.source_dir / "overrides" / "semantic_overrides.yaml").exists():
+    if not has_overrides(ctx.source_dir):
         ctx.require(not _search(ctx, "承运人", "concepts"), "legacy build has Concepts")
         for query, scope, _, _ in LEGACY_QUERIES:
             ctx.require(
