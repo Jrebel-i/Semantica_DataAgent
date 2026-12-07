@@ -151,6 +151,7 @@ def test_read_document_restores_retired_entry_from_source_with_status(
     tmp_path, monkeypatch
 ):
     from semantica_dataagent import document_api, revisions
+    from semantica_dataagent.markdown import section_instances
 
     root = tmp_path / "source"
     root.mkdir()
@@ -210,6 +211,17 @@ def test_read_document_restores_retired_entry_from_source_with_status(
             "source": entry.as_posix(),
         }
     ]
+    [section] = section_instances(
+        "document:model/orders/policy.md", "# rule: policy\n\n旧版"
+    )
+    assert result["sections"] == [
+        {
+            **asdict(section),
+            "ref": section.ref,
+            "section_path": list(section.section_path),
+        }
+    ]
+    document_api.DocumentView.model_validate(result)
 
 
 def test_read_document_restores_deleted_override_without_a_document_anchor(

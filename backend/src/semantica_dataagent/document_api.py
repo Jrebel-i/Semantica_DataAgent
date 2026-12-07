@@ -251,6 +251,7 @@ def _read_source_document(
     sections = [
         {
             **asdict(instance),
+            "ref": instance.ref,
             "section_path": list(instance.section_path),
         }
         for instance in instances
