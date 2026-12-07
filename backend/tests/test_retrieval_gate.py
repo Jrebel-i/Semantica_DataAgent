@@ -147,3 +147,30 @@ def test_version_history_and_manual_restore(settings_client):
     assert created.status_code == 201, created.text
     other_id = created.json()["id"]
     assert client.get(f"/api/v1/projects/{other_id}/retrieval/history").json() == []
+
+
+@pytest.mark.parametrize("mode", ["docs", "hybrid", "structured"])
+@pytest.mark.parametrize("production", ["docs", "structured"])
+def test_generation_bound_sampling_mode_overrides_only_read_only_project(
+    mode, production, monkeypatch
+):
+    from semantica_dataagent.auth import Requester
+    from semantica_dataagent.mcp_context import bind_mcp_context
+
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: False)
+    requester = Requester(
+        id="sample", role="eval", token="test", credential_type="eval"
+    )
+    settings = {"knowledge_retrieval_mode": production, "knowledge_generation": "test"}
+    project = project_context.from_values(settings, "sandbox")
+    other = project_context.from_values(settings, "another-project")
+    with bind_mcp_context(
+        requester, project_id="sandbox", evaluation_read_only=True, evaluation_mode=mode
+    ):
+        assert project.search_mode_before_gate("docs") == mode
+        assert project.resolve_retrieval_mode("hybrid", "operations") == mode
+        assert project.retrieval_mode == mode
+        assert other.search_mode_before_gate("structured") == production
+    with bind_mcp_context(requester, project_id="sandbox", evaluation_mode=mode):
+        assert project.search_mode_before_gate("structured") == production
+    assert project.configured_retrieval_mode == production

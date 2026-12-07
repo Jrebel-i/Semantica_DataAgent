@@ -292,3 +292,37 @@ uv run --directory backend semantica-dataagent eval-docs-compare \
 2. **单项目灰度开启**：仅对**一个**获准的 `warehouse` 类型项目在项目设置中显式开启 `docs` 重排（其余项目保持关闭），记录该项目 `id`、知识代 `generation`、策略指纹与开启时间。
 3. **灰度观察与核验**：在观察窗口内核对请求级结构化日志/度量中的 `status`（`applied` / `fallback` / `skipped`）、`elapsed_ms` P95 与回退率，并抽检线上 `docs` 检索与 MCP 分页游标一致性。
 4. **扩围或即时回滚**：若 `Hit@5`、关键题、查表回归、P95 或回退率任一项不达标，立即关闭该项目的重排开关即可恢复融合顺序并记录回滚结论；全部达标后再评估扩大灰度范围。
+
+## 三档配对评测（#646）
+
+使用业务已审定的题集。自有 SQL 题集用 `--split holdout` 选出留出题，段落题集只传已批准进入本轮评测的文件。演示 SQL 题集沿用历史格式，未逐题标注 split，以下命令显式用 `all` 跑维护者指定的演示集。
+
+```sh
+semantica-dataagent eval-exec \
+  --questions eval/demo/questions.yaml \
+  --docs-questions eval/demo/docs_questions.yaml \
+  --docs-questions eval/demo/docs_non_target_questions.yaml \
+  --split all --retrieval-mode paired --repeat 3 \
+  --project default --generation <当前发布代> \
+  --base-url http://127.0.0.1:8000 --token DATAAGENT_TOKEN \
+  --agent pi --provider-id <provider> --model <model> \
+  --max-queries 500 --report "$HOME/wt/sda/scratch/issue-646/paired"
+```
+
+- `paired` 运行三档。也可以传 `docs`、`hybrid` 或 `structured` 采样单档。`--only` 可以同时选 SQL 和段落题号。配对模式默认重复 3 遍，预算上限按所有档合计估算。
+- REST 问答与 SQL 执行沿用原有鉴权。每轮由管理员签发并撤销一个限项目、限 generation、限只读工具的评测凭据。runner 使用它读取知识。问答拒绝没有有效评测凭据的显式采样，生产模式和灰度名单由原设置接口管理。
+- SQL 的规划和执行使用当前发布代，因此 CLI 要求指定当前代，并在各档结束后复查发布代、检索设置和最新设置版本。重跑时使用相同的报告元数据以及 SQL 数据和模型服务环境。会话 ID、耗时和模型实际输出可以变化。
+
+### 报告字段和分母
+
+| 字段 | 含义 |
+| --- | --- |
+| `schema_version`, `metadata` | 报告版本、项目、固定 generation、检索设置及其摘要、最新设置版本指纹（没有历史时为 null）、采样策略摘要、runner / provider / model、重复次数、题集 SHA-256 和所选题号。 |
+| `modes.<mode>.questions` | 原 exec 报告结构。每题有题级判定和各遍 SQL、引用、工具调用及澄清信息。 |
+| `modes.<mode>.passage_questions` | 段落题的可接受段落、每遍引用和判定。精确引用任一金标段落 ref 才算该遍命中。评分依据最终回答引用，引用事件没有段落正文哈希。无金标段落的题保留运行记录，排除出通过率分母。 |
+| `modes.<mode>.paired_metrics` | 通过率分母是所选确认 SQL 题和有金标段落的题。只有题级正确计入分子，含未通过及不可比题的总分母固定。澄清率分母是全部运行次数。引用构成分母是全部引用出现次数，`other` 包括表、字段等，零分母的比率为 null。稳定性统计重复结果，单次或证据不足归为 unknown。 |
+| `comparisons` | 候选减基线。包含三对的聚合和逐题百分点变化。题级通过变化以 0/1 判定换算成百分点。通过率下限为 −1.0 个百分点，澄清率增幅上限为 +2.0 个百分点。 |
+| `comparisons.*.zero_regression` | 基线组通过的题号全集及题数。候选组未通过的子集列入 `regression_ids`，需要为空。基线没有通过题时，`met` 为 null。 |
+| `sample_coverage` | 三个现有演示题集里，`nt01`–`nt04` 的金标来自操作文档，对应文档独有场景。多来源冲突、指标版本与 JOIN 例外没有经确认的对应样本。多个可接受段落不证明来源冲突，常规 JOIN 不算例外。只列本次选中的覆盖题。 |
+
+JSON 保留各档原始结果，Markdown 提供逐题、逐遍和退化矩阵。演示段落标注的原始 generation 也记录在元数据里，便于核对金标来源。新增题仍走草稿和业务审定流程。

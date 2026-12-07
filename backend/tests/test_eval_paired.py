@@ -1,0 +1,194 @@
+"""Exercise the paired CLI contract with captured-shaped REST and SSE replies."""
+
+import json
+from pathlib import Path
+
+import httpx
+import pytest
+
+from semantica_dataagent import eval_paired
+from semantica_dataagent.cli import main
+from semantica_dataagent.mcp_context import EVAL_HEADER, EVAL_MODE_HEADER
+
+SUITE = Path(__file__).resolve().parents[2] / "eval/demo"
+PASSAGE = "document:operations/products.md#chunk-2"
+SQL = "SELECT COUNT(DISTINCT id) AS order_count FROM shop.orders"
+
+
+@pytest.mark.parametrize(("repeat", "moves"), [(1, False), (3, False), (1, True)])
+def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
+    monkeypatch, tmp_path, repeat, moves
+):
+    seen_modes = []
+    token_bodies = []
+    methods = []
+    settings = {
+        "knowledge_retrieval_mode": "docs",
+        "structured_categories": '["operations"]',
+    }
+
+    def handler(request):
+        methods.append(request.method)
+        path = request.url.path
+        if path.endswith("/retrieval"):
+            return httpx.Response(
+                200,
+                json={
+                    "assessment": {"generation": "test_snapshot"},
+                    "settings": settings,
+                },
+            )
+        if path.endswith("/retrieval/history"):
+            return httpx.Response(
+                200,
+                json=[
+                    {
+                        "fingerprint": "changed"
+                        if moves and seen_modes
+                        else "setting-version"
+                    }
+                ],
+            )
+        body = json.loads(request.content)
+        if path == "/api/v1/eval-tokens":
+            token_bodies.append(body)
+            return httpx.Response(201, json={"token": "test-eval"})
+        if path == "/api/v1/eval-tokens/revoke":
+            assert body == {"token": "test-eval"}
+            return httpx.Response(204)
+        assert request.headers[EVAL_HEADER] == "test-eval"
+        if path == "/api/v1/conversations/ask":
+            mode = request.headers[EVAL_MODE_HEADER]
+            seen_modes.append(mode)
+            is_sql = body["question"] == "我们现在一共有多少笔交易订单？"
+            citations = (
+                [
+                    {"type": "document", "ref": PASSAGE},
+                    {"type": "concept", "ref": "concept:product"},
+                    {"type": "metric", "ref": "metric:product-count"},
+                    {"type": "table", "ref": "table:shop.products"},
+                ]
+                if mode != "structured"
+                else []
+            )
+            stream = (
+                "event: clarification\ndata: {}\n\n" if mode == "structured" else ""
+            )
+            if is_sql and mode == "structured":
+                stream += f"event: query_plan\ndata: {json.dumps({'sql': SQL})}\n\n"
+            stream += (
+                "event: done\ndata: "
+                + json.dumps(
+                    {
+                        "sql": [{"sql": SQL}] if is_sql else [],
+                        "citations": citations,
+                    }
+                )
+                + "\n\n"
+            )
+            return httpx.Response(200, text=stream)
+        if path == "/api/v1/queries/plan":
+            return httpx.Response(200, json={"id": "plan", "execution_limit": 100})
+        assert path == "/api/v1/queries/plan/execute"
+        return httpx.Response(
+            200, json={"columns": ["order_count"], "rows": [[5]], "row_count": 1}
+        )
+
+    client = httpx.Client(
+        base_url="http://test", transport=httpx.MockTransport(handler)
+    )
+    monkeypatch.setattr(eval_paired.httpx, "Client", lambda **_: client)
+    monkeypatch.setenv("TEST_PAIRED_TOKEN", "test-admin")
+    output = tmp_path / "report"
+    arguments = [
+        "eval-exec",
+        "--questions",
+        str(SUITE / "questions.yaml"),
+        "--docs-questions",
+        str(SUITE / "docs_non_target_questions.yaml"),
+        "--only",
+        "d01,nt03",
+        "--split",
+        "all",
+        "--base-url",
+        "http://test",
+        "--token",
+        "TEST_PAIRED_TOKEN",
+        "--agent",
+        "pi",
+        "--provider-id",
+        "provider",
+        "--model",
+        "model",
+        "--generation",
+        "test_snapshot",
+        "--report",
+        str(output),
+        "--retrieval-mode",
+        "paired",
+        "--repeat",
+        str(repeat),
+    ]
+    if moves:
+        with pytest.raises(SystemExit, match="发布代或检索配置在评测期间变化"):
+            main(arguments)
+        assert not output.with_suffix(".json").exists()
+        assert not output.with_suffix(".md").exists()
+        assert methods[-1] == "POST"
+        return
+    assert main(arguments) == 0
+    assert seen_modes == ["docs"] * (2 * repeat) + ["hybrid"] * (2 * repeat) + [
+        "structured"
+    ] * (2 * repeat)
+    assert token_bodies == [{"project_id": "default", "generation": "test_snapshot"}]
+    assert set(methods) == {"GET", "POST"}
+    report = json.loads(output.with_suffix(".json").read_text())
+    metadata = report["metadata"]
+    assert metadata["generation"] == "test_snapshot"
+    assert metadata["settings_version_fingerprint"] == "setting-version"
+    assert metadata["model"] == "model"
+    assert metadata["repeat"] == repeat
+    assert len(metadata["question_set_sha256"]) == 64
+    assert report["sample_coverage"] == {
+        "文档独有": ["nt03"],
+        "多来源冲突": [],
+        "指标版本": [],
+        "JOIN 例外": [],
+    }
+    assert report["modes"]["hybrid"]["paired_metrics"] == {
+        "pass_rate": {"numerator": 2, "denominator": 2, "rate": 1},
+        "clarification_rate": {"numerator": 0, "denominator": repeat * 2, "rate": 0},
+        "citation_sources": {
+            kind: {"numerator": repeat * 2, "denominator": repeat * 8, "rate": 0.25}
+            for kind in ("concept", "metric", "document", "other")
+        },
+        "stability": {
+            "stable": 2 if repeat == 3 else 0,
+            "volatile": 0,
+            "unknown": 2 if repeat == 1 else 0,
+        },
+    }
+    comparison = report["comparisons"]["hybrid_to_structured"]
+    assert comparison["deltas_pp"] == {"pass_rate": -50, "clarification_rate": 100}
+    assert comparison["zero_regression"]["baseline_pass_ids"] == ["d01", "nt03"]
+    assert comparison["zero_regression"]["regression_ids"] == ["nt03"]
+    assert comparison["questions"] == [
+        {
+            "id": "d01",
+            "baseline_result": "correct",
+            "candidate_result": "correct",
+            "pass_delta_pp": 0,
+            "clarification_delta_pp": 100,
+        },
+        {
+            "id": "nt03",
+            "baseline_result": "correct",
+            "candidate_result": "wrong",
+            "pass_delta_pp": -100,
+            "clarification_delta_pp": 100,
+        },
+    ]
+    assert (
+        "| nt03 | correct | wrong | -100 | 100.0 |"
+        in output.with_suffix(".md").read_text()
+    )

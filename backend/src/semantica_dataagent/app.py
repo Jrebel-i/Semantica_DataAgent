@@ -1817,6 +1817,7 @@ class MCPAuthentication:
             from .mcp_context import (
                 CONVERSATION_HEADER,
                 EVAL_HEADER,
+                EVAL_MODE_QUERY,
                 PROJECT_HEADER,
                 PROJECT_QUERY,
                 TURN_HEADER,
@@ -1897,6 +1898,16 @@ class MCPAuthentication:
                         {"detail": "Generation not found"}, status_code=404
                     )(scope, receive, send)
                     return
+                evaluation_mode = request.query_params.get(EVAL_MODE_QUERY)
+                if evaluation_mode is not None and (
+                    not bound_generation
+                    or evaluation_mode not in ("docs", "hybrid", "structured")
+                ):
+                    await JSONResponse(
+                        {"detail": "Invalid generation-bound evaluation mode"},
+                        status_code=422,
+                    )(scope, receive, send)
+                    return
                 with bind_mcp_context(
                     requester,
                     project_id=project_id,
@@ -1905,6 +1916,7 @@ class MCPAuthentication:
                     suppress_trajectory=True,
                     evaluation_read_only=True,
                     allowed_tools=effective_tools,
+                    evaluation_mode=evaluation_mode,
                 ):
                     if bound_generation and project_error is None:
                         with project_context.bind_generation(

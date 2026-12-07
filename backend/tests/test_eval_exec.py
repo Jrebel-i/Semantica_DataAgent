@@ -98,6 +98,7 @@ def test_fake_agent_direct_clarification_and_query_plan(monkeypatch, tmp_path):
     from threading import Thread
 
     import yaml
+
     from semantica_dataagent.eval_exec import run_cli
 
     requests = []
@@ -467,6 +468,7 @@ def test_sql_result_comparison_handles_order_and_empty_filters():
 
 def test_execute_plans_in_requested_project():
     import httpx
+
     from semantica_dataagent.eval_exec import _execute
 
     def gateway(request):
@@ -490,3 +492,20 @@ def test_execute_plans_in_requested_project():
             _execute(client, "SELECT id FROM fixture.orders", "wrong")["status"]
             == "failed"
         )
+
+
+def test_done_captures_citations_with_sql():
+    import httpx
+
+    from semantica_dataagent.eval_exec import _ask
+
+    event = (
+        "event: done\n"
+        'data: {"sql":"SELECT 1","citations":[{"ref":"concept:orders","type":"concept"}]}\n\n'
+    )
+    with httpx.Client(
+        base_url="http://test",
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, text=event)),
+    ) as client:
+        answer = _ask(client, {"question": "订单数"})
+    assert answer.get("citations") == [{"ref": "concept:orders", "type": "concept"}]
