@@ -227,6 +227,8 @@ def _render(report):
     lines = [
         "# 三档配对评测",
         "",
+        "未经业务审定",
+        "",
         f"发布判定：{report['release_gate']['reason']}",
         "",
         "## 运行条件",

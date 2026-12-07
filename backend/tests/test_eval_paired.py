@@ -17,7 +17,12 @@ SQL = "SELECT COUNT(DISTINCT id) AS order_count FROM shop.orders"
 
 @pytest.mark.parametrize(
     ("repeat", "moves", "candidate"),
-    [(1, False, "test_snapshot"), (3, False, "candidate"), (1, True, "test_snapshot")],
+    [
+        (1, False, "test_snapshot"),
+        (3, False, "candidate"),
+        (1, True, "test_snapshot"),
+        (1, False, "missing"),
+    ],
 )
 def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
     monkeypatch, tmp_path, repeat, moves, candidate
@@ -142,6 +147,11 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         "--repeat",
         str(repeat),
     ]
+    if candidate == "missing":
+        with pytest.raises(SystemExit, match="待发布候选代不存在"):
+            main(arguments)
+        assert not output.with_suffix(".json").exists()
+        return
     if moves:
         with pytest.raises(SystemExit, match="发布代或检索配置在评测期间变化"):
             main(arguments)
