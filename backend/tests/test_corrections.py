@@ -870,8 +870,10 @@ def test_user_can_submit_table_correction_via_rest(client, monkeypatch):
     "kind", [{}, {"target_kind": "override"}], ids=["inferred", "explicit"]
 )
 def test_concept_proposal_approves_and_round_trips_through_overrides(
-    client, tmp_path, kind
+    client, tmp_path, kind, monkeypatch
 ):
+    from override_fixtures import run_build_and_collect
+
     from semantica_dataagent import revisions
     from semantica_dataagent.semantic_overrides import (
         apply_overrides_detailed,
@@ -926,6 +928,13 @@ def test_concept_proposal_approves_and_round_trips_through_overrides(
     (concept,) = apply_overrides_detailed([], source_dir=root).records
     assert concept.data["ref"] == "concept:completed_refund"
     assert concept.data["name"] == "已完成退款"
+    built = run_build_and_collect("default", monkeypatch)
+    assert any(
+        record.kind == "concept"
+        and record.data["ref"] == "concept:completed_refund"
+        and record.data["name"] == "已完成退款"
+        for record in built
+    )
 
     duplicate = c.post("/api/v1/corrections", headers=headers, json=payload)
     assert duplicate.status_code == 422, duplicate.text

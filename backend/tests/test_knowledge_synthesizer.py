@@ -1684,7 +1684,7 @@ def test_ticket_synthesis_approval_writes_override_revision(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from fastapi.testclient import TestClient
-    from override_fixtures import seed_override_entries
+    from override_fixtures import run_build_and_collect, seed_override_entries
 
     from semantica_dataagent import revisions, source_directory
     from semantica_dataagent.app import app
@@ -1774,3 +1774,10 @@ def test_ticket_synthesis_approval_writes_override_revision(
     (concept,) = apply_overrides_detailed([], source_dir=src).records
     assert concept.data["ref"] == "concept:booking"
     assert concept.data["description"] == "已出票订单，含改签"
+    built = run_build_and_collect("projticket", monkeypatch)
+    assert any(
+        record.kind == "concept"
+        and record.data["ref"] == "concept:booking"
+        and record.data["description"] == "已出票订单，含改签"
+        for record in built
+    )

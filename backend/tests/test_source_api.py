@@ -975,7 +975,11 @@ def test_generic_upload_cannot_modify_revision_objects_or_heads(source_client):
     )
 
 
-def test_override_upload_writes_revision_chain_and_build_reads_it(source_client):
+def test_override_upload_writes_revision_chain_and_build_reads_it(
+    source_client, monkeypatch
+):
+    from override_fixtures import run_build_and_collect
+
     from semantica_dataagent import revisions, semantic_overrides, source_directory
 
     c, h, root = source_client
@@ -1035,6 +1039,13 @@ def test_override_upload_writes_revision_chain_and_build_reads_it(source_client)
     ).records
     assert concept.data["ref"] == "concept:completed_refund"
     assert concept.data["name"] == "已退款"
+    built = run_build_and_collect("default", monkeypatch)
+    assert any(
+        record.kind == "concept"
+        and record.data["ref"] == "concept:completed_refund"
+        and record.data["name"] == "已退款"
+        for record in built
+    )
 
 
 def test_override_upload_rejects_append_only_replace_and_generic_bypass(source_client):
