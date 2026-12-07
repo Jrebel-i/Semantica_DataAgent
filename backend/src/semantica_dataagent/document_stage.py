@@ -4,6 +4,7 @@ from bisect import bisect_right
 from dataclasses import asdict
 
 from .markdown import chunks, doc_ref, section_instances, table_name
+from .provenance import graph_fact_metadata
 from .relationships import link_document_sections, link_table_documents
 from .stage_contract import StageResult
 
@@ -29,6 +30,7 @@ def write(records, generation, storage):
     docs = [
         {
             **r.data,
+            **graph_fact_metadata(r.data),
             "source_file": r.source_file,
             "source_key": r.source_key or r.source_file,
             "source_files": list(r.source_files),

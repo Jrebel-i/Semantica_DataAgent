@@ -47,6 +47,7 @@ _METADATA = frozenset(
         "verified_by_human",
         "provenance",
         "fingerprints",
+        "revision",
         "dtb_baseline_hash",
         "definition_version",
         "state",
@@ -136,6 +137,14 @@ def validate_attribute_sources(kind: str, data: Mapping[str, Any]) -> None:
             raise ValueError(f"provenance.attributes.{key} must be L0a")
 
 
+def inference_inputs(data: Mapping[str, Any], sources: Mapping[str, dict]) -> dict:
+    return {
+        key: value
+        for key, value in fact_values(data).items()
+        if sources[key]["layer"] in {"L0a", "L0b"} and key not in DESCRIPTIVE_ATTRIBUTES
+    }
+
+
 def finalize_fact(
     kind: str,
     data: dict,
@@ -155,12 +164,7 @@ def finalize_fact(
         data["state"] = FactState.model_validate(data["state"]).model_dump(mode="json")
     data["fingerprints"] = {
         "l0b_inference_fingerprint": _canonical_sha256(
-            {
-                key: value
-                for key, value in fact_values(baseline).items()
-                if baseline_sources[key]["layer"] in {"L0a", "L0b"}
-                and key not in DESCRIPTIVE_ATTRIBUTES
-            }
+            inference_inputs(baseline, baseline_sources)
         ),
         "entry_effective_version": effective_version(data),
     }
@@ -169,13 +173,14 @@ def finalize_fact(
 def effective_version(data: Mapping[str, Any]) -> str:
     from .knowledge import _canonical_sha256
 
-    return _canonical_sha256(
-        {
-            "values": fact_values(data),
-            "provenance": data["provenance"]["attributes"],
-            "state": data.get("state"),
-        }
-    )
+    effective = {
+        "values": fact_values(data),
+        "provenance": data["provenance"]["attributes"],
+        "state": data.get("state"),
+    }
+    if "revision" in data:
+        effective["rev"] = data["revision"]["rev"]
+    return _canonical_sha256(effective)
 
 
 def override_source(entry: Mapping[str, Any]) -> AttributeProvenance:
@@ -198,7 +203,7 @@ def graph_fact_metadata(data: Mapping[str, Any]) -> dict[str, str]:
     """Neo4j properties cannot contain nested maps."""
     return {
         key: json.dumps(data[key], ensure_ascii=False, sort_keys=True)
-        for key in ("provenance", "fingerprints", "state")
+        for key in ("provenance", "fingerprints", "state", "revision")
         if key in data
     }
 
@@ -209,7 +214,7 @@ def graph_properties(data: dict) -> dict:
 
 def read_graph_provenance(data: dict) -> dict:
     result = dict(data)
-    for key in ("provenance", "fingerprints", "state"):
+    for key in ("provenance", "fingerprints", "state", "revision"):
         if isinstance(result.get(key), str):
             result[key] = json.loads(result[key])
     return result

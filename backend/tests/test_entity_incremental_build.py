@@ -2039,3 +2039,133 @@ def test_deleted_ontology_refs_are_accounted_in_incremental_build(
     assert inc["affected_files"]["entities"] == [concept_ref, metric_ref]
     assert inc["affected_files"]["vector_ids"] == [bounded_ref(concept_ref), metric_ref]
     assert {"concept", "metric_definition"}.isdisjoint(inc["counts"])
+
+
+def test_revision_rollback_only_reaches_queries_after_successful_cutover(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import knowledge, revisions
+
+    _setup_db(tmp_path, monkeypatch)
+    source = tmp_path / "source"
+    source.mkdir()
+    entry = Path("model/datasets/shop/orders.yaml")
+    rule = Path("model/knowledge/sales/orders.yaml")
+
+    def payload(comment):
+        return {
+            "table": {"database": "shop", "name": "orders", "comment": comment},
+            "fields": [],
+        }
+
+    first = revisions.append(
+        source, entry, payload("original"), expected_rev=None, owner="approval"
+    )
+    original_rule = revisions.append(
+        source,
+        rule,
+        {
+            "id": "orders",
+            "rules": [{"id": "cutoff", "kind": "rule", "content": "Original rule"}],
+        },
+        expected_rev=None,
+        owner="approval",
+    )
+    graph, vectors = _InMemoryGraph(), _InMemoryVectors()
+    settings = _wire_stores(monkeypatch, source, graph, vectors)
+
+    def current_table():
+        [table] = knowledge.describe()
+        current = next(
+            node["props"]
+            for node in graph.nodes
+            if "SDATable" in node["labels"]
+            and node["props"]["generation"] == settings["knowledge_generation"]
+        )
+        return (
+            table["comment"],
+            json.loads(current["revision"]),
+            json.loads(current["fingerprints"]),
+        )
+
+    def current_rule():
+        [document] = [
+            node["props"]
+            for node in graph.nodes
+            if "SDADocument" in node["labels"]
+            and node["props"]["generation"] == settings["knowledge_generation"]
+            and node["props"]["ref"] == "document:model/orders/cutoff.md"
+        ]
+        return document["content"], json.loads(document["revision"])
+
+    original_build = _run_build(settings, "full")
+    assert original_build["status"] == "succeeded", original_build["error"]
+    original = current_table()
+    assert original[:2] == ("original", first.metadata)
+    assert current_rule() == ("# rule: cutoff\n\nOriginal rule", original_rule.metadata)
+
+    second = revisions.append(
+        source, entry, payload("corrected"), expected_rev=first.rev, owner="approval"
+    )
+    corrected_rule = revisions.append(
+        source,
+        rule,
+        {
+            "id": "orders",
+            "rules": [{"id": "cutoff", "kind": "rule", "content": "Corrected rule"}],
+        },
+        expected_rev=original_rule.rev,
+        owner="approval",
+    )
+    published = _run_build(settings, "incremental")
+    assert published["status"] == "succeeded", published["error"]
+    before = current_table()
+    assert before[:2] == ("corrected", second.metadata)
+    before_rule = ("# rule: cutoff\n\nCorrected rule", corrected_rule.metadata)
+    assert current_rule() == before_rule
+    rolled_back = revisions.rollback(
+        source, entry, first.rev, expected_rev=second.rev, owner="approval"
+    )
+    rolled_back_rule = revisions.rollback(
+        source,
+        rule,
+        original_rule.rev,
+        expected_rev=corrected_rule.rev,
+        owner="approval",
+    )
+    assert current_table() == before
+    assert current_rule() == before_rule
+
+    def fail_rows(*args):
+        raise RuntimeError("injected build failure")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(knowledge, "_run_stages_and_reconcile", fail_rows)
+        failed = _run_build(settings, "incremental")
+    assert failed["status"] == "failed"
+    assert settings["knowledge_generation"] == published["generation"]
+    assert current_table() == before
+    assert current_rule() == before_rule
+
+    rebuilt = _run_build(settings, "incremental")
+    assert rebuilt["status"] == "succeeded", rebuilt["error"]
+    assert rebuilt["generation"] != published["generation"]
+    assert settings["knowledge_generation"] == rebuilt["generation"]
+    comment, metadata, fingerprints = current_table()
+    assert (comment, metadata) == ("original", rolled_back.metadata)
+    assert current_rule() == (
+        "# rule: cutoff\n\nOriginal rule",
+        rolled_back_rule.metadata,
+    )
+    assert (
+        fingerprints["l0b_inference_fingerprint"]
+        == before[2]["l0b_inference_fingerprint"]
+        == original[2]["l0b_inference_fingerprint"]
+    )
+    assert (
+        fingerprints["entry_effective_version"] != before[2]["entry_effective_version"]
+    )
+    assert (
+        fingerprints["entry_effective_version"]
+        != original[2]["entry_effective_version"]
+    )

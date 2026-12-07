@@ -933,3 +933,43 @@ def test_legacy_target_upload_and_preview_still_work(source_client):
     assert result.json()["added"] == ["knowledge/cat/a.md"]
     assert upload(c, h, "knowledge/cat", {"a.md": "a"}).status_code == 200
     assert (root / "knowledge/cat/a.md").read_text() == "a"
+
+
+def test_generic_upload_cannot_modify_revision_objects_or_heads(source_client):
+    from pathlib import Path
+
+    from semantica_dataagent import revisions
+
+    c, h, root = source_client
+    root.mkdir(exist_ok=True)
+    entry = Path("model/knowledge/sales/policy.yaml")
+    data = {
+        "id": "policy",
+        "rules": [{"id": "refund", "kind": "rule", "content": "original"}],
+    }
+    saved = revisions.append(root, entry, data, expected_rev=None, owner="approval")
+    head = revisions.head_path(entry)
+    obj = revisions.OBJECTS.joinpath(*entry.parts[1:], f"{saved.rev}.yaml")
+    before = {path: (root / path).read_bytes() for path in (head, obj)}
+    attempts = [
+        (head.parent.as_posix(), head.name),
+        ("model", obj.relative_to("model").as_posix()),
+        ("model", "knowledge/sales/sibling.yaml"),
+    ]
+    for endpoint in ("/api/v1/source/upload/preview", "/api/v1/source/upload"):
+        for target, path in attempts:
+            response = c.post(
+                endpoint,
+                headers=h,
+                json={
+                    "target": target,
+                    "files": [{"path": path, "content_base64": payload("rewrite")}],
+                },
+            )
+            assert response.status_code == 422, response.text
+    assert {path: (root / path).read_bytes() for path in (head, obj)} == before
+    assert revisions.read(root, entry) == saved
+    assert (
+        upload(c, h, "model/knowledge/sales", {"other.yaml": "sibling"}).status_code
+        == 200
+    )

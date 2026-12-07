@@ -16,17 +16,19 @@ MODEL_SOURCE_ADAPTER = "canonical"
 OSSIE_MODEL_ROOT = Path(MODEL_ROOT, "knowledge", "ossie")
 OSSIE_MODEL_WRITER = "ossie_adapter"
 MODEL_WRITERS = frozenset({"approval", "evolution", OSSIE_MODEL_WRITER})
+MODEL_REVISION_WRITERS = frozenset({"approval", "evolution"})
 
 
 def _is_ossie_model_file(path: Path) -> bool:
     return path.parent == OSSIE_MODEL_ROOT and path.suffix == ".yaml"
 
 
-def require_model_writer(path: Path, writer: str) -> None:
+def require_model_writer(path: Path, writer: str, *, revision: bool = False) -> None:
     """Check the ownership contract before a model writer stages a change."""
     model_file_kind(path)
-    if writer not in MODEL_WRITERS or (
-        writer == OSSIE_MODEL_WRITER and not _is_ossie_model_file(path)
+    owners = MODEL_REVISION_WRITERS if revision else MODEL_WRITERS
+    if writer not in owners or (
+        not revision and writer == OSSIE_MODEL_WRITER and not _is_ossie_model_file(path)
     ):
         raise ValueError(f"{path}: {writer!r} has no model write ownership")
 

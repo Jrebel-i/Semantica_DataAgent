@@ -54,3 +54,34 @@ records 与源文件 SHA-256。派生规则文档有独立内容哈希和源文�
 `GET /api/v1/adjudications?fact_ref=…` 使用发布构建的事实引用，联查覆盖、
 审批冲突和变更影响修复的裁决。记录携带属性、候选、胜出候选、拒绝原因与
 构建 ID。审批或修复候选尚未发布时没有胜出候选。
+
+## 不可变 revision
+
+`semantica_dataagent.revisions` 按项目源目录和聚合路径提供 `read`、
+`history`、`append`、`rollback`。聚合路径沿用上表，身份取自内容。
+首次修改已有文件会把原文留作第一条 revision。后续保留同一个聚合路径，
+同一聚合身份也只能在一个路径下开启链。整个聚合是本接口的版本粒度，
+聚合投影出的记录共享 revision。
+
+- `model/revisions/objects/<类别>/<聚合路径片段>/<rev>.yaml` 保存不可变
+  对象。对象包含 `revision.{rev,supersedes_rev,generation}` 和完整 `data`。
+- `model/revisions/heads/<类别>/<聚合路径片段>` 保存当前源链头的 revision ID。
+  同一源目录锁内先提交对象，再原子替换链头。读取和按 ID 还原只承认从链头
+  可达的对象。若替换链头前中断，上一个链头仍可读，重试可使用同一个
+  预期链头。若中断发生在替换之后，重试前应重新读取链头。
+- `append` 和 `rollback` 要求传入调用者读取的 `expected_rev`。
+  未版本化条目用 `None` 开启链。预期链头已变化时抛出
+  `RevisionConflict`（HTTP 409）。回滚复制目标的完整内容，并将当前链头
+  作为前驱。owner 使用 `approval` 或 `evolution`，登记在
+  `plugins.MODEL_REVISION_WRITERS`。
+- 已有聚合的 L0a/L0b 推断输入由原来源维护。revision 写入口校验这些输入
+  保持一致。通用上传保护 revision 对象和链头，以及会递归恢复这些文件
+  的上传目标。普通聚合可上传到 `model/datasets` 等子目录。
+- Canonical 读取源链头，将实际链头文件记为该聚合投影的来源，并校验
+  原有 schema 和引用。T4 事实的生效版本包含 revision ID，推断指纹
+  继续取合并前的推断输入。已构建节点通过现有 `generation` 属性关联
+  发布代。源 revision 的 `generation` 保留为 `null`，因为同一个源
+  revision 可被多次构建。写入与历史读取均不触发构建或切代。
+
+写接口自行取得源目录锁。接线时须在 `source_directory.repository()` 的
+持锁区外调用，或由统一的写事务复用同一次加锁。

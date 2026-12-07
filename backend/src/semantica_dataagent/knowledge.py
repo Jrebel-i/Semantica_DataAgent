@@ -2823,7 +2823,12 @@ def _prepare_candidate_workspace(
         shutil.rmtree(work_source_dir)
     work_source_dir.parent.mkdir(parents=True, exist_ok=True)
     if base_source_dir.exists():
-        shutil.copytree(base_source_dir, work_source_dir, dirs_exist_ok=True)
+        lock = os.open(base_source_dir, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_SH)
+            shutil.copytree(base_source_dir, work_source_dir, dirs_exist_ok=True)
+        finally:
+            os.close(lock)
     else:
         work_source_dir.mkdir(parents=True, exist_ok=True)
 
