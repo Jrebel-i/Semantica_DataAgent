@@ -141,7 +141,9 @@ def test_persists_metric_version_and_reverse_index(client, published, source):
         from alembic.script import ScriptDirectory
         from semantica_dataagent.cli import _migration_config
 
-        expected_head = ScriptDirectory.from_config(_migration_config()).get_current_head()
+        expected_head = ScriptDirectory.from_config(
+            _migration_config()
+        ).get_current_head()
         assert revision == [(expected_head,)]
         lookup = connection.execute(
             "EXPLAIN QUERY PLAN SELECT query_id FROM query_plan_bindings WHERE metric_ref=? AND version=?",
@@ -612,6 +614,121 @@ def test_claim_compares_each_bound_version_when_revision_is_unchanged(
     assert response.json()["detail"]["code"] == "replan_required"
     assert response.json()["detail"]["metric_ref"] == ITEMS_METRIC["ref"]
     assert not submitted
+
+
+def _seed_candidate_generation(name):
+    from semantica_dataagent.db import KnowledgeGeneration
+
+    with sessions().begin() as db:
+        db.add(
+            KnowledgeGeneration(
+                name=name,
+                project_id="default",
+                build_id=0,
+                created_at=datetime.now(UTC).isoformat(),
+                deleting=False,
+            )
+        )
+
+
+def _eval_headers(client, generation, *, baseline="published-orders"):
+    from semantica_dataagent.mcp_context import (
+        EVAL_BASELINE_HEADER,
+        EVAL_HEADER,
+        EVAL_MODE_HEADER,
+    )
+
+    c, headers = client
+    issued = c.post(
+        "/api/v1/eval-tokens",
+        headers=headers,
+        json={"project_id": "default", "generation": generation},
+    )
+    assert issued.status_code == 201, issued.text
+    return {
+        **headers,
+        EVAL_HEADER: issued.json()["token"],
+        EVAL_MODE_HEADER: "docs",
+        **({EVAL_BASELINE_HEADER: baseline} if baseline is not None else {}),
+    }
+
+
+def test_candidate_eval_plan_and_claim_bind_the_candidate_generation(
+    client, published, monkeypatch
+):
+    candidate = "candidate-orders"
+    _seed_candidate_generation(candidate)
+    eval_headers = _eval_headers(client, candidate)
+    loaded = []
+    checked = []
+
+    monkeypatch.setattr(
+        plan_gate,
+        "_load_published",
+        lambda _project, generation, _tables: (
+            loaded.append(generation) or ([ORDERS_TABLE], [dict(ORDERS_METRIC)], [])
+        ),
+    )
+    monkeypatch.setattr(
+        plan_gate,
+        "_published_metric_versions",
+        lambda _project, generation, _refs: (
+            checked.append(generation)
+            or {SEMANTIC_ORDERS_REF: ORDERS_METRIC["definition_version"]}
+        ),
+    )
+    c, _ = client
+    planned = c.post(
+        "/api/v1/queries/plan",
+        headers=eval_headers,
+        json={"sql": SEMANTIC_ORDERS_SQL},
+    )
+    assert planned.status_code == 200, planned.text
+    assert loaded == [candidate]
+    query_id = planned.json()["id"]
+    with sessions()() as db:
+        saved = json.loads(db.get(QueryExecution, query_id).plan_data)
+    assert saved["evaluation_generation"] == candidate
+
+    executed = c.post(
+        f"/api/v1/queries/{query_id}/execute", headers=eval_headers, json={}
+    )
+    assert executed.status_code == 200, executed.text
+    assert checked == [candidate]
+    assert len(published[2]) == 1
+
+
+@pytest.mark.parametrize("baseline", [None, "older-published-generation"])
+def test_candidate_eval_requires_the_unchanged_baseline_pointer(
+    client, published, baseline
+):
+    candidate = "candidate-orders"
+    _seed_candidate_generation(candidate)
+    eval_headers = _eval_headers(client, candidate, baseline=baseline)
+    c, _ = client
+    response = c.post(
+        "/api/v1/queries/plan",
+        headers=eval_headers,
+        json={"sql": SEMANTIC_ORDERS_SQL},
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "evaluation_generation_changed"
+
+
+def test_normal_plan_still_binds_the_published_generation(
+    client, published, monkeypatch
+):
+    loaded = []
+    monkeypatch.setattr(
+        plan_gate,
+        "_load_published",
+        lambda _project, generation, _tables: (
+            loaded.append(generation) or ([ORDERS_TABLE], [dict(ORDERS_METRIC)], [])
+        ),
+    )
+    result = _plan(client)
+    assert result.status_code == 200, result.text
+    assert loaded == ["published-orders"]
 
 
 @pytest.mark.parametrize(

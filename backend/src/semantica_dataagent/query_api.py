@@ -656,23 +656,27 @@ async def plan(
     with sessions()() as db:
         resolved_project_id = _resolve_plan_project_id(db, project, user)
     from .mcp_context import (
+        EVAL_BASELINE_HEADER,
         EVAL_HEADER,
         EVAL_MODE_HEADER,
         generation_bound_eval_credential,
     )
 
     expected_generation = None
+    baseline_generation = None
     if EVAL_MODE_HEADER in request.headers:
         credential = generation_bound_eval_credential(
             request.headers.get(EVAL_HEADER), resolved_project_id
         )
         expected_generation = credential.generation
+        baseline_generation = request.headers.get(EVAL_BASELINE_HEADER) or None
     return await _create_plan(
         body,
         user,
         source="rest",
         project_id=resolved_project_id,
         expected_generation=expected_generation,
+        baseline_generation=baseline_generation,
     )
 
 
@@ -685,6 +689,7 @@ async def _create_plan(
     source: PlanSource,
     project_id=None,
     expected_generation: str | None = None,
+    baseline_generation: str | None = None,
 ):
     resolved_project_id = project_id or DEFAULT_PROJECT_ID
     _require_sql_execute_permission(
@@ -694,10 +699,8 @@ async def _create_plan(
     with sessions()() as db:
         db.connection().exec_driver_sql("BEGIN")
         revision = project_revision(db, resolved_project_id)
-        if (
-            expected_generation is not None
-            and revision.generation != expected_generation
-        ):
+        expected_baseline = baseline_generation or expected_generation
+        if expected_generation is not None and revision.generation != expected_baseline:
             raise HTTPException(
                 409,
                 {
@@ -705,6 +708,10 @@ async def _create_plan(
                     "message": "评测发布代已切换",
                 },
             )
+    if expected_generation is not None and not project_context.generation_is_built(
+        resolved_project_id, expected_generation
+    ):
+        raise HTTPException(404, "Generation not found")
     knowledge_snapshot = (
         project_context.bind_generation(resolved_project_id, expected_generation)
         if expected_generation is not None
@@ -725,10 +732,17 @@ async def _create_plan(
         allow_manual=user.credential_type == "user",
         requested_mode=body.semantic_mode,
         metric_refs=body.metric_refs,
+        generation=expected_generation,
     )
     with sessions().begin() as db:
         db.connection().exec_driver_sql("BEGIN")
-        evaluate_plan_gate(db, resolved_project_id, bindings, revision.token())
+        evaluate_plan_gate(
+            db,
+            resolved_project_id,
+            bindings,
+            revision.token(),
+            generation=expected_generation,
+        )
     estimate = await plugin.bind(config, "").estimate(body.sql)
     query_id = uuid.uuid4().hex
     from .change_impact_service import stale_query_warnings
@@ -755,7 +769,13 @@ async def _create_plan(
         plan_data["source"] = source
     with sessions().begin() as db:
         db.connection().exec_driver_sql("BEGIN IMMEDIATE")
-        evaluate_plan_gate(db, resolved_project_id, bindings, revision.token())
+        evaluate_plan_gate(
+            db,
+            resolved_project_id,
+            bindings,
+            revision.token(),
+            generation=expected_generation,
+        )
         require_query_project_access(
             db, resolved_project_id, user, permission="sql.execute"
         )
@@ -992,7 +1012,12 @@ async def _execute(
             select(QueryPlanBinding).where(QueryPlanBinding.query_id == query_id)
         ).all()
         evaluate_plan_gate(
-            db, project_id, bindings, saved_plan.get("project_revision"), claim=True
+            db,
+            project_id,
+            bindings,
+            saved_plan.get("project_revision"),
+            claim=True,
+            generation=saved_plan.get("evaluation_generation"),
         )
         secret = db.get(PersonalDtbToken, user.id)
         if secret is None:

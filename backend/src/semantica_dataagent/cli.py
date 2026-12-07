@@ -258,7 +258,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     execution.add_argument(
         "--generation",
-        help="candidate generation for paired sampling; the published generation "
+        help="candidate generation for paired double-read; the published generation "
         "enables a same-generation rerun self-check",
     )
     execution.add_argument(
