@@ -4,6 +4,7 @@ import pytest
 from test_model_storage import FIELD, TABLE, write
 
 from semantica_dataagent.canonical import CanonicalAdapter
+from semantica_dataagent.relationship_identity import relationship_ref
 from semantica_dataagent.semantic_overrides import apply_overrides_detailed
 
 DATASET = "model/datasets/shop/orders.yaml"
@@ -262,7 +263,10 @@ def test_l1_cannot_write_legacy_physical_field(tmp_path, monkeypatch):
         )
 
 
-def test_rejected_relationship_uses_the_resolved_catalog(tmp_path, monkeypatch):
+@pytest.mark.parametrize("override_name", ["order_link", "renamed_link"])
+def test_rejected_relationship_uses_the_resolved_catalog(
+    tmp_path, monkeypatch, override_name
+):
     monkeypatch.setattr(
         "semantica_dataagent.semantic_overrides._load_legacy_sqlite_comments",
         lambda _: ({}, {}),
@@ -301,12 +305,17 @@ def test_rejected_relationship_uses_the_resolved_catalog(tmp_path, monkeypatch):
         "overrides/semantic_overrides.yaml",
         {
             "version": 1,
-            "relationships": {"order_link": join},
+            "relationships": {override_name: {**join, "name": override_name}},
         },
     )
     result = apply_overrides_detailed(
         CanonicalAdapter().read(tmp_path, {}).records, source_dir=tmp_path
     )
+    endpoint = ("warehouse", "shop", "orders")
+    expected_ref = relationship_ref(endpoint, endpoint, [("id", "id")])
+    [relationship] = [rec.data for rec in result.records if rec.kind == "relationship"]
+    assert relationship["identity"] == {"id": expected_ref}
+    assert "identity" not in relationship["provenance"]["attributes"]
     source = {
         "origin": "dtb",
         "layer": "L0b",
@@ -318,7 +327,7 @@ def test_rejected_relationship_uses_the_resolved_catalog(tmp_path, monkeypatch):
     override = {**source, "origin": "human", "layer": "L1", "verified": True}
     assert [item.model_dump(mode="json") for item in result.adjudications] == [
         {
-            "fact_ref": "relationship:warehouse.shop.orders:warehouse.shop.orders:order_link",
+            "fact_ref": expected_ref,
             "attribute": attribute,
             "build_id": None,
             "stage": "build",
@@ -328,7 +337,7 @@ def test_rejected_relationship_uses_the_resolved_catalog(tmp_path, monkeypatch):
             ],
             "winners": ["source"],
             "rejected_reasons": {
-                "override": "Class 1: relationships.order_link cannot replace a DTB JOIN"
+                "override": f"Class 1: relationships.{override_name} cannot replace a DTB JOIN"
             },
         }
         for attribute in ("from_columns", "to_columns")

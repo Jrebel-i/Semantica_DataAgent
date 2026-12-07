@@ -44,6 +44,7 @@ from .provenance import (
     override_source,
     validate_attribute_sources,
 )
+from .relationship_identity import relationship_ref
 
 logger = logging.getLogger(__name__)
 
@@ -1092,15 +1093,11 @@ def structure_provenance(kind: str, data: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
-def _relationship_key(data: Mapping[str, Any]) -> tuple[str, ...]:
-    return (
-        _norm_cat(data.get("from_catalog")),
-        data["from_database"],
-        data["from_table"],
-        _norm_cat(data.get("to_catalog")),
-        data["to_database"],
-        data["to_table"],
-        data["name"],
+def _relationship_key(data: Mapping[str, Any]) -> str:
+    return relationship_ref(
+        (data.get("from_catalog"), data["from_database"], data["from_table"]),
+        (data.get("to_catalog"), data["to_database"], data["to_table"]),
+        list(zip(data["from_columns"], data["to_columns"], strict=True)),
     )
 
 
@@ -1212,10 +1209,14 @@ def _conflicting_dtb_relationship(entry, schema: _SchemaIndex, keys) -> bool:
     to_keys = schema.match_table(
         entry.get("to_catalog"), entry["to_database"], entry["to_table"]
     )
-    return (
-        len(from_keys) == len(to_keys) == 1
-        and (*from_keys[0], *to_keys[0], entry["name"]) in keys
-    )
+    if len(from_keys) != 1 or len(to_keys) != 1:
+        return False
+    from_cols, to_cols = entry["from_columns"], entry["to_columns"]
+    if not from_cols or len(from_cols) != len(to_cols):
+        return False
+    return _relationship_key(
+        {**entry, "from_catalog": from_keys[0][0], "to_catalog": to_keys[0][0]}
+    ) in keys
 
 
 def _render_metrics_markdown(metrics: dict[str, dict[str, Any]]) -> str:
@@ -1374,7 +1375,13 @@ def apply_overrides_detailed(
     def reject_override(
         kind: str, key: str, entry: dict, reason: str, existing: Record | None = None
     ) -> None:
-        refs = override_fact_refs(kind, key, entry, schema_index)
+        if kind == "relationship" and (
+            not entry["from_columns"]
+            or len(entry["from_columns"]) != len(entry["to_columns"])
+        ):
+            refs = []  # An incomplete pairing has no fact to adjudicate.
+        else:
+            refs = override_fact_refs(kind, key, entry, schema_index)
         attrs = override_attributes(kind, entry) or ["$entry"]
         inherited = attribute_sources(existing.kind, existing.data) if existing else {}
         for fact_ref in refs:
@@ -1474,19 +1481,16 @@ def apply_overrides_detailed(
                 break
 
     # Overlay explicit RELATES_TO relationships
-    dtb_relation_keys = {
-        _relationship_key(r.data)
-        for r in copied
-        if r.kind == "relationship"
-        and _is_dtb_inference(r, ("from_columns", "to_columns"))
-    }
-    rel_index_by_key: dict[tuple[str, str, str, str, str, str, str], int] = {}
+    dtb_by_key: dict[str, Record] = {}
+    rel_index_by_key: dict[str, int] = {}
     concepts_by_ref: dict[str, Record] = {}
     metrics_by_ref: dict[str, Record] = {}
     for idx, rec in enumerate(copied):
         if rec.kind == "relationship":
-            d = rec.data
-            rel_index_by_key[_relationship_key(d)] = idx
+            ref = _relationship_key(rec.data)
+            rel_index_by_key[ref] = idx
+            if _is_dtb_inference(rec, ("from_columns", "to_columns")):
+                dtb_by_key[ref] = rec
         elif rec.kind == "concept":
             concepts_by_ref[rec.data["ref"]] = rec
         elif rec.kind == "metric_definition":
@@ -1502,15 +1506,6 @@ def apply_overrides_detailed(
                 key,
                 entry,
                 rel_errors[0] if rel_errors else "Target table missing",
-            )
-            continue
-        if (*from_key, *to_key, entry["name"]) in dtb_relation_keys:
-            reject_override(
-                "relationship",
-                key,
-                entry,
-                f"Class 1: relationships.{key} cannot replace a DTB JOIN",
-                copied[rel_index_by_key[(*from_key, *to_key, entry["name"])]],
             )
             continue
         rel_data: dict[str, Any] = {
@@ -1535,6 +1530,15 @@ def apply_overrides_detailed(
             rel_data["instructions"] = entry["instructions"]
 
         rkey = _relationship_key(rel_data)
+        if rkey in dtb_by_key:
+            reject_override(
+                "relationship",
+                key,
+                entry,
+                f"Class 1: relationships.{key} cannot replace a DTB JOIN",
+                dtb_by_key[rkey],
+            )
+            continue
         rel_data.update(
             structure_provenance("relationship", {"source": "overrides", **entry})
         )
@@ -1801,6 +1805,11 @@ def apply_overrides_detailed(
                     )
                 )
             finalize_fact(rec.kind, rec.data, baseline, sources)
+        if rec.kind == "relationship":
+            rec.data["identity"] = {
+                **rec.data.get("identity", {}),
+                "id": _relationship_key(rec.data),
+            }
 
     return OverrideApplyResult(
         records=copied,

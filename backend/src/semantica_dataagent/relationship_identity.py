@@ -7,7 +7,7 @@ from collections.abc import Sequence
 
 def _identifier(value: str) -> str:
     value = value.strip()
-    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', '`'}:
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in {'"', "`"}:
         quote = value[0]
         value = value[1:-1].replace(quote * 2, quote)
     return value.lower()

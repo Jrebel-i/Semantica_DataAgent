@@ -52,6 +52,7 @@ from .embedding_client import embed as embedding_embed
 from .filters import filter_ontology, filter_source_records, get_filters
 from .plugins import configured
 from .refs import bounded_ref
+from .relationship_identity import relationship_ref
 from .stage_contract import delete_batches
 from .storage_errors import StorageUnavailable
 
@@ -1317,24 +1318,11 @@ def release_milvus(store):
 
 def reference(kind, data, counts=None):
     if kind == "relationship":
-        from_parts = (
-            ("from_catalog", "from_database", "from_table")
-            if data.get("from_catalog")
-            else ("from_database", "from_table")
+        return relationship_ref(
+            (data.get("from_catalog"), data["from_database"], data["from_table"]),
+            (data.get("to_catalog"), data["to_database"], data["to_table"]),
+            list(zip(data["from_columns"], data["to_columns"], strict=True)),
         )
-        to_parts = (
-            ("to_catalog", "to_database", "to_table")
-            if data.get("to_catalog")
-            else ("to_database", "to_table")
-        )
-        from_key = ".".join(
-            quote(str(data[k]), safe="").replace(".", "%2E") for k in from_parts
-        )
-        to_key = ".".join(
-            quote(str(data[k]), safe="").replace(".", "%2E") for k in to_parts
-        )
-        name_key = quote(str(data["name"]), safe="").replace(".", "%2E")
-        return bounded_ref(f"relationship:{from_key}:{to_key}:{name_key}", counts)
     parts = ("database", "name") if kind == "table" else ("database", "table", "name")
     if data.get("catalog"):
         parts = ("catalog", *parts)
