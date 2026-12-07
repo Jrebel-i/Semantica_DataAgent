@@ -6,10 +6,10 @@ import sys
 from dataclasses import dataclass
 from importlib.metadata import entry_points
 from pathlib import Path
+from threading import Event
 from typing import ClassVar
 
 import pytest
-
 from semantica_dataagent.agent_plugin import (
     EVENT_DETAIL_LIMIT,
     EventParser,
@@ -378,6 +378,47 @@ def test_sandbox_turn_unregisters_when_start_fails(tmp_path):
     asyncio.run(scenario())
     assert sandbox.closed
     assert "conversation-one" not in agent_sandbox.ACTIVE
+
+
+def test_sandbox_cancellation_waits_for_in_progress_teardown(tmp_path):
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        close_started = asyncio.Event()
+        release_close = Event()
+        close_finished = Event()
+
+        class SlowCleanupSandbox:
+            def __init__(self, workspace, model_url, mcp_url):
+                self.model_url = model_url
+                self.mcp_url = mcp_url
+
+            def start(self):
+                pass
+
+            def close(self):
+                loop.call_soon_threadsafe(close_started.set)
+                assert release_close.wait(5)
+                close_finished.set()
+
+        async def run():
+            async with SandboxTurn(
+                _request(tmp_path), sandbox_class=SlowCleanupSandbox
+            ):
+                pass
+
+        task = asyncio.create_task(run())
+        try:
+            await asyncio.wait_for(close_started.wait(), timeout=2)
+            task.cancel()
+            await asyncio.sleep(0)
+            assert not task.done()
+        finally:
+            release_close.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+        assert close_finished.is_set()
+
+    asyncio.run(scenario())
 
 
 def test_agent_process_streams_json_lines_and_reports_exit(tmp_path):

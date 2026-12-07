@@ -82,6 +82,12 @@ def test_session_pod_is_labeled_and_limits_its_workspace():
     assert all(volume.get("emptyDir") == {} for volume in spec["volumes"])
 
 
+def test_session_pod_reserves_less_cpu_than_its_burst_limit():
+    resources = pod_spec()["spec"]["containers"][0]["resources"]
+    assert resources.get("requests", {}).get("cpu") == "250m"
+    assert resources["limits"]["cpu"] == "2"
+
+
 def test_session_node_pool_uses_required_node_affinity(monkeypatch):
     monkeypatch.setenv("DATAAGENT_SESSION_NODES", "k8s-worker-03,k8s-worker-05")
     monkeypatch.setenv("DATAAGENT_NODE_NAME", "k8s-worker-04")
@@ -163,7 +169,7 @@ def test_application_sessions_restricted_to_verified_node_pool():
     assert len(session_nodes) == 1
     assert session_nodes[0] == {
         "name": "DATAAGENT_SESSION_NODES",
-        "value": "k8s-worker-03,k8s-worker-05",
+        "value": "k8s-worker-03,k8s-worker-05,k8s-worker-04,k8s-worker-06",
     }
     assert env["DATAAGENT_NODE_NAME"]["valueFrom"] == {
         "fieldRef": {"fieldPath": "spec.nodeName"}
@@ -197,7 +203,7 @@ def test_issue_26_e2e_reads_production_deployment_session_nodes():
     assert len(deployments) == 1
     assert (
         issue_26_checks()._deployment_session_nodes(deployments[0])
-        == "k8s-worker-03,k8s-worker-05"
+        == "k8s-worker-03,k8s-worker-05,k8s-worker-04,k8s-worker-06"
     )
 
 

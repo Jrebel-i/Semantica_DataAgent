@@ -102,12 +102,24 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
   const planStatus =
     (executedSql ? "succeeded" : plan?.execution_status) ??
     (turn.status === "awaiting_confirmation" ? "planned" : undefined);
-  const canExecutePlan = planStatus === "planned" || planStatus === "failed";
+  const cancelled = turn.status === "cancelled";
+  const running = turn.status === "running";
+  const canExecutePlan =
+    !cancelled && (planStatus === "planned" || planStatus === "failed");
   const planSqlText = !executedSql && plan?.sql?.trim() ? plan.sql : "";
   const planSql = planSqlText ? normalizeSql(planSqlText) : "";
   const interpretingResult = executedSql && turn.status === "running";
+  const partialAnswer = running
+    ? (turn.events ?? [])
+        .flatMap(({ type, data }) =>
+          type === "text_delta" && typeof data.text === "string"
+            ? [data.text]
+            : [],
+        )
+        .join("")
+    : "";
   const strippedAnswer = stripCitationRefs(
-    interpretingResult ? "" : (turn.answer ?? ""),
+    interpretingResult ? "" : turn.answer || partialAnswer,
   );
   const answer = planSqlText
     ? stripMatchingSql(strippedAnswer.text, planSqlText)
@@ -127,7 +139,9 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
     : undefined;
   const sql = executedSql
     ? [executedSql]
-    : latestSql.filter((block) => !planSql || normalizeSql(block.sql) !== planSql);
+    : latestSql.filter(
+        (block) => !planSql || normalizeSql(block.sql) !== planSql,
+      );
   const planExpired = plan ? expiredPlans.includes(plan.id) : false;
   const executeLabel = planExpired
     ? messages.confirmExpired
@@ -171,7 +185,7 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
             messages={messages}
             failed={turnFailed(turn)}
           />
-          {!readOnly && plan && planStatus ? (
+          {!readOnly && !cancelled && plan && planStatus ? (
             <section className="card query-confirmation">
               {planSqlText && (
                 <SqlList
@@ -250,11 +264,26 @@ export function TurnBlock<T extends TurnBlockTurn = Turn>({
               )}
             </div>
           )}
-          {answer && <div className="answered-badge">已回答</div>}
+          {answer && !running && <div className="answered-badge">已回答</div>}
           <div className="answer">
             <Markdown text={answer} messages={messages} />
           </div>
-          {turn.error && <Alert type="error" title={turn.error} />}
+          {cancelled && (
+            <Alert
+              type="info"
+              title={
+                turn.error === "app_restarted"
+                  ? messages.turnRestarted
+                  : messages.turnCancelled
+              }
+            />
+          )}
+          {running && !answer && !interpretingResult && (
+            <p className="muted">{messages.turnRunning}</p>
+          )}
+          {!cancelled && turn.error && (
+            <Alert type="error" title={turn.error} />
+          )}
           <SqlList
             blocks={sql}
             messages={messages}

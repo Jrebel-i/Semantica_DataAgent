@@ -7,7 +7,6 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager, contextmanager
-from datetime import UTC, datetime
 from typing import Annotated, Literal
 from urllib.parse import urlsplit
 
@@ -72,8 +71,12 @@ from .scheduler import build_cron_scheduler, instance_pull_scheduler, scheduler
 @asynccontextmanager
 async def lifespan(application):
     from .agent_sandbox import cleanup_orphans
-    from .conversation_api import cleanup_expired_sessions
-    from .db import QueryAudit, QueryExecution, Turn
+    from .conversation_api import (
+        cleanup_expired_sessions,
+        recover_turn_work,
+        stop_turn_work,
+    )
+    from .db import QueryAudit, QueryExecution
     from .permissions import sync_preset_roles
 
     with sessions().begin() as db:
@@ -96,15 +99,7 @@ async def lifespan(application):
             .where(QueryAudit.status == "running")
             .values(status="interrupted")
         )
-        db.execute(
-            update(Turn)
-            .where(Turn.status == "running")
-            .values(
-                status="failed",
-                error="Application restarted",
-                finished_at=datetime.now(UTC),
-            )
-        )
+    recover_turn_work()
     await asyncio.to_thread(cleanup_expired_sessions)
 
     async def cleanup_loop():
@@ -162,6 +157,7 @@ async def lifespan(application):
         try:
             yield
         finally:
+            await stop_turn_work()
             cleanup_task.cancel()
             await asyncio.gather(cleanup_task, return_exceptions=True)
             extraction_stop.set()

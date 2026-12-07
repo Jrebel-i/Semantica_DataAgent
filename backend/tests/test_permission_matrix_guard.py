@@ -261,6 +261,12 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/conversations/{conversation_id}/end"): "project:history.read_own",
     ("POST", "/api/v1/conversations/ask"): "project:knowledge.query",
     ("POST", "/api/v1/conversations/ask-with-attachments"): "project:knowledge.query",
+    ("GET", "/api/v1/conversations/{conversation_id}/turns/{turn_id}/events"): (
+        "project:history.read_own"
+    ),
+    ("POST", "/api/v1/conversations/{conversation_id}/turns/{turn_id}/cancel"): (
+        "project:history.read_own"
+    ),
     (
         "POST",
         "/api/v1/conversations/{conversation_id}/turns/{turn_id}/feedback",

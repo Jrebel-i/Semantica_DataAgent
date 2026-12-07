@@ -250,7 +250,10 @@ def build_pod_spec(
                     "allowPrivilegeEscalation": False,
                     "capabilities": {"drop": ["ALL"]},
                 },
-                "resources": {"limits": {"cpu": "2", "memory": "2Gi"}},
+                "resources": {
+                    "requests": {"cpu": "250m"},
+                    "limits": {"cpu": "2", "memory": "2Gi"},
+                },
                 "volumeMounts": [
                     {"name": "work", "mountPath": "/workspace"},
                     {"name": "sessions", "mountPath": "/sessions"},

@@ -5,11 +5,8 @@ import json
 import logging
 import os
 import uuid
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 
-from anyio import CancelScope
 from anyio.lowlevel import checkpoint_if_cancelled
 from sqlalchemy import func, text
 
@@ -21,11 +18,15 @@ from .assistant_catalog import (
 )
 from .auth import issue_agent_credential
 from .conversation_api import (
+    TurnWork,
     _finish_turn,
     _record_event,
     agent_root,
     cleanup_expired_sessions,
+    conversation_has_work,
     public_base_url,
+    runner_events,
+    start_turn_work,
 )
 from .db import Conversation, Provider, Setting, Turn, sessions
 from .mcp_context import current_requester
@@ -121,6 +122,13 @@ def _start_turn(
                 raise ToolInvalidInput("对话已绑定其它项目，请新建对话")
             if not conversation.resumable:
                 raise ValueError("Conversation session expired and cannot be resumed")
+            if (
+                conversation_has_work(conversation.id)
+                or db.query(Turn.id)
+                .filter_by(conversation_id=conversation.id, status="running")
+                .first()
+            ):
+                raise ToolInvalidInput("回合正在处理")
             sequence = (
                 db.query(func.max(Turn.sequence))
                 .filter(Turn.conversation_id == conversation.id)
@@ -202,33 +210,11 @@ def _start_turn(
         }
 
 
-@asynccontextmanager
-async def _runner_events(
-    context: dict, request: AgentTurnRequest
-) -> AsyncIterator[AsyncIterator[AgentEvent]]:
-    events = context["runner"].run(request)
-    try:
-        yield events
-    finally:
-        try:
-            # The plugin protocol also accepts iterators without a close method.
-            close = getattr(events, "aclose", None)
-            if callable(close):
-                # Keep cleanup in the runner's task and shield it from MCP cancellation.
-                with CancelScope(shield=True):
-                    await close()
-        except Exception as exc:  # noqa: BLE001 - preserve the turn outcome
-            logger.warning(
-                "ask_dataagent runner cleanup failed conversation_id=%s "
-                "turn_id=%s exception_type=%s",
-                request.conversation_id,
-                request.turn_id,
-                type(exc).__name__,
-            )
-    await checkpoint_if_cancelled()
-
-
-async def _run_turn(context: dict, question: str, timeout: float) -> dict:
+async def _run_turn(
+    context: dict, question: str, timeout: float, work: TurnWork
+) -> dict:
+    if work.cancel_reason is not None:
+        raise asyncio.CancelledError
     project_id = context["project_id"]
     request = AgentTurnRequest(
         conversation_id=context["conversation_id"],
@@ -252,8 +238,13 @@ async def _run_turn(context: dict, question: str, timeout: float) -> dict:
     terminal = False
     try:
         # Exit the answer deadline before closing the iterator, even on timeout.
-        async with _runner_events(context, request) as events, asyncio.timeout(timeout):
+        async with (
+            runner_events(context["runner"], request, work) as events,
+            asyncio.timeout(timeout),
+        ):
             async for event in events:
+                if work.cancel_reason is not None:
+                    raise asyncio.CancelledError
                 _record_event(context["turn_id"], seq, event)
                 seq += 1
                 if event.type == DONE:
@@ -272,11 +263,15 @@ async def _run_turn(context: dict, question: str, timeout: float) -> dict:
                     message = event.data.get("message", "Agent failed")
                     _finish_turn(context["turn_id"], "failed", event, message)
                     raise RuntimeError(message)
+        if work.cancel_reason is not None:
+            raise asyncio.CancelledError
         terminal = True
         message = "Agent ended without a final event"
         _finish_turn(context["turn_id"], "failed", None, message)
         raise RuntimeError(message)
     except TimeoutError:
+        if work.cancel_reason is not None:
+            raise asyncio.CancelledError from None
         message = f"Online agent did not finish within {timeout:g} seconds"
         event = AgentEvent(ERROR, {"message": message})
         _record_event(context["turn_id"], seq, event)
@@ -286,12 +281,8 @@ async def _run_turn(context: dict, question: str, timeout: float) -> dict:
             conversation_id=context["conversation_id"],
             turn_id=context["turn_id"],
         ) from None
-    except asyncio.CancelledError:
-        if not terminal:
-            _finish_turn(context["turn_id"], "failed", None, "Client disconnected")
-        raise
     except Exception as exc:
-        if not terminal:
+        if not terminal and work.cancel_reason is None:
             _finish_turn(
                 context["turn_id"],
                 "failed",
@@ -326,4 +317,20 @@ async def ask_dataagent(
         requester.id,
         project_id or DEFAULT_PROJECT_ID,
     )
-    return await _run_turn(context, question, timeout)
+    task = start_turn_work(
+        context["conversation_id"],
+        context["turn_id"],
+        lambda work: _run_turn(context, question, timeout, work),
+    )
+    try:
+        result = await asyncio.shield(task)
+    except asyncio.CancelledError:
+        if task.cancelled():
+            raise ToolUnavailable(
+                "Online turn was cancelled",
+                conversation_id=context["conversation_id"],
+                turn_id=context["turn_id"],
+            ) from None
+        raise
+    await checkpoint_if_cancelled()
+    return result

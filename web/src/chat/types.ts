@@ -114,7 +114,7 @@ export type LiveTurn = {
   sql: SqlBlock[];
   citations: Citation[];
   clarificationEvents: EventView[];
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "failed" | "cancelled";
   error?: string;
 };
 export type CitationDetail =

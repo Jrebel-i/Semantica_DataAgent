@@ -238,3 +238,22 @@ def test_forked_child_resets_other_process_global_locks(name):
 
         lock, action = agent_sandbox.ACTIVE_LOCK, _sandbox_lock
     _fork_and_wait(lock, action)
+
+
+def test_forked_child_cannot_see_parent_turn_work():
+    from semantica_dataagent.conversation_api import (
+        TurnWork,
+        _turn_work,
+        conversation_has_work,
+    )
+
+    work = TurnWork("parent-conversation")
+    _turn_work[1] = work
+    try:
+        child = os.fork()
+        if child == 0:
+            os._exit(1 if conversation_has_work("parent-conversation") else 0)
+        assert os.waitstatus_to_exitcode(_wait_for_child(child)) == 0
+        assert conversation_has_work("parent-conversation")
+    finally:
+        _turn_work.pop(1)

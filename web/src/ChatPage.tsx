@@ -22,7 +22,7 @@ import type {
   PublishedAgentView,
   Turn,
 } from "./chat/types";
-import { copyText } from "./chat/sse";
+import { copyText, readSse } from "./chat/sse";
 import { ResultTable } from "./chat/ResultTable";
 import { ToolList } from "./chat/ToolList";
 import { SqlList } from "./chat/SqlList";
@@ -470,6 +470,7 @@ export function ChatPage({
     setConceptQuestion,
     canAsk,
     executePlan,
+    executingTurnId,
     abortAsk,
     attachments,
     attachmentError,
@@ -492,7 +493,10 @@ export function ChatPage({
     blockedByConversationState:
       noPublishedAgents ||
       conversationAgentDisabled ||
-      conversationModelInvalid,
+      conversationModelInvalid ||
+      loadingConversation ||
+      live?.status === "running" ||
+      turns.some((turn) => turn.status === "running"),
     currentConversationId,
     setCurrentConversationId,
     sending,
@@ -670,29 +674,134 @@ export function ChatPage({
   }
 
   async function loadCompletedConversation(id: string, sequence: number) {
-    for (let attempt = 0; attempt < 8; attempt += 1) {
-      try {
-        const response = await fetch(`/api/v1/conversations/${id}`, {
+    try {
+      const response = await fetch(
+        `/api/v1/conversations/${encodeURIComponent(id)}`,
+        {
           headers: { Authorization: `Bearer ${token}` },
-        });
-        if (!response.ok) return;
-        const detail = (await response.json()) as ConversationDetail;
-        if (sequence !== askSequence.current) return;
-        if (deepLinkTarget.current && deepLinkTarget.current !== id) return;
-        if (conversationLoad.current.id && conversationLoad.current.id !== id) {
-          return;
-        }
-        const last = detail.turns.at(-1);
-        if (last && last.status !== "running") {
-          applyConversation(detail);
-          return;
-        }
-      } catch {
-        return;
-      }
-      await new Promise((resolve) =>
-        window.setTimeout(resolve, 100 * (attempt + 1)),
+          signal: AbortSignal.timeout(CONVERSATION_LOAD_TIMEOUT_MS),
+        },
       );
+      if (!response.ok) return;
+      const detail = (await response.json()) as ConversationDetail;
+      if (sequence !== askSequence.current) return;
+      if (deepLinkTarget.current && deepLinkTarget.current !== id) return;
+      if (conversationLoad.current.id && conversationLoad.current.id !== id)
+        return;
+      applyConversation(detail);
+    } catch {
+      // The live reader can retry using the known turn id.
+    }
+  }
+
+  const activeTurn = turns.find((turn) => turn.status === "running");
+  const activeTurnId = activeTurn?.id;
+  const liveTurnId = live?.status === "running" ? live.turnId : undefined;
+  const watchingTurnId = executingTurnId ?? activeTurnId ?? liveTurnId;
+  const lastTurnSeq = useRef(-1);
+  lastTurnSeq.current = activeTurn?.events?.at(-1)?.seq ?? -1;
+
+  useEffect(() => {
+    if (
+      loadingConversation ||
+      sending ||
+      !currentConversationId ||
+      watchingTurnId === undefined
+    )
+      return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const detailUrl = `/api/v1/conversations/${encodeURIComponent(currentConversationId)}`;
+    const headers = { Authorization: `Bearer ${token}` };
+    let afterSeq = lastTurnSeq.current;
+    let retry: number | undefined;
+
+    async function watch() {
+      try {
+        const response = await fetch(
+          `${detailUrl}/turns/${watchingTurnId}/events?after_seq=${afterSeq}`,
+          { headers, signal },
+        );
+        if (!response.ok) throw new Error();
+        await readSse(response, (type, data) => {
+          const seq = data.seq;
+          if (signal.aborted || typeof seq !== "number" || seq <= afterSeq)
+            return;
+          afterSeq = seq;
+          setTurns((current) =>
+            current.map((turn) =>
+              turn.id === watchingTurnId &&
+              (turn.events?.at(-1)?.seq ?? -1) < seq
+                ? {
+                    ...turn,
+                    events: [...(turn.events ?? []), { seq, type, data }],
+                  }
+                : turn,
+            ),
+          );
+        });
+        if (signal.aborted) return;
+        const snapshot = await fetch(detailUrl, { headers, signal });
+        if (!snapshot.ok) throw new Error();
+        const detail = (await snapshot.json()) as ConversationDetail;
+        if (signal.aborted) return;
+        setTurns(detail.turns);
+        setLive(null);
+        if (
+          !detail.turns.some(
+            (turn) => turn.id === watchingTurnId && turn.status === "running",
+          )
+        )
+          return;
+      } catch {
+        // Reopen only the subscription and resume after the last rendered event.
+      }
+      if (!signal.aborted) retry = window.setTimeout(() => void watch(), 1000);
+    }
+
+    void watch();
+    return () => {
+      controller.abort();
+      window.clearTimeout(retry);
+    };
+  }, [
+    currentConversationId,
+    loadingConversation,
+    sending,
+    token,
+    watchingTurnId,
+  ]);
+
+  const [stopping, setStopping] = useState<number>();
+  async function stopTurn() {
+    if (
+      watchingTurnId === undefined ||
+      !currentConversationId ||
+      stopping === watchingTurnId
+    )
+      return;
+    const turnId = watchingTurnId;
+    const loadSequence = conversationLoad.current.sequence;
+    const sequence = askSequence.current;
+    setStopping(turnId);
+    try {
+      const response = await fetch(
+        `/api/v1/conversations/${encodeURIComponent(currentConversationId)}/turns/${turnId}/cancel`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+          signal: AbortSignal.timeout(CONVERSATION_LOAD_TIMEOUT_MS),
+        },
+      );
+      if (!response.ok)
+        throw new Error(await readErrorDetail(response, t.operationFailed));
+      if (loadSequence !== conversationLoad.current.sequence) return;
+      await loadCompletedConversation(currentConversationId, sequence);
+    } catch (caught) {
+      if (loadSequence === conversationLoad.current.sequence)
+        setError(caught instanceof Error ? caught.message : t.operationFailed);
+    } finally {
+      setStopping((current) => (current === turnId ? undefined : current));
     }
   }
 
@@ -1110,6 +1219,9 @@ export function ChatPage({
                           chooseClarification(live.turnId, choices)
                         }
                       />
+                      {live.status === "cancelled" && (
+                        <Alert type="info" title={t.turnCancelled} />
+                      )}
                       {live.error && <Alert type="error" title={live.error} />}
                     </div>
                   </div>
@@ -1123,6 +1235,14 @@ export function ChatPage({
               conceptSelection={conceptSelection?.option.label}
               setQuestion={setQuestion}
               onAsk={ask}
+              onStop={
+                watchingTurnId === undefined || loadingConversation
+                  ? undefined
+                  : stopTurn
+              }
+              stopping={
+                watchingTurnId !== undefined && stopping === watchingTurnId
+              }
               currentConversation={currentConversation}
               currentConversationId={currentConversationId}
               resumable={resumable}

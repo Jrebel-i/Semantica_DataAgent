@@ -39,6 +39,8 @@ export function Composer({
   conceptSelection,
   setQuestion,
   onAsk,
+  onStop,
+  stopping = false,
   currentConversation,
   currentConversationId,
   resumable,
@@ -93,6 +95,8 @@ export function Composer({
   conceptSelection?: string;
   setQuestion: (value: string) => void;
   onAsk: (event: FormEvent) => void;
+  onStop?: () => void;
+  stopping?: boolean;
   currentConversation?: Conversation;
   currentConversationId: string;
   resumable: boolean;
@@ -734,29 +738,40 @@ export function Composer({
                 />
               </label>
             )}
-            <Button
-              htmlType="submit"
-              type="primary"
-              className="send-button"
-              aria-label={t.askSubmit}
-              title={t.askSubmit}
-              disabled={!canAsk}
-            >
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
+            {onStop ? (
+              <Button
+                htmlType="button"
+                aria-label={t.stopTurn}
+                onClick={onStop}
+                loading={stopping}
               >
-                <line x1="2" y1="8" x2="13" y2="8" />
-                <polyline points="9,4 13,8 9,12" />
-              </svg>
-            </Button>
+                {t.stopTurn}
+              </Button>
+            ) : (
+              <Button
+                htmlType="submit"
+                type="primary"
+                className="send-button"
+                aria-label={t.askSubmit}
+                title={t.askSubmit}
+                disabled={!canAsk}
+              >
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                >
+                  <line x1="2" y1="8" x2="13" y2="8" />
+                  <polyline points="9,4 13,8 9,12" />
+                </svg>
+              </Button>
+            )}
           </div>
         </div>
         {noPublishedAgents && !conversationAgentDisabled && (

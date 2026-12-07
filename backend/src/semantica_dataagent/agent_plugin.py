@@ -9,15 +9,19 @@ same way.
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
+import signal
 import stat
 from collections import deque
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Coroutine, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Self
+from typing import Any, Self
+
+from anyio import CancelScope
 
 from .agent_sandbox import register_session, unregister_session
 from .agent_types import (
@@ -737,6 +741,22 @@ def mcp_server_config(request: AgentTurnRequest) -> dict:
     return {"url": request.mcp_url, "headers": mcp_headers(request)}
 
 
+async def _wait_for_cleanup(cleanup: Coroutine[Any, Any, None]) -> None:
+    """Wait for teardown even when cancellation arrives during cleanup."""
+    task = asyncio.create_task(cleanup)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            with CancelScope(shield=True):
+                await asyncio.shield(task)
+        except Exception as exc:  # noqa: BLE001 - preserve cancellation
+            logging.getLogger(__name__).warning(
+                "Runner teardown failed exception_type=%s", type(exc).__name__
+            )
+        raise
+
+
 class SandboxTurn:
     """Start and always tear down one conversation runtime for one turn."""
 
@@ -762,7 +782,7 @@ class SandboxTurn:
             except BaseException:
                 unregister_session(self.request.conversation_id, self.sandbox)
                 try:
-                    await asyncio.to_thread(self.sandbox.close)
+                    await _wait_for_cleanup(asyncio.to_thread(self.sandbox.close))
                 except Exception:  # noqa: BLE001, S110 - first failure wins
                     pass
                 raise
@@ -771,7 +791,7 @@ class SandboxTurn:
     async def __aexit__(self, exc_type, exc, traceback) -> None:
         if self.sandbox is not None:
             unregister_session(self.request.conversation_id, self.sandbox)
-            await asyncio.to_thread(self.sandbox.close)
+            await _wait_for_cleanup(asyncio.to_thread(self.sandbox.close))
 
     async def stage_ephemeral_files(self, files: tuple[tuple[str, bytes], ...]) -> str:
         if self.sandbox is None:
@@ -842,18 +862,29 @@ async def drain_stream(stream, lines: deque[str]) -> None:
         lines.append(line.decode("utf-8", "replace").rstrip("\n"))
 
 
-async def stop_process(process) -> None:
+async def stop_process(process, *, process_group: bool) -> None:
     if process.returncode is not None:
         return
-    try:
-        process.terminate()
-    except ProcessLookupError:
-        return
+
+    def stop(force: bool = False) -> None:
+        with contextlib.suppress(ProcessLookupError):
+            if process_group:
+                os.killpg(process.pid, signal.SIGKILL if force else signal.SIGTERM)
+            elif force:
+                process.kill()
+            else:
+                process.terminate()
+
+    stop()
     try:
         await asyncio.wait_for(process.wait(), timeout=5)
     except TimeoutError:
-        process.kill()
+        stop(force=True)
         await process.wait()
+    else:
+        if process_group:
+            # The CLI can exit before its descendants handle SIGTERM.
+            stop(force=True)
 
 
 @asynccontextmanager
@@ -864,8 +895,8 @@ async def agent_process(
     env,
     header: bytes | None = None,
     stdin_open: bool = False,
-    start_new_session: bool = False,
 ) -> AsyncIterator[AgentProcess]:
+    process_group = os.name == "posix"
     process = await asyncio.create_subprocess_exec(
         *command,
         cwd=str(cwd),
@@ -875,7 +906,7 @@ async def agent_process(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         env=env,
-        start_new_session=start_new_session,
+        start_new_session=process_group,
         limit=STREAM_LIMIT,
     )
     stderr: deque[str] = deque(maxlen=80)
@@ -890,8 +921,14 @@ async def agent_process(
                 process.stdin.close()
         yield agent
     finally:
-        if process.returncode is None:
-            await stop_process(process)
-        drain.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await drain
+
+        async def cleanup():
+            try:
+                if process.returncode is None:
+                    await stop_process(process, process_group=process_group)
+            finally:
+                drain.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await drain
+
+        await _wait_for_cleanup(cleanup())
