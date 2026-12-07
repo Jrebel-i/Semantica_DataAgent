@@ -163,6 +163,15 @@ def test_done_event_extracts_knowledge_and_legacy_document_citations():
     }
 
 
+def test_knowledge_citation_stops_at_chinese_punctuation():
+    assert done_event("依据 knowledge:orders/rule-1@abc。后续文字", "stop").data == {
+        "text": "依据 knowledge:orders/rule-1@abc。后续文字",
+        "stop_reason": "stop",
+        "sql": [],
+        "citations": [{"ref": "knowledge:orders/rule-1@abc", "type": "knowledge"}],
+    }
+
+
 def test_event_parser_accumulates_text_and_reports_errors_by_default():
     parser = EventParser()
     assert [event.type for event in parser.emit_text("hel")] == [TEXT_DELTA]
