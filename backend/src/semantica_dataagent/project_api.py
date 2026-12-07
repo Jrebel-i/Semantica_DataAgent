@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import exists, func, or_, select, text
 
-from . import auto_build, project_context, retrieval_history
+from . import project_context, retrieval_history
 from .api_time import UtcDatetime
 from .auth import Requester, admin, current_requester
 from .db import (
@@ -790,6 +790,8 @@ def get_project_auto_build(
         Depends(project_permission_path_scope("project.settings", allow_frozen=True)),
     ],
 ):
+    from . import auto_build
+
     return AutoBuildView(enabled=auto_build.auto_build_enabled(scope.project_id))
 
 
@@ -803,6 +805,8 @@ def set_project_auto_build(
     ],
     requester: Annotated[Requester, Depends(current_requester)],
 ):
+    from . import auto_build
+
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         _reverify_project_write_auth(
@@ -1032,6 +1036,8 @@ def get_project_source_status(
     project_id: str,
     scope: Annotated[ProjectContext, Depends(project_path_scope)],
 ):
+    from . import auto_build
+
     return ProjectSourceStatus(**auto_build.source_status(scope.project_id))
 
 
