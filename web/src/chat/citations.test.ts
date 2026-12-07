@@ -11,6 +11,7 @@ import {
 import {
   ChatPage,
   citationLabel,
+  citationKey,
   mergeCitations,
   stripCitationRefs,
 } from "../ChatPage";
@@ -139,6 +140,16 @@ test("citationLabel 生成文档与数据表的友好名称", () => {
     label: "shop.orders",
     title: "shop.orders · amount",
   });
+  expect(citationLabel("field:shop.orders.amount@3")).toEqual({
+    kind: "table",
+    label: "shop.orders",
+    title: "shop.orders · amount",
+  });
+  expect(citationLabel("knowledge:orders/policy@0123456789abcdef")).toEqual({
+    kind: "other",
+    label: "orders/policy",
+    title: "knowledge:orders/policy@0123456789abcdef",
+  });
   const long = citationLabel(
     "table:warehouse.a_very_long_table_name_that_should_be_middle_ellipsized",
   );
@@ -166,6 +177,24 @@ test("同一文档的多个 chunk 与同表字段合并为同一个引用", () =
   expect(table?.label.label).toBe("shop.orders");
   expect(table?.fields).toEqual(["amount", "status"]);
   expect(table?.label.title).toBe("shop.orders · 字段：amount、status");
+});
+
+test("引用键剥离 rev，但文档仍按路径合并、字段仍按表合并", () => {
+  expect(citationKey("field:shop.orders.amount@3")).toBe(
+    citationKey("field:shop.orders.amount"),
+  );
+  expect(citationKey("knowledge:orders/policy@1")).toBe(
+    "knowledge:orders/policy",
+  );
+  expect(citationKey("document:metrics/a.md@2#chunk-1")).toBe(
+    "document:metrics/a.md",
+  );
+  const groups = mergeCitations([
+    { ref: "field:shop.orders.amount@3", type: "field" },
+    { ref: "field:shop.orders.amount", type: "field" },
+  ]);
+  expect(groups).toHaveLength(1);
+  expect(groups[0].fields).toEqual(["amount"]);
 });
 
 test("同名表引用按 catalog 分组并保留字段", () => {

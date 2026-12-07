@@ -1,5 +1,6 @@
 import type { components } from "./api";
 import { safeDecodePath } from "./paths";
+import { tablePartsFromRef as parseTablePartsFromRef } from "./refs";
 
 export type TableSummary = components["schemas"]["TableSummary"];
 export type TableDetail = components["schemas"]["TableView"];
@@ -97,18 +98,5 @@ export function summaryFromDetail(row: TableDetail): TableSummary {
 export function tablePartsFromRef(
   ref: string,
 ): { catalog?: string; database: string; name: string } | null {
-  if (!ref.startsWith("table:") && !ref.startsWith("field:")) return null;
-  const parts = ref.slice(ref.indexOf(":") + 1).split(".");
-  if (parts.length < 2) return null;
-  const qualified = parts.length === (ref.startsWith("field:") ? 4 : 3);
-  const offset = qualified ? 1 : 0;
-  return {
-    ...(qualified ? { catalog: safeDecodePath(parts[0]) } : {}),
-    database: safeDecodePath(parts[offset]),
-    name: safeDecodePath(
-      ref.startsWith("field:")
-        ? parts[offset + 1]
-        : parts.slice(offset + 1).join("."),
-    ),
-  };
+  return parseTablePartsFromRef(ref);
 }

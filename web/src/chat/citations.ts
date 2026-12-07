@@ -1,4 +1,5 @@
 import { safeDecodePath } from "../paths";
+import { parseRef } from "../refs";
 import { tablePartsFromRef } from "../tableDetail";
 import type { Citation, CitationGroup, CitationLabel, SqlBlock } from "./types";
 
@@ -67,10 +68,14 @@ function middleEllipsis(value: string, max = 48): string {
 
 export function citationLabel(ref: string): CitationLabel {
   const separator = ref.indexOf(":");
-  const type = (separator >= 0 ? ref.slice(0, separator) : "").toLowerCase();
-  const value = separator >= 0 ? ref.slice(separator + 1) : ref;
+  const parsed = parseRef(ref);
+  const type = (
+    parsed?.kind ?? (separator >= 0 ? ref.slice(0, separator) : "")
+  ).toLowerCase();
+  const rawValue = separator >= 0 ? ref.slice(separator + 1) : ref;
+  const value = parsed?.id ?? rawValue;
   if (type === "document") {
-    const rawPath = value.split("#", 1)[0];
+    const rawPath = parsed?.id ?? rawValue.split("#", 1)[0];
     const fullPath = safeDecodePath(rawPath);
     const segments = fullPath.split("/").filter(Boolean);
     if (hasInvalidEncoding(rawPath)) {
@@ -100,6 +105,11 @@ export function citationLabel(ref: string): CitationLabel {
   }
   if (type === "concept") {
     return { kind: "concept", label: safeDecodePath(value), title: ref };
+  }
+  if (
+    ["knowledge", "metric", "relationship", "override", "entry"].includes(type)
+  ) {
+    return { kind: "other", label: safeDecodePath(value), title: ref };
   }
   if (type === "table" || type === "field") {
     const parts = tablePartsFromRef(ref);
@@ -132,22 +142,28 @@ export function citationDisplayName(label: CitationLabel): string {
   return label.category ? `${label.category} · ${label.label}` : label.label;
 }
 
-function citationKey(ref: string): string {
+export function citationKey(ref: string): string {
+  const parsed = parseRef(ref);
   const separator = ref.indexOf(":");
-  const type = separator >= 0 ? ref.slice(0, separator) : "";
+  const type = (
+    parsed?.kind ?? (separator >= 0 ? ref.slice(0, separator) : "")
+  ).toLowerCase();
   const value = separator >= 0 ? ref.slice(separator + 1) : ref;
-  if (type === "document") return `document:${value.split("#", 1)[0]}`;
+  if (type === "document")
+    return `document:${parsed?.id ?? value.split("#", 1)[0]}`;
   if (type === "table" || type === "field") {
     const parts = tablePartsFromRef(ref);
     if (parts)
       return `table:${JSON.stringify([parts.catalog ?? "", parts.database, parts.name])}`;
   }
+  if (parsed) return `${parsed.kind}:${parsed.id}`;
   return ref;
 }
 
 function fieldName(ref: string): string | undefined {
-  if (!ref.startsWith("field:")) return undefined;
-  const parts = ref.slice(6).split(".");
+  const parsed = parseRef(ref);
+  if (!parsed || parsed.kind.toLowerCase() !== "field") return undefined;
+  const parts = parsed.id.split(".");
   if (parts.length < 3) return undefined;
   return safeDecodePath(parts.slice(parts.length === 4 ? 3 : 2).join("."));
 }
@@ -233,7 +249,8 @@ export function stripMatchingSql(
 
 const CITATION_HEADER =
   /^(?:引用\s*[:：]|citations?\s*[:：]|references?\s*[:：])\s*/i;
-const CITATION_REF = /^(?:document|table|field|lineage|task|concept):\S+$/i;
+const CITATION_REF =
+  /^(?:document|dataset|table|field|lineage|task|concept|knowledge|entry|metric|relationship|override|column_lineage|dimension_value):\S+$/i;
 
 function normalizeCitationLine(line: string): string {
   return line

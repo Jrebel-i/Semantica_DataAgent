@@ -24,6 +24,15 @@ test("catalog distinguishes detail URLs, cached requests, and refs", async () =>
     database: "shop",
     name: "orders",
   });
+  expect(tablePartsFromRef("table:shop.orders@3")).toEqual({
+    database: "shop",
+    name: "orders",
+  });
+  expect(tablePartsFromRef("field:hive.shop.orders.code@4")).toEqual({
+    catalog: "hive",
+    database: "shop",
+    name: "orders",
+  });
   const fetcher = vi.fn(async (url: string) =>
     Response.json({
       catalog: new URL(url, "http://localhost").searchParams.get("catalog"),

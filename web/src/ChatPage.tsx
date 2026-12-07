@@ -62,6 +62,7 @@ function shortConversationId(id: string) {
 }
 
 export {
+  citationKey,
   citationDisplayName,
   citationLabel,
   mergeCitations,
