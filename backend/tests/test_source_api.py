@@ -1035,3 +1035,38 @@ def test_override_upload_writes_revision_chain_and_build_reads_it(source_client)
     ).records
     assert concept.data["ref"] == "concept:completed_refund"
     assert concept.data["name"] == "已退款"
+
+
+def test_override_upload_rejects_append_only_replace_and_generic_bypass(source_client):
+    from semantica_dataagent import revisions
+
+    c, h, root = source_client
+    entry = (
+        "section: concepts\n"
+        "key: completed_refund\n"
+        "value:\n"
+        "  name: 已完成退款\n"
+    )
+    body = {
+        "target": "model/overrides",
+        "files": [{"path": "refund.yaml", "content_base64": payload(entry)}],
+        "append_only": True,
+        "replace": True,
+    }
+    for endpoint in ("/api/v1/source/upload/preview", "/api/v1/source/upload"):
+        response = c.post(endpoint, headers=h, json=body)
+        assert response.status_code == 422, response.text
+
+    bypass = {
+        "target": "model",
+        "files": [
+            {"path": "overrides/refund.yaml", "content_base64": payload(entry)}
+        ],
+    }
+    for endpoint in ("/api/v1/source/upload/preview", "/api/v1/source/upload"):
+        response = c.post(endpoint, headers=h, json=bypass)
+        assert response.status_code == 422, response.text
+        assert "model/overrides" in response.json()["detail"]
+
+    assert not (root / "model" / "overrides" / "refund.yaml").exists()
+    assert list(revisions.active_entries(root, kind="overrides")) == []

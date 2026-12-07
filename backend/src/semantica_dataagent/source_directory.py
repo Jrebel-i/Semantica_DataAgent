@@ -23,6 +23,7 @@ MAX_FILES = 1000
 MAX_PREVIEW_PATHS = 200
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 INSTANCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_OVERRIDE_MODEL_ROOT = PurePosixPath("model/overrides")
 
 
 def relative(value):
@@ -262,6 +263,14 @@ def _protect_revisions(root, target, paths, rollback_root, replace):
         raise ValueError("Upload and recovery cannot replace revision storage")
 
 
+def _inside_override_model(path: PurePosixPath) -> bool:
+    return path == _OVERRIDE_MODEL_ROOT or _OVERRIDE_MODEL_ROOT in path.parents
+
+
+def _overlaps_override_model(path: PurePosixPath) -> bool:
+    return _inside_override_model(path) or path in _OVERRIDE_MODEL_ROOT.parents
+
+
 def _override_upload_entries(files):
     import yaml
 
@@ -381,6 +390,8 @@ def _override_upload(root, target, files, replace, author, category_root, append
         write_override_document_locked,
     )
 
+    if append_only and replace:
+        raise ValueError("Append-only uploads cannot replace files")
     if git(root, "diff", "--cached", "--name-only"):
         raise ValueError("Source repository has staged changes")
     document, _uploaded, _, _ = _override_upload_document(
@@ -427,17 +438,23 @@ def preview(
     """Compare an upload with the source directory without modifying anything."""
     target = relative(target)
     delete_target = relative(delete_root) if delete_root else target
-    from .semantic_overrides import OVERRIDE_RELATIVE_PATH
-
-    if target.as_posix() == OVERRIDE_RELATIVE_PATH:
+    if target == _OVERRIDE_MODEL_ROOT:
+        if append_only and replace:
+            raise ValueError("Append-only uploads cannot replace files")
         return _override_upload_preview(
             root, files, replace=replace, append_only=append_only
         )
     if target.parts and target.parts[0] == "overrides":
         raise ValueError("Semantic overrides must be uploaded to model/overrides")
+    if _inside_override_model(target) or (
+        replace and _overlaps_override_model(delete_target)
+    ):
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
     if replace and delete_target.parent != relative(category_root):
         raise ValueError("Replacement requires a knowledge category")
     paths = _upload_paths(files)
+    if any(_inside_override_model(target / path) for path in paths):
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
     _protect_revisions(root, target, paths, delete_target, replace)
     if append_only and replace:
         raise ValueError("Append-only uploads cannot replace files")
@@ -498,9 +515,9 @@ def upload(
         or author != author.strip()
     ):
         raise ValueError("Token name cannot be represented as a git author")
-    from .semantic_overrides import OVERRIDE_RELATIVE_PATH
-
-    if target.as_posix() == OVERRIDE_RELATIVE_PATH:
+    if target == _OVERRIDE_MODEL_ROOT:
+        if append_only and replace:
+            raise ValueError("Append-only uploads cannot replace files")
         return _override_upload(
             root,
             target,
@@ -512,9 +529,15 @@ def upload(
         )
     if target.parts and target.parts[0] == "overrides":
         raise ValueError("Semantic overrides must be uploaded to model/overrides")
+    if _inside_override_model(target) or (
+        replace and _overlaps_override_model(delete_target)
+    ):
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
     if replace and delete_target.parent != relative(category_root):
         raise ValueError("Replacement requires a knowledge category")
     paths = _upload_paths(files)
+    if any(_inside_override_model(target / path) for path in paths):
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
     _protect_revisions(root, target, paths, delete_target, replace)
     if append_only and replace:
         raise ValueError("Append-only uploads cannot replace files")
