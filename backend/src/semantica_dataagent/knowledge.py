@@ -1,6 +1,5 @@
 """Build and query the current generation of warehouse metadata."""
 
-import fcntl
 import hashlib
 import json
 import logging
@@ -1611,9 +1610,9 @@ def _validate_model_references(records: list[Record]) -> None:
 
 def read_sources(values, plugins):
     directory = project_context.from_values(values).source_directory
-    lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        fcntl.flock(lock, fcntl.LOCK_SH)
+    from .source_directory import consistent_read
+
+    with consistent_read(directory):
         records, hashes, adapter_stats = [], {}, {}
         from .canonical import exclude_directories
         from .plugins import check_model_source_path
@@ -1702,9 +1701,6 @@ def read_sources(values, plugins):
             ):
                 commit = head
         return records, hashes, commit, adapter_stats
-    finally:
-        fcntl.flock(lock, fcntl.LOCK_UN)
-        os.close(lock)
 
 
 def dimension_sources(records):
@@ -2804,12 +2800,10 @@ def _prepare_candidate_workspace(
         shutil.rmtree(work_source_dir)
     work_source_dir.parent.mkdir(parents=True, exist_ok=True)
     if base_source_dir.exists():
-        lock = os.open(base_source_dir, os.O_RDONLY | os.O_DIRECTORY)
-        try:
-            fcntl.flock(lock, fcntl.LOCK_SH)
-            shutil.copytree(base_source_dir, work_source_dir, dirs_exist_ok=True)
-        finally:
-            os.close(lock)
+        from .source_directory import consistent_read
+
+        with consistent_read(base_source_dir) as source_dir:
+            shutil.copytree(source_dir, work_source_dir, dirs_exist_ok=True)
     else:
         work_source_dir.mkdir(parents=True, exist_ok=True)
 

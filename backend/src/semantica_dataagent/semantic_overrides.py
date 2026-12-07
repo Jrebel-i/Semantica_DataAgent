@@ -587,6 +587,13 @@ def override_entry_path(section: str, key: str) -> Path:
 
 def read_model_overrides(root: Path):
     """Return the merged overlay and its independently versioned entries."""
+    from .source_directory import consistent_read
+
+    with consistent_read(root):
+        return _read_model_overrides_locked(root)
+
+
+def _read_model_overrides_locked(root: Path):
     from . import revisions
 
     document = empty_overrides_doc()
@@ -826,6 +833,16 @@ def commit_override_changes(
 
 def migrate_override_file(root: Path) -> dict[str, Any]:
     """Copy the legacy file to individually versioned model entries."""
+    from .source_directory import repository
+
+    with repository(root) as locked:
+        report, _ = _migrate_override_file_locked(locked)
+    return report
+
+
+def _migrate_override_file_locked(
+    root: Path, *, commit_message: str | None = None
+) -> tuple[dict[str, Any], list[tuple[Path, Any]]]:
     from . import revisions
 
     document, digest = _load_legacy_overrides_file(root)
@@ -844,13 +861,14 @@ def migrate_override_file(root: Path) -> dict[str, Any]:
                 raise ValueError(
                     f"{path}: existing override differs from migration source"
                 )
+    written = []
     if changes:
-        revisions.append_many(
+        written = revisions.append_many_locked(
             root,
             changes,
             owner="overrides_adapter",
-            commit_message=None,
-            finish=True,
+            commit_message=commit_message,
+            finish=commit_message is None,
         )
     _, latest_digest = _load_legacy_overrides_file(root)
     if digest != latest_digest:
@@ -865,7 +883,52 @@ def migrate_override_file(root: Path) -> dict[str, Any]:
         for path in sorted(expected.keys() | actual.keys())
         if expected.get(path) != actual.get(path)
     ]
-    return {"before": len(expected), "after": len(actual), "differences": differences}
+    report = {
+        "before": len(expected),
+        "after": len(actual),
+        "differences": differences,
+    }
+    return report, written
+
+
+def migrate_legacy_override_files(
+    project_ids: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Migrate every configured project's legacy override aggregate at startup."""
+    from . import project_context, source_directory
+    from .db import Project, sessions
+
+    if project_ids is None:
+        with sessions()() as db:
+            discovered = [row.id for row in db.query(Project.id).all()]
+        project_ids = [*discovered, project_context.DEFAULT_PROJECT_ID]
+
+    migrated = []
+    for project_id in sorted(set(project_ids)):
+        root = _resolve_project_source_dir(project_id)
+        if root is None or not legacy_override_file_path(root).is_file():
+            continue
+        with source_directory.repository(root) as locked:
+            if source_directory.git(locked, "diff", "--cached", "--name-only").strip():
+                logger.warning(
+                    "Skipping legacy override file migration for project %s "
+                    "due to staged git changes",
+                    project_id,
+                )
+                continue
+            message = f"迁移语义覆盖至 model/overrides ({uuid4().hex})"
+            report, written = _migrate_override_file_locked(
+                locked, commit_message=message
+            )
+            if written:
+                commit_override_changes(
+                    locked,
+                    written,
+                    message=message,
+                    author=LEGACY_MIGRATION_AUTHOR,
+                )
+        migrated.append({"project_id": project_id, **report})
+    return migrated
 
 
 def dump_overrides_yaml(doc: dict[str, Any]) -> str:

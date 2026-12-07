@@ -326,6 +326,29 @@ def test_append_many_without_commit_is_rolled_back_by_repository_recovery(tmp_pa
     assert not (tmp_path / ".git" / "dataagent-revision-batch.json").exists()
 
 
+def test_build_read_recovers_uncommitted_revision_batch(tmp_path):
+    from semantica_dataagent import revisions, source_directory
+    from semantica_dataagent.knowledge import read_sources
+    from semantica_dataagent.project_context import with_source_directory
+
+    with source_directory.repository(tmp_path):
+        pass
+    path = Path("model/overrides/orders.yaml")
+    revisions.append_many(
+        tmp_path,
+        [(path, override_entry("tables", "shop.orders", "uncommitted"))],
+        owner="overrides_adapter",
+        commit_message="pending override batch",
+    )
+    assert (tmp_path / ".git" / "dataagent-revision-batch.json").is_file()
+
+    values = with_source_directory({"_project_type": "warehouse"}, tmp_path)
+    read_sources(values, [("source", CanonicalAdapter(), True, {})])
+
+    assert revisions.read(tmp_path, path) is None
+    assert not (tmp_path / ".git" / "dataagent-revision-batch.json").exists()
+
+
 def test_repository_recovery_rolls_back_interrupted_multi_entry_batch(tmp_path):
     import subprocess
     import sys

@@ -15,6 +15,7 @@ import tempfile
 import zipfile
 import zlib
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -24,6 +25,9 @@ MAX_PREVIEW_PATHS = 200
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 INSTANCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 _OVERRIDE_MODEL_ROOT = PurePosixPath("model/overrides")
+_HELD_SOURCE_LOCKS: ContextVar[frozenset[Path]] = ContextVar(
+    "held_source_locks", default=frozenset()
+)
 
 
 def relative(value):
@@ -169,7 +173,12 @@ def repository(directory):
             from .revisions import recover_pending
 
             recover_pending(root)
-            yield root
+            held = _HELD_SOURCE_LOCKS.get()
+            token = _HELD_SOURCE_LOCKS.set(held | {root})
+            try:
+                yield root
+            finally:
+                _HELD_SOURCE_LOCKS.reset(token)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
     finally:
@@ -193,7 +202,40 @@ def preview_repository(directory):
         from .revisions import recover_pending
 
         recover_pending(root)
+        held = _HELD_SOURCE_LOCKS.get()
+        token = _HELD_SOURCE_LOCKS.set(held | {root})
+        try:
+            yield root
+        finally:
+            _HELD_SOURCE_LOCKS.reset(token)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+
+
+@contextmanager
+def consistent_read(directory):
+    """Recover interrupted writes, then share-lock one stable repository snapshot."""
+    root = Path(directory).expanduser().resolve()
+    held = _HELD_SOURCE_LOCKS.get()
+    if root in held:
         yield root
+        return
+    if not root.is_dir():
+        yield root
+        return
+    lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        from .revisions import recover_pending
+
+        recover_pending(root)
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        token = _HELD_SOURCE_LOCKS.set(held | {root})
+        try:
+            yield root
+        finally:
+            _HELD_SOURCE_LOCKS.reset(token)
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         os.close(lock)

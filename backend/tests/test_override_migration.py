@@ -49,3 +49,23 @@ def test_migrated_entries_can_be_read_with_stable_revision_identity(tmp_path):
     assert entry.supersedes_rev is None
     path = semantic_overrides.override_entry_path("concepts", "revenue")
     assert revisions.read(tmp_path, path, rev=entry.rev) == entry
+
+
+def test_startup_migration_commits_once_and_is_idempotent(tmp_path, monkeypatch):
+    from semantica_dataagent import source_directory
+
+    source = semantic_overrides.legacy_override_file_path(tmp_path)
+    source.parent.mkdir(parents=True)
+    source.write_text("version: 1\nconcepts:\n  revenue:\n    name: Revenue\n")
+    monkeypatch.setattr(
+        semantic_overrides, "_resolve_project_source_dir", lambda _project: tmp_path
+    )
+
+    report = semantic_overrides.migrate_legacy_override_files(["project"])
+    assert report == [{"project_id": "project", "before": 1, "after": 1, "differences": []}]
+    assert source_directory.git(tmp_path, "diff", "--cached", "--name-only") == b""
+    assert source_directory.git(tmp_path, "rev-list", "--count", "HEAD").strip() == b"1"
+
+    assert semantic_overrides.migrate_legacy_override_files(["project"]) == report
+    assert source_directory.git(tmp_path, "rev-list", "--count", "HEAD").strip() == b"1"
+    assert source.is_file()

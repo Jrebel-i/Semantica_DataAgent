@@ -386,10 +386,7 @@ def _dtb_metric_repairs(root, commit, old, new, impacted_refs) -> list[dict]:
     affected = changed | (old.metric_hashes.keys() & impacted_refs)
     if not affected:
         return []
-    try:
-        doc = read_model_overrides_at(root, commit)
-    except ValueError:
-        return []
+    doc = read_model_overrides_at(root, commit)
     repaired = []
     for key, entry in doc["metrics"].items():
         ref = f"metric:{key}"
