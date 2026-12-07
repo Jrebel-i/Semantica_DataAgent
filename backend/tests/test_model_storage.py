@@ -348,6 +348,21 @@ def test_writer_ownership_registration(kind, suffix):
         require_model_writer(path, "puller")
 
 
+def test_override_writer_ownership_is_scoped_to_revisioned_overrides():
+    from semantica_dataagent.plugins import require_model_writer
+
+    override = Path("model/overrides/orders.yaml")
+    assert require_model_writer(override, "overrides_adapter", revision=True) is None
+    with pytest.raises(ValueError, match="overrides_adapter.*no model write ownership"):
+        require_model_writer(override, "overrides_adapter")
+    with pytest.raises(ValueError, match="overrides_adapter.*no model write ownership"):
+        require_model_writer(
+            Path("model/datasets/shop/orders.yaml"),
+            "overrides_adapter",
+            revision=True,
+        )
+
+
 def test_source_cannot_report_an_unregistered_model_file(tmp_path):
     from semantica_dataagent.canonical import ReadResult
 
