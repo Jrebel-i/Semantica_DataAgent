@@ -1,5 +1,8 @@
+import { parseRef, zoneOf } from "./refs";
+
 export function isKnowledgeDetailRef(ref: string): boolean {
-  return /^(concept|document|field|table):.+$/.test(ref);
+  const parsed = parseRef(ref);
+  return parsed !== null && zoneOf(parsed.kind) !== null;
 }
 
 export function safeDecodePath(value: string): string {
