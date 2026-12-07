@@ -7,6 +7,16 @@ from semantica_dataagent.canonical import CanonicalAdapter
 ENTRY = Path("model/knowledge/business/orders.yaml")
 
 
+def test_registered_writer_can_append_while_repository_is_locked(tmp_path):
+    from semantica_dataagent import revisions, source_directory
+
+    with source_directory.repository(tmp_path) as root:
+        result = revisions.append_locked(
+            root, ENTRY, payload("locked"), expected_rev=None, owner="approval"
+        )
+    assert revisions.read(tmp_path, ENTRY) == result
+
+
 def test_override_entry_revision_chain(tmp_path):
     from semantica_dataagent import revisions
 

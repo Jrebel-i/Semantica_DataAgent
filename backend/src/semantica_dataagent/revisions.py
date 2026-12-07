@@ -264,36 +264,44 @@ def append(
     root: Path, path: Path, data: dict, *, expected_rev: str | None, owner: str
 ) -> Revision:
     """Stage a new revision, snapshotting any legacy aggregate on the first edit."""
+    root = root.resolve()
+    with _write_lock(root):
+        return append_locked(root, path, data, expected_rev=expected_rev, owner=owner)
+
+
+def append_locked(
+    root: Path, path: Path, data: dict, *, expected_rev: str | None, owner: str
+) -> Revision:
+    """Append while the caller holds the source directory's exclusive lock."""
     kind = _entry_kind(path)
     require_model_writer(path, owner, revision=True)
     validate_model_entry(kind, data, path.as_posix())
     root = root.resolve()
-    with _write_lock(root):
-        head = _checked_head(root, path, expected_rev)
-        if head is not None:
-            prior = _load(root, path, kind, head).data
-        else:
-            _require_unique_entry(root, path, kind, data)
-            raw = _read_optional(safe(root, path))
-            prior = load_model_yaml(raw) if raw is not None else None
-            if raw is not None:
-                validate_model_entry(kind, prior, path.as_posix())
-        if prior is not None:
-            if model_entry_identity(kind, prior) != model_entry_identity(kind, data):
-                raise ValueError(f"{path}: revision changes aggregate identity")
-            if kind == "overrides" and (prior["section"], prior["key"]) != (
-                data["section"], data["key"]
-            ):
-                raise ValueError(f"{path}: revision changes override identity")
-            if kind != "knowledge" and _inference_versions(
-                kind, prior, path
-            ) != _inference_versions(kind, data, path):
-                raise ValueError(f"{path}: revision changes L0a/L0b inference inputs")
-            if head is None:
-                head = _save_revision(root, path, None, prior).rev
-        revision = _save_revision(root, path, head, data)
-        _publish_head(root, path, revision)
-        return revision
+    head = _checked_head(root, path, expected_rev)
+    if head is not None:
+        prior = _load(root, path, kind, head).data
+    else:
+        _require_unique_entry(root, path, kind, data)
+        raw = _read_optional(safe(root, path))
+        prior = load_model_yaml(raw) if raw is not None else None
+        if raw is not None:
+            validate_model_entry(kind, prior, path.as_posix())
+    if prior is not None:
+        if model_entry_identity(kind, prior) != model_entry_identity(kind, data):
+            raise ValueError(f"{path}: revision changes aggregate identity")
+        if kind == "overrides" and (prior["section"], prior["key"]) != (
+            data["section"], data["key"]
+        ):
+            raise ValueError(f"{path}: revision changes override identity")
+        if kind != "knowledge" and _inference_versions(
+            kind, prior, path
+        ) != _inference_versions(kind, data, path):
+            raise ValueError(f"{path}: revision changes L0a/L0b inference inputs")
+        if head is None:
+            head = _save_revision(root, path, None, prior).rev
+    revision = _save_revision(root, path, head, data)
+    _publish_head(root, path, revision)
+    return revision
 
 
 def rollback(
