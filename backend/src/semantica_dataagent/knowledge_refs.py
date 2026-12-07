@@ -361,8 +361,14 @@ def knowledge_reference_index(root: Path) -> dict[str, dict]:
     for kind in ("knowledge", "overrides"):
         for path, head in revisions.active_entries(root, kind=kind):
             for revision in revisions.history(root, path):
-                for item in entries_for_model(kind, revision.data, revision):
-                    item = {**item, "retired": revision.rev != head.rev}
+                for entry in entries_for_model(kind, revision.data, revision):
+                    state = dict(entry.get("state") or {})
+                    retired = revision.rev != head.rev or (
+                        state.get("lifecycle") == "retired"
+                    )
+                    if retired:
+                        state["lifecycle"] = "retired"
+                    item = {**entry, "state": state, "retired": retired}
                     by_id.setdefault(item["id"], []).append(item)
                     by_rev.setdefault(revision.rev, []).append(item)
                     if document_ref := item.get("document_ref"):

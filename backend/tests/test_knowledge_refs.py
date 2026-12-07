@@ -313,6 +313,9 @@ def test_reference_index_is_keyed_by_id_revision_and_generated_document(tmp_path
     assert sorted((item["rev"], item["retired"]) for item in entries) == sorted(
         [(first.rev, True), (second.rev, False)]
     )
+    by_revision = {item["rev"]: item for item in entries}
+    assert by_revision[first.rev]["state"]["lifecycle"] == "retired"
+    assert by_revision[second.rev]["state"]["lifecycle"] == "active"
     assert [item["ref"] for item in entries] == [
         f"knowledge:orders/policy@{item['rev']}" for item in entries
     ]
