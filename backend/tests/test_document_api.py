@@ -84,7 +84,10 @@ def test_read_document_returns_structured_reference_for_current_entry(
     revision = revisions.append(
         root,
         entry,
-        {"id": "orders", "rules": [{"id": "policy", "kind": "rule", "content": "原文"}]},
+        {
+            "id": "orders",
+            "rules": [{"id": "policy", "kind": "rule", "content": "原文"}],
+        },
         expected_rev=None,
         owner="approval",
     )
@@ -155,14 +158,20 @@ def test_read_document_restores_retired_entry_from_source_with_status(
     first = revisions.append(
         root,
         entry,
-        {"id": "orders", "rules": [{"id": "policy", "kind": "rule", "content": "旧版"}]},
+        {
+            "id": "orders",
+            "rules": [{"id": "policy", "kind": "rule", "content": "旧版"}],
+        },
         expected_rev=None,
         owner="approval",
     )
     revisions.append(
         root,
         entry,
-        {"id": "orders", "rules": [{"id": "policy", "kind": "rule", "content": "新版"}]},
+        {
+            "id": "orders",
+            "rules": [{"id": "policy", "kind": "rule", "content": "新版"}],
+        },
         expected_rev=first.rev,
         owner="approval",
     )

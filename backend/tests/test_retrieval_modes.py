@@ -360,9 +360,7 @@ def test_structured_document_hits_expose_revision_bound_knowledge_evidence(monke
     assert exposed["knowledge"] == [first, second]
     assert exposed["knowledge_refs"] == [first["ref"], second["ref"]]
     assert "knowledge_ref" not in exposed
-    [evidenced] = knowledge._attach_evidence_pointers(
-        [exposed], project, "user:alice"
-    )
+    [evidenced] = knowledge._attach_evidence_pointers([exposed], project, "user:alice")
     assert [
         (item["doc_ref"], item["section_ref"]) for item in evidenced["evidence"]
     ] == [
@@ -412,9 +410,7 @@ def test_single_knowledge_hit_exposes_status_for_the_cited_entry(monkeypatch):
     assert exposed["knowledge_ref"] == item["ref"]
     assert exposed["knowledge_refs"] == [item["ref"]]
     assert exposed["state"] == item["state"]
-    [evidenced] = knowledge._attach_evidence_pointers(
-        [exposed], project, "user:alice"
-    )
+    [evidenced] = knowledge._attach_evidence_pointers([exposed], project, "user:alice")
     assert evidenced["evidence"] == [
         {
             "doc_ref": item["ref"],

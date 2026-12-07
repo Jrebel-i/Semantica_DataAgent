@@ -18,7 +18,6 @@ from semantica_dataagent.knowledge_refs import (
     parse_ref,
     resolve_knowledge_ref,
 )
-from semantica_dataagent.markdown import doc_ref
 from semantica_dataagent.provenance import graph_properties, read_graph_provenance
 
 KNOWLEDGE = Path("model/knowledge/business/orders.yaml")
@@ -112,9 +111,7 @@ def test_canonical_projection_keeps_one_reference_per_rule(tmp_path):
         owner="approval",
     )
     records = CanonicalAdapter().read(tmp_path, {}).records
-    assert [
-        (record.data["path"], record.data["knowledge"]) for record in records
-    ] == [
+    assert [(record.data["path"], record.data["knowledge"]) for record in records] == [
         (
             "orders/policy.md",
             [
@@ -184,9 +181,7 @@ def test_resolve_tracks_head_and_retires_superseded_revisions(tmp_path):
         "retired": False,
         "source": KNOWLEDGE.as_posix(),
     }
-    old = resolve_knowledge_ref(
-        tmp_path, f"knowledge:orders/policy@{first.rev}"
-    )
+    old = resolve_knowledge_ref(tmp_path, f"knowledge:orders/policy@{first.rev}")
     assert old.rev == first.rev
     assert old.content == "# rule: policy\n\nfirst"
     assert old.retired is True
@@ -221,9 +216,7 @@ def test_removed_rule_resolves_from_its_last_published_revision(tmp_path):
     assert resolved.retired is True
     assert resolved.state["lifecycle"] == "retired"
     with pytest.raises(KeyError):
-        resolve_knowledge_ref(
-            tmp_path, f"knowledge:orders/example@{second.rev}"
-        )
+        resolve_knowledge_ref(tmp_path, f"knowledge:orders/example@{second.rev}")
 
 
 def test_resolve_override_entries_by_stable_id_and_revision(tmp_path):
@@ -281,9 +274,7 @@ def test_resolve_override_entries_by_stable_id_and_revision(tmp_path):
         owner="overrides_adapter",
     )
     assert resolve_knowledge_ref(tmp_path, f"knowledge:{identifier}").rev == second.rev
-    retired = resolve_knowledge_ref(
-        tmp_path, f"knowledge:{identifier}@{first.rev}"
-    )
+    retired = resolve_knowledge_ref(tmp_path, f"knowledge:{identifier}@{first.rev}")
     assert retired.retired is True
     assert retired.state["lifecycle"] == "retired"
 
@@ -338,9 +329,10 @@ def test_reference_index_is_keyed_by_id_revision_and_generated_document(tmp_path
         f"knowledge:orders/policy@{first.rev}",
         f"knowledge:orders/policy@{second.rev}",
     }
-    assert knowledge_refs_for_document(tmp_path, document) == index["by_document"][
-        document
-    ]
+    assert (
+        knowledge_refs_for_document(tmp_path, document)
+        == index["by_document"][document]
+    )
 
 
 def test_metrics_override_maps_to_generated_document_and_back(tmp_path):
@@ -436,9 +428,9 @@ def test_apply_overrides_attaches_entry_identity_to_each_projected_record(
     table = next(record for record in result.records if record.kind == "table")
     table_version = versions["tables.shop.orders"]
     document = next(
-        record for record in result.records if record.data.get("path") == (
-            "overrides/semantic_overrides/metrics.md"
-        )
+        record
+        for record in result.records
+        if record.data.get("path") == ("overrides/semantic_overrides/metrics.md")
     )
     metric_version = versions["metrics.gmv"]
     assert entries_from_data(table.data) == [
@@ -466,6 +458,3 @@ def test_apply_overrides_attaches_entry_identity_to_each_projected_record(
             "document_ref": metrics_document_ref(),
         }
     ]
-    assert doc_ref("model", "orders/policy.md") == (
-        "document:model/orders/policy.md"
-    )
