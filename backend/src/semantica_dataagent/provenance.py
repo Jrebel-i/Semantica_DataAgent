@@ -51,6 +51,7 @@ _METADATA = frozenset(
         "dtb_baseline_hash",
         "definition_version",
         "state",
+        "knowledge",
     }
 )
 _INFERRED_KINDS = frozenset(
@@ -203,18 +204,26 @@ def graph_fact_metadata(data: Mapping[str, Any]) -> dict[str, str]:
     """Neo4j properties cannot contain nested maps."""
     return {
         key: json.dumps(data[key], ensure_ascii=False, sort_keys=True)
-        for key in ("provenance", "fingerprints", "state", "revision")
+        for key in ("provenance", "fingerprints", "state", "revision", "knowledge")
         if key in data
     }
 
 
 def graph_properties(data: dict) -> dict:
-    return {**data, **graph_fact_metadata(data)}
+    result = {**data, **graph_fact_metadata(data)}
+    from .knowledge_refs import entries_from_data
+
+    refs = [item["ref"] for item in entries_from_data(data)]
+    if refs:
+        result["knowledge_refs"] = refs
+        if len(refs) == 1:
+            result["knowledge_ref"] = refs[0]
+    return result
 
 
 def read_graph_provenance(data: dict) -> dict:
     result = dict(data)
-    for key in ("provenance", "fingerprints", "state", "revision"):
+    for key in ("provenance", "fingerprints", "state", "revision", "knowledge"):
         if isinstance(result.get(key), str):
             result[key] = json.loads(result[key])
     return result

@@ -35,6 +35,10 @@ from .adjudications import (
 )
 from .canonical import Record
 from .db import MetadataOverride, sessions
+from .knowledge_refs import (
+    entries_from_data,
+    entry_for_override,
+)
 from .provenance import (
     DESCRIPTIVE_ATTRIBUTES,
     FACT_KINDS,
@@ -579,9 +583,12 @@ def override_entry_path(section: str, key: str) -> Path:
     """Return the stable model path for an override's logical identity."""
     if section not in _SECTION_KEYS:
         raise ValueError(f"Unknown override section: {section}")
-    identifier = "override-" + hashlib.sha256(
-        json.dumps([section, key], ensure_ascii=False).encode("utf-8")
-    ).hexdigest()
+    identifier = (
+        "override-"
+        + hashlib.sha256(
+            json.dumps([section, key], ensure_ascii=False).encode("utf-8")
+        ).hexdigest()
+    )
     return Path("model/overrides") / f"{identifier}.yaml"
 
 
@@ -1733,8 +1740,29 @@ def apply_overrides_detailed(
     """Overlay Git-tracked structured overrides (and SQLite fallback) onto build records."""
     resolved_dir = source_dir or _resolve_project_source_dir(project_id)
     doc = empty_overrides_doc()
+    entry_versions = {}
     if resolved_dir is not None:
-        doc, _ = load_overrides_file(resolved_dir)
+        doc, entry_revisions = read_model_overrides(resolved_dir)
+        entry_versions = {
+            (revision.data["section"], revision.data["key"]): revision
+            for revision in entry_revisions
+        }
+
+    def override_knowledge(section: str, key: str) -> dict[str, Any]:
+        revision = entry_versions.get((section, key))
+        return entry_for_override(
+            section,
+            key,
+            revision,
+            fallback_id=override_entry_path(section, key).stem,
+        )
+
+    attached: dict[int, list[dict[str, Any]]] = {}
+
+    def remember(record: Record, item: dict[str, Any]) -> None:
+        items = attached.setdefault(id(record), [])
+        if item["ref"] not in {entry["ref"] for entry in items}:
+            items.append(item)
 
     legacy_tables, legacy_fields = _load_legacy_sqlite_comments(project_id)
 
@@ -1819,6 +1847,7 @@ def apply_overrides_detailed(
                 legacy_parts=(db_name, tbl_name),
                 matched_legacy_keys=matched_table_legacy_keys,
             )
+            remember(rec, override_knowledge("tables", key))
             applied_count += 1
 
     for key, entry in doc["fields"].items():
@@ -1838,6 +1867,7 @@ def apply_overrides_detailed(
                 legacy_parts=(db_name, tbl_name, fld_name),
                 matched_legacy_keys=matched_field_legacy_keys,
             )
+            remember(rec, override_knowledge("fields", key))
             applied_count += 1
 
     # Compatible fallback for any legacy SQLite MetadataOverride not shadowed by YAML
@@ -1939,13 +1969,16 @@ def apply_overrides_detailed(
                 {*existing_rec.source_files, OVERRIDE_RELATIVE_PATH}
             )
             copied[rel_index_by_key[rkey]] = new_rec
+            remember(new_rec, override_knowledge("relationships", key))
         else:
             rel_index_by_key[rkey] = len(copied)
             copied.append(new_rec)
+            remember(new_rec, override_knowledge("relationships", key))
         applied_count += 1
 
     # Overlay confirmed metrics as a searchable document linked to tables
     valid_metrics: dict[str, dict[str, Any]] = {}
+    metric_knowledge: dict[str, dict[str, Any]] = {}
     for key, entry in doc["metrics"].items():
         existing = metrics_by_ref.get(f"metric:{key}")
         reviewed_hash_matches = entry.get("dtb_override_hash") == _dtb_override_hash(
@@ -1991,6 +2024,7 @@ def apply_overrides_detailed(
             reject_override("metric", key, entry, metric_errors[0], existing)
             continue
         valid_metrics[key] = entry
+        metric_knowledge[key] = override_knowledge("metrics", key)
         applied_count += 1
 
     if valid_metrics:
@@ -2003,6 +2037,9 @@ def apply_overrides_detailed(
                     "title": "已确认业务指标（语义覆盖层）",
                     "content": _render_metrics_markdown(valid_metrics),
                     "generated": True,
+                    "knowledge": sorted(
+                        metric_knowledge.values(), key=lambda item: item["id"]
+                    ),
                 },
                 OVERRIDE_RELATIVE_PATH,
                 source_key=OVERRIDE_METRICS_SOURCE_KEY,
@@ -2023,6 +2060,7 @@ def apply_overrides_detailed(
             existing.data.update(entry, source="overrides")
             mark_override(existing.data, entry, *fact_values(entry))
             _attach_override_source(existing)
+            remember(existing, override_knowledge("concepts", slug))
         elif "name" in entry:
             concept = Record(
                 "concept",
@@ -2034,6 +2072,7 @@ def apply_overrides_detailed(
             mark_override(concept.data, entry, *fact_values(concept.data))
             copied.append(concept)
             concepts_by_ref[ref] = concept
+            remember(concept, override_knowledge("concepts", slug))
         else:
             reject_override("concept", slug, entry, f"{ref}: missing name")
             continue
@@ -2155,17 +2194,18 @@ def apply_overrides_detailed(
             mark_override(metric_data, entry, *changed_attributes)
             existing.data.update(metric_data)
             _attach_override_source(existing)
+            remember(existing, metric_knowledge[key])
             continue
         mark_override(metric_data, entry, *changed_attributes)
-        copied.append(
-            Record(
-                "metric_definition",
-                metric_data,
-                OVERRIDE_RELATIVE_PATH,
-                source_key=OVERRIDE_RELATIVE_PATH,
-                source_files=(OVERRIDE_RELATIVE_PATH,),
-            )
+        metric_record = Record(
+            "metric_definition",
+            metric_data,
+            OVERRIDE_RELATIVE_PATH,
+            source_key=OVERRIDE_RELATIVE_PATH,
+            source_files=(OVERRIDE_RELATIVE_PATH,),
         )
+        copied.append(metric_record)
+        remember(metric_record, metric_knowledge[key])
 
     if materialized_metrics:
         logger.info(
@@ -2193,6 +2233,14 @@ def apply_overrides_detailed(
                 **rec.data.get("identity", {}),
                 "id": _relationship_key(rec.data),
             }
+
+    for rec in copied:
+        items = attached.get(id(rec))
+        if not items:
+            continue
+        existing = entries_from_data(rec.data)
+        merged = {item["ref"]: item for item in (*existing, *items)}
+        rec.data["knowledge"] = sorted(merged.values(), key=lambda item: item["id"])
 
     return OverrideApplyResult(
         records=copied,
