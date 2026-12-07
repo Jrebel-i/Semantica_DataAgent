@@ -2213,6 +2213,13 @@ def apply_overrides_detailed(
             project_id,
             json.dumps(materialized_metrics, ensure_ascii=False, sort_keys=True),
         )
+    for rec in copied:
+        items = attached.get(id(rec))
+        if not items:
+            continue
+        existing = entries_from_data(rec.data)
+        merged = {item["ref"]: item for item in (*existing, *items)}
+        rec.data["knowledge"] = sorted(merged.values(), key=lambda item: item["id"])
     if document_aliases:
         records = rewrite_document_refs(records, document_aliases)
         copied = rewrite_document_refs(copied, document_aliases)
@@ -2233,14 +2240,6 @@ def apply_overrides_detailed(
                 **rec.data.get("identity", {}),
                 "id": _relationship_key(rec.data),
             }
-
-    for rec in copied:
-        items = attached.get(id(rec))
-        if not items:
-            continue
-        existing = entries_from_data(rec.data)
-        merged = {item["ref"]: item for item in (*existing, *items)}
-        rec.data["knowledge"] = sorted(merged.values(), key=lambda item: item["id"])
 
     return OverrideApplyResult(
         records=copied,
