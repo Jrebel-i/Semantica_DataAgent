@@ -7,6 +7,63 @@ import pytest
 from semantica_dataagent.markdown import section_instances
 
 
+def _seed_retired_rule(tmp_path):
+    from semantica_dataagent import revisions
+
+    root = tmp_path / "source"
+    root.mkdir()
+    entry = Path("model/knowledge/business/orders.yaml")
+    first = revisions.append(
+        root,
+        entry,
+        {
+            "id": "orders",
+            "rules": [{"id": "policy", "kind": "rule", "content": "旧版"}],
+        },
+        expected_rev=None,
+        owner="approval",
+    )
+    revisions.append(
+        root,
+        entry,
+        {
+            "id": "orders",
+            "rules": [{"id": "policy", "kind": "rule", "content": "新版"}],
+        },
+        expected_rev=first.rev,
+        owner="approval",
+    )
+    return root, f"knowledge:orders/policy@{first.rev}"
+
+
+def _admit_structured_category(monkeypatch, category):
+    from semantica_dataagent import coverage, project_context
+
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
+    monkeypatch.setattr(
+        coverage,
+        "read_report",
+        lambda project, _: coverage.CoverageReport(
+            project_id=project.project_id,
+            generation=project.generation,
+            categories={
+                category: coverage.CategoryCoverage(
+                    denominator=1, counts=coverage.Counts(expressed=1)
+                )
+            },
+        ),
+    )
+
+
+def _structured_values(root, category):
+    return {
+        "knowledge_generation": "test",
+        "source_directory": str(root),
+        "knowledge_retrieval_mode": "structured",
+        "structured_categories": json.dumps([category]),
+    }
+
+
 def test_read_section_instance_uses_parser_ranges_and_original_table(monkeypatch):
     from semantica_dataagent import app, document_api
 
@@ -271,6 +328,53 @@ def test_read_document_restores_deleted_override_without_a_document_anchor(
     assert result["state"]["lifecycle"] == "retired"
     assert result["knowledge"][0]["retired"] is True
     assert result["knowledge"][0]["source"] == path.as_posix()
+
+
+def test_structured_source_fallback_requires_a_signed_section(tmp_path, monkeypatch):
+    from semantica_dataagent import document_api, project_context
+
+    root, old_ref = _seed_retired_rule(tmp_path)
+    values = _structured_values(root, "model")
+    monkeypatch.setattr(document_api.knowledge, "settings", lambda: values)
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
+    monkeypatch.setattr(document_api.knowledge, "execute", lambda *_: [])
+    _admit_structured_category(monkeypatch, "model")
+
+    with pytest.raises(project_context.RetrievalForbidden):
+        document_api.read_document(old_ref)
+
+    project = project_context.from_values(values)
+    assert project.retrieval_mode == "structured"
+    [section] = section_instances(
+        "document:model/orders/policy.md", "# rule: policy\n\n旧版"
+    )
+    token = project_context.evidence_token(project, "user:alice", old_ref, section.ref)
+    result = document_api.read_document(
+        old_ref,
+        section_ref=section.ref,
+        evidence_token=token,
+        subject="user:alice",
+    )
+    assert result["ref"] == old_ref
+    assert result["state"]["lifecycle"] == "retired"
+    assert result["knowledge_ref"] == old_ref
+
+
+def test_structured_source_fallback_keeps_other_categories_readable(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import document_api
+
+    root, old_ref = _seed_retired_rule(tmp_path)
+    values = _structured_values(root, "语义覆盖指标")
+    monkeypatch.setattr(document_api.knowledge, "settings", lambda: values)
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
+    monkeypatch.setattr(document_api.knowledge, "execute", lambda *_: [])
+    _admit_structured_category(monkeypatch, "语义覆盖指标")
+
+    result = document_api.read_document(old_ref)
+    assert result["ref"] == old_ref
+    assert result["state"]["lifecycle"] == "retired"
 
 
 def test_read_document_by_legacy_anchor_returns_its_structured_identity(

@@ -167,7 +167,13 @@ def read_document(
     if not rows:
         if knowledge_ref:
             historical = _read_source_document(
-                project, doc_id, section, section_ref, allowed_evidence
+                project,
+                doc_id,
+                section,
+                section_ref,
+                allowed_evidence,
+                structured=structured,
+                rollout=rollout,
             )
             if historical is not None:
                 return historical
@@ -225,6 +231,9 @@ def _read_source_document(
     section: str | None,
     section_ref: str | None,
     allowed_evidence: bool,
+    *,
+    structured: bool,
+    rollout: list[str],
 ) -> dict | None:
     """Restore a structured entry, including a superseded revision, from source."""
     try:
@@ -244,6 +253,12 @@ def _read_source_document(
         category, path = unquote(category), unquote(path)
     else:
         category, _, path = resolved.source.partition("/")
+    if (
+        structured
+        and not allowed_evidence
+        and (path == "index.md" or not category or category in rollout)
+    ):
+        return None
     lines = source_lines(resolved.content)
     instances = (
         section_instances(document_ref, resolved.content) if document_ref else []
