@@ -48,7 +48,7 @@ spec:
         fsGroup: 1000
       containers:
         - name: dataagent
-          image: 172.16.242.124:31640/dataagent-app:295e340
+          image: 172.16.242.124:31640/dataagent-app:3b9fb3e
           imagePullPolicy: Always
           ports:
             - containerPort: 8000
@@ -78,7 +78,7 @@ spec:
             - name: DATAAGENT_PUBLIC_URL
               value: http://dataagent.semantica-dataagent.svc:8000
             - name: DATAAGENT_SESSION_NODES
-              value: k8s-worker-03,k8s-worker-05
+              value: k8s-worker-03,k8s-worker-05,k8s-worker-04,k8s-worker-06
             - name: DATAAGENT_SESSION_EGRESS_MODE
               value: public
             - name: DATAAGENT_NODE_NAME
