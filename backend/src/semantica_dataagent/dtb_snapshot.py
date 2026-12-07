@@ -90,6 +90,11 @@ def _qualified(value):
     return f"{parts[-2]}.{parts[-1]}"
 
 
+def dimension_row_id(database, table, digest, catalog=None):
+    source = ".".join(part for part in (catalog, database, table) if part)
+    return f"{source}:{digest}"
+
+
 class DtbSnapshotReader:
     """Read DTB snapshot directories (任务信息.json, 表信息.xlsx, dimensions) to canonical records."""
 
@@ -223,7 +228,7 @@ class DtbSnapshotReader:
 
         source = path.relative_to(base).as_posix()
         records, task_ids, outputs, upstream = [], {}, {}, {}
-        for row in rows:
+        for row in sorted(rows, key=lambda value: json.dumps(value, sort_keys=True)):
             if not isinstance(row, list):
                 stats["task_rows_unreadable"] += 1
                 continue
@@ -440,6 +445,7 @@ class DtbSnapshotReader:
         stats=None,
         hashes=None,
         include_catalog=False,
+        observations=None,
     ):
         """Yield (database, table, rows_source, meta_source, rows_iter) per dimension table."""
         parameters = parameters or {}
@@ -504,6 +510,19 @@ class DtbSnapshotReader:
             if not database:
                 stats["dimension_tables_without_database"] += 1
                 continue
+            observation = {
+                "rows_observed": 0,
+                "unreadable_rows": 0,
+                "reader_row_limit_reached": False,
+                "remote_truncated": bool(meta.get("truncated")),
+                "remote_row_limit": meta.get("row_limit"),
+                "remote_limit_reached": bool(meta.get("row_limit_reached")),
+                "row_count_differs": bool(meta.get("row_count_differs")),
+                "partition": meta.get("latest_partition"),
+                "partition_field": meta.get("partition_field"),
+            }
+            if observations is not None:
+                observations[database.lower(), table.lower()] = observation
             if meta.get("truncated"):
                 stats["dimension_truncated_tables"] += 1
             columns = {
@@ -516,30 +535,33 @@ class DtbSnapshotReader:
 
             def _row_stream(
                 _rows_path=rows_path,
-                _base=base,
                 _hashes=hashes,
                 _stats=stats,
                 _columns=columns,
                 _limit=limit,
                 _rows_source=rows_source,
+                _observation=observation,
             ):
                 seen_columns = set()
                 rows_read = 0
                 digest = hashlib.sha256()
                 with _rows_path.open("rb") as fh:
-                    for line_number, raw_line in enumerate(fh, start=1):
+                    for raw_line in fh:
                         digest.update(raw_line)
                         if not raw_line.strip():
                             continue
                         if rows_read >= _limit:
+                            _observation["reader_row_limit_reached"] = True
                             _stats["dimension_row_limited_tables"] += 1
                             break
                         try:
                             row = json.loads(raw_line.decode("utf-8"))
                         except (UnicodeDecodeError, json.JSONDecodeError):
+                            _observation["unreadable_rows"] += 1
                             _stats["dimension_rows_unreadable"] += 1
                             continue
                         if not isinstance(row, dict):
+                            _observation["unreadable_rows"] += 1
                             _stats["dimension_rows_unreadable"] += 1
                             continue
                         rows_read += 1
@@ -555,11 +577,18 @@ class DtbSnapshotReader:
                                 continue
                             seen_columns.add(field)
                             cells.append((field, value))
-                        yield line_number, cells
+                        canonical_row = json.dumps(
+                            row,
+                            ensure_ascii=True,
+                            sort_keys=True,
+                            separators=(",", ":"),
+                        ).encode()
+                        yield hashlib.sha256(canonical_row).hexdigest(), sorted(cells)
                     # Hash any remaining bytes if limit broke early
                     for chunk in iter(lambda: fh.read(65536), b""):
                         digest.update(chunk)
                 _hashes[_rows_source] = digest.hexdigest()
+                _observation["rows_observed"] = rows_read
                 _stats["dimension_rows"] += rows_read
                 for column in _columns - seen_columns:
                     _stats["dimension_columns_without_rows"] += 1
@@ -582,8 +611,8 @@ class DtbSnapshotReader:
         ) in self.iter_dimension_tables(
             base, parameters, stats=stats, hashes=hashes, include_catalog=True
         ):
-            for line_number, cells in row_stream:
-                row_id = f"{catalog + '.' if catalog else ''}{database}.{table}:{line_number}"
+            for digest, cells in row_stream:
+                row_id = dimension_row_id(database, table, digest, catalog)
                 for field, value in cells:
                     records.append(
                         Record(

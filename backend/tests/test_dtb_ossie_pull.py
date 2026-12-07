@@ -652,11 +652,18 @@ def test_project_dtb_pull_instance_lifecycle_and_end_to_end_build(
 
     import httpx as _httpx
 
+    interrupted = False
+
+    def gateway(request):
+        if interrupted and request.url.path.endswith("/download/dim_dim_city"):
+            raise httpx.ReadTimeout("fixture download interrupted", request=request)
+        return fake_dtb(request)
+
     real_client_cls = _httpx.Client
     monkeypatch.setattr(
         "semantica_dataagent.dtb_ossie.httpx.Client",
         lambda *args, **kwargs: real_client_cls(
-            transport=_httpx.MockTransport(fake_dtb), timeout=30
+            transport=_httpx.MockTransport(gateway), timeout=30
         ),
     )
     monkeypatch.setattr(project_context, "wake_build_queue", lambda: None)
@@ -832,6 +839,38 @@ def test_project_dtb_pull_instance_lifecycle_and_end_to_end_build(
             b2 = db.get(Build, p2.json()["build_id"])
             assert b2.build_type == "incremental"
 
+        pull_url = f"/api/v1/projects/{pid}/pull-instances/dims-main/pull"
+        model_path = proj_src / "ossie/dims-main/city_domain.yaml"
+        dims_path = proj_src / "pulls/dims-main/dimension_values.json"
+        tasks_path = proj_src / "pulls/dims-main/tasks.json"
+        paths = (model_path, dims_path, tasks_path)
+        expected = [path.read_bytes() for path in paths]
+
+        fake_dtb.dimension_rows["dim_city"].reverse()
+        noop = c.post(pull_url, headers=headers).json()
+        assert noop["skipped_reason"] == "no_changes"
+        assert noop["build_id"] is None
+        assert [path.read_bytes() for path in paths] == expected
+
+        interrupted = True
+        partial = c.post(pull_url, headers=headers).json()
+        assert partial["status"] == "succeeded"
+        assert any(
+            "dim_city" in warning and "沿用" in warning
+            for warning in partial["warnings"]
+        )
+        assert dims_path.read_bytes() == expected[1]
+        assert "本次未取得维值的表：dim_city" in model_path.read_text(encoding="utf-8")
+        with sessions()() as db:
+            recorded = db.get(PullRecord, partial["id"])
+            assert json.loads(recorded.warnings) == partial["warnings"]
+
+        interrupted = False
+        retry = c.post(pull_url, headers=headers).json()
+        assert retry["status"] == "succeeded"
+        assert retry["warnings"] == []
+        assert [path.read_bytes() for path in paths] == expected
+
         # Archived project rejects pull with 409
         assert (
             c.post(f"/api/v1/projects/{pid}/archive", headers=headers).status_code
@@ -854,6 +893,7 @@ def test_puller_plugin_pull_returns_validated_artifact_with_prefixes(monkeypatch
 
     import yaml
     from jsonschema import validate
+
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayFetcher
     from semantica_dataagent.dtb_ossie import DtbPluginPuller
     from semantica_dataagent.ossie_export import validate_ossie_document
@@ -984,6 +1024,7 @@ def test_puller_plugin_pull_returns_validated_artifact_with_prefixes(monkeypatch
 
 def test_puller_plugin_validates_credentials_limits_and_partial_failures(monkeypatch):
     import pytest
+
     from semantica_dataagent.dtb_ai_gateway import DtbAiGatewayFetcher
     from semantica_dataagent.dtb_ossie import DtbPluginPuller
     from semantica_dataagent.plugins import PullContext, PullItemFailure
@@ -1100,6 +1141,7 @@ def test_convert_dtb_ossie_cli_reads_local_snapshot_without_network(
     from pathlib import Path
 
     import yaml
+
     from semantica_dataagent.cli import main
 
     def forbid_network(*args, **kwargs):
@@ -1131,6 +1173,7 @@ def test_convert_dtb_ossie_cli_reads_local_snapshot_without_network(
 
 def test_dtb_plugin_requires_fetcher_before_creating_http_client(monkeypatch):
     import pytest
+
     from semantica_dataagent.dtb_ossie import DtbPluginPuller
     from semantica_dataagent.plugins import PullContext
 

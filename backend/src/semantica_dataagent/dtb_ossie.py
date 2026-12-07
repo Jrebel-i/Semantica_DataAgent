@@ -21,7 +21,7 @@ from sqlglot.errors import ErrorLevel, SqlglotError
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from .canonical import Record
-from .dtb_snapshot import DtbSnapshotReader
+from .dtb_snapshot import DtbSnapshotReader, dimension_row_id
 from .dtb_tasks import DtbTaskParser, extract_task_sql_statements
 from .ossie_export import (
     ExportFormat,
@@ -31,7 +31,7 @@ from .ossie_export import (
     validate_ossie_document,
     write_ossie_file,
 )
-from .ossie_source import OSSIE_TARGET_VERSION
+from .ossie_source import OSSIE_TARGET_VERSION, SEMANTICA_VENDOR_NAME
 from .plugins import PullArtifact, PullContext, PullItemFailure
 from .source_directory import relative, safe, safe_name
 
@@ -92,6 +92,26 @@ def _validate_dimension_entry(item: dict[str, Any]) -> None:
             raise ValueError("Invalid dimension_value.row_id")
 
 
+def _append_instructions(entity: dict[str, Any], note: str) -> None:
+    existing = entity.get("ai_context")
+    if not isinstance(existing, dict):
+        existing = {"instructions": existing} if isinstance(existing, str) else {}
+        entity["ai_context"] = existing
+    previous = str(existing.get("instructions") or "").strip()
+    existing["instructions"] = f"{previous}\n{note}" if previous else note
+
+
+def _dimension_extension(entity: dict[str, Any], data: dict[str, Any]) -> None:
+    extensions = entity.setdefault("nonportable_extensions", [])
+    for extension in extensions:
+        if extension["vendor_name"] == SEMANTICA_VENDOR_NAME:
+            extension["data"].setdefault("dtb_snapshot", {}).update(data)
+            return
+    extensions.append(
+        {"vendor_name": SEMANTICA_VENDOR_NAME, "data": {"dtb_snapshot": data}}
+    )
+
+
 def _apply_hybrid_dimensions(
     datasets: list[dict[str, Any]],
     source_dir: Path,
@@ -113,9 +133,10 @@ def _apply_hybrid_dimensions(
     exported: list[dict[str, Any]] = []
     seen_entries: set[tuple[str, str, str, str, str]] = set()
     reader = DtbSnapshotReader()
+    observations: dict[tuple[str, str], dict[str, Any]] = {}
 
     for db, tbl, _rows_src, _meta_src, row_stream in reader.iter_dimension_tables(
-        source_dir, adapter_params
+        source_dir, adapter_params, observations=observations
     ):
         db_clean = db.strip()
         tbl_clean = tbl.strip()
@@ -126,67 +147,47 @@ def _apply_hybrid_dimensions(
 
         tkey = (db_clean.lower(), tbl_clean.lower())
         counts_by_col: dict[str, Counter[str]] = defaultdict(Counter)
-        col_orig_names: dict[str, str] = {}
         table_rows: list[tuple[str, list[tuple[str, str, str]]]] = []
-        row_id_prefix = f"{catalog_prefix}." if catalog_prefix else ""
-
-        for line_number, cells in row_stream:
-            row_id = f"{row_id_prefix}{db_clean}.{tbl_clean}:{line_number}"
+        for digest, cells in row_stream:
+            row_id = dimension_row_id(db_clean, tbl_clean, digest, catalog_prefix)
             row_cells: list[tuple[str, str, str]] = []
             for col, val in cells:
                 col_clean = col.strip()
                 if not col_clean or not val.strip():
                     continue
                 col_lower = col_clean.lower()
-                col_orig_names.setdefault(col_lower, col_clean)
                 counts_by_col[col_lower][val] += 1
                 row_cells.append((col_clean, col_lower, val))
             if row_cells:
                 table_rows.append((row_id, row_cells))
 
-        if not counts_by_col:
-            continue
-
-        for ds in datasets_by_key.get(tkey, ()):
-            for ossie_field in ds.get("fields") or []:
-                fname = str(ossie_field["name"]).lower()
-                val_counts = counts_by_col.get(fname)
-                if not val_counts:
-                    continue
-                distinct = sorted(val_counts, key=lambda v: (-val_counts[v], v))
-                total = len(distinct)
-                if total <= low_cardinality_limit:
-                    stats["low_cardinality_fields"] += 1
-                    literals = ", ".join(_format_dim_literal(v) for v in distinct)
-                    note = f"全部取值（共 {total} 个）：{literals}"
-                else:
-                    stats["high_cardinality_fields"] += 1
-                    high_card_tables.add(tkey)
-                    samples = distinct[:sample_limit]
-                    literals = ", ".join(_format_dim_literal(v) for v in samples)
-                    note = f"示例取值（共 {total} 个去重值，抽样前 {len(samples)} 个）：{literals}"
-
-                existing = ossie_field.get("ai_context")
-                if isinstance(existing, dict):
-                    prev = str(existing.get("instructions") or "").strip()
-                    existing["instructions"] = f"{prev}\n{note}" if prev else note
-                elif isinstance(existing, str) and existing.strip():
-                    ossie_field["ai_context"] = {
-                        "instructions": f"{existing.strip()}\n{note}"
-                    }
-                else:
-                    ossie_field["ai_context"] = {"instructions": note}
-
+        observation = observations[tkey]
+        limits = [
+            label
+            for key, label in (
+                ("remote_truncated", "远端维值已截断"),
+                ("remote_limit_reached", "达到远端行数上限，可能还有未取到的值"),
+                ("row_count_differs", "返回行数与分区统计不一致"),
+                ("reader_row_limit_reached", "达到快照读取行数上限"),
+                ("unreadable_rows", "部分维值行无法读取"),
+            )
+            if observation[key]
+        ]
+        if observation["partition"] is not None:
+            limits.append(
+                f"仅查询分区 {observation['partition_field']}={observation['partition']}"
+            )
+        observation["missing_values"] = "not_observed" if limits else "absent_in_scope"
         is_high_card = any(
             len(val_counts) > low_cardinality_limit
             for val_counts in counts_by_col.values()
         )
-        if not is_high_card:
-            continue
-        high_card_tables.add(tkey)
+
+        if is_high_card:
+            high_card_tables.add(tkey)
 
         table_entries: list[dict[str, Any]] = []
-        if len(table_rows) <= _SMALL_DIM_TABLE_ROW_THRESHOLD:
+        if is_high_card and len(table_rows) <= _SMALL_DIM_TABLE_ROW_THRESHOLD:
             for row_id, row_cells in table_rows:
                 for col_clean, _col_lower, val in row_cells:
                     table_entries.append(
@@ -198,7 +199,9 @@ def _apply_hybrid_dimensions(
                             "row_id": row_id,
                         }
                     )
-        else:
+        elif is_high_card:
+            # The cap and alias representatives must be independent of input order.
+            table_rows.sort(key=lambda row: row[0])
             # Large dimension tables: keep 1 representative row per distinct value
             # (up to _DIMENSION_EXPORT_LIMIT + 1 for >limit columns so dimension_stage
             # marks dimension_too_many=True without exploding memory or disk).
@@ -250,6 +253,69 @@ def _apply_hybrid_dimensions(
                                             "row_id": row_id,
                                         }
                                     )
+
+        exported_values = None
+        if is_high_card and len(table_rows) > _SMALL_DIM_TABLE_ROW_THRESHOLD:
+            exported_values = defaultdict(set)
+            for item in table_entries:
+                exported_values[item["field"].lower()].add(item["value"])
+
+        for ds in datasets_by_key.get(tkey, ()):
+            _dimension_extension(ds, {"dimensions": observation})
+            if limits:
+                _append_instructions(
+                    ds,
+                    "维值观测范围：" + "；".join(limits) + "。未取到的值可能仍存在。",
+                )
+            for ossie_field in ds.get("fields") or []:
+                fname = str(ossie_field["name"]).lower()
+                val_counts = counts_by_col.get(fname)
+                if not val_counts:
+                    continue
+                distinct = sorted(val_counts, key=lambda v: (-val_counts[v], v))
+                total = len(distinct)
+                sampled = total > low_cardinality_limit
+                displayed = distinct[:sample_limit] if sampled else distinct
+                literals = ", ".join(_format_dim_literal(v) for v in displayed)
+                display_truncated = any(
+                    len(value) > _MAX_DISPLAY_VALUE_CHARS for value in displayed
+                )
+                exported_distinct = (
+                    len(exported_values[fname])
+                    if exported_values is not None
+                    else total
+                )
+                export_truncated = exported_distinct < total
+                _dimension_extension(
+                    ossie_field,
+                    {
+                        "dimension_values": {
+                            "distinct_observed": total,
+                            "displayed": len(displayed),
+                            "display_sampled": len(displayed) < total,
+                            "display_value_truncated": display_truncated,
+                            "exported_distinct": exported_distinct
+                            if is_high_card
+                            else None,
+                            "export_truncated": export_truncated,
+                            "missing_values": "not_observed"
+                            if limits or export_truncated
+                            else "absent_in_scope",
+                        }
+                    },
+                )
+                if sampled:
+                    stats["high_cardinality_fields"] += 1
+                    note = f"示例取值（共 {total} 个去重值，抽样前 {len(displayed)} 个）：{literals}"
+                else:
+                    stats["low_cardinality_fields"] += 1
+                    label = "本次观测取值" if limits else "全部取值"
+                    note = f"{label}（共 {total} 个）：{literals}"
+                if display_truncated:
+                    note += "（部分字段值的展示文本已截断）"
+                if export_truncated:
+                    note += f"（维值导出保留 {exported_distinct} 个去重值）"
+                _append_instructions(ossie_field, note)
 
         table_entries.sort(
             key=lambda r: (
@@ -882,8 +948,7 @@ def _pick_relationship_direction(
         swap = False
     elif _is_dimension_table(t1) and not _is_dimension_table(t2):
         swap = True
-    else:
-        swap = t2 < t1
+    # Join extraction supplies canonical table order for an ambiguous direction.
 
     if swap:
         return t2, t1, [c2 for _, c2 in cols], [c1 for c1, _ in cols]
@@ -1287,6 +1352,11 @@ def convert_dtb_to_ossie(
     }
     if rels_list:
         document["relationships"] = rels_list
+    if short_rows := read_result.stats.get("task_rows_truncated", 0):
+        _dimension_extension(document, {"task_rows_with_missing_fields": short_rows})
+        _append_instructions(
+            document, f"任务元数据有 {short_rows} 行缺少字段，缺失字段未观测。"
+        )
 
     validate_ossie_document(document)
     ossie_content = serialize_ossie(document, format)
@@ -1512,10 +1582,32 @@ class DtbPluginPuller:
             "tasks": task_count,
             "failures": len(item_failures),
         }
+        pull_metadata: dict[str, Any] = {}
+        if max_tables is not None:
+            pull_metadata["dimension_table_limit"] = max_tables
+            for key in ("dimension_tables_available", "dimension_tables_selected"):
+                if key in dtb_counts:
+                    pull_metadata[key] = dtb_counts[key]
+            _append_instructions(
+                converted.document,
+                f"本次最多查询 {max_tables} 张维表，范围外维值未观测。",
+            )
+        if item_failures:
+            pull_metadata["unobserved_dimension_tables"] = [
+                {"table": failure.target, "reason": failure.reason}
+                for failure in item_failures
+            ]
+            targets = "、".join(failure.target for failure in item_failures)
+            _append_instructions(
+                converted.document,
+                f"本次未取得维值的表：{targets}。如沿用上次快照，详见拉取记录。",
+            )
+        ossie_content = converted.ossie_content
+        if pull_metadata:
+            _dimension_extension(converted.document, pull_metadata)
+            ossie_content = serialize_ossie(converted.document, "yaml")
         return PullArtifact(
-            ossie_models={
-                f"{model_name}.yaml": converted.ossie_content.encode("utf-8")
-            },
+            ossie_models={f"{model_name}.yaml": ossie_content.encode("utf-8")},
             tasks=converted.tasks,
             dimension_values=converted.dimension_values,
             table_count=table_count,

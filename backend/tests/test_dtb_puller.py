@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import httpx
 import pytest
 from openpyxl import Workbook
+
 from semantica_dataagent.dtb_ai_gateway import (
     DtbAiGatewayFetcher,
     DtbPullAuthenticationError,
@@ -446,7 +447,7 @@ def test_unpartitioned_table_reads_the_full_table_with_limit():
 
     assert counts["failures"] == []
     assert fake.sqls["dim_dim_a"][-1] == (
-        "SELECT * FROM hive.dimensions.dim_a LIMIT 100"
+        "SELECT * FROM hive.dimensions.dim_a ORDER BY 1 LIMIT 100"
     )
     meta = json.loads(files["dimensions/dim_a/meta.json"])
     assert meta["partition_field"] is None
@@ -471,7 +472,10 @@ def test_partitioned_table_reads_only_the_latest_partition():
     files, counts = run_fetch(fake, {"layer": "dimensions", "max_tables": 1})
 
     assert counts["failures"] == []
-    assert "WHERE day_num = '20261105' LIMIT 100" in fake.sqls["dim_dim_a"][-1]
+    assert (
+        "WHERE day_num = '20261105' ORDER BY 1, 2 LIMIT 100"
+        in fake.sqls["dim_dim_a"][-1]
+    )
     meta = json.loads(files["dimensions/dim_a/meta.json"])
     assert meta["partition_field"] == "day_num"
     assert meta["latest_partition"] == "20261105"
@@ -736,7 +740,7 @@ def test_gateway_plugin_handles_dimension_row_limit(run_plugin):
 
     assert artifact.failures == []
     assert fake.limits["dim_dim_a"] == [2]
-    assert [value["value"] for value in artifact.dimension_values] == ["1", "2"]
+    assert sorted(value["value"] for value in artifact.dimension_values) == ["1", "2"]
 
 
 def test_fetch_validates_snapshot_before_returning():
@@ -830,7 +834,8 @@ def test_dimension_json_preserves_special_values():
         json.loads(line)
         for line in files["dimensions/dim_special/current/rows.jsonl"].splitlines()
     ]
-    assert rows == [{"value": v} for v in values]
+    assert len(rows) == len(values)
+    assert all({"value": value} in rows for value in values)
 
 
 def test_missing_statistics_falls_back_to_latest_partition():
@@ -895,3 +900,70 @@ def test_invalid_dimension_json_fails_the_table(bad):
     assert counts["failures"] == [
         {"table": "dim_bad", "reason": "invalid_dimension_rows"}
     ]
+
+
+def test_dimension_pull_retries_a_midstream_failure_with_stable_artifacts(run_plugin):
+    import yaml
+
+    class InterruptibleGateway(FakeGateway):
+        interrupted = False
+
+        def _download(self, key, format, limit):
+            if key == "dim_dim_b" and self.interrupted:
+                raise httpx.ReadTimeout("fixture download interrupted")
+            return super()._download(key, format, limit)
+
+    fake = InterruptibleGateway(
+        metadata_rows=[
+            metadata_row(1, "dim_a", "id", 1, "string"),
+            metadata_row(2, "dim_b", "id", 1, "string"),
+        ],
+        stats=PARTITION_HEADER + "\n",
+        dimension_rows={
+            "dim_a": [["id"], ["1"], ["2"]],
+            "dim_b": [["id"], ["a"], ["b"]],
+        },
+    )
+    params = {"dimension_row_limit": 2, "low_cardinality_limit": 1, "sample_limit": 1}
+    expected = run_plugin(fake, params)
+    fake.interrupted = True
+    partial = run_plugin(fake, params)
+    fake.interrupted = False
+    retried = run_plugin(fake, params)
+
+    def snapshot_metadata(entity, key):
+        return next(
+            ext["data"]["dtb_snapshot"][key]
+            for ext in entity["nonportable_extensions"]
+            if key in ext["data"].get("dtb_snapshot", {})
+        )
+
+    assert [(failure.target, failure.reason) for failure in partial.failures] == [
+        ("dim_b", "dimension_fetch_failed")
+    ]
+    partial_model = yaml.safe_load(next(iter(partial.ossie_models.values())))
+    assert snapshot_metadata(partial_model, "unobserved_dimension_tables") == [
+        {"table": "dim_b", "reason": "dimension_fetch_failed"}
+    ]
+    assert "本次未取得维值的表：dim_b" in partial_model["ai_context"]["instructions"]
+    dim_a = next(
+        ds for ds in partial_model["datasets"] if ds["source"] == "dimensions.dim_a"
+    )
+    observed = snapshot_metadata(dim_a, "dimensions")
+    assert observed["rows_observed"] == 2
+    assert observed["remote_limit_reached"] is True
+    assert observed["remote_truncated"] is False
+    assert observed["missing_values"] == "not_observed"
+    assert "可能还有未取到的值" in dim_a["ai_context"]["instructions"]
+    assert (
+        snapshot_metadata(dim_a["fields"][0], "dimension_values")["display_sampled"]
+        is True
+    )
+    assert len(partial.dimension_values) == 2
+    assert len(retried.dimension_values) == 4
+    assert not retried.failures
+    assert retried.ossie_models == expected.ossie_models
+    assert retried.tasks == expected.tasks
+    assert retried.dimension_values == expected.dimension_values
+    assert "ORDER BY a.task_id" in fake.sqls["task"][-1]
+    assert "ORDER BY 1 LIMIT 2" in fake.sqls["dim_dim_a"][-1]

@@ -1805,7 +1805,7 @@ def test_large_dimension_table_streaming_and_export_cap(tmp_path) -> None:
     src = tmp_path / "src"
     dim_rows = [
         {
-            "id": f"ID_{i}",
+            "id": ("0" * 121) if i == 0 else f"ID_{i}",
             "region_code": f"R{i % 25:02d}",
             "region_name": f"Name_R{i % 25:02d}",
         }
@@ -1875,6 +1875,21 @@ def test_large_dimension_table_streaming_and_export_cap(tmp_path) -> None:
     assert len(reg_vals) == 25
     assert len(reg_names) == 25
 
+    metadata = next(
+        ext["data"]["dtb_snapshot"]["dimension_values"]
+        for ext in fields_by_name["id"]["nonportable_extensions"]
+        if "dtb_snapshot" in ext["data"]
+    )
+    assert metadata["exported_distinct"] == 1001
+    assert metadata["export_truncated"] is True
+    assert metadata["missing_values"] == "not_observed"
+    assert (
+        "维值导出保留 1001 个去重值"
+        in fields_by_name["id"]["ai_context"]["instructions"]
+    )
+    assert metadata["display_value_truncated"] is True
+    assert "展示文本已截断" in fields_by_name["id"]["ai_context"]["instructions"]
+
 
 def test_exported_dimension_values_include_only_supplied_catalog(tmp_path):
     import json
@@ -1902,3 +1917,49 @@ def test_exported_dimension_values_include_only_supplied_catalog(tmp_path):
             if prefix
             else all("catalog" not in value for value in values)
         )
+
+
+def test_snapshot_replay_is_byte_identical_with_reordered_rows(tmp_path):
+    import json
+    import shutil
+    from pathlib import Path
+
+    from semantica_dataagent.dtb_ossie import (
+        convert_dtb_to_ossie,
+        write_dtb_ossie_output,
+    )
+
+    source = Path(__file__).with_name("fixtures") / "dtb_source"
+    replay = tmp_path / "replay"
+    shutil.copytree(source, replay)
+
+    def convert(output):
+        result = convert_dtb_to_ossie(replay, low_cardinality_limit=1)
+        return {
+            name: path.read_bytes()
+            for name, path in write_dtb_ossie_output(result, output).items()
+        }
+
+    initial = convert(tmp_path / "first")
+    assert "dimension_values" in initial
+    for path in replay.rglob("rows.jsonl"):
+        lines = path.read_bytes().splitlines(keepends=True)
+        reordered = []
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                reordered.append(line.rstrip(b"\r\n"))
+            else:
+                reordered.append(
+                    json.dumps(
+                        dict(reversed(list(row.items()))), ensure_ascii=False
+                    ).encode()
+                )
+        path.write_bytes(b"\n".join(reordered) + b"\n")
+    for path in replay.rglob("任务信息.json"):
+        payload = json.loads(path.read_bytes())
+        payload["data"].reverse()
+        path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    assert convert(tmp_path / "second") == initial
