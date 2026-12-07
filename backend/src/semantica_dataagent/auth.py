@@ -9,9 +9,11 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from .db import (
     AgentCredential,
     Conversation,
+    McpServiceAccount,
     Project,
     Turn,
     User,
+    UserSession,
     digest,
     sessions,
 )
@@ -41,18 +43,96 @@ def _authenticated(
             headers={"WWW-Authenticate": "Bearer"},
         )
     token_digest = digest(credentials.credentials)
+    now = datetime.now(UTC).replace(tzinfo=None)
     with sessions().begin() as db:
         user = db.query(User).filter(User.credential_digest == token_digest).first()
+        if user is not None:
+            if user.status != "active":
+                raise HTTPException(
+                    status_code=401,
+                    detail="Invalid token",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            if user.last_used_at is None or user.last_used_at < now - timedelta(
+                minutes=1
+            ):
+                user.last_used_at = now
+            return Requester(
+                id=user.id,
+                role=user.role,
+                token=credentials.credentials,
+                credential_type="user",
+            )
+        session = (
+            db.query(UserSession)
+            .filter(UserSession.token_digest == token_digest)
+            .first()
+        )
+        if (
+            session is None
+            or session.revoked_at is not None
+            or session.expires_at <= now
+        ):
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid token",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        user = db.get(User, session.user_id)
         if user is None or user.status != "active":
             raise HTTPException(
                 status_code=401,
                 detail="Invalid token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        now = datetime.now(UTC).replace(tzinfo=None)
+        if session.last_used_at is None or session.last_used_at < now - timedelta(
+            minutes=1
+        ):
+            session.last_used_at = now
         if user.last_used_at is None or user.last_used_at < now - timedelta(minutes=1):
             user.last_used_at = now
-        return Requester(id=user.id, role=user.role, token=credentials.credentials)
+        return Requester(
+            id=user.id,
+            role=user.role,
+            token=credentials.credentials,
+            credential_type="session",
+        )
+
+
+def verify_active_user_credential(db, requester: Requester) -> User | None:
+    """Re-verify that requester's active credential still matches an active user."""
+    user = db.get(User, requester.id)
+    if user is None or user.status != "active":
+        return None
+    token_digest = digest(requester.token)
+    if user.credential_digest == token_digest:
+        return user
+    now = datetime.now(UTC).replace(tzinfo=None)
+    session = (
+        db.query(UserSession)
+        .filter(
+            UserSession.token_digest == token_digest,
+            UserSession.user_id == user.id,
+            UserSession.revoked_at.is_(None),
+            UserSession.expires_at > now,
+        )
+        .first()
+    )
+    if session is not None:
+        return user
+    if requester.credential_type == "mcp_sa":
+        sa = (
+            db.query(McpServiceAccount)
+            .filter(
+                McpServiceAccount.token_digest == token_digest,
+                McpServiceAccount.user_id == user.id,
+                McpServiceAccount.status == "active",
+            )
+            .first()
+        )
+        if sa is not None:
+            return user
+    return None
 
 
 def issue_agent_credential(
@@ -99,8 +179,34 @@ def authenticate_mcp(credentials, conversation_id, turn_id) -> Requester:
         pass
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(401, "Invalid token")
-    with sessions()() as db:
-        scoped = db.get(AgentCredential, digest(credentials.credentials))
+    token_digest = digest(credentials.credentials)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with sessions().begin() as db:
+        sa = (
+            db.query(McpServiceAccount)
+            .filter(
+                McpServiceAccount.token_digest == token_digest,
+                McpServiceAccount.status == "active",
+            )
+            .first()
+        )
+        if sa is not None:
+            owner = db.get(User, sa.user_id)
+            if owner is None or owner.status != "active":
+                raise HTTPException(401, "Invalid token")
+            if sa.last_used_at is None or sa.last_used_at < now - timedelta(minutes=1):
+                sa.last_used_at = now
+            if owner.last_used_at is None or owner.last_used_at < now - timedelta(
+                minutes=1
+            ):
+                owner.last_used_at = now
+            return Requester(
+                id=owner.id,
+                role=owner.role,
+                token=credentials.credentials,
+                credential_type="mcp_sa",
+            )
+        scoped = db.get(AgentCredential, token_digest)
         if scoped is not None:
             if (
                 scoped.conversation_id != conversation_id

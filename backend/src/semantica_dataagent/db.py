@@ -47,6 +47,67 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(
         default=lambda: datetime.now(UTC), nullable=False
     )
+    dingtalk_union_id: Mapped[str | None] = mapped_column(
+        unique=True, nullable=True, default=None
+    )
+    dingtalk_open_id: Mapped[str | None] = mapped_column(nullable=True, default=None)
+    dingtalk_corp_id: Mapped[str | None] = mapped_column(nullable=True, default=None)
+    email: Mapped[str | None] = mapped_column(nullable=True, default=None)
+    avatar_url: Mapped[str | None] = mapped_column(nullable=True, default=None)
+
+
+class UserSession(Base):
+    """Web login sessions issued by OAuth providers such as DingTalk."""
+
+    __tablename__ = "user_sessions"
+    id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[str] = mapped_column(index=True, nullable=False)
+    token_digest: Mapped[str] = mapped_column(unique=True, nullable=False)
+    credential_version: Mapped[int] = mapped_column(
+        default=1, server_default="1", nullable=False
+    )
+    auth_method: Mapped[str] = mapped_column(
+        default="dingtalk", server_default="dingtalk", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(index=True, nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+
+class OAuthState(Base):
+    """Short-lived CSRF state tokens for OAuth authorization flows."""
+
+    __tablename__ = "oauth_states"
+    state: Mapped[str] = mapped_column(primary_key=True)
+    provider: Mapped[str] = mapped_column(
+        default="dingtalk", server_default="dingtalk", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(index=True, nullable=False)
+
+
+class McpServiceAccount(Base):
+    """User self-generated Service Account credentials for MCP access."""
+
+    __tablename__ = "mcp_service_accounts"
+    id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid.uuid4().hex)
+    user_id: Mapped[str] = mapped_column(index=True, nullable=False)
+    name: Mapped[str] = mapped_column(nullable=False)
+    token_digest: Mapped[str] = mapped_column(unique=True, nullable=False)
+    token_prefix: Mapped[str] = mapped_column(nullable=False)
+    status: Mapped[str] = mapped_column(
+        default="active", server_default="active", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        default=lambda: datetime.now(UTC), nullable=False
+    )
+    last_used_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
 
 class RevokedCredentialDigest(Base):

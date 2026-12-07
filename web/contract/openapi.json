@@ -52,6 +52,22 @@
             "title": "Credential Version",
             "type": "integer"
           },
+          "dingtalk_bound": {
+            "default": false,
+            "title": "Dingtalk Bound",
+            "type": "boolean"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -221,6 +237,22 @@
           "credential_version": {
             "title": "Credential Version",
             "type": "integer"
+          },
+          "dingtalk_bound": {
+            "default": false,
+            "title": "Dingtalk Bound",
+            "type": "boolean"
+          },
+          "email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Email"
           },
           "id": {
             "title": "Id",
@@ -1198,6 +1230,19 @@
           "personal_defaults"
         ],
         "title": "AssistantCatalogView",
+        "type": "object"
+      },
+      "AuthStatusView": {
+        "properties": {
+          "dingtalk_enabled": {
+            "title": "Dingtalk Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "dingtalk_enabled"
+        ],
+        "title": "AuthStatusView",
         "type": "object"
       },
       "AutoBuildUpdate": {
@@ -2769,6 +2814,98 @@
           "expected_credential_version"
         ],
         "title": "CredentialVersionRequest",
+        "type": "object"
+      },
+      "DingtalkCallbackRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "auth_code": {
+            "maxLength": 512,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Auth Code",
+            "type": "string"
+          },
+          "state": {
+            "maxLength": 256,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "auth_code",
+          "state"
+        ],
+        "title": "DingtalkCallbackRequest",
+        "type": "object"
+      },
+      "DingtalkLoginView": {
+        "properties": {
+          "avatar_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Url"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "role": {
+            "enum": [
+              "user",
+              "admin"
+            ],
+            "title": "Role",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "user_id": {
+            "title": "User Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "token",
+          "user_id",
+          "name",
+          "role",
+          "expires_at"
+        ],
+        "title": "DingtalkLoginView",
+        "type": "object"
+      },
+      "DingtalkStartView": {
+        "properties": {
+          "authorize_url": {
+            "title": "Authorize Url",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "authorize_url",
+          "state"
+        ],
+        "title": "DingtalkStartView",
         "type": "object"
       },
       "DiscoveryCandidateView": {
@@ -7141,8 +7278,174 @@
         "title": "JobView",
         "type": "object"
       },
+      "McpServiceAccountCreate": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 100,
+            "minLength": 1,
+            "pattern": "\\S",
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "McpServiceAccountCreate",
+        "type": "object"
+      },
+      "McpServiceAccountCreated": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "token": {
+            "title": "Token",
+            "type": "string"
+          },
+          "token_prefix": {
+            "title": "Token Prefix",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "token_prefix",
+          "status",
+          "created_at",
+          "token"
+        ],
+        "title": "McpServiceAccountCreated",
+        "type": "object"
+      },
+      "McpServiceAccountView": {
+        "properties": {
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "token_prefix": {
+            "title": "Token Prefix",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "token_prefix",
+          "status",
+          "created_at"
+        ],
+        "title": "McpServiceAccountView",
+        "type": "object"
+      },
       "MeView": {
         "properties": {
+          "auth_method": {
+            "default": "token",
+            "enum": [
+              "token",
+              "session"
+            ],
+            "title": "Auth Method",
+            "type": "string"
+          },
+          "avatar_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Avatar Url"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -13112,6 +13415,96 @@
         "summary": "Assistant Defaults"
       }
     },
+    "/api/v1/auth/dingtalk/callback": {
+      "post": {
+        "operationId": "dingtalk_callback_api_v1_auth_dingtalk_callback_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DingtalkCallbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DingtalkLoginView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Dingtalk Callback"
+      }
+    },
+    "/api/v1/auth/dingtalk/start": {
+      "get": {
+        "operationId": "start_dingtalk_login_api_v1_auth_dingtalk_start_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DingtalkStartView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Start Dingtalk Login"
+      }
+    },
+    "/api/v1/auth/logout": {
+      "post": {
+        "operationId": "logout_session_api_v1_auth_logout_post",
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Logout Session"
+      }
+    },
+    "/api/v1/auth/status": {
+      "get": {
+        "operationId": "get_auth_status_api_v1_auth_status_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AuthStatusView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Get Auth Status"
+      }
+    },
     "/api/v1/builds": {
       "get": {
         "operationId": "builds_api_v1_builds_get",
@@ -16989,6 +17382,111 @@
           }
         ],
         "summary": "Save Token"
+      }
+    },
+    "/api/v1/me/mcp-sa": {
+      "get": {
+        "operationId": "list_my_mcp_service_accounts_api_v1_me_mcp_sa_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/McpServiceAccountView"
+                  },
+                  "title": "Response List My Mcp Service Accounts Api V1 Me Mcp Sa Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List My Mcp Service Accounts"
+      },
+      "post": {
+        "operationId": "create_my_mcp_service_account_api_v1_me_mcp_sa_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpServiceAccountCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/McpServiceAccountCreated"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create My Mcp Service Account"
+      }
+    },
+    "/api/v1/me/mcp-sa/{sa_id}": {
+      "delete": {
+        "operationId": "revoke_my_mcp_service_account_api_v1_me_mcp_sa__sa_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "sa_id",
+            "required": true,
+            "schema": {
+              "title": "Sa Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Revoke My Mcp Service Account"
       }
     },
     "/api/v1/plugins": {

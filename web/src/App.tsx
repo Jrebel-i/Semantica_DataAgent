@@ -231,6 +231,9 @@ export function App() {
   const [dtbConfigured, setDtbConfigured] = useState<boolean | null>(null);
   const [projectAdmin, setProjectAdmin] = useState(false);
   const [projectMember, setProjectMember] = useState(false);
+  const [authMethod, setAuthMethod] = useState<"token" | "session">("token");
+  const [dingtalkCallbackLoading, setDingtalkCallbackLoading] = useState(false);
+  const [dingtalkCallbackError, setDingtalkCallbackError] = useState("");
   const t = getMessages(lang);
 
   const authenticate = useCallback(async (value: string) => {
@@ -254,9 +257,11 @@ export function App() {
         name?: string;
         user_id?: string;
         permissions?: string[];
+        auth_method?: "token" | "session";
       };
       setUserName(user.username || user.name || user.role);
       setRole(user.role);
+      setAuthMethod(user.auth_method === "session" ? "session" : "token");
       setPlatformPermissions(
         Array.isArray(user.permissions) ? user.permissions : null,
       );
@@ -267,6 +272,54 @@ export function App() {
       setError("error");
     }
   }, []);
+
+  useEffect(() => {
+    if (window.location.pathname !== "/login/callback") return;
+    const params = new URLSearchParams(window.location.search);
+    const authCode = params.get("authCode") || params.get("code") || "";
+    const state = params.get("state") || "";
+    if (!authCode || !state) {
+      setDingtalkCallbackError(t.dingtalkLoginFailed);
+      return;
+    }
+    let active = true;
+    setDingtalkCallbackLoading(true);
+    setDingtalkCallbackError("");
+    void fetch("/api/v1/auth/dingtalk/callback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ auth_code: authCode, state }),
+    })
+      .then(async (response) => {
+        if (!response.ok) {
+          const body = (await response.json().catch(() => null)) as {
+            detail?: string;
+          } | null;
+          throw new Error(body?.detail || t.dingtalkLoginFailed);
+        }
+        return (await response.json()) as { token: string };
+      })
+      .then((data) => {
+        if (!active) return;
+        history.replaceState(null, "", "/");
+        setPath("/");
+        void authenticate(data.token);
+      })
+      .catch((caught: unknown) => {
+        if (!active) return;
+        history.replaceState(null, "", "/");
+        setPath("/");
+        setDingtalkCallbackError(
+          caught instanceof Error ? caught.message : t.dingtalkLoginFailed,
+        );
+      })
+      .finally(() => {
+        if (active) setDingtalkCallbackLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [authenticate, t.dingtalkLoginFailed]);
 
   useEffect(() => {
     if (token) void authenticate(token);
@@ -372,8 +425,18 @@ export function App() {
   };
 
   const logout = () => {
+    const activeToken = token;
+    if (activeToken) {
+      void fetch("/api/v1/auth/logout", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${activeToken}` },
+      }).catch(() => {
+        /* Best-effort session revocation. */
+      });
+    }
     localStorage.removeItem("token");
     setToken("");
+    setAuthMethod("token");
     setLoggedIn(false);
   };
 
@@ -898,7 +961,7 @@ export function App() {
         }}
       />
     ) : path === "/mcp-access" ? (
-      <McpAccessPage token={token} messages={t} />
+      <McpAccessPage token={token} messages={t} authMethod={authMethod} />
     ) : path === "/knowledge" ? (
       <KnowledgePage
         key={JSON.stringify([knowledgeProject, knowledgeRef])}
@@ -998,7 +1061,12 @@ export function App() {
             <Space wrap>
               <LanguageSwitcher language={lang} onChange={changeLanguage} />
             </Space>
-            <Login messages={t} onLogin={(value) => void authenticate(value)} />
+            <Login
+              messages={t}
+              onLogin={(value) => void authenticate(value)}
+              callbackLoading={dingtalkCallbackLoading}
+              callbackError={dingtalkCallbackError}
+            />
           </div>
         ) : (
           <div className="workspace">

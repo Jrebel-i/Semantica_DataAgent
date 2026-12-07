@@ -266,6 +266,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/dingtalk/callback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Dingtalk Callback */
+        post: operations["dingtalk_callback_api_v1_auth_dingtalk_callback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/dingtalk/start": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Start Dingtalk Login */
+        get: operations["start_dingtalk_login_api_v1_auth_dingtalk_start_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Logout Session */
+        post: operations["logout_session_api_v1_auth_logout_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Auth Status */
+        get: operations["get_auth_status_api_v1_auth_status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/builds": {
         parameters: {
             query?: never;
@@ -1113,6 +1181,41 @@ export interface paths {
         put: operations["save_token_api_v1_me_dtb_token_put"];
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/mcp-sa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List My Mcp Service Accounts */
+        get: operations["list_my_mcp_service_accounts_api_v1_me_mcp_sa_get"];
+        put?: never;
+        /** Create My Mcp Service Account */
+        post: operations["create_my_mcp_service_account_api_v1_me_mcp_sa_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/mcp-sa/{sa_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke My Mcp Service Account */
+        delete: operations["revoke_my_mcp_service_account_api_v1_me_mcp_sa__sa_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2390,6 +2493,13 @@ export interface components {
             created_at: string;
             /** Credential Version */
             credential_version: number;
+            /**
+             * Dingtalk Bound
+             * @default false
+             */
+            dingtalk_bound: boolean;
+            /** Email */
+            email?: string | null;
             /** Id */
             id: string;
             /**
@@ -2461,6 +2571,13 @@ export interface components {
             created_at: string;
             /** Credential Version */
             credential_version: number;
+            /**
+             * Dingtalk Bound
+             * @default false
+             */
+            dingtalk_bound: boolean;
+            /** Email */
+            email?: string | null;
             /** Id */
             id: string;
             /**
@@ -2730,6 +2847,11 @@ export interface components {
             };
             /** System Default Profile Id */
             system_default_profile_id: string | null;
+        };
+        /** AuthStatusView */
+        AuthStatusView: {
+            /** Dingtalk Enabled */
+            dingtalk_enabled: boolean;
         };
         /** AutoBuildUpdate */
         AutoBuildUpdate: {
@@ -3240,6 +3362,41 @@ export interface components {
         CredentialVersionRequest: {
             /** Expected Credential Version */
             expected_credential_version: number;
+        };
+        /** DingtalkCallbackRequest */
+        DingtalkCallbackRequest: {
+            /** Auth Code */
+            auth_code: string;
+            /** State */
+            state: string;
+        };
+        /** DingtalkLoginView */
+        DingtalkLoginView: {
+            /** Avatar Url */
+            avatar_url?: string | null;
+            /**
+             * Expires At
+             * Format: date-time
+             */
+            expires_at: string;
+            /** Name */
+            name: string;
+            /**
+             * Role
+             * @enum {string}
+             */
+            role: "user" | "admin";
+            /** Token */
+            token: string;
+            /** User Id */
+            user_id: string;
+        };
+        /** DingtalkStartView */
+        DingtalkStartView: {
+            /** Authorize Url */
+            authorize_url: string;
+            /** State */
+            state: string;
         };
         /** DiscoveryCandidateView */
         DiscoveryCandidateView: {
@@ -4758,8 +4915,69 @@ export interface components {
              */
             updated_at: string;
         };
+        /** McpServiceAccountCreate */
+        McpServiceAccountCreate: {
+            /** Name */
+            name: string;
+        };
+        /** McpServiceAccountCreated */
+        McpServiceAccountCreated: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Last Used At */
+            last_used_at?: string | null;
+            /** Name */
+            name: string;
+            /** Revoked At */
+            revoked_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "revoked";
+            /** Token */
+            token: string;
+            /** Token Prefix */
+            token_prefix: string;
+        };
+        /** McpServiceAccountView */
+        McpServiceAccountView: {
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Last Used At */
+            last_used_at?: string | null;
+            /** Name */
+            name: string;
+            /** Revoked At */
+            revoked_at?: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "active" | "revoked";
+            /** Token Prefix */
+            token_prefix: string;
+        };
         /** MeView */
         MeView: {
+            /**
+             * Auth Method
+             * @default token
+             * @enum {string}
+             */
+            auth_method: "token" | "session";
+            /** Avatar Url */
+            avatar_url?: string | null;
             /** Name */
             name: string;
             /** Permissions */
@@ -7126,6 +7344,97 @@ export interface operations {
             };
         };
     };
+    dingtalk_callback_api_v1_auth_dingtalk_callback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DingtalkCallbackRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DingtalkLoginView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_dingtalk_login_api_v1_auth_dingtalk_start_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DingtalkStartView"];
+                };
+            };
+        };
+    };
+    logout_session_api_v1_auth_logout_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_auth_status_api_v1_auth_status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthStatusView"];
+                };
+            };
+        };
+    };
     builds_api_v1_builds_get: {
         parameters: {
             query?: {
@@ -9227,6 +9536,88 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["DtbTokenStatus"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_my_mcp_service_accounts_api_v1_me_mcp_sa_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServiceAccountView"][];
+                };
+            };
+        };
+    };
+    create_my_mcp_service_account_api_v1_me_mcp_sa_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["McpServiceAccountCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpServiceAccountCreated"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    revoke_my_mcp_service_account_api_v1_me_mcp_sa__sa_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                sa_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

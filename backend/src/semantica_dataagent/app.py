@@ -450,6 +450,8 @@ class MeView(BaseModel):
     user_id: str
     name: str
     permissions: list[str]
+    auth_method: Literal["token", "session"] = "token"
+    avatar_url: str | None = None
 
 
 @app.get("/api/v1/me", response_model=MeView)
@@ -463,6 +465,10 @@ def me(requester: Annotated[Requester, Depends(current_requester)]):
             user_id=requester.id,
             name=user.name,
             permissions=sorted(platform_permissions(db, requester.id)),
+            auth_method="session"
+            if requester.credential_type == "session"
+            else "token",
+            avatar_url=user.avatar_url,
         )
 
 
@@ -1346,9 +1352,11 @@ from .coverage_api import router as coverage_router
 app.include_router(coverage_router)
 app.include_router(pull_instances_router)
 app.include_router(rerank_router)
+from .auth_api import router as auth_router
 from .role_api import router as role_router
 from .user_api import router as user_router
 
+app.include_router(auth_router)
 app.include_router(user_router)
 app.include_router(role_router)
 
