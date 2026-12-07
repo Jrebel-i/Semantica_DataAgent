@@ -4132,10 +4132,20 @@ export interface components {
             category: string;
             /** Content */
             content: string;
+            /** Doc Ref */
+            doc_ref?: string | null;
             /** End Line */
             end_line: number;
             /** Generated */
             generated: boolean;
+            /** Knowledge */
+            knowledge?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Knowledge Ref */
+            knowledge_ref?: string | null;
+            /** Knowledge Refs */
+            knowledge_refs?: string[] | null;
             /** Path */
             path: string;
             /** Ref */
@@ -4144,6 +4154,10 @@ export interface components {
             sections?: components["schemas"]["SectionView"][] | null;
             /** Start Line */
             start_line: number;
+            /** State */
+            state?: {
+                [key: string]: unknown;
+            } | null;
         };
         /** DraftCorrectionRequest */
         DraftCorrectionRequest: {

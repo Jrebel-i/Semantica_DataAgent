@@ -4,7 +4,7 @@ from bisect import bisect_right
 from dataclasses import asdict
 
 from .markdown import chunks, doc_ref, section_instances, table_name
-from .provenance import graph_fact_metadata
+from .provenance import graph_properties
 from .relationships import link_document_sections, link_table_documents
 from .stage_contract import StageResult
 
@@ -29,8 +29,7 @@ def write(records, generation, storage):
     truncations = {}
     docs = [
         {
-            **r.data,
-            **graph_fact_metadata(r.data),
+            **graph_properties(r.data),
             "source_file": r.source_file,
             "source_key": r.source_key or r.source_file,
             "source_files": list(r.source_files),
@@ -79,6 +78,9 @@ def write(records, generation, storage):
                         "source_key": d["source_key"],
                         "source_files": d["source_files"],
                         "build_id": d["build_id"],
+                        "knowledge": d.get("knowledge"),
+                        "knowledge_ref": d.get("knowledge_ref"),
+                        "knowledge_refs": d.get("knowledge_refs"),
                     }
                 )
             match = table_name(d["path"])

@@ -142,3 +142,58 @@ def test_section_snapshot_rows_across_deletion_and_recreation(
         )
         for row in published["recreated"]
     ] == expected
+
+
+def test_document_rows_and_chunks_carry_entry_identity():
+    from semantica_dataagent.knowledge_refs import entries_from_data
+
+    item = {
+        "id": "orders/policy",
+        "rev": "a" * 32,
+        "ref": "knowledge:orders/policy@" + "a" * 32,
+        "state": {
+            "lifecycle": "active",
+            "credibility": "verified",
+            "review": {"status": "none"},
+        },
+        "document_ref": "document:model/orders/policy.md",
+    }
+    record = Record(
+        "document",
+        {
+            "path": "orders/policy.md",
+            "category": "model",
+            "content": "# rule: policy\n\n正文",
+            "knowledge": [item],
+        },
+        "model/knowledge/business/orders.yaml",
+    )
+    documents, chunks = [], []
+
+    class Graph:
+        def execute_query(self, query, params):
+            if "CREATE (d:SDAEntity:SDADocument)" in query:
+                documents.extend(params["rows"])
+            if "CREATE (p:SDAEntity:SDAChunk)" in query:
+                chunks.extend(params["rows"])
+            return {"success": True, "records": []}
+
+    class Vectors:
+        def add_vectors(self, embeddings, *, ids, metadata):
+            pass
+
+    storage = StorageHandles("test", Graph(), Vectors(), {})
+    storage._precomputed_vectors = {
+        text: [1.0] for text in document_stage.vector_texts([record])
+    }
+    document_stage.write([record], "test", storage)
+
+    [document] = documents
+    assert document["knowledge"].startswith("[{")
+    assert document["knowledge_ref"] == item["ref"]
+    assert document["knowledge_refs"] == [item["ref"]]
+    assert chunks
+    for chunk in chunks:
+        assert entries_from_data(chunk) == [item]
+        assert chunk["knowledge_ref"] == item["ref"]
+        assert chunk["knowledge_refs"] == [item["ref"]]

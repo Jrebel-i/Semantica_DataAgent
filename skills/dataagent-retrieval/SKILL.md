@@ -37,6 +37,12 @@ Use this skill when a question needs warehouse knowledge or SQL. Retrieve before
    - `get_lineage` with `direction` `up` or `down` and `depth` 1-3 to understand dependencies. Pass `column` with a field name alongside `table` to inspect field-level dependencies and their task provenance.
    - `find_join_path` for two to four tables when a join is not already supported.
    - `read_task_sql` when the producing task SQL is needed as evidence.
+   - Structured knowledge entries are cited as `knowledge:<id>@<rev>`. During
+     migration the same evidence may also be cited by its derived `document:`
+     anchor; both forms are valid and `read_document` accepts either. When a
+     reference is retired, `read_document` still returns the historical section
+     with `state.lifecycle: retired`; show that retirement to the user rather
+     than treating the reference as broken.
 6. **Before drafting any SQL, resolve definitions, field meanings, and date attribution.**
    Resolve both metric-definition ambiguity and field-level ambiguity before writing SQL
    (see Ambiguity and clarification). If two or more metric definitions can match the

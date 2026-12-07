@@ -146,6 +146,19 @@ def test_metric_variants_and_topic_rules_project_with_provenance(tmp_path):
                 "generated": True,
                 "path": "refunds/returns.md",
                 "content": "# exception: returns\n\n扣除退款",
+                "knowledge": [
+                    {
+                        "id": "refunds/returns",
+                        "rev": None,
+                        "ref": "knowledge:refunds/returns",
+                        "state": {
+                            "lifecycle": "active",
+                            "credibility": "verified",
+                            "review": {"status": "none"},
+                        },
+                        "document_ref": "document:model/refunds/returns.md",
+                    }
+                ],
             },
             topic_path,
         ),
@@ -156,6 +169,19 @@ def test_metric_variants_and_topic_rules_project_with_provenance(tmp_path):
                 "generated": True,
                 "path": "refunds/sample.md",
                 "content": "# example: sample\n\n实收减退款",
+                "knowledge": [
+                    {
+                        "id": "refunds/sample",
+                        "rev": None,
+                        "ref": "knowledge:refunds/sample",
+                        "state": {
+                            "lifecycle": "active",
+                            "credibility": "verified",
+                            "review": {"status": "none"},
+                        },
+                        "document_ref": "document:model/refunds/sample.md",
+                    }
+                ],
             },
             topic_path,
         ),

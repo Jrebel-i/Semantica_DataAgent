@@ -1,13 +1,20 @@
 """Knowledge category and document browsing for REST and MCP."""
 
+from dataclasses import asdict
 from typing import Annotated
+from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
 from . import knowledge, project_context
 from .auth import Requester, current_requester, current_user
-from .markdown import section_body, section_range, source_lines
+from .knowledge_refs import (
+    entries_from_data,
+    parse_ref,
+    resolve_knowledge_ref,
+)
+from .markdown import section_body, section_instances, section_range, source_lines
 from .project_api import project_permission_scope
 from .project_context import ProjectContext
 
@@ -45,6 +52,11 @@ class DocumentView(BaseModel):
     end_line: int
     generated: bool
     sections: list[SectionView] | None = None
+    doc_ref: str | None = None
+    knowledge_ref: str | None = None
+    knowledge_refs: list[str] | None = None
+    knowledge: list[dict] | None = None
+    state: dict | None = None
 
 
 def _discovery_project(project_id) -> ProjectContext:
@@ -100,6 +112,7 @@ def read_document(
     evidence_token: str | None = None,
     subject: str | None = None,
 ) -> dict:
+    """Read a document by its legacy ``document:`` ref or structured ref."""
     if section is not None and section_ref is not None:
         raise ValueError("Specify either section or section_ref")
     values = (
@@ -109,6 +122,7 @@ def read_document(
     )
     project = project_context.from_values(values)
     structured = project.retrieval_mode == "structured"
+    knowledge_ref = doc_id if doc_id.startswith("knowledge:") else ""
     allowed_evidence = (
         structured
         and section is None
@@ -125,9 +139,13 @@ def read_document(
         raise project_context.RetrievalForbidden("A signed section is required")
     rows = knowledge.execute(
         knowledge.read_graph(values),
-        """MATCH (d:SDAEntity:SDADocument {generation:$generation, ref:$ref})
-        WHERE NOT $structured OR $allowed_evidence OR
+        """MATCH (d:SDAEntity:SDADocument {generation:$generation})
+        WHERE (d.ref = $ref OR ($knowledge_ref <> '' AND
+              (d.knowledge_ref = $knowledge_ref OR
+               $knowledge_ref IN coalesce(d.knowledge_refs, []))))
+          AND (NOT $structured OR $allowed_evidence OR
               (d.path <> 'index.md' AND d.category IS NOT NULL AND NOT d.category IN $rollout)
+          )
         OPTIONAL MATCH (d)-[:HAS_SECTION]->(s:SDASection {generation:$generation})
         WHERE $include_sections AND ($section_ref IS NULL OR s.ref = $section_ref)
         WITH d, s ORDER BY s.line_start
@@ -138,6 +156,7 @@ def read_document(
         {
             "generation": project.generation,
             "ref": doc_id,
+            "knowledge_ref": knowledge_ref,
             "section_ref": section_ref,
             "include_sections": section is None,
             "structured": structured,
@@ -146,6 +165,18 @@ def read_document(
         },
     )
     if not rows:
+        if knowledge_ref:
+            historical = _read_source_document(
+                project,
+                doc_id,
+                section,
+                section_ref,
+                allowed_evidence,
+                structured=structured,
+                rollout=rollout,
+            )
+            if historical is not None:
+                return historical
         if structured:
             raise project_context.RetrievalForbidden("A signed section is required")
         raise ValueError("Document not found")
@@ -164,7 +195,7 @@ def read_document(
         instance = sections[0]
         first, last = instance["line_start"], instance["line_end"]
     result = {
-        "ref": doc["ref"],
+        "ref": doc_id if knowledge_ref else doc["ref"],
         "category": doc["category"],
         "path": doc["path"],
         "content": section_body(lines, first, last),
@@ -172,6 +203,99 @@ def read_document(
         "end_line": last,
         "generated": doc.get("generated", False),
     }
+    entries = entries_from_data(doc)
+    if entries:
+        result["doc_ref"] = doc["ref"]
+        result["knowledge"] = entries
+        result["knowledge_refs"] = [item["ref"] for item in entries]
+        match = next(
+            (
+                item
+                for item in entries
+                if knowledge_ref and item["ref"] == knowledge_ref
+            ),
+            entries[0] if len(entries) == 1 else None,
+        )
+        if match is not None:
+            result["knowledge_ref"] = match["ref"]
+            if match.get("state"):
+                result["state"] = match["state"]
+    if section is None and not allowed_evidence:
+        result["sections"] = sections
+    return result
+
+
+def _read_source_document(
+    project: ProjectContext,
+    doc_id: str,
+    section: str | None,
+    section_ref: str | None,
+    allowed_evidence: bool,
+    *,
+    structured: bool,
+    rollout: list[str],
+) -> dict | None:
+    """Restore a structured entry, including a superseded revision, from source."""
+    try:
+        root = project.source_directory
+    except (KeyError, TypeError, ValueError):
+        return None
+    try:
+        resolved = resolve_knowledge_ref(root, doc_id)
+    except (KeyError, ValueError):
+        return None
+    if resolved.content is None:
+        return None
+    document_ref = resolved.document_ref
+    if document_ref:
+        parsed = parse_ref(document_ref)
+        category, _, path = parsed.id.partition("/")
+        category, path = unquote(category), unquote(path)
+    else:
+        category, _, path = resolved.source.partition("/")
+    if (
+        structured
+        and not allowed_evidence
+        and (path == "index.md" or not category or category in rollout)
+    ):
+        return None
+    lines = source_lines(resolved.content)
+    instances = (
+        section_instances(document_ref, resolved.content) if document_ref else []
+    )
+    sections = [
+        {
+            **asdict(instance),
+            "ref": instance.ref,
+            "section_path": list(instance.section_path),
+        }
+        for instance in instances
+    ]
+    if section is not None:
+        start, last = section_range(lines, section)
+        first = start + 1
+    else:
+        first, last = 1, len(lines)
+    if section_ref is not None:
+        instance = next((item for item in instances if item.ref == section_ref), None)
+        if instance is None:
+            raise ValueError("Section instance not found")
+        first, last = instance.line_start, instance.line_end
+    result = {
+        "ref": doc_id,
+        "category": category,
+        "path": path,
+        "content": section_body(lines, first, last),
+        "start_line": first,
+        "end_line": last,
+        "generated": True,
+        "knowledge": [resolved.to_dict()],
+        "knowledge_ref": resolved.ref,
+        "knowledge_refs": [resolved.ref],
+        "state": resolved.state,
+    }
+    if document_ref:
+        result["doc_ref"] = document_ref
     if section is None and not allowed_evidence:
         result["sections"] = sections
     return result

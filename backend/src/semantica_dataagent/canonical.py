@@ -252,6 +252,11 @@ def _read_model(directory: Path) -> ReadResult:
                     [revision.metadata, data], ensure_ascii=False, sort_keys=True
                 ).encode("utf-8")
             projected = validate_model_entry(kind, data, source)
+            knowledge = []
+            if kind == "knowledge":
+                from .knowledge_refs import entries_for_model
+
+                knowledge = entries_for_model(kind, data, revision)
             if kind in {"concepts", "knowledge", "overrides"}:
                 key = kind, data["id"]
                 if key in aggregate_ids:
@@ -263,6 +268,20 @@ def _read_model(directory: Path) -> ReadResult:
             for record in projected:
                 if revision is not None:
                     record.data["revision"] = revision.metadata
+                if knowledge:
+                    match = next(
+                        (
+                            item
+                            for item in knowledge
+                            if item.get("document_ref")
+                            == _document_ref(
+                                record.data["category"], record.data["path"]
+                            )
+                        ),
+                        None,
+                    )
+                    if match is not None:
+                        record.data["knowledge"] = [match]
                 if record.source_key:
                     content = record.data["content"]
                     if revision is not None:
@@ -274,6 +293,12 @@ def _read_model(directory: Path) -> ReadResult:
         except (OSError, ValueError, yaml.YAMLError) as exc:
             raise ValueError(f"{path}: {exc}") from exc
     return ReadResult(records, hashes)
+
+
+def _document_ref(category: str, path: str) -> str:
+    from .markdown import doc_ref
+
+    return doc_ref(category, path)
 
 
 def _legacy_files(directory: Path) -> Iterator[Path]:

@@ -4,7 +4,9 @@ import pytest
 from override_fixtures import seed_override_entries
 from test_model_storage import FIELD, TABLE, write
 
+from semantica_dataagent import revisions
 from semantica_dataagent.canonical import CanonicalAdapter
+from semantica_dataagent.knowledge_refs import entries_from_data, knowledge_ref
 from semantica_dataagent.relationship_identity import relationship_ref
 from semantica_dataagent.semantic_overrides import apply_overrides_detailed
 
@@ -416,6 +418,19 @@ def test_document_alias_is_applied_before_recording_the_effective_value(
         source_dir=tmp_path,
         document_aliases={"document:rules/old.md": "document:rules/new.md"},
     )
+    [(_, override)] = revisions.active_entries(tmp_path, kind="overrides")
+    assert entries_from_data(after.records[0].data) == [
+        {
+            "id": override.data["id"],
+            "rev": override.rev,
+            "ref": knowledge_ref(override.data["id"], override.rev),
+            "state": {
+                "lifecycle": "active",
+                "credibility": "verified",
+                "review": {"status": "none"},
+            },
+        }
+    ]
     assert after.records[0].data["references"] == ["document:rules/new.md"]
     assert after.adjudications[0].candidates[0].value == ["document:rules/new.md"]
     fingerprints = after.records[0].data["fingerprints"]
