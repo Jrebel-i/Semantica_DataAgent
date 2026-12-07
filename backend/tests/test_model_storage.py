@@ -210,6 +210,23 @@ def test_duplicate_domain_id_with_distinct_concept_ids(tmp_path):
         read(tmp_path)
 
 
+def test_duplicate_knowledge_topic_id_reports_both_files(tmp_path):
+    first = "model/knowledge/sales/refunds.yaml"
+    second = "model/knowledge/sales/returns.yaml"
+    rule = {"id": "deduct", "kind": "rule", "content": "扣除退款"}
+    other = {"id": "refund_fee", "kind": "rule", "content": "退款手续费"}
+    write(tmp_path, first, {"id": "refunds", "rules": [rule]})
+    write(tmp_path, second, {"id": "returns", "rules": [rule]})
+    records, _, _, _ = read(tmp_path)
+    assert [r.data["path"] for r in records] == [
+        "refunds/deduct.md",
+        "returns/deduct.md",
+    ]
+    write(tmp_path, second, {"id": "refunds", "rules": [other]})
+    with pytest.raises(ValueError, match=f"{second}.*Duplicate.*refunds.*{first}"):
+        read(tmp_path)
+
+
 def test_duplicate_fields_and_field_outside_root(tmp_path):
     path = "model/datasets/shop/orders.yaml"
     write(tmp_path, path, {"table": TABLE, "fields": [FIELD, FIELD]})
