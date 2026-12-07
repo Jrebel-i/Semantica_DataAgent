@@ -281,7 +281,7 @@ airline_code         航司          ▫▪▫   冲突
 4. 键盘优先：↑↓ 移动、Enter 进详情、`/` 聚焦搜索、Esc 关检查器
 5. 动效只回答动作：状态变更时印章重盖一次、迁移时章节淡出；不做进入动画
 
-**工程落地**：分两层交付，不推翻现有实现——主题层映射 antd 5 `ConfigProvider` token（colorBgBase / colorText / colorBorder / colorPrimary + 字号行高）；组件层只新写三个组件（层脊导航、来源刻度、检查器面板），其余复用现有表格与表单。暗色主题留待后续，状态色需在暗底上重新校准。
+**工程落地**：分两层交付，不推翻现有实现——主题层映射 antd `ConfigProvider` token（项目现用 antd 6.3.4 + React 19）（colorBgBase / colorText / colorBorder / colorPrimary + 字号行高）；组件层只新写三个组件（层脊导航、来源刻度、检查器面板），其余复用现有表格与表单。暗色主题留待后续，状态色需在暗底上重新校准。
 
 ---
 
@@ -291,13 +291,13 @@ airline_code         航司          ▫▪▫   冲突
 - **私有扩展**：`knowledge`、`metric_variant`、`query_constraints`、`lifecycle`、置信度与 provenance，全部放 `nonportable_extensions.data`（`vendor_name: SEMANTICA_DATAAGENT`）
 - **保真断言**：未知 vendor、未知子键、嵌套 null、YAML 标量类型；日期/版本/码值一律带引号字符串
 - **行级权限**：本地执行端在 SQL 生成与执行两处强制检查；导出后消费者可忽略扩展的边界必须明示
-- **适配器重建**：同步上游 schema（`extended_metadata`、`nonportable_dialects`、`cardinality`、键去重）；读取 `primary_key`、`unique_keys`、`Field.dimension`；读取模型/数据集级扩展；兼容上游 15 个示例
+- **适配器重建**：同步上游 schema（`extended_metadata`、`nonportable_dialects`、`cardinality`、键去重）；读取 `primary_key`、`unique_keys`、`Field.dimension`；读取模型/数据集级扩展；兼容上游 examples/ 全部 16 个示例
 
 ---
 
 ## 10. 分期
 
-1. **表达力与根因**（不写生产代码）：`samples/demo` + ≥1 个脱敏真实仓样本；ontology/mapping 关联验证；`d01`/`nt03` 仅作评测器自检；保存可复跑基线
+1. **表达力与根因**（不写生产代码）：上游 `ontology/`、`core-spec/`、16 个 examples + ≥1 个脱敏真实仓样本；ontology/mapping 关联验证；`d01`/`nt03` 仅作评测器自检；保存可复跑基线
 2. **契约与存储**：条目版本化、关系身份、双指纹、属性级 provenance、裁决记录、分文件存储、`model/` 注册 ownership、废除旧 `overrides/`、适配器重建；顺手修 `drifted_sections` 漏检、DTB 排序与 `row_id`、快照语义标注
 3. **3a 引用与评测**：结构化条目 ref 前缀、索引、MCP 读取工具；`evidence_token`/`read_document`/`skill`/`_REF_RE` 适配；`eval_paired` 按条目判分 + 非零退出码 + 发布判据
 4. **3b 校验与门禁**：`sql_validation` 使用有效裁定关系；`coverage`/`retrieval_gate` 用固定清单 + 增量作分母；跨类别找表替代路径

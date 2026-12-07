@@ -32,8 +32,8 @@
 
 ## 批 1：表达力（零生产代码，可全并行）
 
-### T1 上游 Ossie 本体/映射 + samples/demo 表达力矩阵
-- 目标：对 ossie@f215e77 的 `ontology.json`、`mapping.json`、15 个 example 与 `samples/demo` 逐构造判定可表达性
+### T1 上游 Ossie 本体/映射表达力矩阵
+- 目标：对 ossie@f215e77 的 `ontology/`（ontology.json/mapping.json）、`core-spec/`（spec.md/ossie-schema.json/extended_metadata.md 等）与 `examples/` 全部 16 个示例逐构造判定可表达性
 - 交付：`docs/validation/ontology-expressiveness.md`
 - 验收：四态（可表达/需私有扩展/需标准扩展/驳回）+ 证据；`git diff` 只有 docs
 
