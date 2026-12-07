@@ -8,17 +8,19 @@ import os
 import re
 import secrets
 import uuid
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any
 
+from anyio import CancelScope
 from fastapi import (
     APIRouter,
     Depends,
     File,
     Form,
     HTTPException,
+    Query,
     Request,
     Response,
     UploadFile,
@@ -675,7 +677,7 @@ def _record_event(turn_id: int, seq: int, event: AgentEvent) -> None:
                 type=event.type,
                 data=json.dumps(
                     event.data
-                    if event.type in {"query_plan", "query_result"}
+                    if event.type in {DONE, TEXT_DELTA, "query_plan", "query_result"}
                     else _summarize(
                         event.data,
                         max_depth=SUMMARY_DEPTH_BY_EVENT.get(
@@ -688,15 +690,47 @@ def _record_event(turn_id: int, seq: int, event: AgentEvent) -> None:
         )
 
 
-def _finish_turn(turn_id: int, status: str, event: AgentEvent | None, error=None):
+def _finish_turn(
+    turn_id: int,
+    status: str,
+    event: AgentEvent | None,
+    error=None,
+    *,
+    cancelled_by: str | None = None,
+):
     effective_sql: list[dict] | None = None
     with sessions().begin() as db:
+        if status == "cancelled":
+            db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(Turn, turn_id)
-        if row is None:
+        if row is None or (
+            status == "cancelled"
+            and row.status not in {"running", "awaiting_confirmation"}
+        ):
             return
         db.query(AgentCredential).filter_by(turn_id=turn_id).delete()
         row.status = status
         row.finished_at = datetime.now(UTC)
+        if status == "cancelled":
+            db.query(QueryExecution).filter_by(
+                turn_id=turn_id, status="planned"
+            ).update({"status": "cancelled"})
+            last_seq = (
+                db.query(func.max(TurnEvent.seq)).filter_by(turn_id=turn_id).scalar()
+            )
+            db.add(
+                TurnEvent(
+                    turn_id=turn_id,
+                    seq=0 if last_seq is None else last_seq + 1,
+                    type="cancelled",
+                    data=json.dumps(
+                        {
+                            "reason": error,
+                            "cancelled_by": cancelled_by,
+                        }
+                    ),
+                )
+            )
         if error is not None:
             row.error = error
         if event is not None and event.type == DONE:
@@ -734,6 +768,238 @@ def _finish_turn(turn_id: int, status: str, event: AgentEvent | None, error=None
         conversation = db.get(Conversation, row.conversation_id)
         if conversation is not None:
             conversation.updated_at = datetime.now(UTC)
+
+
+class TurnWork:
+    """Own one execution and its cleanup for the lifetime of this process."""
+
+    def __init__(self, conversation_id: str):
+        self.conversation_id = conversation_id
+        self.task: asyncio.Task[Any]
+        self.started = False
+        self.closing = False
+        self.cancelled_by: str | None = None
+        self.cancel_reason: str | None = None
+
+    def cancel(self, reason: str, actor: str | None = None) -> None:
+        if self.cancel_reason is not None:
+            return
+        self.cancel_reason = reason
+        self.cancelled_by = actor
+        if self.started and not self.closing:
+            self.task.cancel()
+
+
+_turn_work: dict[int, TurnWork] = {}
+os.register_at_fork(after_in_child=_turn_work.clear)
+
+
+def conversation_has_work(conversation_id: str) -> bool:
+    return any(work.conversation_id == conversation_id for work in _turn_work.values())
+
+
+def start_turn_work(
+    conversation_id: str,
+    turn_id: int,
+    execute: Callable[[TurnWork], Coroutine[Any, Any, Any]],
+) -> asyncio.Task[Any]:
+    work = TurnWork(conversation_id)
+
+    async def run():
+        work.started = True
+        try:
+            return await execute(work)
+        except asyncio.CancelledError:
+            if work.cancel_reason is None:
+                work.cancel_reason = "app_restarted"
+            raise
+        except Exception as exc:
+            if work.cancel_reason is None:
+                with sessions()() as db:
+                    row = db.get(Turn, turn_id)
+                    running = row is not None and row.status == "running"
+                if running:
+                    message = f"Agent failed: {failure_label(exc)}"
+                    with sessions()() as db:
+                        last_seq = (
+                            db.query(func.max(TurnEvent.seq))
+                            .filter_by(turn_id=turn_id)
+                            .scalar()
+                        )
+                    event = AgentEvent(ERROR, {"message": message})
+                    _record_event(
+                        turn_id, 0 if last_seq is None else last_seq + 1, event
+                    )
+                    _finish_turn(turn_id, "failed", event, message)
+            raise
+        finally:
+            if work.cancel_reason:
+                _finish_turn(
+                    turn_id,
+                    "cancelled",
+                    None,
+                    work.cancel_reason,
+                    cancelled_by=work.cancelled_by,
+                )
+
+    def finished(task: asyncio.Task) -> None:
+        _turn_work.pop(turn_id, None)
+        # Delegated callers may disconnect before receiving a raised error.
+        if not task.cancelled():
+            task.exception()
+
+    work.task = asyncio.create_task(run(), name=f"turn-{turn_id}")
+    _turn_work[turn_id] = work
+    work.task.add_done_callback(finished)
+    return work.task
+
+
+async def stop_turn_work() -> None:
+    active = list(_turn_work.values())
+    for work in active:
+        work.cancel("app_restarted")
+    await asyncio.gather(*(work.task for work in active), return_exceptions=True)
+
+
+def recover_turn_work() -> None:
+    with sessions()() as db:
+        ids = (
+            db.query(Turn.id)
+            .filter(Turn.status.in_(("running", "awaiting_confirmation")))
+            .all()
+        )
+    for (turn_id,) in ids:
+        _finish_turn(turn_id, "cancelled", None, "app_restarted")
+
+
+@contextlib.asynccontextmanager
+async def runner_events(runner, request: AgentTurnRequest, work: TurnWork):
+    events = runner.run(request)
+    try:
+        yield events
+    finally:
+        work.closing = True
+        try:
+            close = getattr(events, "aclose", None)
+            if callable(close):
+                with CancelScope(shield=True):
+                    await close()
+        except Exception as exc:  # noqa: BLE001 - preserve the outcome
+            logger.warning(
+                "Runner cleanup failed conversation_id=%s turn_id=%s exception_type=%s",
+                request.conversation_id,
+                request.turn_id,
+                type(exc).__name__,
+            )
+
+
+async def _subscribe(
+    conversation_id: str,
+    turn_id: int,
+    after_seq: int = -1,
+    initial: dict | None = None,
+    *,
+    report_status: bool = False,
+) -> AsyncIterator[str]:
+    if initial is not None:
+        yield _sse("conversation", initial)
+    loop = asyncio.get_running_loop()
+    heartbeat = loop.time() + 10
+    while True:
+        # Read status before events so a concurrent commit cannot hide the last batch.
+        with sessions()() as db:
+            turn = db.get(Turn, turn_id)
+            if turn is None:
+                return
+            status = turn.status
+            events = (
+                db.query(TurnEvent)
+                .filter(TurnEvent.turn_id == turn_id, TurnEvent.seq > after_seq)
+                .order_by(TurnEvent.seq)
+                .limit(100)
+                .all()
+            )
+        for event in events:
+            after_seq = event.seq
+            payload = {
+                **json.loads(event.data),
+                "conversation_id": conversation_id,
+                "turn_id": turn_id,
+                "seq": event.seq,
+            }
+            yield _sse(event.type, payload)
+        if len(events) == 100:
+            continue
+        if status != "running" and turn_id not in _turn_work:
+            if report_status:
+                yield _sse("turn_status", {"status": status, "turn_id": turn_id})
+            return
+        if loop.time() >= heartbeat:
+            yield ": keepalive\n\n"
+            heartbeat = loop.time() + 10
+        await asyncio.sleep(0.1)
+
+
+def _stream_response(events: AsyncIterator[str]) -> StreamingResponse:
+    return StreamingResponse(
+        events,
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+def _require_turn(db, conversation_id: str, turn_id: int, requester: Requester):
+    _require_owned_conversation(db, conversation_id, requester)
+    turn = db.get(Turn, turn_id)
+    if turn is None or turn.conversation_id != conversation_id:
+        raise HTTPException(404, "Turn not found")
+    return turn
+
+
+@router.get(
+    "/api/v1/conversations/{conversation_id}/turns/{turn_id}/events",
+    response_class=StreamingResponse,
+    responses={200: {"content": {"text/event-stream": {}}}},
+)
+async def subscribe_turn(
+    conversation_id: str,
+    turn_id: int,
+    requester: Annotated[Requester, Depends(current_requester)],
+    after_seq: Annotated[int, Query(ge=-1)] = -1,
+):
+    with sessions()() as db:
+        _require_turn(db, conversation_id, turn_id, requester)
+    return _stream_response(
+        _subscribe(conversation_id, turn_id, after_seq, report_status=True)
+    )
+
+
+class TurnCancellation(BaseModel):
+    status: str
+
+
+@router.post("/api/v1/conversations/{conversation_id}/turns/{turn_id}/cancel")
+async def cancel_turn(
+    conversation_id: str,
+    turn_id: int,
+    requester: Annotated[Requester, Depends(current_requester)],
+) -> TurnCancellation:
+    with sessions()() as db:
+        turn = _require_turn(db, conversation_id, turn_id, requester)
+        status = turn.status
+    work = _turn_work.get(turn_id)
+    cancellable = status in {"running", "awaiting_confirmation"}
+    if work is not None:
+        if cancellable:
+            work.cancel("user_cancelled", requester.id)
+        await asyncio.gather(asyncio.shield(work.task), return_exceptions=True)
+    elif cancellable:
+        _finish_turn(
+            turn_id, "cancelled", None, "user_cancelled", cancelled_by=requester.id
+        )
+    with sessions()() as db:
+        turn = _require_turn(db, conversation_id, turn_id, requester)
+        return TurnCancellation(status=turn.status)
 
 
 def _has_project_read(db, user_id: str, project: Project | None) -> bool:
@@ -1324,6 +1590,13 @@ async def _start_turn(
                     )
                 if conversation.project_id != project_id:
                     raise HTTPException(409, "对话已绑定其它项目，请新建对话")
+                if (
+                    conversation_has_work(conversation.id)
+                    or db.query(Turn.id)
+                    .filter_by(conversation_id=conversation.id, status="running")
+                    .first()
+                ):
+                    raise HTTPException(409, "回合正在处理")
                 sequence = (
                     db.query(func.max(Turn.sequence))
                     .filter(Turn.conversation_id == conversation.id)
@@ -1474,24 +1747,29 @@ async def _start_turn(
 
             register_eval_token(run_request.mcp_token, project_id)
             secret_stack.callback(unregister_eval_token, run_request.mcp_token)
-        return StreamingResponse(
-            _stream(
+        start_turn_work(
+            conversation_id,
+            turn_id,
+            lambda work: _run_stream(
                 run_request,
                 runner,
-                turn_id,
-                conversation_id,
-                request,
+                work,
+                request.headers.get("x-dataagent-eval-token", ""),
                 start_seq=len(initial_events),
-                initial_events=initial_events,
                 project_id=project_id,
                 cleanup_stack=secret_stack,
             ),
-            media_type="text/event-stream",
-            headers={
-                "Cache-Control": "no-cache",
-                "Connection": "keep-alive",
-                "X-Accel-Buffering": "no",
-            },
+        )
+        return _stream_response(
+            _subscribe(
+                conversation_id,
+                turn_id,
+                initial={
+                    "conversation_id": conversation_id,
+                    "turn_id": turn_id,
+                    "attachments": _attachment_metadata(run_request.attachments),
+                },
+            )
         )
     except BaseException:
         secret_stack.close()
@@ -1648,6 +1926,8 @@ async def confirm_query(
             or turn.conversation_id != conversation_id
         ):
             raise HTTPException(404, "Conversation not found")
+        if conversation_has_work(conversation_id):
+            raise HTTPException(409, "回合正在处理")
         if turn.status != "awaiting_confirmation":
             if not _has_project_read(
                 db, requester.id, db.get(Project, conversation.project_id)
@@ -1655,7 +1935,6 @@ async def confirm_query(
                 raise HTTPException(404, "Conversation not found")
             if turn.status not in ("failed", "completed"):
                 raise HTTPException(409, "查询不在等待确认状态")
-            # Startup recovery can mark the turn failed before SQL was claimed.
             retryable = (
                 ("planned", "failed") if turn.status == "failed" else ("failed",)
             )
@@ -1694,86 +1973,116 @@ async def confirm_query(
         turn.status = "running"
         turn.finished_at = None
         turn.error = None
-    try:
-        result = await execute_for_turn(query_id, requester, conversation_id, turn_id)
-        _, config = _call_config(conversation_project_id)
-        with sessions()() as db:
-            saved = db.get(QueryExecution, query_id)
-            full = json.loads(saved.rows)
-        agent_input = {
-            "status": "executed",
-            "row_count": result["row_count"],
-            "columns": result["columns"],
-        }
-        if config.get("interpret_results", True):
-            agent_input["rows"] = full["data"][:50]
-        prompt = "查询已执行，请根据以下结果信息给出结论：\n" + json.dumps(
-            agent_input, ensure_ascii=False
-        )
-        if result.get("executed_sql"):
-            prompt = (
-                "只解释查询结果。系统会展示实际执行的 SQL 和方言，请勿在结论中写 SQL 或 SQL 标题。\n"
-                + prompt
+    ready = asyncio.get_running_loop().create_future()
+    eval_token = request.headers.get("x-dataagent-eval-token", "")
+
+    async def execute(work: TurnWork):
+        try:
+            await resume(work)
+        except asyncio.CancelledError:
+            if not ready.done():
+                ready.cancel()
+            raise
+        except Exception as exc:
+            if not ready.done():
+                ready.set_exception(exc)
+            raise
+
+    async def resume(work: TurnWork):
+        if work.cancel_reason is not None:
+            ready.cancel()
+            return
+        try:
+            result = await execute_for_turn(
+                query_id, requester, conversation_id, turn_id
             )
-        event = AgentEvent("query_result", result)
-        _record_event(turn_id, seq, event)
-    except (Exception, asyncio.CancelledError):
-        with sessions().begin() as db:
-            turn = db.get(Turn, turn_id)
-            saved = db.get(QueryExecution, query_id)
-            if saved and saved.status == "planned":
-                turn.status = "awaiting_confirmation"
-            else:
-                turn.status = "failed"
-                turn.finished_at = datetime.now(UTC)
-        raise
-    run_request = AgentTurnRequest(
-        conversation_id=conversation_id,
-        prompt=prompt,
-        session_id=conversation_id,
-        workspace=agent_root() / conversation_id,
-        provider=provider_settings,
-        model=model,
-        mcp_url=public_base_url() + "/mcp/",
-        mcp_token=issue_agent_credential(
-            requester.id,
-            conversation_id,
-            turn_id,
-            project_id=conversation_project_id,
-        ),
-        turn_id=turn_id,
-        effort=effort,
-        project_type=conversation_project_type,
-        knowledge_retrieval_mode=read_retrieval_mode(conversation_project_id),
-    )
-
-    cleanup_stack = contextlib.ExitStack()
-    if turn_source == "eval":
-        from .mcp_context import register_eval_token, unregister_eval_token
-
-        register_eval_token(run_request.mcp_token, conversation_project_id)
-        cleanup_stack.callback(unregister_eval_token, run_request.mcp_token)
-
-    async def resumed():
-        yield _sse(
-            "query_result",
-            {"conversation_id": conversation_id, "turn_id": turn_id, **result},
+            _, config = _call_config(conversation_project_id)
+            with sessions()() as db:
+                saved = db.get(QueryExecution, query_id)
+                full = json.loads(saved.rows)
+            agent_input = {
+                "status": "executed",
+                "row_count": result["row_count"],
+                "columns": result["columns"],
+            }
+            if config.get("interpret_results", True):
+                agent_input["rows"] = full["data"][:50]
+            prompt = "查询已执行，请根据以下结果信息给出结论：\n" + json.dumps(
+                agent_input, ensure_ascii=False
+            )
+            if result.get("executed_sql"):
+                prompt = (
+                    "只解释查询结果。系统会展示实际执行的 SQL 和方言，请勿在结论中写 SQL 或 SQL 标题。\n"
+                    + prompt
+                )
+            event = AgentEvent("query_result", result)
+            _record_event(turn_id, seq, event)
+        except Exception:
+            if work.cancel_reason is None:
+                with sessions().begin() as db:
+                    turn = db.get(Turn, turn_id)
+                    saved = db.get(QueryExecution, query_id)
+                    if saved and saved.status == "planned":
+                        turn.status = "awaiting_confirmation"
+                    else:
+                        turn.status = "failed"
+                        turn.finished_at = datetime.now(UTC)
+            raise
+        if work.cancel_reason is not None:
+            ready.cancel()
+            return
+        run_request = AgentTurnRequest(
+            conversation_id=conversation_id,
+            prompt=prompt,
+            session_id=conversation_id,
+            workspace=agent_root() / conversation_id,
+            provider=provider_settings,
+            model=model,
+            mcp_url=public_base_url() + "/mcp/",
+            mcp_token=issue_agent_credential(
+                requester.id,
+                conversation_id,
+                turn_id,
+                project_id=conversation_project_id,
+            ),
+            turn_id=turn_id,
+            effort=effort,
+            project_type=conversation_project_type,
+            knowledge_retrieval_mode=read_retrieval_mode(conversation_project_id),
         )
-        async for chunk in _stream(
+
+        cleanup_stack = contextlib.ExitStack()
+        if turn_source == "eval":
+            from .mcp_context import register_eval_token, unregister_eval_token
+
+            register_eval_token(run_request.mcp_token, conversation_project_id)
+            cleanup_stack.callback(unregister_eval_token, run_request.mcp_token)
+
+        ready.set_result(None)
+        await _run_stream(
             run_request,
             runner,
-            turn_id,
-            conversation_id,
-            request,
+            work,
+            eval_token,
             seq + 1,
             False,
             project_id=conversation_project_id,
             cleanup_stack=cleanup_stack,
             confirmed_result=result,
-        ):
-            yield chunk
+        )
 
-    return StreamingResponse(resumed(), media_type="text/event-stream")
+    task = start_turn_work(conversation_id, turn_id, execute)
+    try:
+        await asyncio.shield(ready)
+    except asyncio.CancelledError:
+        if not ready.cancelled():
+            # The request disconnected. Observe a later handshake error.
+            ready.add_done_callback(
+                lambda future: None if future.cancelled() else future.exception()
+            )
+            raise
+        await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+    return _stream_response(_subscribe(conversation_id, turn_id, seq - 1))
 
 
 def _warn_about_stale_citations(project_id: str, event: AgentEvent) -> AgentEvent:
@@ -1791,32 +2100,48 @@ def _warn_about_stale_citations(project_id: str, event: AgentEvent) -> AgentEven
     return AgentEvent(DONE, {**event.data, "text": text})
 
 
-async def _stream(
+async def _run_stream(
     run_request: AgentTurnRequest,
     runner,
-    turn_id: int,
-    conversation_id: str,
-    request: Request,
+    work: TurnWork,
+    eval_token: str,
     start_seq: int = 0,
     include_conversation: bool = True,
     project_id: str | None = None,
     cleanup_stack: contextlib.ExitStack | None = None,
-    initial_events: Iterable[EventView] = (),
     confirmed_result: dict | None = None,
-) -> AsyncIterator[str]:
-    if include_conversation:
-        yield _sse(
-            "conversation",
-            {
-                "conversation_id": conversation_id,
-                "turn_id": turn_id,
-                "attachments": _attachment_metadata(run_request.attachments),
-            },
+) -> None:
+    with cleanup_stack or contextlib.nullcontext():
+        await _process_events(
+            run_request,
+            runner,
+            work,
+            eval_token,
+            start_seq,
+            include_conversation,
+            project_id,
+            confirmed_result,
         )
-    for event in initial_events:
-        yield _sse(event.type, event.data)
+
+
+async def _process_events(
+    run_request: AgentTurnRequest,
+    runner,
+    work: TurnWork,
+    eval_token: str,
+    start_seq: int,
+    include_conversation: bool,
+    project_id: str | None,
+    confirmed_result: dict | None,
+) -> None:
     from .project_context import DEFAULT_PROJECT_ID
     from .telemetry import submit, trace_id
+
+    if work.cancel_reason is not None:
+        return
+    turn_id = run_request.turn_id
+    assert turn_id is not None
+    conversation_id = run_request.conversation_id
 
     if project_id is None:
         with sessions()() as db:
@@ -1824,7 +2149,7 @@ async def _stream(
             project_id = conv.project_id if conv is not None else DEFAULT_PROJECT_ID
     observation_id = trace_id(conversation_id, turn_id)
     secrets = (
-        request.headers.get("x-dataagent-eval-token", ""),
+        eval_token,
         run_request.mcp_token,
         run_request.provider.api_key or "",
         *(v for v in (run_request.skill_secrets or {}).values() if v),
@@ -1856,7 +2181,6 @@ async def _stream(
     if include_conversation:
         submit("trace-create", trace, secrets, evaluation=evaluation)
     seq = start_seq
-    terminal = False
     has_query_result = confirmed_result is not None
     executed_sql = confirmed_result.get("executed_sql") if confirmed_result else None
     fallback_occurred = (
@@ -1864,102 +2188,83 @@ async def _stream(
         and confirmed_result.get("fallback_occurred") is True
     )
     try:
-        async for event in runner.run(run_request):
-            if await request.is_disconnected():
-                break
-            if event.type == "query_result":
-                has_query_result = True
-            if executed_sql and event.type == TEXT_DELTA:
-                # The final event carries the interpretation after removing SQL drafts.
-                continue
-            if event.type == DONE:
-                if executed_sql:
-                    answer = strip_sql_sections(event.data.get("text", ""))
-                    if fallback_occurred:
-                        notice = "该表不在 Doris，已改查 Hive。"
-                        if notice not in answer:
-                            answer = f"{answer}\n\n{notice}" if answer else notice
-                    event = AgentEvent(
-                        DONE, {**event.data, "text": answer, "sql": [executed_sql]}
-                    )
-                elif not has_query_result:
-                    event = _warn_about_stale_citations(project_id, event)
-            _record_event(turn_id, seq, event)
-            seq += 1
-            payload = {"conversation_id": conversation_id, "turn_id": turn_id}
-            payload.update(event.data)
-            yield _sse(event.type, payload)
-            if (
-                event.type == "tool_end"
-                and str(event.data.get("name", "")).endswith("propose_query")
-                and not event.data.get("is_error")
-            ):
-                with sessions()() as db:
-                    planned = (
-                        db.query(QueryExecution)
-                        .filter_by(
-                            conversation_id=conversation_id,
-                            turn_id=turn_id,
-                            status="planned",
-                        )
-                        .order_by(QueryExecution.created_at.desc())
-                        .first()
-                    )
-                    plan_data = (
-                        json.loads(planned.plan_data)
-                        if planned and planned.plan_data
-                        else None
-                    )
-                if plan_data:
-                    plan_event = AgentEvent("query_plan", plan_data)
-                    _record_event(turn_id, seq, plan_event)
-                    _finish_turn(turn_id, "awaiting_confirmation", None)
-                    terminal = True
-                    yield _sse(
-                        "query_plan",
-                        {
-                            "conversation_id": conversation_id,
-                            "turn_id": turn_id,
-                            **plan_data,
-                        },
-                    )
+        async with runner_events(runner, run_request, work) as events:
+            async for event in events:
+                if work.cancel_reason is not None:
                     return
-            if event.type == "query_plan":
-                _finish_turn(turn_id, "awaiting_confirmation", None)
-                terminal = True
-                return
-            if event.type == DONE:
-                answer_text = event.data.get("text", "")
-                done_messages = [
-                    *trace_messages,
-                    {"role": "assistant", "content": answer_text},
-                ]
-                submit(
-                    "trace-create",
-                    {**trace, "messages": done_messages},
-                    secrets,
-                    evaluation=evaluation,
-                )
-                _finish_turn(turn_id, "completed", event)
-                terminal = True
-            elif event.type == ERROR:
-                _finish_turn(turn_id, "failed", event, event.data.get("message"))
-                terminal = True
-        if not terminal:
+                if event.type == "query_result":
+                    has_query_result = True
+                if executed_sql and event.type == TEXT_DELTA:
+                    # The final event carries the interpretation after removing SQL drafts.
+                    continue
+                if event.type == DONE:
+                    if executed_sql:
+                        answer = strip_sql_sections(event.data.get("text", ""))
+                        if fallback_occurred:
+                            notice = "该表不在 Doris，已改查 Hive。"
+                            if notice not in answer:
+                                answer = f"{answer}\n\n{notice}" if answer else notice
+                        event = AgentEvent(
+                            DONE, {**event.data, "text": answer, "sql": [executed_sql]}
+                        )
+                    elif not has_query_result:
+                        event = _warn_about_stale_citations(project_id, event)
+                _record_event(turn_id, seq, event)
+                seq += 1
+                if (
+                    event.type == "tool_end"
+                    and str(event.data.get("name", "")).endswith("propose_query")
+                    and not event.data.get("is_error")
+                ):
+                    with sessions()() as db:
+                        planned = (
+                            db.query(QueryExecution)
+                            .filter_by(
+                                conversation_id=conversation_id,
+                                turn_id=turn_id,
+                                status="planned",
+                            )
+                            .order_by(QueryExecution.created_at.desc())
+                            .first()
+                        )
+                        plan_data = (
+                            json.loads(planned.plan_data)
+                            if planned and planned.plan_data
+                            else None
+                        )
+                    if plan_data:
+                        plan_event = AgentEvent("query_plan", plan_data)
+                        _record_event(turn_id, seq, plan_event)
+                        _finish_turn(turn_id, "awaiting_confirmation", None)
+                        return
+                if event.type == "query_plan":
+                    _finish_turn(turn_id, "awaiting_confirmation", None)
+                    return
+                if event.type == DONE:
+                    answer_text = event.data.get("text", "")
+                    done_messages = [
+                        *trace_messages,
+                        {"role": "assistant", "content": answer_text},
+                    ]
+                    submit(
+                        "trace-create",
+                        {**trace, "messages": done_messages},
+                        secrets,
+                        evaluation=evaluation,
+                    )
+                    _finish_turn(turn_id, "completed", event)
+                    return
+                elif event.type == ERROR:
+                    _finish_turn(turn_id, "failed", event, event.data.get("message"))
+                    return
+        if work.cancel_reason is None:
             message = "Agent ended without a final event"
             event = AgentEvent(ERROR, {"message": message})
             _record_event(turn_id, seq, event)
             _finish_turn(turn_id, "failed", event, message)
-            terminal = True
-            yield _sse(
-                ERROR,
-                {
-                    "conversation_id": conversation_id,
-                    "turn_id": turn_id,
-                    "message": message,
-                },
-            )
-    except Exception as exc:  # noqa: BLE001 - stream must report, not crash silently
+    except Exception as exc:  # noqa: BLE001 - report through the persisted stream
+        if work.cancel_reason is not None:
+            return
         details = failure_details(exc)
         label = failure_label(exc)
         logger.error(
@@ -1972,17 +2277,3 @@ async def _stream(
         event = AgentEvent(ERROR, data)
         _record_event(turn_id, seq, event)
         _finish_turn(turn_id, "failed", event, message)
-        terminal = True
-        yield _sse(
-            ERROR,
-            {
-                "conversation_id": conversation_id,
-                "turn_id": turn_id,
-                **data,
-            },
-        )
-    finally:
-        if cleanup_stack is not None:
-            cleanup_stack.close()
-        if not terminal:
-            _finish_turn(turn_id, "failed", None, "Client disconnected")

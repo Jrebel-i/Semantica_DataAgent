@@ -286,14 +286,23 @@ export function useAsk({
     setAttachmentError("");
   }
 
+  const [execution, setExecution] = useState<{
+    turnId: number;
+    sequence: number;
+  }>();
+  const executingTurnId =
+    execution?.sequence === askSequence.current ? execution?.turnId : undefined;
+
   async function executePlan(turn: Turn, plan: QueryPlan) {
     if (sending || !currentConversationId) return;
     askAbort.current?.abort();
     const controller = new AbortController();
     askAbort.current = controller;
     const sequence = ++askSequence.current;
+    setExecution({ turnId: turn.id, sequence });
     const conversationUrl = `/api/v1/conversations/${encodeURIComponent(currentConversationId)}`;
     let refreshPlan = Boolean(plan.execution_status);
+    let confirmationAccepted = false;
     setSending(true);
     setError("");
     setTurns((current) =>
@@ -324,6 +333,7 @@ export function useAsk({
         }
         throw new Error(body?.detail || t.askError);
       }
+      confirmationAccepted = true;
       await readSse(response, (name, data) => {
         if (sequence !== askSequence.current) return;
         if (name === "query_result") {
@@ -374,6 +384,10 @@ export function useAsk({
       await openConversation(currentConversationId);
     } catch (caught) {
       if (sequence !== askSequence.current || controller.signal.aborted) return;
+      if (confirmationAccepted) {
+        await loadCompletedConversation(currentConversationId, sequence);
+        return;
+      }
       const message = caught instanceof Error ? caught.message : t.askError;
       setError(message);
       setTurns((current) =>
@@ -410,6 +424,9 @@ export function useAsk({
         }
       }
     } finally {
+      setExecution((current) =>
+        current?.sequence === sequence ? undefined : current,
+      );
       if (askAbort.current === controller) {
         askAbort.current = null;
       }
@@ -454,6 +471,7 @@ export function useAsk({
     const sequence = ++askSequence.current;
     let conversationId = currentConversationId;
     let requestAccepted = false;
+    let turnIdentified = false;
     let clarificationSaved = false;
     let optimisticAnswers: ClarificationAnswers | undefined;
     resetCitation();
@@ -602,6 +620,7 @@ export function useAsk({
           }
           if (typeof data.turn_id === "number") {
             const turnId = data.turn_id;
+            turnIdentified = true;
             updateLive((current) => ({ ...current, turnId }));
           }
           if (Array.isArray(data.attachments)) {
@@ -647,6 +666,8 @@ export function useAsk({
             citations: citationsOf(data.citations as unknown[] | undefined),
             status: "completed",
           }));
+        } else if (name === "cancelled") {
+          updateLive((current) => ({ ...current, status: "cancelled" }));
         } else if (name === "error") {
           updateLive((current) => ({
             ...current,
@@ -665,6 +686,11 @@ export function useAsk({
     } catch (caught) {
       if (sequence !== askSequence.current || controller.signal.aborted) {
         return requestAccepted;
+      }
+      if (requestAccepted && conversationId) {
+        await loadCompletedConversation(conversationId, sequence);
+        if (turnIdentified || conversationId === currentConversationId)
+          return true;
       }
       const message = caught instanceof Error ? caught.message : t.askError;
       setError(message);
@@ -766,6 +792,7 @@ export function useAsk({
     setConceptQuestion,
     canAsk,
     executePlan,
+    executingTurnId,
     abortAsk,
     attachments,
     attachmentError,

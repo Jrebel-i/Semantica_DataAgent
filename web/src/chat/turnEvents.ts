@@ -140,7 +140,7 @@ export function turnFailed(turn: {
 }) {
   return (
     turn.status === "failed" ||
-    Boolean(turn.error) ||
+    (turn.status !== "cancelled" && Boolean(turn.error)) ||
     (turn.status === "error" && !turn.answer)
   );
 }

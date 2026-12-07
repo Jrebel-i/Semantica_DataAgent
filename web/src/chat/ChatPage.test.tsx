@@ -1719,3 +1719,84 @@ test("主聊天页 HTTP 降级复制成功与失败时提示一致", async () =>
     }
   }
 });
+
+test("重新打开处理中会话时从快照续传，并能停止该回合", async () => {
+  const messages = getMessages("zh");
+  const row = conversationRow("conv-1", "待完成的分析");
+  const other = conversationRow("conv-2", "另一段会话");
+  const path = "/api/v1/conversations/conv-1";
+  const fallback = conversationFetcher(
+    [row, other],
+    () => new Response(null, { status: 204 }),
+  );
+  let cancelled = false;
+  const fetcher = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === path)
+        return json({
+          ...row,
+          turns: [
+            {
+              id: 7,
+              question: "统计渠道订单",
+              status: cancelled ? "cancelled" : "running",
+              error: cancelled ? "user_cancelled" : null,
+              answer: "",
+              events: [
+                { seq: 3, type: "text_delta", data: { text: "部分结果" } },
+              ],
+            },
+          ],
+        });
+      if (url === `${path}/turns/7/events?after_seq=3`) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              init?.signal?.addEventListener(
+                "abort",
+                () => controller.close(),
+                { once: true },
+              );
+            },
+          }),
+        );
+      }
+      if (url === `${path}/turns/7/cancel` && init?.method === "POST") {
+        cancelled = true;
+        return json({ status: "cancelled" });
+      }
+      return fallback(input, init);
+    },
+  );
+  vi.stubGlobal("fetch", fetcher);
+  render(<ChatPage token="token" role="user" messages={messages} />);
+
+  await openHistory(row.title);
+  expect(await screen.findByText("部分结果")).toBeTruthy();
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      `${path}/turns/7/events?after_seq=3`,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    ),
+  );
+  await openHistory(other.title);
+  await screen.findByTitle(other.id);
+  await openHistory(row.title);
+  await waitFor(() =>
+    expect(
+      fetcher.mock.calls.filter(([url]) => String(url) === path),
+    ).toHaveLength(2),
+  );
+  expect(await screen.findByText("部分结果")).toBeTruthy();
+  fireEvent.click(
+    await screen.findByRole("button", { name: messages.stopTurn }),
+  );
+  expect(await screen.findByText(messages.turnCancelled)).toBeTruthy();
+  expect(screen.queryByText("user_cancelled")).toBeNull();
+  expect(
+    fetcher.mock.calls.filter(
+      ([url]) => String(url) === "/api/v1/conversations/ask",
+    ),
+  ).toHaveLength(0);
+});

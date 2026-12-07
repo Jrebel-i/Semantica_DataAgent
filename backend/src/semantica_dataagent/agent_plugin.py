@@ -9,15 +9,18 @@ same way.
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import re
 import stat
 from collections import deque
-from collections.abc import AsyncIterator, Iterable
+from collections.abc import AsyncIterator, Coroutine, Iterable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Self
+from typing import Any, Self
+
+from anyio import CancelScope
 
 from .agent_sandbox import register_session, unregister_session
 from .agent_types import (
@@ -737,6 +740,22 @@ def mcp_server_config(request: AgentTurnRequest) -> dict:
     return {"url": request.mcp_url, "headers": mcp_headers(request)}
 
 
+async def _wait_for_cleanup(cleanup: Coroutine[Any, Any, None]) -> None:
+    """Wait for teardown even when cancellation arrives during cleanup."""
+    task = asyncio.create_task(cleanup)
+    try:
+        await asyncio.shield(task)
+    except asyncio.CancelledError:
+        try:
+            with CancelScope(shield=True):
+                await asyncio.shield(task)
+        except Exception as exc:  # noqa: BLE001 - preserve cancellation
+            logging.getLogger(__name__).warning(
+                "Runner teardown failed exception_type=%s", type(exc).__name__
+            )
+        raise
+
+
 class SandboxTurn:
     """Start and always tear down one conversation runtime for one turn."""
 
@@ -762,7 +781,7 @@ class SandboxTurn:
             except BaseException:
                 unregister_session(self.request.conversation_id, self.sandbox)
                 try:
-                    await asyncio.to_thread(self.sandbox.close)
+                    await _wait_for_cleanup(asyncio.to_thread(self.sandbox.close))
                 except Exception:  # noqa: BLE001, S110 - first failure wins
                     pass
                 raise
@@ -771,7 +790,7 @@ class SandboxTurn:
     async def __aexit__(self, exc_type, exc, traceback) -> None:
         if self.sandbox is not None:
             unregister_session(self.request.conversation_id, self.sandbox)
-            await asyncio.to_thread(self.sandbox.close)
+            await _wait_for_cleanup(asyncio.to_thread(self.sandbox.close))
 
     async def stage_ephemeral_files(self, files: tuple[tuple[str, bytes], ...]) -> str:
         if self.sandbox is None:
@@ -890,8 +909,14 @@ async def agent_process(
                 process.stdin.close()
         yield agent
     finally:
-        if process.returncode is None:
-            await stop_process(process)
-        drain.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await drain
+
+        async def cleanup():
+            try:
+                if process.returncode is None:
+                    await stop_process(process)
+            finally:
+                drain.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await drain
+
+        await _wait_for_cleanup(cleanup())

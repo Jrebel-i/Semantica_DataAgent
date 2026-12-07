@@ -11773,6 +11773,19 @@
         "title": "TurnAttachmentView",
         "type": "object"
       },
+      "TurnCancellation": {
+        "properties": {
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "TurnCancellation",
+        "type": "object"
+      },
       "TurnFeedbackRequest": {
         "additionalProperties": false,
         "properties": {
@@ -14162,6 +14175,59 @@
         "summary": "Create Conversation Share"
       }
     },
+    "/api/v1/conversations/{conversation_id}/turns/{turn_id}/cancel": {
+      "post": {
+        "operationId": "cancel_turn_api_v1_conversations__conversation_id__turns__turn_id__cancel_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "turn_id",
+            "required": true,
+            "schema": {
+              "title": "Turn Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TurnCancellation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Cancel Turn"
+      }
+    },
     "/api/v1/conversations/{conversation_id}/turns/{turn_id}/clarifications/answer": {
       "post": {
         "operationId": "answer_clarification_api_v1_conversations__conversation_id__turns__turn_id__clarifications_answer_post",
@@ -14216,6 +14282,66 @@
           }
         ],
         "summary": "Answer Clarification"
+      }
+    },
+    "/api/v1/conversations/{conversation_id}/turns/{turn_id}/events": {
+      "get": {
+        "operationId": "subscribe_turn_api_v1_conversations__conversation_id__turns__turn_id__events_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "conversation_id",
+            "required": true,
+            "schema": {
+              "title": "Conversation Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "turn_id",
+            "required": true,
+            "schema": {
+              "title": "Turn Id",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "after_seq",
+            "required": false,
+            "schema": {
+              "default": -1,
+              "minimum": -1,
+              "title": "After Seq",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {}
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Subscribe Turn"
       }
     },
     "/api/v1/conversations/{conversation_id}/turns/{turn_id}/feedback": {

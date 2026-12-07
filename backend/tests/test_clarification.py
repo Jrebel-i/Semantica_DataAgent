@@ -816,27 +816,45 @@ def test_ask_dataagent_accepts_async_iterator_without_close(
     assert result.structuredContent["status"] == "completed"
 
 
-def test_ask_dataagent_cancel_before_terminal_closes_iterator(
-    delegated_requester, monkeypatch
-):
+def test_ask_dataagent_disconnect_leaves_turn_running(delegated_requester, monkeypatch):
     from semantica_dataagent import agent_runner, ask_api
 
-    async def ask_and_cancel():
-        runner = SlowRunner()
+    async def ask_and_disconnect():
+        release = asyncio.Event()
+        closed = asyncio.Event()
+
+        class ReleasableRunner(SlowRunner):
+            async def __anext__(self):
+                self.waiting.set()
+                await release.wait()
+                return AgentEvent(DONE, {"text": "answer"})
+
+            async def aclose(self):
+                closed.set()
+
+        runner = ReleasableRunner()
         monkeypatch.setitem(agent_runner.RUNNERS, "pi", runner)
         async with asyncio.timeout(2):
             with bound(delegated_requester):
-                task = asyncio.create_task(ask_api.ask_dataagent("统计销售额"))
+                subscriber = asyncio.create_task(ask_api.ask_dataagent("统计销售额"))
             await runner.waiting.wait()
-            task.cancel()
+            subscriber.cancel()
             with pytest.raises(asyncio.CancelledError):
-                await task
-        assert runner.closed
+                await subscriber
+            turn_id = runner.requests[0].turn_id
+            with sessions()() as db:
+                assert db.get(Turn, turn_id).status == "running"
+            release.set()
+            await closed.wait()
         with sessions()() as db:
-            turn = db.get(Turn, runner.requests[0].turn_id)
-            assert (turn.status, turn.error) == ("failed", "Client disconnected")
+            turn = db.get(Turn, turn_id)
+            assert (turn.status, turn.answer, turn.error) == (
+                "completed",
+                "answer",
+                None,
+            )
 
-    asyncio.run(ask_and_cancel())
+    asyncio.run(ask_and_disconnect())
 
 
 def test_ask_dataagent_mcp_cancel_during_close_waits_for_cleanup(
