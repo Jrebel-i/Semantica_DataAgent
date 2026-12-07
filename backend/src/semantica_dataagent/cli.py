@@ -899,6 +899,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if args.command == "convert-dtb-ossie":
         from .dtb_ossie import convert_dtb_to_ossie, write_dtb_ossie_output
+        from .source_freeze import CategoryFrozenError
 
         try:
             result = convert_dtb_to_ossie(
@@ -922,7 +923,7 @@ def main(argv: list[str] | None = None) -> int:
                 model_name=args.model_name,
                 format=args.format,
             )
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, CategoryFrozenError) as exc:
             print(f"convert-dtb-ossie failed: {exc}", file=sys.stderr)
             return 1
         stats = result.stats

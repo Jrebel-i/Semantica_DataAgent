@@ -348,7 +348,13 @@ def _override_upload_entries(files):
             document = normalize_override_document(parsed)
             candidates = [
                 (section, key, value)
-                for section in ("tables", "fields", "relationships", "metrics", "concepts")
+                for section in (
+                    "tables",
+                    "fields",
+                    "relationships",
+                    "metrics",
+                    "concepts",
+                )
                 for key, value in document[section].items()
             ]
         for section, key, value in candidates:
@@ -605,6 +611,16 @@ def upload(
     )
     if append_only and (overwritten or unchanged or deleted):
         raise ValueError("Append-only uploads require new file paths")
+    guard_paths = [target / path for path in paths]
+    if replace and replacement.exists():
+        guard_paths.extend(
+            item.relative_to(root)
+            for item in replacement.rglob("*")
+            if item.is_file() and not item.is_symlink()
+        )
+    from .source_freeze import guard_source_paths
+
+    guard_source_paths(root, guard_paths, operation="source_upload")
     if git(root, "diff", "--cached", "--name-only"):
         raise ValueError("Source repository has staged changes")
     try:
@@ -667,6 +683,56 @@ def upload(
             else:
                 git(root, "rm", "-r", "-f", "--cached", "--ignore-unmatch", "--", ".")
             raise
+    return git(root, "rev-parse", "HEAD").decode().strip()
+
+
+def delete(
+    root,
+    target,
+    author,
+    *,
+    message=None,
+):
+    """Delete one source file under the freeze guard and commit the change."""
+    path = relative(target)
+    if (
+        any(c in author for c in "<>\n\r\x00")
+        or not author.strip()
+        or author != author.strip()
+    ):
+        raise ValueError("Token name cannot be represented as a git author")
+    if _inside_override_model(path):
+        raise ValueError("Semantic overrides must be changed through model/overrides")
+    dest = safe(root, path)
+    if not dest.is_file():
+        raise ValueError("Source file not found")
+    from .source_freeze import guard_source_paths
+
+    guard_source_paths(root, [path], operation="source_delete")
+    data = dest.read_bytes()
+    try:
+        git(root, "rev-parse", "--verify", "HEAD")
+        has_head = True
+    except ValueError:
+        has_head = False
+    dest.unlink()
+    try:
+        git(root, "add", "-A", "--", path.as_posix())
+        git(
+            root,
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            message or f"删除 {path.as_posix()}",
+            author=author,
+        )
+    except Exception:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(data)
+        if has_head:
+            git(root, "reset", "--quiet", "HEAD", "--", path.as_posix())
+        raise
     return git(root, "rev-parse", "HEAD").decode().strip()
 
 

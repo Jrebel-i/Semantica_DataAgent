@@ -1377,6 +1377,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/category-freezes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Category Freezes */
+        get: operations["get_category_freezes_api_v1_projects__project_id__category_freezes_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/category-freezes/{category}/freeze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Freeze Category Endpoint */
+        post: operations["freeze_category_endpoint_api_v1_projects__project_id__category_freezes__category__freeze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/category-freezes/{category}/unfreeze": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Unfreeze Category Endpoint */
+        post: operations["unfreeze_category_endpoint_api_v1_projects__project_id__category_freezes__category__unfreeze_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/delegatable-roles": {
         parameters: {
             query?: never;
@@ -2999,6 +3050,31 @@ export interface components {
             /** Skill Name */
             skill_name?: string | null;
         };
+        /** BuildBoundaryView */
+        BuildBoundaryView: {
+            /**
+             * Auto Build
+             * @default true
+             */
+            auto_build: boolean;
+            /** Effective Source Commit */
+            effective_source_commit?: string | null;
+            /** Error */
+            error?: string | null;
+            /** Generation */
+            generation?: string | null;
+            /** Last Build Id */
+            last_build_id?: number | null;
+            /**
+             * Retry Allowed
+             * @default false
+             */
+            retry_allowed: boolean;
+            /** State */
+            state: string;
+            /** Warning */
+            warning?: "auto_build_disabled" | null;
+        };
         /** BuildLog */
         BuildLog: {
             /**
@@ -3116,6 +3192,71 @@ export interface components {
             health: components["schemas"]["Health"];
             /** Reasons */
             reasons: string[];
+        };
+        /** CategoryFreezeIncrement */
+        CategoryFreezeIncrement: {
+            /** Category Paths */
+            category_paths?: string[];
+            /** Commit Count */
+            commit_count: number;
+            /** Commits */
+            commits?: components["schemas"]["SourceCommitStamp"][];
+            /** Paths */
+            paths?: string[];
+            /** Recalculated */
+            recalculated: boolean;
+            /** Requested Source Commit */
+            requested_source_commit: string;
+            /** Source Commit */
+            source_commit: string;
+        };
+        /** CategoryFreezeMatrix */
+        CategoryFreezeMatrix: {
+            build: components["schemas"]["BuildBoundaryView"];
+            /** Categories */
+            categories?: components["schemas"]["CategoryFreezeView"][];
+            /** Frozen Categories */
+            frozen_categories?: string[];
+            /** Project Id */
+            project_id: string;
+            /** Source Head */
+            source_head?: string | null;
+        };
+        /** CategoryFreezeRequest */
+        CategoryFreezeRequest: {
+            /** Accepted Entries */
+            accepted_entries?: string[];
+            /** Source Commit */
+            source_commit: string;
+        };
+        /** CategoryFreezeView */
+        CategoryFreezeView: {
+            /** Accepted Entries */
+            accepted_entries?: string[];
+            build: components["schemas"]["BuildBoundaryView"];
+            build_at_freeze?: components["schemas"]["BuildBoundaryView"] | null;
+            /** Category */
+            category: string;
+            /** Document Tree */
+            document_tree?: string | null;
+            /** Frozen At */
+            frozen_at?: string | null;
+            /** Frozen By */
+            frozen_by?: string | null;
+            increment?: components["schemas"]["CategoryFreezeIncrement"] | null;
+            /** Reviewed Source Commit */
+            reviewed_source_commit?: string | null;
+            /** Source Commit */
+            source_commit?: string | null;
+            /** Source Tree */
+            source_tree?: string | null;
+            /**
+             * State
+             * @enum {string}
+             */
+            state: "document_authority" | "frozen" | "structured_authority";
+            /** Write Locked */
+            write_locked: boolean;
         };
         /** CategoryView */
         CategoryView: {
@@ -6358,6 +6499,18 @@ export interface components {
              * @default []
              */
             skipped_generated: string[];
+        };
+        /** SourceCommitStamp */
+        SourceCommitStamp: {
+            /** Commit */
+            commit: string;
+            /**
+             * Date
+             * Format: date-time
+             */
+            date: string;
+            /** Subject */
+            subject: string;
         };
         /** SourceContent */
         SourceContent: {
@@ -10105,6 +10258,105 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AutoBuildView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_category_freezes_api_v1_projects__project_id__category_freezes_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryFreezeMatrix"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    freeze_category_endpoint_api_v1_projects__project_id__category_freezes__category__freeze_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                category: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CategoryFreezeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryFreezeView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    unfreeze_category_endpoint_api_v1_projects__project_id__category_freezes__category__unfreeze_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                category: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CategoryFreezeView"];
                 };
             };
             /** @description Validation Error */

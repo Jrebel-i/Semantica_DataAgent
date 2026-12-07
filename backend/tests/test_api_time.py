@@ -5,6 +5,7 @@ one in SQLite are UTC, so serialization must not expose them as local/naive
 timestamps.
 """
 
+import base64
 import json
 import re
 import subprocess
@@ -676,6 +677,57 @@ def test_source_history_time_has_utc_offset(client, tmp_path):
     )
     assert history.status_code == 200, history.text
     assert not utc_failures(history.json()), history.text
+
+
+def test_category_freeze_time_fields_have_utc_offset(client, tmp_path):
+    from semantica_dataagent.source_directory import consistent_read, git
+
+    c, admin_token = client
+    headers = {"Authorization": f"Bearer {admin_token}"}
+    repo = tmp_path / "freeze-repository"
+    assert (
+        c.put(
+            "/api/v1/settings",
+            headers=headers,
+            json={"values": {"source_directory": str(repo)}},
+        ).status_code
+        == 200
+    )
+
+    def upload(name):
+        response = c.post(
+            "/api/v1/source/upload",
+            headers=headers,
+            json={
+                "target": "knowledge/sales",
+                "files": [
+                    {
+                        "path": name,
+                        "content_base64": base64.b64encode(b"one\n").decode(),
+                    }
+                ],
+            },
+        )
+        assert response.status_code == 200, response.text
+
+    upload("a.md")
+    with consistent_read(repo) as root:
+        first = git(root, "rev-parse", "HEAD").decode().strip()
+    upload("b.md")
+
+    frozen = c.post(
+        "/api/v1/projects/default/category-freezes/sales/freeze",
+        headers=headers,
+        json={"source_commit": first, "accepted_entries": []},
+    )
+    assert frozen.status_code == 200, frozen.text
+    assert not utc_failures(frozen.json()), frozen.text
+    assert frozen.json()["frozen_at"].endswith("Z")
+    assert frozen.json()["increment"]["commits"][0]["date"].endswith("Z")
+
+    matrix = c.get("/api/v1/projects/default/category-freezes", headers=headers)
+    assert matrix.status_code == 200, matrix.text
+    assert not utc_failures(matrix.json()), matrix.text
 
 
 def test_provenance_approval_times_use_utc():

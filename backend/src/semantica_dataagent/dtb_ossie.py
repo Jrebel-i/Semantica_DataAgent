@@ -1401,7 +1401,6 @@ def write_dtb_ossie_output(
     out_root = Path(output_dir)
     if out_root.is_symlink():
         raise ValueError("output_dir cannot be a symlink")
-    out_root.mkdir(parents=True, exist_ok=True)
     out_resolved = out_root.resolve()
 
     rel_ossie = safe_name(ossie_path)
@@ -1421,6 +1420,23 @@ def write_dtb_ossie_output(
     tasks_target = safe(out_root, rel_tasks)
     if not tasks_target.parent.resolve().is_relative_to(out_resolved):
         raise ValueError("Tasks output path escapes output directory")
+    from .source_freeze import guard_source_paths
+
+    guard_root = out_resolved
+    for candidate in (out_resolved, *out_resolved.parents):
+        if (candidate / ".git").is_dir():
+            guard_root = candidate
+            break
+    guard_targets = [ossie_target]
+    if result.dimension_values:
+        guard_targets.append(dim_target)
+    if result.tasks:
+        guard_targets.append(tasks_target)
+    guard_paths = [
+        Path(target).resolve().relative_to(guard_root) for target in guard_targets
+    ]
+    guard_source_paths(guard_root, guard_paths, operation="convert_dtb_ossie")
+    out_root.mkdir(parents=True, exist_ok=True)
     write_ossie_file(ossie_target, result.ossie_content)
 
     written: dict[str, Path] = {"ossie": ossie_target}

@@ -133,6 +133,18 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/projects/{project_id}/adapters"): "project:project.read",
     ("PUT", "/api/v1/projects/{project_id}/adapters"): "project:project.settings",
     ("GET", "/api/v1/projects/{project_id}/source-status"): "project:project.read",
+    (
+        "GET",
+        "/api/v1/projects/{project_id}/category-freezes",
+    ): "project:knowledge.read",
+    (
+        "POST",
+        "/api/v1/projects/{project_id}/category-freezes/{category}/freeze",
+    ): "project:knowledge.publish",
+    (
+        "POST",
+        "/api/v1/projects/{project_id}/category-freezes/{category}/unfreeze",
+    ): "project:knowledge.publish",
     ("GET", "/api/v1/projects/{project_id}/rerank"): "project:project.read",
     ("PUT", "/api/v1/projects/{project_id}/rerank"): "project:project.settings",
     ("GET", "/api/v1/projects/{project_id}/export/ossie"): "project:knowledge.read",

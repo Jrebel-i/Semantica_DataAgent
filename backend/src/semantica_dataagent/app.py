@@ -1332,6 +1332,12 @@ from .project_api import router as projects_router
 
 app.include_router(projects_router)
 
+from .source_freeze import install_exception_handlers as install_source_freeze_handlers
+from .source_freeze import router as source_freeze_router
+
+app.include_router(source_freeze_router)
+install_source_freeze_handlers(app)
+
 from .eval_questions import router as eval_questions_router
 
 app.include_router(eval_questions_router)
@@ -2357,6 +2363,18 @@ def upload_sources(
                             existing.read_bytes()
                         )
             files = kept_files
+        if files:
+            # The primitive guard below remains the enforcement point.  This
+            # precheck only avoids writing an extraction journal for a write
+            # that is already rejected, and runs after generated attachments
+            # are skipped so an all-generated upload stays a successful no-op.
+            from .source_freeze import guard_source_paths
+
+            guard_source_paths(
+                root,
+                [target / source.relative(name) for name in files],
+                operation="source_upload",
+            )
         journal_prepared = False
         if documents:
             category_base = source.relative(category_root)

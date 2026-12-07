@@ -100,6 +100,7 @@ from .semantic_overrides import (
     write_override_document_locked,
 )
 from .source_directory import git, relative, repository, safe
+from .source_freeze import CategoryFrozenError, guard_source_paths
 
 logger = logging.getLogger(__name__)
 
@@ -2797,6 +2798,10 @@ def _apply_proposal(
         with repository(src_dir) as root:
             is_override = row_kind == "override"
             path = None if is_override else safe(root, relative(src_path))
+            if not is_override and src_path:
+                guard_source_paths(
+                    root, [relative(src_path)], operation="correction_apply"
+                )
             if git(root, "diff", "--cached", "--name-only"):
                 raise ValueError("Source repository has staged changes")
 
@@ -2973,12 +2978,12 @@ def _apply_proposal(
             )
             sha = git(root, "rev-parse", "HEAD").decode().strip()
             return _finalize(proposal_id, sha)
-    except (OSError, ValueError, HTTPException) as exc:
+    except (OSError, ValueError, HTTPException, CategoryFrozenError) as exc:
         if attempted_write:
             recover_applying(proposal_id)
         else:
             _rollback_applying_row(proposal_id)
-        if isinstance(exc, HTTPException):
+        if isinstance(exc, (HTTPException, CategoryFrozenError)):
             raise
         status_code = 422 if isinstance(exc, GateValidationError) else 409
         raise HTTPException(status_code, str(exc)) from exc
@@ -3169,6 +3174,11 @@ def approve_discovery_plan(
                     if row.status == "needs_review":
                         needs_review_ids.append(proposal_id)
             errors[proposal_id] = {"status_code": exc.status_code, "detail": exc.detail}
+        except CategoryFrozenError as exc:
+            errors[proposal_id] = {
+                "status_code": exc.status_code,
+                "detail": exc.detail,
+            }
         else:
             if result.status == "needs_review":
                 needs_review_ids.append(proposal_id)
@@ -3646,6 +3656,12 @@ def revert(
             if structured_revert:
                 assert structured_patch is not None
                 assert source_path is not None
+                if source_path != OVERRIDE_RELATIVE_PATH:
+                    guard_source_paths(
+                        root,
+                        [relative(source_path)],
+                        operation="correction_revert",
+                    )
                 plan = _build_structured_revert_plan(
                     root,
                     proposal_id=proposal_id,
@@ -3712,6 +3728,20 @@ def revert(
                     proposal_id, revert_sha, actor_name, mode="structured"
                 )
             else:
+                changed_paths = [
+                    line
+                    for line in git(
+                        root,
+                        "show",
+                        "--pretty=format:",
+                        "--name-only",
+                        commit_sha,
+                    )
+                    .decode("utf-8", errors="replace")
+                    .splitlines()
+                    if line.strip()
+                ]
+                guard_source_paths(root, changed_paths, operation="correction_revert")
                 _write_revert_journal(
                     root,
                     proposal_id,
@@ -3733,7 +3763,7 @@ def revert(
                     raise HTTPException(409, f"Git revert failed: {exc}") from exc
                 revert_sha = git(root, "rev-parse", "HEAD").decode().strip()
                 return _finalize_revert(proposal_id, revert_sha, actor_name)
-    except HTTPException:
+    except (HTTPException, CategoryFrozenError):
         if not attempted_revert:
             _restore_reverting_row(proposal_id, prior_status)
         raise
