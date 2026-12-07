@@ -4777,6 +4777,17 @@
             "title": "Content",
             "type": "string"
           },
+          "doc_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Doc Ref"
+          },
           "end_line": {
             "title": "End Line",
             "type": "integer"
@@ -4784,6 +4795,46 @@
           "generated": {
             "title": "Generated",
             "type": "boolean"
+          },
+          "knowledge": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge"
+          },
+          "knowledge_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Ref"
+          },
+          "knowledge_refs": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Knowledge Refs"
           },
           "path": {
             "title": "Path",
@@ -4810,6 +4861,18 @@
           "start_line": {
             "title": "Start Line",
             "type": "integer"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
           }
         },
         "required": [
