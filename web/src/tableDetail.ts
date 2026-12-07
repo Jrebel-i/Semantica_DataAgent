@@ -1,6 +1,4 @@
 import type { components } from "./api";
-import { safeDecodePath } from "./paths";
-import { tablePartsFromRef as parseTablePartsFromRef } from "./refs";
 
 export type TableSummary = components["schemas"]["TableSummary"];
 export type TableDetail = components["schemas"]["TableView"];
@@ -95,8 +93,4 @@ export function summaryFromDetail(row: TableDetail): TableSummary {
   };
 }
 
-export function tablePartsFromRef(
-  ref: string,
-): { catalog?: string; database: string; name: string } | null {
-  return parseTablePartsFromRef(ref);
-}
+export { tablePartsFromRef } from "./refs";

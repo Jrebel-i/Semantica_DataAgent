@@ -93,9 +93,24 @@ test.each([
     "/model/metric/refund-rate?project=p&rev=abc&from=chat",
   ],
   [
-    "knowledge:orders/policy@deadbeef",
-    { project: "p", rev: "cafebabe" },
-    "/model/knowledge/orders%2Fpolicy?project=p&rev=cafebabe",
+    "concept:retail-orders",
+    { project: "p" },
+    "/model/concept/retail-orders?project=p",
+  ],
+  [
+    "relationship:shop.orders:shop.orders:fk",
+    { project: "p" },
+    "/model/relationship/shop.orders%3Ashop.orders%3Afk?project=p",
+  ],
+  [
+    "override:metrics/revenue@7",
+    { project: "p" },
+    "/model/override/metrics%2Frevenue?project=p&rev=7",
+  ],
+  [
+    "knowledge:orders%20policy@deadbeefdeadbeefdeadbeefdeadbeef",
+    { project: "p", rev: "cafebabecafebabecafebabecafebabe" },
+    "/model/knowledge/orders%20policy?project=p&rev=cafebabecafebabecafebabecafebabe",
   ],
   [
     "document:metrics/definitions/sales.md#chunk-2",
@@ -120,6 +135,7 @@ test.each([
   ["unknown-kind:some/id", { project: "p" }],
   ["document:cat/%ZZ.md", { project: "p" }],
   ["metric:refund-rate", { project: "" }],
+  ["knowledge:orders@3", { project: "p" }],
 ])("hrefFor(%j, %j) degrades instead of jumping", (ref, options) => {
   expect(hrefFor(ref, options)).toBeNull();
 });

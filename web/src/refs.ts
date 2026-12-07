@@ -156,6 +156,7 @@ export function hrefFor(
   const zone = zoneOf(kind);
   if (!zone) return null;
   const rev = options.rev ?? parsed.rev;
+  if (kind === "knowledge" && rev && !/^[0-9a-f]{32}$/.test(rev)) return null;
   const common: Array<[string, string | undefined]> = [
     ["project", project],
     ["rev", rev],
@@ -163,7 +164,7 @@ export function hrefFor(
   ];
 
   if (zone === "model") {
-    return `/model/${encodeURIComponent(kind)}/${encodeURIComponent(parsed.id)}?${queryString(common)}`;
+    return `/model/${encodeURIComponent(kind)}/${encodeURIComponent(decodeSegment(parsed.id))}?${queryString(common)}`;
   }
 
   if (zone === "documents") {

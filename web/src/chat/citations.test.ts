@@ -11,10 +11,10 @@ import {
 import {
   ChatPage,
   citationLabel,
-  citationKey,
   mergeCitations,
   stripCitationRefs,
 } from "../ChatPage";
+import { citationKey } from "./citations";
 import { getMessages } from "../i18n";
 import {
   conversationFetcher,
@@ -149,6 +149,11 @@ test("citationLabel 生成文档与数据表的友好名称", () => {
     kind: "other",
     label: "orders/policy",
     title: "knowledge:orders/policy@0123456789abcdef",
+  });
+  expect(citationLabel("unknown-kind:thing@3")).toEqual({
+    kind: "other",
+    label: "thing@3",
+    title: "unknown-kind:thing@3",
   });
   const long = citationLabel(
     "table:warehouse.a_very_long_table_name_that_should_be_middle_ellipsized",

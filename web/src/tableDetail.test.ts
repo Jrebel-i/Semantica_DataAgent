@@ -33,6 +33,9 @@ test("catalog distinguishes detail URLs, cached requests, and refs", async () =>
     database: "shop",
     name: "orders",
   });
+  expect(tablePartsFromRef("table:shop")).toBeNull();
+  expect(tablePartsFromRef("metric:shop.orders")).toBeNull();
+  expect(tablePartsFromRef("table:shop.%ZZ")).toBeNull();
   const fetcher = vi.fn(async (url: string) =>
     Response.json({
       catalog: new URL(url, "http://localhost").searchParams.get("catalog"),

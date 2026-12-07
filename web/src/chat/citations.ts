@@ -1,5 +1,5 @@
 import { safeDecodePath } from "../paths";
-import { parseRef } from "../refs";
+import { isKnownRefKind, parseRef, REF_KINDS } from "../refs";
 import { tablePartsFromRef } from "../tableDetail";
 import type { Citation, CitationGroup, CitationLabel, SqlBlock } from "./types";
 
@@ -74,6 +74,14 @@ export function citationLabel(ref: string): CitationLabel {
   ).toLowerCase();
   const rawValue = separator >= 0 ? ref.slice(separator + 1) : ref;
   const value = parsed?.id ?? rawValue;
+  if (!isKnownRefKind(type)) {
+    const decoded = safeDecodePath(rawValue);
+    return {
+      kind: "other",
+      label: middleEllipsis(decoded || ref),
+      title: ref,
+    };
+  }
   if (type === "document") {
     const rawPath = parsed?.id ?? rawValue.split("#", 1)[0];
     const fullPath = safeDecodePath(rawPath);
@@ -249,8 +257,7 @@ export function stripMatchingSql(
 
 const CITATION_HEADER =
   /^(?:引用\s*[:：]|citations?\s*[:：]|references?\s*[:：])\s*/i;
-const CITATION_REF =
-  /^(?:document|dataset|table|field|lineage|task|concept|knowledge|entry|metric|relationship|override|column_lineage|dimension_value):\S+$/i;
+const CITATION_REF = new RegExp(`^(?:${REF_KINDS.join("|")}):\\S+$`, "i");
 
 function normalizeCitationLine(line: string): string {
   return line
