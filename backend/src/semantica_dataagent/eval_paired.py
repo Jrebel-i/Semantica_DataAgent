@@ -18,6 +18,7 @@ from .eval_exec import (
     _verdict,
     evaluate,
 )
+from .knowledge_refs import parse_ref
 from .mcp_context import EVAL_MODE_HEADER
 from .project_context import RETRIEVAL_MODES
 
@@ -70,14 +71,56 @@ def _passage_entries(client, docs, args):
                 },
                 project=args.project,
             )
-            matching = sorted(
-                gold
-                & {
-                    citation["ref"]
-                    for citation in answer["citations"]
-                    if citation["type"] == "document"
-                }
-            )
+            matching = {
+                citation["ref"]
+                for citation in answer["citations"]
+                if citation["type"] == "document" and citation["ref"] in gold
+            }
+            resolution = Counter({"unresolved": 0, "retired": 0, "forbidden": 0})
+            for ref in {
+                citation["ref"]
+                for citation in answer["citations"]
+                if citation["ref"].startswith("knowledge:")
+            }:
+                try:
+                    parsed = parse_ref(ref)
+                    if (
+                        parsed.rev is None
+                        or len(parsed.rev) != 32
+                        or any(char not in "0123456789abcdef" for char in parsed.rev)
+                    ):
+                        raise ValueError("invalid revision")
+                except ValueError:
+                    resolution["unresolved"] += 1
+                    continue
+                response = client.get(
+                    "/api/v1/document", params={"project": args.project, "doc_id": ref}
+                )
+                if response.status_code in (401, 403):
+                    resolution["forbidden"] += 1
+                    continue
+                if response.status_code in (400, 404, 422):
+                    resolution["unresolved"] += 1
+                    continue
+                response.raise_for_status()
+                try:
+                    data = response.json()
+                    if data["ref"] != ref:
+                        raise ValueError("reference mismatch")
+                    lifecycle = data["state"]["lifecycle"]
+                except (ValueError, KeyError, TypeError):
+                    resolution["unresolved"] += 1
+                    continue
+                if lifecycle == "retired":
+                    resolution["retired"] += 1
+                elif lifecycle == "active":
+                    if ref in gold:
+                        matching.add(ref)
+                    document_ref = data.get("doc_ref")
+                    if document_ref in gold:
+                        matching.add(document_ref)
+                else:
+                    resolution["unresolved"] += 1
             scored = bool(gold) and not answer["stream_error"]
             runs.append(
                 {
@@ -85,7 +128,8 @@ def _passage_entries(client, docs, args):
                     "comparison": ("equal" if matching else "different")
                     if scored
                     else "uncomparable",
-                    "accepted_citations": matching,
+                    "accepted_citations": sorted(matching),
+                    "citation_resolution": dict(resolution),
                     "citations": answer["citations"],
                     "answer_text": answer["answer_text"],
                     "sql": answer["sql"],

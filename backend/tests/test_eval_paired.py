@@ -16,6 +16,60 @@ SQL = "SELECT COUNT(DISTINCT id) AS order_count FROM shop.orders"
 
 
 @pytest.mark.parametrize(
+    ("status", "body", "expected", "classification"),
+    [
+        (200, {"state": {"lifecycle": "active"}}, "correct", None),
+        (200, {"state": {"lifecycle": "retired"}}, "wrong", "retired"),
+        (404, {}, "wrong", "unresolved"),
+        (403, {}, "wrong", "forbidden"),
+    ],
+)
+def test_structured_passage_citation_is_resolved_before_scoring(
+    monkeypatch, status, body, expected, classification
+):
+    from types import SimpleNamespace
+
+    ref = "knowledge:orders/policy@" + "a" * 32
+    question = SimpleNamespace(
+        id="q1",
+        question="订单规则",
+        category="orders",
+        acceptable_passages=[SimpleNamespace(ref=ref, to_dict=lambda: {"ref": ref})],
+    )
+    answer = {
+        "citations": [{"type": "knowledge", "ref": ref}],
+        "stream_error": False,
+        "answer_text": "规则",
+        "sql": None,
+        "clarification": False,
+        "tool_calls": [],
+    }
+    monkeypatch.setattr(eval_paired, "_ask", lambda *args, **kwargs: answer)
+
+    def handler(request):
+        assert request.url.path == "/api/v1/document"
+        assert request.url.params["doc_id"] == ref
+        return httpx.Response(status, json={"ref": ref, **body})
+
+    with httpx.Client(
+        transport=httpx.MockTransport(handler), base_url="http://test"
+    ) as client:
+        rows = eval_paired._passage_entries(
+            client,
+            [question],
+            SimpleNamespace(
+                repeat=1, agent="pi", provider_id="p", model="m", project="default"
+            ),
+        )
+    assert rows[0]["result"] == expected
+    assert rows[0]["runs"][0]["citation_resolution"] == {
+        "unresolved": int(classification == "unresolved"),
+        "retired": int(classification == "retired"),
+        "forbidden": int(classification == "forbidden"),
+    }
+
+
+@pytest.mark.parametrize(
     ("repeat", "moves", "candidate"),
     [
         (1, False, "test_snapshot"),
