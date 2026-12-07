@@ -1187,7 +1187,7 @@ def run_document_source(
     ]
     if sweep:
         clean_chunks = list(_sweep_inputs(clean_chunks, max_chars))
-        scan_page = coverage.ScanPage(clean_chunks, observed_at_ns, round_id=run_id)
+    scan_page = coverage.ScanPage(clean_chunks, observed_at_ns, round_id=run_id)
     reconciliation = _Reconciliation(
         graph,
         project_id,
