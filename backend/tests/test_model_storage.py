@@ -271,6 +271,63 @@ def test_yaml_parse_and_io_failures_keep_file_in_diagnostic(tmp_path, monkeypatc
         read(tmp_path)
 
 
+def _assert_valid_dataset_reads(tmp_path):
+    path = "model/datasets/shop/orders.yaml"
+    write(tmp_path, path, {"table": TABLE, "fields": [FIELD]})
+    records, _, _, _ = read(tmp_path)
+    assert [(r.kind, r.data, r.source_file) for r in records] == [
+        ("table", TABLE, path),
+        ("field", FIELD, path),
+    ]
+
+
+def test_hidden_model_file_is_rejected_with_path(tmp_path):
+    _assert_valid_dataset_reads(tmp_path)
+    hidden = "model/datasets/shop/.orders.yaml"
+    write(tmp_path, hidden, {"table": TABLE, "fields": []})
+    with pytest.raises(ValueError) as excinfo:
+        read(tmp_path)
+    assert hidden in str(excinfo.value)
+    assert "invalid model aggregate path" in str(excinfo.value)
+
+
+def test_symlinked_model_file_is_rejected_with_path(tmp_path):
+    _assert_valid_dataset_reads(tmp_path)
+    target = tmp_path / "outside.yaml"
+    target.write_text(json.dumps({"table": TABLE, "fields": []}), encoding="utf-8")
+    link = tmp_path / "model/datasets/shop/link.yaml"
+    link.symlink_to(target)
+    with pytest.raises(ValueError) as excinfo:
+        read(tmp_path)
+    assert "model/datasets/shop/link.yaml" in str(excinfo.value)
+    assert "symlinks are not supported" in str(excinfo.value)
+
+
+def test_symlinked_model_directory_is_rejected_with_path(tmp_path):
+    _assert_valid_dataset_reads(tmp_path)
+    target = tmp_path / "outside"
+    target.mkdir()
+    (target / "orders.yaml").write_text(
+        json.dumps({"table": TABLE, "fields": []}), encoding="utf-8"
+    )
+    link = tmp_path / "model/datasets/linked"
+    link.symlink_to(target, target_is_directory=True)
+    with pytest.raises(ValueError) as excinfo:
+        read(tmp_path)
+    assert "model/datasets/linked" in str(excinfo.value)
+    assert "symlinks are not supported" in str(excinfo.value)
+
+
+def test_unknown_model_category_is_rejected_with_path(tmp_path):
+    _assert_valid_dataset_reads(tmp_path)
+    unknown = "model/unknown/orders.yaml"
+    write(tmp_path, unknown, {"table": TABLE, "fields": []})
+    with pytest.raises(ValueError) as excinfo:
+        read(tmp_path)
+    assert unknown in str(excinfo.value)
+    assert "invalid model aggregate path" in str(excinfo.value)
+
+
 @pytest.mark.parametrize(
     "kind, suffix",
     [
