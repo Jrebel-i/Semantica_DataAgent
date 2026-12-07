@@ -56,10 +56,7 @@ class Revision:
 
 
 def _entry_kind(path: Path) -> str:
-    kind = model_file_kind(path)
-    if kind == "overrides":
-        raise ValueError(f"{path}: overrides are reserved for the override migration")
-    return kind
+    return model_file_kind(path)
 
 
 def _read_optional(path: Path) -> bytes | None:
@@ -284,6 +281,10 @@ def append(
         if prior is not None:
             if model_entry_identity(kind, prior) != model_entry_identity(kind, data):
                 raise ValueError(f"{path}: revision changes aggregate identity")
+            if kind == "overrides" and (prior["section"], prior["key"]) != (
+                data["section"], data["key"]
+            ):
+                raise ValueError(f"{path}: revision changes override identity")
             if kind != "knowledge" and _inference_versions(
                 kind, prior, path
             ) != _inference_versions(kind, data, path):

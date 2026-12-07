@@ -123,7 +123,13 @@ class _ModelYamlLoader(_SafeYamlLoader):
 def _model_validator(kind: str) -> Draft202012Validator:
     schema = json.loads((SCHEMAS / MODEL_ROOT / f"{kind}.schema.json").read_bytes())
     registry = _provenance_registry()
-    for record_kind in ("table", "field", "metric_definition", "concept"):
+    for record_kind in (
+        "table",
+        "field",
+        "metric_definition",
+        "concept",
+        "semantic_override",
+    ):
         record_schema, _ = _load_schema_and_validator(record_kind)
         registry = registry.with_resource(
             record_schema["$id"], Resource.from_contents(record_schema)
@@ -136,6 +142,8 @@ def _table_identity(data: dict, name_key: str) -> tuple[str, str, str]:
 
 
 def _project_model(kind: str, data: dict, source: str) -> list[Record]:
+    if kind == "overrides":
+        return []
     if kind == "datasets":
         table = data["table"]
         for column in data["fields"]:
@@ -233,10 +241,6 @@ def _read_model(directory: Path) -> ReadResult:
         source = relative.as_posix()
         try:
             kind = model_file_kind(relative)
-            if kind == "overrides":
-                raise ValueError(
-                    "model/overrides is reserved for the override migration"
-                )
             revision = revisions.get(relative)
             if revision is None:
                 raw = path.read_bytes()
@@ -248,7 +252,7 @@ def _read_model(directory: Path) -> ReadResult:
                     [revision.metadata, data], ensure_ascii=False, sort_keys=True
                 ).encode("utf-8")
             projected = validate_model_entry(kind, data, source)
-            if kind in {"concepts", "knowledge"}:
+            if kind in {"concepts", "knowledge", "overrides"}:
                 key = kind, data["id"]
                 if key in aggregate_ids:
                     raise ValueError(

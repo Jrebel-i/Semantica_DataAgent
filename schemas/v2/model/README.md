@@ -11,7 +11,7 @@
 | `model/metrics/<category>/<name>.yaml` | `metric.ref` | `metric` 与 `variants`。主口径和各变体均使用现有指标定义 schema，各有独立 ref。 |
 | `model/concepts/<domain>.yaml` | 文件内的 `id` | `concepts` 保存本域概念及映射，概念各有独立 ref。 |
 | `model/knowledge/<category>/<topic>.yaml` | 文件内的 `id` | `rules` 保存带 ID 的规则、例外和示例。各条目投影为只读文档 `document:model/<topic-id>/<rule-id>.md`。 |
-| `model/overrides/<scope>.yaml` | 保留给 T9 | T3 拒绝读取此处的文件。 |
+| `model/overrides/<entry>.yaml` | 文件内的 `id` | 单条覆盖：`section`、`key`、`value`。条目独立使用 revision 链；构建时覆盖作为合并输入。 |
 
 例如，`model/concepts/commerce.yaml` 可以包含：
 

@@ -7,6 +7,30 @@ from semantica_dataagent.canonical import CanonicalAdapter
 ENTRY = Path("model/knowledge/business/orders.yaml")
 
 
+def test_override_entry_revision_chain(tmp_path):
+    from semantica_dataagent import revisions
+
+    path = Path("model/overrides/orders.yaml")
+    initial = {
+        "id": "orders",
+        "section": "tables",
+        "key": "shop.orders",
+        "value": {"database": "shop", "name": "orders", "comment": "first"},
+    }
+    first = revisions.append(
+        tmp_path, path, initial, expected_rev=None, owner="overrides_adapter"
+    )
+    changed = {**initial, "value": {**initial["value"], "comment": "second"}}
+    second = revisions.append(
+        tmp_path, path, changed, expected_rev=first.rev, owner="overrides_adapter"
+    )
+    assert revisions.history(tmp_path, path) == [first, second]
+    assert second.supersedes_rev == first.rev
+    assert revisions.read(tmp_path, path).data == changed
+    assert revisions.read(tmp_path, path, rev=first.rev).data == initial
+    CanonicalAdapter().read(tmp_path, {})
+
+
 def payload(content):
     return {
         "id": "orders",

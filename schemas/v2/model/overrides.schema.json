@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/model/overrides.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "not": {"pattern": "\\n"}},
+    "section": {"enum": ["tables", "fields", "relationships", "metrics", "concepts"]},
+    "key": {"type": "string", "minLength": 1},
+    "value": {"type": "object"}
+  },
+  "required": ["id", "section", "key", "value"],
+  "additionalProperties": false,
+  "allOf": [
+    {"if": {"properties": {"section": {"const": "tables"}}}, "then": {"properties": {"value": {"$ref": "https://semantica-dataagent.org/schemas/v2/semantic_override.schema.json#/$defs/TableOverride"}}}},
+    {"if": {"properties": {"section": {"const": "fields"}}}, "then": {"properties": {"value": {"$ref": "https://semantica-dataagent.org/schemas/v2/semantic_override.schema.json#/$defs/FieldOverride"}}}},
+    {"if": {"properties": {"section": {"const": "relationships"}}}, "then": {"properties": {"value": {"$ref": "https://semantica-dataagent.org/schemas/v2/semantic_override.schema.json#/$defs/RelationshipOverride"}}}},
+    {"if": {"properties": {"section": {"const": "metrics"}}}, "then": {"properties": {"value": {"$ref": "https://semantica-dataagent.org/schemas/v2/semantic_override.schema.json#/$defs/MetricOverride"}}}},
+    {"if": {"properties": {"section": {"const": "concepts"}}}, "then": {"properties": {"key": {"$ref": "https://semantica-dataagent.org/schemas/v2/semantic_override.schema.json#/$defs/Slug"}, "value": {"$ref": "https://semantica-dataagent.org/schemas/v2/semantic_override.schema.json#/$defs/ConceptOverride"}}}}
+  ]
+}
