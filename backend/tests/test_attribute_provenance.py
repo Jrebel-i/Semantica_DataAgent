@@ -344,6 +344,46 @@ def test_rejected_relationship_uses_the_resolved_catalog(
     ]
 
 
+def test_incomplete_relationship_override_is_stale_without_a_fact_ref(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(
+        "semantica_dataagent.semantic_overrides._load_legacy_sqlite_comments",
+        lambda _: ({}, {}),
+    )
+    write(tmp_path, DATASET, {"table": TABLE, "fields": [FIELD]})
+    write(
+        tmp_path,
+        "overrides/semantic_overrides.yaml",
+        {
+            "version": 1,
+            "relationships": {
+                "order_link": {
+                    "name": "order_link",
+                    "from_database": "shop",
+                    "from_table": "orders",
+                    "from_columns": ["id", "id"],
+                    "to_database": "shop",
+                    "to_table": "orders",
+                    "to_columns": ["id"],
+                }
+            },
+        },
+    )
+    result = apply_overrides_detailed(
+        CanonicalAdapter().read(tmp_path, {}).records, source_dir=tmp_path
+    )
+    assert result.stale_overrides == [
+        {
+            "kind": "relationship",
+            "key": "order_link",
+            "reason": "relationship 'order_link': from_columns and to_columns must be equal non-empty",
+        }
+    ]
+    assert result.adjudications == []
+    assert all(rec.kind != "relationship" for rec in result.records)
+
+
 def test_document_alias_is_applied_before_recording_the_effective_value(
     tmp_path, monkeypatch
 ):
