@@ -169,8 +169,33 @@ def _project_model(kind: str, data: dict, source: str) -> list[Record]:
     ]
 
 
-def _model_files(directory: Path) -> Iterator[Path]:
+def load_model_yaml(raw: bytes):
+    return yaml.load(raw.decode("utf-8-sig"), Loader=_ModelYamlLoader)
+
+
+def model_entry_identity(kind: str, data: dict):
+    if kind == "datasets":
+        return _table_identity(data["table"], "name")
+    if kind == "metrics":
+        return data["metric"]["ref"]
+    return data["id"]
+
+
+def validate_model_entry(kind: str, data: dict, source: str) -> list[Record]:
+    try:
+        _model_validator(kind).validate(data)
+    except ValidationError as exc:
+        raise ValueError(f"{source}: {exc.json_path}: {exc.message}") from exc
+    projected = _project_model(kind, data, source)
+    for record in projected:
+        validate_attribute_sources(record.kind, record.data)
+    return projected
+
+
+def _model_files(directory: Path, *, excluded: Path | None = None) -> Iterator[Path]:
     for path in directory.iterdir():
+        if path == excluded:
+            continue
         if path.is_symlink():
             raise ValueError(f"{path}: symlinks are not supported in model/")
         if path.is_dir():
@@ -182,6 +207,8 @@ def _model_files(directory: Path) -> Iterator[Path]:
 
 
 def _read_model(directory: Path) -> ReadResult:
+    from .revisions import REVISION_ROOT, active_entries
+
     root = directory / MODEL_ROOT
     if root.is_symlink():
         raise ValueError(f"{root}: expected a model directory")
@@ -193,20 +220,32 @@ def _read_model(directory: Path) -> ReadResult:
     hashes = {}
     aggregate_ids: dict[tuple[str, str], str] = {}
     try:
-        files = sorted(_model_files(root))
+        revisions = dict(active_entries(directory))
+        sources = {
+            path.relative_to(directory)
+            for path in _model_files(root, excluded=directory / REVISION_ROOT)
+        }
     except OSError as exc:
         raise ValueError(f"{root}: {exc}") from exc
-    for path in files:
-        source = path.relative_to(directory).as_posix()
+    for relative in sorted(sources | revisions.keys()):
+        path = directory / relative
+        source = relative.as_posix()
         try:
-            kind = model_file_kind(Path(source))
+            kind = model_file_kind(relative)
             if kind == "overrides":
                 raise ValueError(
                     "model/overrides is reserved for the override migration"
                 )
-            raw = path.read_bytes()
-            data = yaml.load(raw.decode("utf-8-sig"), Loader=_ModelYamlLoader)
-            _model_validator(kind).validate(data)
+            revision = revisions.get(relative)
+            if revision is None:
+                raw = path.read_bytes()
+                data = load_model_yaml(raw)
+            else:
+                data = revision.data
+                raw = json.dumps(
+                    [revision.metadata, data], ensure_ascii=False, sort_keys=True
+                ).encode("utf-8")
+            projected = validate_model_entry(kind, data, source)
             if kind in {"concepts", "knowledge"}:
                 key = kind, data["id"]
                 if key in aggregate_ids:
@@ -214,17 +253,18 @@ def _read_model(directory: Path) -> ReadResult:
                         f"Duplicate {kind} ID {key[1]!r}: {aggregate_ids[key]}"
                     )
                 aggregate_ids[key] = source
-            projected = _project_model(kind, data, source)
             hashes[source] = hashlib.sha256(raw).hexdigest()
             for record in projected:
-                validate_attribute_sources(record.kind, record.data)
+                if revision is not None:
+                    record.data["revision"] = revision.metadata
                 if record.source_key:
+                    content = record.data["content"]
+                    if revision is not None:
+                        content = f"{revision.rev}\n{content}"
                     hashes[record.source_key] = hashlib.sha256(
-                        record.data["content"].encode("utf-8")
+                        content.encode("utf-8")
                     ).hexdigest()
-            records.extend(projected)
-        except ValidationError as exc:
-            raise ValueError(f"{path}: {exc.json_path}: {exc.message}") from exc
+                records.append(record)
         except (OSError, ValueError, yaml.YAMLError) as exc:
             raise ValueError(f"{path}: {exc}") from exc
     return ReadResult(records, hashes)

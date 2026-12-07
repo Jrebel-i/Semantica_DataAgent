@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/model/revision.schema.json",
+  "type": "object",
+  "properties": {
+    "revision": {
+      "type": "object",
+      "properties": {
+        "rev": {"$ref": "#/$defs/rev"},
+        "supersedes_rev": {"anyOf": [{"$ref": "#/$defs/rev"}, {"type": "null"}]},
+        "generation": {"type": "null"}
+      },
+      "required": ["rev", "supersedes_rev", "generation"],
+      "additionalProperties": false
+    },
+    "data": {"type": "object"}
+  },
+  "required": ["revision", "data"],
+  "additionalProperties": false,
+  "$defs": {
+    "rev": {"type": "string", "pattern": "^[0-9a-f]{32}$", "minLength": 32, "maxLength": 32}
+  }
+}

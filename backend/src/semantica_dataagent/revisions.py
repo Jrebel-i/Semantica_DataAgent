@@ -1,0 +1,269 @@
+"""Immutable model aggregate revisions, with a per-entry compare-and-swap head."""
+
+import fcntl
+import os
+import re
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+import yaml
+from jsonschema import ValidationError
+from starlette.exceptions import HTTPException
+
+from .canonical import (
+    MODEL_ROOT,
+    _model_files,
+    _model_validator,
+    load_model_yaml,
+    model_entry_identity,
+    model_file_kind,
+    validate_model_entry,
+)
+from .plugins import require_model_writer
+
+REVISION_ROOT = Path(MODEL_ROOT, "revisions")
+HEADS = REVISION_ROOT / "heads"
+OBJECTS = REVISION_ROOT / "objects"
+_REV = re.compile(r"[0-9a-f]{32}")
+_TEMP_PREFIX = ".revision-"
+
+
+class RevisionConflict(HTTPException):
+    def __init__(self, path: Path, expected: str | None, actual: str | None):
+        super().__init__(
+            409, f"{path}: expected revision {expected}, current revision {actual}"
+        )
+
+
+@dataclass(frozen=True)
+class Revision:
+    rev: str
+    supersedes_rev: str | None
+    data: dict
+
+    @property
+    def metadata(self) -> dict:
+        # Publication can associate one source revision with several generations.
+        return {
+            "rev": self.rev,
+            "supersedes_rev": self.supersedes_rev,
+            "generation": None,
+        }
+
+
+def _entry_kind(path: Path) -> str:
+    kind = model_file_kind(path)
+    if kind == "overrides":
+        raise ValueError(f"{path}: overrides are reserved for the override migration")
+    return kind
+
+
+def _safe(root: Path, path: Path) -> Path:
+    current = root
+    for part in path.parts:
+        current /= part
+        if current.is_symlink():
+            raise ValueError(f"{current}: symlinks are not supported in model/")
+    return current
+
+
+def _read_optional(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def _head_path(path: Path) -> Path:
+    return HEADS.joinpath(*path.parts[1:])
+
+
+def _head(root: Path, path: Path) -> str | None:
+    target = _safe(root, _head_path(path))
+    raw = _read_optional(target)
+    if raw is None:
+        return None
+    rev = raw.decode("ascii").removesuffix("\n")
+    if not _REV.fullmatch(rev):
+        raise ValueError(f"{target}: invalid revision head")
+    return rev
+
+
+def _object_path(root: Path, path: Path, rev: str) -> Path:
+    if not _REV.fullmatch(rev):
+        raise ValueError(f"{path}: invalid revision {rev!r}")
+    return _safe(root, OBJECTS.joinpath(*path.parts[1:], f"{rev}.yaml"))
+
+
+def _load(root: Path, path: Path, kind: str, rev: str) -> Revision:
+    target = _object_path(root, path, rev)
+    try:
+        obj = load_model_yaml(target.read_bytes())
+        _model_validator("revision").validate(obj)
+        metadata = obj["revision"]
+        if metadata["rev"] != rev:
+            raise ValueError("revision ID differs from filename")
+        validate_model_entry(kind, obj["data"], path.as_posix())
+    except ValidationError as exc:
+        raise ValueError(f"{target}: {exc.json_path}: {exc.message}") from exc
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f"{target}: {exc}") from exc
+    return Revision(rev, metadata["supersedes_rev"], obj["data"])
+
+
+def active_entries(root: Path) -> Iterator[tuple[Path, Revision]]:
+    heads = _safe(root, HEADS)
+    try:
+        heads.stat()
+    except FileNotFoundError:
+        return
+    for target in sorted(_model_files(heads)):
+        if target.name.startswith(_TEMP_PREFIX) and target.suffix == ".tmp":
+            continue
+        path = Path(MODEL_ROOT) / target.relative_to(heads)
+        current = read(root, path)
+        if current is not None:
+            yield path, current
+
+
+def _chain(root: Path, path: Path, kind: str, head: str | None) -> Iterator[Revision]:
+    seen = set()
+    while head is not None:
+        if head in seen:
+            raise ValueError(f"{path}: cycle at revision {head}")
+        seen.add(head)
+        revision = _load(root, path, kind, head)
+        yield revision
+        head = revision.supersedes_rev
+
+
+def history(root: Path, path: Path) -> list[Revision]:
+    """Return committed revisions from oldest to newest."""
+    kind = _entry_kind(path)
+    return list(reversed(list(_chain(root, path, kind, _head(root, path)))))
+
+
+def read(root: Path, path: Path, *, rev: str | None = None) -> Revision | None:
+    """Read the staged head, or a historical revision reachable from that head."""
+    kind = _entry_kind(path)
+    head = _head(root, path)
+    if rev is None:
+        return _load(root, path, kind, head) if head is not None else None
+    for revision in _chain(root, path, kind, head):
+        if revision.rev == rev:
+            return revision
+    raise KeyError(f"{path}: unknown committed revision {rev!r}")
+
+
+@contextmanager
+def _write_lock(root: Path):
+    # Same inode as the source repository writer and the build snapshot reader.
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def _sync_directory(directory: Path) -> None:
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _write_file(root: Path, target: Path, content: bytes, *, immutable: bool) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(
+        dir=target.parent, prefix=_TEMP_PREFIX, suffix=".tmp", delete=False
+    ) as staged:
+        temporary = Path(staged.name)
+        try:
+            staged.write(content)
+            staged.flush()
+            os.fsync(staged.fileno())
+            if immutable:
+                os.link(temporary, target)
+            else:
+                temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+    # A head must never survive a crash without its object and parent directories.
+    for directory in target.parents:
+        _sync_directory(directory)
+        if directory == root:
+            break
+
+
+def _save_revision(
+    root: Path, path: Path, previous: str | None, data: dict
+) -> Revision:
+    revision = Revision(uuid4().hex, previous, data)
+    target = _object_path(root, path, revision.rev)
+    raw = yaml.safe_dump(
+        {"revision": revision.metadata, "data": data}, allow_unicode=True
+    )
+    _write_file(root, target, raw.encode("utf-8"), immutable=True)
+    return revision
+
+
+def _publish_head(root: Path, path: Path, revision: Revision) -> None:
+    target = _safe(root, _head_path(path))
+    _write_file(root, target, f"{revision.rev}\n".encode("ascii"), immutable=False)
+
+
+def _checked_head(root: Path, path: Path, expected_rev: str | None) -> str | None:
+    head = _head(root, path)
+    if head != expected_rev:
+        raise RevisionConflict(path, expected_rev, head)
+    return head
+
+
+def append(
+    root: Path, path: Path, data: dict, *, expected_rev: str | None, owner: str
+) -> Revision:
+    """Stage a new revision, snapshotting any legacy aggregate on the first edit."""
+    kind = _entry_kind(path)
+    require_model_writer(path, owner, revision=True)
+    validate_model_entry(kind, data, path.as_posix())
+    root = root.resolve()
+    with _write_lock(root):
+        head = _checked_head(root, path, expected_rev)
+        if head is not None:
+            prior = _load(root, path, kind, head).data
+        else:
+            raw = _read_optional(_safe(root, path))
+            prior = load_model_yaml(raw) if raw is not None else None
+            if raw is not None:
+                validate_model_entry(kind, prior, path.as_posix())
+        if prior is not None:
+            if model_entry_identity(kind, prior) != model_entry_identity(kind, data):
+                raise ValueError(f"{path}: revision changes aggregate identity")
+            if head is None:
+                head = _save_revision(root, path, None, prior).rev
+        revision = _save_revision(root, path, head, data)
+        _publish_head(root, path, revision)
+        return revision
+
+
+def rollback(
+    root: Path, path: Path, rev: str, *, expected_rev: str, owner: str
+) -> Revision:
+    """Stage the selected historical content as a child of the current head."""
+    kind = _entry_kind(path)
+    require_model_writer(path, owner, revision=True)
+    root = root.resolve()
+    with _write_lock(root):
+        head = _checked_head(root, path, expected_rev)
+        for historical in _chain(root, path, kind, head):
+            if historical.rev == rev:
+                revision = _save_revision(root, path, head, historical.data)
+                _publish_head(root, path, revision)
+                return revision
+    raise KeyError(f"{path}: unknown committed revision {rev!r}")
