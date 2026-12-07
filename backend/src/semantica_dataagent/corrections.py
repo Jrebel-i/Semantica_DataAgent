@@ -2118,12 +2118,13 @@ def _load_structured_from_row(
             ) from exc
         if isinstance(loaded, dict):
             return normalize_structured_patch(loaded)
-        if row.target.startswith(("table:", "field:")) and _is_plain_legacy_comment(
-            row.target, existing
-        ):
-            converted = legacy_target_to_patch(row.target, patch_text)
-            if converted is not None:
-                return converted
+        # The shape of a single-entry structured patch can match a legacy
+        # comment. Only allow text edits if the stored text was the comment.
+        legacy = legacy_target_to_patch(row.target, row.patch)
+        if legacy is not None and normalize_structured_patch(
+            legacy
+        ) == normalize_structured_patch(existing):
+            return legacy_target_to_patch(row.target, patch_text)
         raise ValueError(
             "Edited patch for a structured override must be valid YAML/JSON matching semantic_overrides schema"
         )

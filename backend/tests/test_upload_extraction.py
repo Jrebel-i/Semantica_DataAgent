@@ -276,27 +276,38 @@ def _mock_extraction_graph(
     monkeypatch.setattr(knowledge, "describe", lambda **kwargs: [])
     monkeypatch.setattr(knowledge, "read_graph", lambda *args: object())
 
+    recovery_queries = (
+        "MATCH (m:SDAReconciliationBackfill",
+        "MATCH (c:SDAConcept",
+        "MATCH (n:SDAEntity",
+        "MATCH (owner:SDAEntity",
+        "MATCH (e:SDAEvidence",
+        "MATCH (d:SDADocument {generation:$generation, ref:$doc_ref})",
+    )
+
     def execute(graph, query, parameters):
-        if "SDAReconciliationBackfill" in query:
+        # Only the upload's chunk reader carries extraction data. Classify it
+        # first so recovery lookups cannot bypass the exact parameter checks.
+        if "source_file:$doc_path" in query:
+            assert parameters["doc_path"] == doc_path
+            assert parameters["limit"] == page_size + 1
+            assert parameters["cursor"] in (None, "chunk:000")
+            return [
+                {
+                    "document_ref": "document:auto/definitions.md",
+                    "chunk_ref": f"chunk:{index:03}",
+                    "section": f"Section {index}",
+                    "content": "Revenue definitions. Contact owner@example.com.",
+                    "document_safe": not unsafe,
+                }
+                for index in range(2)
+                if parameters["cursor"] is None or index == 1
+            ]
+        # Crash replay reconciles against generation context this fake does not
+        # model. Empty rows are deterministic; anything unknown stays loud.
+        if any(marker in query for marker in recovery_queries):
             return []
-        if "MATCH (c:SDAConcept" in query:
-            return []
-        assert "source_file:$doc_path" in query
-        assert parameters["doc_path"] == doc_path
-        assert parameters["limit"] == page_size + 1
-        assert parameters["cursor"] in (None, "chunk:000")
-        chunks = [
-            {
-                "document_ref": "document:auto/definitions.md",
-                "chunk_ref": f"chunk:{index:03}",
-                "section": f"Section {index}",
-                "content": "Revenue definitions. Contact owner@example.com.",
-                "document_safe": not unsafe,
-            }
-            for index in range(2)
-            if parameters["cursor"] is None or index == 1
-        ]
-        return chunks
+        raise AssertionError(f"unexpected knowledge query: {query!r}")
 
     monkeypatch.setattr(knowledge, "execute", execute)
     monkeypatch.setattr(

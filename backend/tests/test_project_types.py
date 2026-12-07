@@ -247,13 +247,13 @@ def test_project_type_cannot_be_changed_after_creation(client):
 
 
 def test_document_project_build_never_runs_ossie_even_when_globally_enabled(
-    client, tmp_path, monkeypatch
+    client, monkeypatch
 ):
     import json
     from contextlib import nullcontext
+    from shutil import copyfile
 
     from semantica_dataagent import knowledge, project_context, relationships, stages
-    from semantica_dataagent.canonical import ReadResult, Record
     from semantica_dataagent.db import Build, sessions
     from semantica_dataagent.ossie_source import OssieAdapter
     from semantica_dataagent.stage_contract import StageResult, StorageHandles
@@ -284,41 +284,40 @@ def test_document_project_build_never_runs_ossie_even_when_globally_enabled(
     warehouse_doc.parent.mkdir(parents=True)
     warehouse_doc.write_text("# Install\n\nRun the installer.\n", encoding="utf-8")
 
+    model_fixture = (
+        Path(__file__).parent
+        / "e2e"
+        / "fixtures"
+        / "issue_425"
+        / "ossie"
+        / "sales.yaml"
+    )
+    for root in (source, warehouse_source):
+        model = root / "ossie" / "sales.yaml"
+        model.parent.mkdir()
+        copyfile(model_fixture, model)
+
     calls = []
+    read_ossie = OssieAdapter.read
 
-    def fake_ossie_read(self, directory, parameters):
+    def record_ossie_read(self, directory, parameters):
         calls.append(parameters)
-        return ReadResult(
-            [
-                Record(
-                    "document",
-                    {"category": "ossie", "path": "sentinel.md"},
-                    "ossie/sentinel.md",
-                    "ossie/sentinel.md",
-                    (),
-                )
-            ],
-            {"ossie/sentinel.md": "0" * 64},
-        )
+        return read_ossie(self, directory, parameters)
 
-    monkeypatch.setattr(OssieAdapter, "read", fake_ossie_read)
+    monkeypatch.setattr(OssieAdapter, "read", record_ossie_read)
 
-    values = {
-        **project_context.current_project(project["id"]).values,
+    storage_settings = {
         "neo4j_uri": "bolt://localhost",
         "neo4j_user": "neo4j",
         "milvus_uri": "http://localhost",
         "embedding_model": "test",
         "embedding_url": "http://localhost",
     }
-    sources = {project["id"]: source, warehouse["id"]: warehouse_source}
 
     def fake_settings(project_id=None):
-        resolved = project_id or project["id"]
         return {
-            **values,
-            "_project_id": resolved,
-            "source_directory": str(sources[resolved]),
+            **project_context.current_project(project_id).values,
+            **storage_settings,
         }
 
     monkeypatch.setattr(knowledge, "settings", fake_settings)
@@ -361,14 +360,15 @@ def test_document_project_build_never_runs_ossie_even_when_globally_enabled(
     assert calls == []
     documents = {record.data["path"] for record in seen if record.kind == "document"}
     assert "install.md" in documents
-    assert "sentinel.md" not in documents
+    assert "sales.md" not in documents
     assert "knowledge/guide/install.md" in document_hashes
     assert not any(path.startswith("ossie/") for path in document_hashes)
 
     seen.clear()
     warehouse_hashes = run_build_for(warehouse["id"])
     assert calls == [{}]
-    assert "ossie/sentinel.md" in warehouse_hashes
+    assert "ossie/sales.yaml" in warehouse_hashes
+    assert "ossie/__derived__/ossie/sales.md" in warehouse_hashes
 
 
 def test_read_sources_derives_the_project_type_from_the_project_id(

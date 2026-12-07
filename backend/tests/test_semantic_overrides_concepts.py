@@ -665,14 +665,49 @@ def test_plain_comment_edit_cannot_discard_concepts(client, monkeypatch):  # noq
         },
     )
     assert created.status_code == 201, created.text
+    approval_url = f"/api/v1/corrections/{created.json()['id']}/approve"
+    params = {"project": project_id}
     response = c.post(
-        f"/api/v1/corrections/{created.json()['id']}/approve",
-        headers=headers,
-        params={"project": project_id},
-        json={"patch": "表注释"},
+        approval_url, headers=headers, params=params, json={"patch": "表注释"}
     )
     assert response.status_code == 422, response.text
     assert "Edited patch for a structured override" in response.text
+    tables = legacy_sections()["tables"]
+    tables["shop.orders"]["comment"] = "审批后的表注释"
+    approved = c.post(
+        approval_url,
+        headers=headers,
+        params=params,
+        json={"patch": yaml.safe_dump({"tables": tables}, allow_unicode=True)},
+    )
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["status"] == "approved"
+    assert approved.json()["structured_patch"]["tables"] == tables
+
+
+def test_legacy_comment_correction_accepts_a_text_edit(client, monkeypatch):  # noqa: F811
+    c, admin = client
+    headers = _headers(admin)
+    project_id, _ = _setup_override_project(c, headers, monkeypatch)
+    params = {"project": project_id}
+    created = c.post(
+        "/api/v1/corrections",
+        headers=headers,
+        params=params,
+        json={"target": "table:shop.orders", "reason": "更新表注释", "patch": "表注释"},
+    )
+    assert created.status_code == 201, created.text
+    approved = c.post(
+        f"/api/v1/corrections/{created.json()['id']}/approve",
+        headers=headers,
+        params=params,
+        json={"patch": "审批后的表注释"},
+    )
+    assert approved.status_code == 200, approved.text
+    assert (
+        approved.json()["structured_patch"]["tables"]["shop.orders"]["comment"]
+        == "审批后的表注释"
+    )
 
 
 def test_pending_table_override_does_not_hide_a_new_concept(source):
