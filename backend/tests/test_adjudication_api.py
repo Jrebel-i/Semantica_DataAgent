@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from override_fixtures import seed_override_entries
 from test_model_storage import FIELD, TABLE, write
 from test_semantic_overrides import client as semantic_override_client
 
@@ -35,9 +36,8 @@ def test_fact_ref_joins_published_build_conflict_and_repair(
             "fields": [{**FIELD, "catalog": "warehouse"}],
         },
     )
-    write(
+    seed_override_entries(
         tmp_path,
-        "overrides/semantic_overrides.yaml",
         {
             "version": 1,
             "fields": {"shop.orders.id": {**field_selector, "comment": "当前注释"}},

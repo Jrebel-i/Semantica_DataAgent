@@ -8,9 +8,9 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-import yaml
 from checks.issue_423 import _build
 from checks.issue_426 import _current_generation
+from checks.override_store import replace_overrides
 from neo4j import GraphDatabase
 
 from semantica_dataagent import discovery_doc_source, upload_extraction
@@ -62,25 +62,19 @@ def check_generated_upload_and_recovery(ctx):
         json.dumps([{"ref": "concept:issue-643-orders", "name": "订单"}]),
         encoding="utf-8",
     )
-    overrides = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
-    overrides.parent.mkdir(exist_ok=True)
-    overrides.write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "metrics": {
-                    "issue-643-count": {
-                        "name": "订单数量",
-                        "expression": "COUNT(id)",
-                        "dialect": "doris",
-                        "table": "shop.orders",
-                        "concept_ref": "issue-643-orders",
-                    }
-                },
-            },
-            allow_unicode=True,
-        ),
-        encoding="utf-8",
+    replace_overrides(
+        ctx.source_dir,
+        {
+            "metrics": {
+                "issue-643-count": {
+                    "name": "订单数量",
+                    "expression": "COUNT(id)",
+                    "dialect": "doris",
+                    "table": "shop.orders",
+                    "concept_ref": "issue-643-orders",
+                }
+            }
+        },
     )
     first = _build(ctx, "full")
     with GraphDatabase.driver(

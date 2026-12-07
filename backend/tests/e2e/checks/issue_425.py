@@ -4,6 +4,7 @@ import hashlib
 
 import yaml
 from checks.issue_423 import _build, _build_accounting
+from checks.override_store import has_overrides, replace_overrides
 
 OVERRIDDEN_CONCEPT = "concept:sales__orders"
 
@@ -14,9 +15,8 @@ def _ontology_refs(hashes):
 
 def check_ossie_ontology_incremental_build(ctx):
     model_path = ctx.source_dir / "ossie" / "sales.yaml"
-    override_path = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
     ctx.require(
-        model_path.is_file() and not override_path.exists(),
+        model_path.is_file() and not has_overrides(ctx.source_dir),
         "use a disposable copy of the issue_425 Ossie fixture without overrides",
     )
     original_model = model_path.read_bytes()
@@ -44,15 +44,10 @@ def check_ossie_ontology_incremental_build(ctx):
             f"wrong {kind} count: {ctx.build['counts']}",
         )
 
-    created_directory = not override_path.parent.exists()
-    override_path.parent.mkdir(exist_ok=True)
     try:
-        override_path.write_text(
-            yaml.safe_dump(
-                {"version": 1, "concepts": {"sales__orders": {"synonyms": ["交易"]}}},
-                allow_unicode=True,
-            ),
-            encoding="utf-8",
+        replace_overrides(
+            ctx.source_dir,
+            {"concepts": {"sales__orders": {"synonyms": ["交易"]}}},
         )
         edited = _build(ctx, "incremental")
         edited_hashes, affected = _build_accounting(ctx, edited["id"])
@@ -92,6 +87,4 @@ def check_ossie_ontology_incremental_build(ctx):
         }
     finally:
         model_path.write_bytes(original_model)
-        override_path.unlink(missing_ok=True)
-        if created_directory:
-            override_path.parent.rmdir()
+        replace_overrides(ctx.source_dir, {})

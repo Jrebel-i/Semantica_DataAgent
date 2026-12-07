@@ -15,6 +15,7 @@ import tempfile
 import zipfile
 import zlib
 from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -23,6 +24,10 @@ MAX_FILES = 1000
 MAX_PREVIEW_PATHS = 200
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 INSTANCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
+_OVERRIDE_MODEL_ROOT = PurePosixPath("model/overrides")
+_HELD_SOURCE_LOCKS: ContextVar[frozenset[Path]] = ContextVar(
+    "held_source_locks", default=frozenset()
+)
 
 
 def relative(value):
@@ -165,7 +170,15 @@ def repository(directory):
             if not (root / ".git").is_dir() or (root / ".git").is_symlink():
                 raise ValueError("Invalid source repository")
             recover_pulls(root)
-            yield root
+            from .revisions import recover_pending
+
+            recover_pending(root)
+            held = _HELD_SOURCE_LOCKS.get()
+            token = _HELD_SOURCE_LOCKS.set(held | {root})
+            try:
+                yield root
+            finally:
+                _HELD_SOURCE_LOCKS.reset(token)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
     finally:
@@ -186,7 +199,43 @@ def preview_repository(directory):
     lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        from .revisions import recover_pending
+
+        recover_pending(root)
+        held = _HELD_SOURCE_LOCKS.get()
+        token = _HELD_SOURCE_LOCKS.set(held | {root})
+        try:
+            yield root
+        finally:
+            _HELD_SOURCE_LOCKS.reset(token)
+    finally:
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        os.close(lock)
+
+
+@contextmanager
+def consistent_read(directory):
+    """Recover interrupted writes, then share-lock one stable repository snapshot."""
+    root = Path(directory).expanduser().resolve()
+    held = _HELD_SOURCE_LOCKS.get()
+    if root in held:
         yield root
+        return
+    if not root.is_dir():
+        yield root
+        return
+    lock = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        from .revisions import recover_pending
+
+        recover_pending(root)
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        token = _HELD_SOURCE_LOCKS.set(held | {root})
+        try:
+            yield root
+        finally:
+            _HELD_SOURCE_LOCKS.reset(token)
     finally:
         fcntl.flock(lock, fcntl.LOCK_UN)
         os.close(lock)
@@ -256,6 +305,168 @@ def _protect_revisions(root, target, paths, rollback_root, replace):
         raise ValueError("Upload and recovery cannot replace revision storage")
 
 
+def _inside_override_model(path: PurePosixPath) -> bool:
+    return path == _OVERRIDE_MODEL_ROOT or _OVERRIDE_MODEL_ROOT in path.parents
+
+
+def _overlaps_override_model(path: PurePosixPath) -> bool:
+    return _inside_override_model(path) or path in _OVERRIDE_MODEL_ROOT.parents
+
+
+def _override_upload_entries(files):
+    import yaml
+
+    from .canonical import validate_model_entry
+    from .semantic_overrides import (
+        normalize_override_document,
+        override_entry_data,
+        override_entry_path,
+    )
+
+    entries = {}
+    for name, raw in _upload_paths(files).items():
+        try:
+            parsed = yaml.safe_load(raw.decode("utf-8"))
+        except (UnicodeDecodeError, yaml.YAMLError) as exc:
+            raise ValueError(f"{name}: overrides must be UTF-8 YAML") from exc
+        if not isinstance(parsed, dict):
+            raise ValueError(  # noqa: TRY004 - upload validation is a client error
+                f"{name}: override upload must be a YAML mapping"
+            )
+        if "section" in parsed or "key" in parsed or "value" in parsed:
+            if not all(key in parsed for key in ("section", "key", "value")):
+                raise ValueError(f"{name}: incomplete override entry")
+            if parsed.get("deleted") is True:
+                raise ValueError(f"{name}: use replace to delete override entries")
+            section = str(parsed["section"])
+            key = str(parsed["key"])
+            document = normalize_override_document(
+                {"version": 1, section: {key: parsed["value"]}}
+            )
+            candidates = [(section, key, document[section][key])]
+        else:
+            document = normalize_override_document(parsed)
+            candidates = [
+                (section, key, value)
+                for section in ("tables", "fields", "relationships", "metrics", "concepts")
+                for key, value in document[section].items()
+            ]
+        for section, key, value in candidates:
+            path = override_entry_path(section, key)
+            data = override_entry_data(section, key, value)
+            validate_model_entry("overrides", data, path.as_posix())
+            if path in entries:
+                raise ValueError(f"{path}: duplicate override identity in upload")
+            entries[path] = data
+    return entries
+
+
+def _override_upload_document(root, files, *, replace, append_only):
+    from .semantic_overrides import (
+        _model_override_entries,
+        normalize_override_document,
+        plan_override_changes,
+        read_model_overrides,
+    )
+
+    uploaded = _override_upload_entries(files)
+    document, _ = read_model_overrides(root)
+    desired = normalize_override_document({} if replace else document)
+    for data in uploaded.values():
+        desired[data["section"]][data["key"]] = data["value"]
+    current = _model_override_entries(root)
+    if append_only:
+        for path in uploaded:
+            if path in current:
+                raise ValueError("Append-only uploads require new override entries")
+    changes = plan_override_changes(
+        root, desired, replace=replace, append_only=append_only
+    )
+    return desired, uploaded, current, changes
+
+
+def _override_upload_preview(root, files, *, replace, append_only):
+    _, uploaded, current, _ = _override_upload_document(
+        root, files, replace=replace, append_only=append_only
+    )
+    added, overwritten, unchanged = [], [], []
+    for path, data in sorted(uploaded.items()):
+        existing = current.get(path)
+        if existing is None or existing.get("deleted") is True:
+            added.append(path.as_posix())
+        elif existing == data:
+            unchanged.append(path.as_posix())
+        else:
+            overwritten.append(path.as_posix())
+    deleted = []
+    if replace:
+        deleted = sorted(
+            path.as_posix()
+            for path, entry in current.items()
+            if path not in uploaded and entry.get("deleted") is not True
+        )
+    result = {
+        "added": added,
+        "overwritten": overwritten,
+        "unchanged": unchanged,
+        "deleted": deleted,
+        "truncated": any(
+            len(items) > MAX_PREVIEW_PATHS
+            for items in (added, overwritten, unchanged, deleted)
+        ),
+        "counts": {
+            "added": len(added),
+            "overwritten": len(overwritten),
+            "unchanged": len(unchanged),
+            "deleted": len(deleted),
+        },
+    }
+    for key in ("added", "overwritten", "unchanged", "deleted"):
+        result[key] = result[key][:MAX_PREVIEW_PATHS]
+    return result
+
+
+def _override_upload(root, target, files, replace, author, category_root, append_only):
+    from .semantic_overrides import (
+        commit_override_changes,
+        write_override_document_locked,
+    )
+
+    if append_only and replace:
+        raise ValueError("Append-only uploads cannot replace files")
+    if git(root, "diff", "--cached", "--name-only"):
+        raise ValueError("Source repository has staged changes")
+    document, _uploaded, _, _ = _override_upload_document(
+        root, files, replace=replace, append_only=append_only
+    )
+    preview = _override_upload_preview(
+        root, files, replace=replace, append_only=append_only
+    )
+    message = _commit_message(
+        target,
+        category_root,
+        replace,
+        len(preview["added"]),
+        len(preview["overwritten"]),
+        len(preview["deleted"]),
+    )
+    written = write_override_document_locked(
+        root,
+        document,
+        owner="overrides_adapter",
+        commit_message=message,
+        replace=replace,
+        append_only=append_only,
+    )
+    return commit_override_changes(
+        root,
+        written,
+        message=message,
+        author=author,
+        allow_empty=True,
+    )
+
+
 def preview(
     root,
     target,
@@ -269,9 +480,23 @@ def preview(
     """Compare an upload with the source directory without modifying anything."""
     target = relative(target)
     delete_target = relative(delete_root) if delete_root else target
+    if target == _OVERRIDE_MODEL_ROOT:
+        if append_only and replace:
+            raise ValueError("Append-only uploads cannot replace files")
+        return _override_upload_preview(
+            root, files, replace=replace, append_only=append_only
+        )
+    if target.parts and target.parts[0] == "overrides":
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
+    if _inside_override_model(target) or (
+        replace and _overlaps_override_model(delete_target)
+    ):
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
     if replace and delete_target.parent != relative(category_root):
         raise ValueError("Replacement requires a knowledge category")
     paths = _upload_paths(files)
+    if any(_inside_override_model(target / path) for path in paths):
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
     _protect_revisions(root, target, paths, delete_target, replace)
     if append_only and replace:
         raise ValueError("Append-only uploads cannot replace files")
@@ -332,9 +557,29 @@ def upload(
         or author != author.strip()
     ):
         raise ValueError("Token name cannot be represented as a git author")
+    if target == _OVERRIDE_MODEL_ROOT:
+        if append_only and replace:
+            raise ValueError("Append-only uploads cannot replace files")
+        return _override_upload(
+            root,
+            target,
+            files,
+            replace,
+            author,
+            category_root,
+            append_only,
+        )
+    if target.parts and target.parts[0] == "overrides":
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
+    if _inside_override_model(target) or (
+        replace and _overlaps_override_model(delete_target)
+    ):
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
     if replace and delete_target.parent != relative(category_root):
         raise ValueError("Replacement requires a knowledge category")
     paths = _upload_paths(files)
+    if any(_inside_override_model(target / path) for path in paths):
+        raise ValueError("Semantic overrides must be uploaded to model/overrides")
     _protect_revisions(root, target, paths, delete_target, replace)
     if append_only and replace:
         raise ValueError("Append-only uploads cannot replace files")

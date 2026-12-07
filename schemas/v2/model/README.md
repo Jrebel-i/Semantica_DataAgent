@@ -11,7 +11,7 @@
 | `model/metrics/<category>/<name>.yaml` | `metric.ref` | `metric` 与 `variants`。主口径和各变体均使用现有指标定义 schema，各有独立 ref。 |
 | `model/concepts/<domain>.yaml` | 文件内的 `id` | `concepts` 保存本域概念及映射，概念各有独立 ref。 |
 | `model/knowledge/<category>/<topic>.yaml` | 文件内的 `id` | `rules` 保存带 ID 的规则、例外和示例。各条目投影为只读文档 `document:model/<topic-id>/<rule-id>.md`。 |
-| `model/overrides/<scope>.yaml` | 保留给 T9 | T3 拒绝读取此处的文件。 |
+| `model/overrides/<entry>.yaml` | 文件内的 `id` | 单条覆盖：`section`、`key`、`value`。条目独立使用 revision 链；构建时覆盖作为合并输入。 |
 
 例如，`model/concepts/commerce.yaml` 可以包含：
 
@@ -34,10 +34,11 @@ records 与源文件 SHA-256。派生规则文档有独立内容哈希和源文�
 
 ## Ownership
 
-`plugins.require_model_writer` 注册审批流（`approval`）与演化通道（`evolution`）
-对上述路径的写权限，供后续写入口调用。`canonical` 是 model 文件的源适配器。
-构建入口拒绝其他适配器对 model 路径的目录归属声明和文件来源声明。仓库写入
-入口与冻结守卫接线由 T9 和 T16 承接。
+`plugins.require_model_writer` 注册审批流（`approval`）、演化通道（`evolution`）
+与覆盖载入器（`overrides_adapter`）对上述路径的写权限，供后续写入口调用。
+`overrides_adapter` 只可写入 `model/overrides` 的 revision 链，不可写其他 model
+聚合。`canonical` 是 model 文件的源适配器。构建入口拒绝其他适配器对 model
+路径的目录归属声明和文件来源声明。仓库写入入口与冻结守卫接线由 T9 和 T16 承接。
 
 ## 属性来源和版本
 
@@ -72,8 +73,12 @@ records 与源文件 SHA-256。派生规则文档有独立内容哈希和源文�
 - `append` 和 `rollback` 要求传入调用者读取的 `expected_rev`。
   未版本化条目用 `None` 开启链。预期链头已变化时抛出
   `RevisionConflict`（HTTP 409）。回滚复制目标的完整内容，并将当前链头
-  作为前驱。owner 使用 `approval` 或 `evolution`，登记在
-  `plugins.MODEL_REVISION_WRITERS`。
+  作为前驱。owner 使用 `approval`、`evolution` 或仅限覆盖载体的
+  `overrides_adapter`，登记在 `plugins.MODEL_REVISION_WRITERS`。
+- `append_many_locked` 在调用方已持有源目录锁时批量写多条链。写对象与链头前
+  先落 `.git/dataagent-revision-batch.json`；失败立即回滚，进程中断后下次进入
+  `source_directory.repository()` 时按 journal 判断提交是否发生并完成或回滚。
+  覆盖替换产生的 tombstone 仍是正常 revision，历史读取不去除已提交版本。
 - 已有聚合的 L0a/L0b 推断输入由原来源维护。revision 写入口校验这些输入
   保持一致。通用上传保护 revision 对象和链头，以及会递归恢复这些文件
   的上传目标。普通聚合可上传到 `model/datasets` 等子目录。

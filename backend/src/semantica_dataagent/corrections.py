@@ -83,6 +83,7 @@ from .semantic_overrides import (
     _SchemaIndex,
     approval_definition,
     bind_override_review,
+    commit_override_changes,
     dtb_metric_baselines,
     dump_overrides_yaml,
     legacy_target_to_patch,
@@ -91,11 +92,12 @@ from .semantic_overrides import (
     migrate_legacy_metadata_overrides,
     normalize_override_document,
     normalize_structured_patch,
-    override_file_path,
+    override_snapshot,
     run_l1_gate,
     strip_review_metadata,
     validate_markdown_relpath,
     validate_review_metadata,
+    write_override_document_locked,
 )
 from .source_directory import git, relative, repository, safe
 
@@ -1108,10 +1110,7 @@ def propose_in_project(
         raise ValueError("Structured overrides require a configured source_directory")
     if resolved_kind != "document" and project.source_directory_value:
         src_root = Path(project.source_directory_value)
-        yaml_path = safe(src_root, relative(OVERRIDE_RELATIVE_PATH))
-        override_original = (
-            yaml_path.read_text(encoding="utf-8") if yaml_path.is_file() else ""
-        )
+        override_original = override_snapshot(src_root)
         base_doc = _parse_override_snapshot(override_original, "当前语义覆盖")
         if parsed_patch is not None:
             original = override_original
@@ -1211,7 +1210,7 @@ def propose_in_project(
                     (
                         part_target,
                         ValueError(
-                            "Correction does not change semantic_overrides.yaml"
+                            "Correction does not change model/overrides"
                         ),
                     )
                 )
@@ -1973,6 +1972,56 @@ def _rollback_applying_row(proposal_id: str) -> None:
         row.reviewer_name = None
 
 
+def _apply_commit(root: Path, message: str) -> str | None:
+    try:
+        commits = (
+            git(
+                root,
+                "log",
+                "--all",
+                "--format=%H",
+                "--fixed-strings",
+                "--grep",
+                message,
+            )
+            .decode()
+            .splitlines()
+        )
+    except ValueError:
+        return None
+    matches = [
+        sha
+        for sha in commits
+        if git(root, "show", "-s", "--format=%B", sha).decode().rstrip()
+        == message.rstrip()
+    ]
+    if len(matches) > 1:
+        raise ValueError("Multiple commits for one correction")
+    return matches[0] if matches else None
+
+
+def _recover_override_applying(
+    root: Path,
+    proposal_id: str,
+    before_content: str,
+    after_content: str,
+    message: str,
+) -> None:
+    matched = _apply_commit(root, message)
+    if matched is not None:
+        _remove_journal(root, proposal_id)
+        _finalize(proposal_id, matched)
+        return
+    current = override_snapshot(root)
+    if current == before_content:
+        _remove_journal(root, proposal_id)
+        _rollback_applying_row(proposal_id)
+        return
+    if current == after_content:
+        raise ValueError("Override revisions changed without a correction commit")
+    raise ValueError("Semantic overrides changed during correction recovery")
+
+
 @dataclass(frozen=True)
 class _ApplyingSnapshot:
     id: str
@@ -2013,6 +2062,16 @@ def _recover_git_applying_row(row_snapshot: _ApplyingSnapshot) -> None:
                 if is_human
                 else f"Auto-apply correction {proposal_id}"
             )
+
+        if target_kind == "override":
+            _recover_override_applying(
+                root,
+                proposal_id,
+                before_content,
+                after_content,
+                message,
+            )
+            return
 
         path = safe(root, relative(source_path))
         try:
@@ -2273,8 +2332,7 @@ def merge_into_pending_proposal(
                 "Structured overrides require a configured source_directory"
             )
         root = Path(src_dir)
-        yaml_path = override_file_path(root)
-        original = yaml_path.read_text(encoding="utf-8") if yaml_path.is_file() else ""
+        original = override_snapshot(root)
         current, _ = load_overrides_file(root)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         raise ValueError(f"无法读取提案 {proposal_id} 或当前语义覆盖：{exc}") from exc
@@ -2290,7 +2348,7 @@ def merge_into_pending_proposal(
         merged_yaml = dump_overrides_yaml(merge_overrides_doc(current, merged))
         diff = _unified_diff(OVERRIDE_RELATIVE_PATH, original, merged_yaml)
         if not diff:
-            raise ValueError("Correction does not change semantic_overrides.yaml")
+            raise ValueError("Correction does not change model/overrides")
         report = run_l1_gate(
             target=target,
             patch=patch,
@@ -2727,6 +2785,7 @@ def _apply_proposal(
         batch_id = row.batch_id
 
     attempted_write = False
+    written_override = None
     try:
         published = _published_concepts(row_project_id) if auto_apply else None
         schema = None
@@ -2736,12 +2795,20 @@ def _apply_proposal(
                 row_project_id, effective_structured, prior_doc, published
             )
         with repository(src_dir) as root:
-            path = safe(root, relative(src_path))
+            is_override = row_kind == "override"
+            path = None if is_override else safe(root, relative(src_path))
             if git(root, "diff", "--cached", "--name-only"):
                 raise ValueError("Source repository has staged changes")
 
-            before_existed = path.is_file()
-            before_content = path.read_text(encoding="utf-8") if before_existed else ""
+            if is_override:
+                before_existed = True
+                before_content = override_snapshot(root)
+            else:
+                assert path is not None
+                before_existed = path.is_file()
+                before_content = (
+                    path.read_text(encoding="utf-8") if before_existed else ""
+                )
             base_doc = (
                 _parse_override_snapshot(before_content, "当前语义覆盖")
                 if effective_structured is not None
@@ -2836,7 +2903,7 @@ def _apply_proposal(
                     )
                 ):
                     raise ValueError(
-                        "Correction does not change semantic_overrides.yaml"
+                        "Correction does not change model/overrides"
                     )
                 row.original = before_content
                 row.patch = new_content
@@ -2857,22 +2924,44 @@ def _apply_proposal(
                     new_content,
                     is_new_file=not before_existed,
                 )
-                _write_journal(
+                if is_override:
+                    attempted_write = True
+                    written_override = write_override_document_locked(
+                        root,
+                        merged_doc,
+                        owner="approval",
+                        commit_message=commit_message,
+                        replace=False,
+                    )
+                    if not written_override:
+                        raise ValueError(
+                            "Correction does not change model/overrides"
+                        )
+                else:
+                    _write_journal(
+                        root,
+                        proposal_id,
+                        {
+                            "proposal_id": proposal_id,
+                            "batch_id": batch_id,
+                            "source_path": src_path,
+                            "before_existed": before_existed,
+                            "before_content": before_content,
+                            "after_content": new_content,
+                            "commit_message": commit_message,
+                            "author_name": author_name,
+                        },
+                    )
+                    attempted_write = True
+                    _atomic_write(path, new_content)
+            if is_override:
+                sha = commit_override_changes(
                     root,
-                    proposal_id,
-                    {
-                        "proposal_id": proposal_id,
-                        "batch_id": batch_id,
-                        "source_path": src_path,
-                        "before_existed": before_existed,
-                        "before_content": before_content,
-                        "after_content": new_content,
-                        "commit_message": commit_message,
-                        "author_name": author_name,
-                    },
+                    written_override,
+                    message=commit_message,
+                    author=author_name,
                 )
-                attempted_write = True
-                _atomic_write(path, new_content)
+                return _finalize(proposal_id, sha)
             git(root, "add", "--", src_path)
             git(
                 root,
@@ -3184,6 +3273,7 @@ def _build_structured_revert_plan(
     *,
     proposal_id: str,
     project_id: str,
+    target_kind: str,
     structured_patch: str,
     original: str,
     applied: str,
@@ -3196,13 +3286,18 @@ def _build_structured_revert_plan(
         raise ValueError(f"提案的 structured_patch 无法解析：{exc}") from exc
     original_doc = _parse_override_snapshot(original, "提案前 YAML ")
     applied_doc = _parse_override_snapshot(applied, "提案后 YAML ")
-    path = safe(root, relative(source_path))
-    before_existed = path.is_file()
-    if before_existed:
+    is_override = target_kind == "override" or source_path == OVERRIDE_RELATIVE_PATH
+    path = None if is_override else safe(root, relative(source_path))
+    if is_override:
+        before_existed = True
+        before_content = override_snapshot(root)
+    elif path.is_file():
+        before_existed = True
         before_content = path.read_text(encoding="utf-8")
     elif path.exists():
         raise ValueError("语义覆盖目标不是普通文件")
     else:
+        before_existed = False
         before_content = ""
     current_doc = _parse_override_snapshot(before_content, "当前 YAML ")
 
@@ -3250,11 +3345,12 @@ def _build_structured_revert_plan(
         else:
             entries[key] = copy.deepcopy(before)
     after_content = dump_overrides_yaml(reverse_doc)
-    delete_file = not original.strip() and not any(
+    delete_file = (not is_override) and not original.strip() and not any(
         reverse_doc[section] for section in reverse_doc if section != "version"
     )
     return {
         "mode": "structured",
+        "override": is_override,
         "source_path": source_path,
         "before_existed": before_existed,
         "before_content": before_content,
@@ -3451,6 +3547,20 @@ def _recover_git_reverting_row(snap: _RevertingSnapshot) -> None:
             source_path = str(journal.get("source_path") or "") if journal else ""
             if not source_path:
                 raise ValueError("Structured revert journal has no target file")
+            if journal and (
+                journal.get("override") is True
+                or source_path == OVERRIDE_RELATIVE_PATH
+            ):
+                current = override_snapshot(root)
+                if current == str(journal.get("before_content") or ""):
+                    _remove_revert_journal(root, snap.id)
+                    _restore_reverting_row(snap.id, prior_status)
+                    return
+                if current == str(journal.get("after_content") or ""):
+                    raise ValueError(
+                        "Structured override revert changed without a commit"
+                    )
+                raise ValueError("Semantic overrides changed during revert recovery")
             written_sha = _recover_structured_revert_write(root, journal, source_path)
             if written_sha:
                 _finalize_revert(snap.id, written_sha, actor_name, mode="structured")
@@ -3516,6 +3626,7 @@ def revert(
         commit_sha = row.commit_sha
         source_dir = row.source_directory
         source_path = row.source_path
+        target_kind = row.target_kind
         structured_patch = row.structured_patch
         original_snapshot = row.original
         applied_snapshot = row.patch
@@ -3539,6 +3650,7 @@ def revert(
                     root,
                     proposal_id=proposal_id,
                     project_id=project_id,
+                    target_kind=target_kind,
                     structured_patch=structured_patch,
                     original=original_snapshot,
                     applied=applied_snapshot,
@@ -3558,6 +3670,27 @@ def revert(
                     },
                 )
                 attempted_revert = True
+                if plan.get("override"):
+                    apply_doc = _parse_override_snapshot(
+                        plan["after_content"], "回滚后语义覆盖"
+                    )
+                    written = write_override_document_locked(
+                        root,
+                        apply_doc,
+                        owner="approval",
+                        commit_message=plan["commit_message"],
+                        replace=True,
+                    )
+                    revert_sha = commit_override_changes(
+                        root,
+                        written,
+                        message=plan["commit_message"],
+                        author=actor_name,
+                        allow_empty=True,
+                    )
+                    return _finalize_revert(
+                        proposal_id, revert_sha, actor_name, mode="structured"
+                    )
                 path = safe(root, relative(source_path))
                 if plan.get("delete_file"):
                     if path.exists():

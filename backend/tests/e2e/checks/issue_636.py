@@ -5,8 +5,9 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 
-import yaml
 from checks.issue_423 import _build
+from checks.override_store import replace_overrides
+
 from semantica_dataagent import (
     discovery_runner,
     evolution_runner,
@@ -52,24 +53,17 @@ def check_document_reconciliation(ctx):
         ),
         encoding="utf-8",
     )
-    overrides = ctx.source_dir / "overrides" / "semantic_overrides.yaml"
-    assert not overrides.exists()
-    overrides.parent.mkdir(exist_ok=True)
-    overrides.write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "metrics": {"issue-636-count": METRIC},
-                "concepts": {
-                    "issue-636-obsolete": {
-                        "name": "历史废弃概念",
-                        "references": [DOC],
-                    }
-                },
+    replace_overrides(
+        ctx.source_dir,
+        {
+            "metrics": {"issue-636-count": METRIC},
+            "concepts": {
+                "issue-636-obsolete": {
+                    "name": "历史废弃概念",
+                    "references": [DOC],
+                }
             },
-            allow_unicode=True,
-        ),
-        encoding="utf-8",
+        },
     )
     _build(ctx, "full")
 

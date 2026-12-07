@@ -1036,10 +1036,9 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     assert approved["commit_sha"]
     assert approved["gate_report"]["discovery_evidence"]["overlap_ratio"] == 0.95
 
-    override_file = source_dir / "overrides" / "semantic_overrides.yaml"
-    assert override_file.is_file()
-    loaded_yaml = yaml.safe_load(override_file.read_text(encoding="utf-8"))
-    assert rel_key in loaded_yaml["relationships"]
+    from semantica_dataagent.semantic_overrides import load_overrides_file
+
+    assert rel_key in load_overrides_file(source_dir)[0]["relationships"]
 
     # Overlay overrides onto canonical records and verify find_join_path & validate_sql!
     base_records = [
@@ -1087,7 +1086,7 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     )
     assert val["status"] == "pass", val
 
-    # Git revert cleanly rolls back semantic_overrides.yaml
+    # Git revert cleanly rolls back the override revision
     revert_resp = client.post(
         f"/api/v1/corrections/{rel_prop['id']}/revert",
         headers=_headers(admin_token),
@@ -1096,7 +1095,7 @@ def test_e2e_discovery_run_forced_pending_zero_leak_approve_join_and_revert(
     reverted = revert_resp.json()
     assert reverted["status"] == "reverted"
     assert reverted["revert_commit_sha"]
-    assert not override_file.exists()
+    assert rel_key not in load_overrides_file(source_dir)[0]["relationships"]
 
     # Re-running discovery deduplicates still-pending metric & document proposals
     start2 = client.post(
@@ -3654,12 +3653,13 @@ print(len(claimed))
 
 
 def test_discovery_schedule_failed_insert_rolls_back_slot(discovery_schedule_db):
+    from sqlalchemy import text
+
     from semantica_dataagent.db import DiscoveryRun, ProjectDiscoveryConfig, sessions
     from semantica_dataagent.discovery_runner import (
         DiscoveryConflictError,
         create_discovery_run,
     )
-    from sqlalchemy import text
 
     with sessions().begin() as db:
         db.execute(
@@ -4321,12 +4321,20 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
         before["status"] = "applying"
 
     if scenario == "merge":
-        override = env[4] / "overrides" / "semantic_overrides.yaml"
-        override.parent.mkdir(exist_ok=True)
-        override.write_text(
-            "version: 1\ntables:\n  shop.dim_city:\n    database: shop\n"
-            "    name: dim_city\n    comment: 已发布的城市维表\n",
-            encoding="utf-8",
+        from override_fixtures import seed_override_entries
+
+        seed_override_entries(
+            env[4],
+            {
+                "version": 1,
+                "tables": {
+                    "shop.dim_city": {
+                        "database": "shop",
+                        "name": "dim_city",
+                        "comment": "已发布的城市维表",
+                    }
+                },
+            },
         )
 
     second = run(
@@ -4467,8 +4475,9 @@ def test_discovery_merges_override_coverage(env, monkeypatch, scenario):
         )
         assert approval.status_code == 200, approval.text
         assert approval.json()["status"] == "approved"
-        override = env[4] / "overrides" / "semantic_overrides.yaml"
-        assert field_key in override.read_text(encoding="utf-8")
+        from semantica_dataagent.semantic_overrides import load_overrides_file
+
+        assert field_key in load_overrides_file(env[4])[0]["fields"]
         return
 
     assert after == before
@@ -4589,7 +4598,7 @@ def test_discovery_concept_kind_and_referenced_tables_units():
         return SynthesizedProposal(
             target=target,
             target_kind=kind,
-            resolved_path="overrides/semantic_overrides.yaml",
+            resolved_path="model/overrides",
             is_new_file=False,
             patch="",
             structured_patch=patch,
@@ -4728,24 +4737,21 @@ def test_discovery_applies_new_concepts_and_queues_updates_for_review(
         slug, description="本次归纳的新定义" if existing_concept else "订单成交金额"
     )
     if existing_concept:
-        override = source_dir / "overrides" / "semantic_overrides.yaml"
-        override.parent.mkdir(parents=True, exist_ok=True)
-        override.write_text(
-            yaml.safe_dump(
-                {
-                    "version": 1,
-                    "concepts": {
-                        slug: {
-                            "name": "订单成交金额",
-                            "description": "旧定义",
-                            "synonyms": ["GMV"],
-                            "maps_to": [{"ref": "field:shop.dwd_orders.amount"}],
-                        }
-                    },
+        from override_fixtures import seed_override_entries
+
+        seed_override_entries(
+            source_dir,
+            {
+                "version": 1,
+                "concepts": {
+                    slug: {
+                        "name": "订单成交金额",
+                        "description": "旧定义",
+                        "synonyms": ["GMV"],
+                        "maps_to": [{"ref": "field:shop.dwd_orders.amount"}],
+                    }
                 },
-                allow_unicode=True,
-            ),
-            encoding="utf-8",
+            },
         )
 
     detail = _run_concept_discovery(
@@ -5426,7 +5432,12 @@ def test_discovery_document_drafts_enter_pending_with_chunk_evidence(
         assert patches["concept:created-orders"]["concepts"]["created-orders"][
             "references"
         ] == [_DOC_REF]
-    assert not (env[-1] / "overrides/semantic_overrides.yaml").exists()
+    from semantica_dataagent.semantic_overrides import load_overrides_file
+
+    assert not any(
+        load_overrides_file(env[-1])[0][section]
+        for section in ("tables", "fields", "relationships", "metrics", "concepts")
+    )
 
 
 @pytest.mark.parametrize(
@@ -5475,11 +5486,9 @@ def test_document_discovery_rejects_invalid_metric(document_discovery, changes, 
 
 
 def test_document_discovery_deduplicates_pending_rejection_and_yaml(document_discovery):
+    from override_fixtures import seed_override_entries
+
     from semantica_dataagent.db import CorrectionProposal, sessions
-    from semantica_dataagent.semantic_overrides import (
-        dump_overrides_yaml,
-        override_file_path,
-    )
 
     env, rows = document_discovery
 
@@ -5505,24 +5514,21 @@ def test_document_discovery_deduplicates_pending_rejection_and_yaml(document_dis
     assert changed["proposals_created"] == 2
     assert changed["duplicates_skipped"] == 0
 
-    file = override_file_path(env[-1])
-    file.parent.mkdir()
-    file.write_text(
-        dump_overrides_yaml(
-            {
-                "metrics": {"order_count": _DOC_METRIC},
-                "concepts": {
-                    "created-orders": {"name": "已创建订单", "references": [_DOC_REF]}
-                },
-            }
-        ),
-        encoding="utf-8",
+    seed_override_entries(
+        env[-1],
+        {
+            "version": 1,
+            "metrics": {"order_count": _DOC_METRIC},
+            "concepts": {
+                "created-orders": {"name": "已创建订单", "references": [_DOC_REF]}
+            },
+        },
     )
     after_yaml = _run_document_discovery(env, synthesize)
     assert after_yaml["proposals_created"] == 0
     assert after_yaml["duplicates_skipped"] == 2
     assert all(
-        "semantic_overrides.yaml" in item["reason"] for item in after_yaml["candidates"]
+        "model/overrides" in item["reason"] for item in after_yaml["candidates"]
     )
 
 
@@ -5961,7 +5967,6 @@ def test_document_discovery_reports_source_failures(
     document_discovery, monkeypatch, failure
 ):
     from semantica_dataagent import knowledge, knowledge_synthesizer
-    from semantica_dataagent.semantic_overrides import override_file_path
 
     env, rows = document_discovery
     if failure == "graph":
@@ -5971,8 +5976,8 @@ def test_document_discovery_reports_source_failures(
 
         monkeypatch.setattr(knowledge, "read_graph", unavailable)
     if failure == "yaml":
-        file = override_file_path(env[-1])
-        file.parent.mkdir()
+        file = env[-1] / "model" / "overrides" / "invalid.yaml"
+        file.parent.mkdir(parents=True, exist_ok=True)
         file.write_text("concepts: [", encoding="utf-8")
 
     calls = []

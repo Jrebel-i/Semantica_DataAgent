@@ -18,10 +18,9 @@ from harness import CheckContext
 from semantica_dataagent import agent_runner, discovery_executor, knowledge
 from semantica_dataagent.agent_types import DONE, AgentEvent
 from semantica_dataagent.semantic_overrides import (
-    OVERRIDE_RELATIVE_PATH,
     load_overrides_file,
+    read_model_overrides_at,
 )
-from semantica_dataagent.source_directory import git
 
 PROJECT = {"project": "default"}
 CORRECTIONS = "/api/v1/corrections"
@@ -230,11 +229,10 @@ def check_approved_discovery_concept_build(ctx: CheckContext) -> dict[str, Any]:
     proposal_id = run["proposal_ids"][0]
     commit = _approve(ctx, proposal_id)
     build = _wait_for_proposal_build(ctx, proposal_id, "succeeded")
-    override_path = ctx.source_dir / OVERRIDE_RELATIVE_PATH
+    historical = read_model_overrides_at(ctx.source_dir, commit)
     ctx.require(
-        git(ctx.source_dir, "show", f"{commit}:{OVERRIDE_RELATIVE_PATH}")
-        == override_path.read_bytes(),
-        f"批准提交 {commit} 缺少当前覆盖层: {ref}",
+        slug in historical["concepts"],
+        f"批准提交 {commit} 缺少条目 revision: {ref}",
     )
     overrides, _ = load_overrides_file(ctx.source_dir)
     ctx.require(slug in overrides["concepts"], f"批准未写入覆盖层: {ref}")

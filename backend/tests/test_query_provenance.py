@@ -36,6 +36,7 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
     from hashlib import sha256
 
     import yaml
+    from override_fixtures import seed_override_entries
     from test_auto_build import configure_upload_window, upload
     from test_entity_incremental_build import (
         _InMemoryGraph,
@@ -51,6 +52,8 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
         knowledge,
         knowledge_synthesizer,
         query_api,
+        revisions,
+        semantic_overrides,
         upload_extraction,
     )
     from semantica_dataagent.db import (
@@ -63,7 +66,6 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
     )
     from semantica_dataagent.semantic_overrides import (
         OVERRIDE_RELATIVE_PATH,
-        dump_overrides_yaml,
         load_overrides_file,
     )
     from semantica_dataagent.source_directory import git
@@ -140,6 +142,9 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
             return {"success": True, "records": rows}
 
     root = tmp_path / "sources"
+    override_head = revisions.head_path(
+        semantic_overrides.override_entry_path("metrics", "order-total")
+    ).as_posix()
     c, auth = _start(tmp_path, monkeypatch)
     graph = ProvenanceGraph()
     settings = _wire_stores(monkeypatch, root, graph, _InMemoryVectors())
@@ -152,10 +157,7 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
             name="total", expression={"sql": "total"}
         )
         (root / "ossie" / "sales.yaml").write_text(yaml.safe_dump(model))
-        (root / OVERRIDE_RELATIVE_PATH).parent.mkdir()
-        (root / OVERRIDE_RELATIVE_PATH).write_text(
-            dump_overrides_yaml({"concepts": {"order": {"name": "Order"}}})
-        )
+        seed_override_entries(root, {"concepts": {"order": {"name": "Order"}}})
         response = upload(c, auth, "default", "definitions.md", document)
         assert response.status_code == 200, response.text
         upload_commit = response.json()["commit"]
@@ -247,7 +249,7 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
         assert response.status_code == 200, response.text
         snapshot = response.json()["plan_bindings"][0]["metric_version_snapshot"]
         assert snapshot["source_type"] == "override"
-        assert snapshot["paths"] == [OVERRIDE_RELATIVE_PATH]
+        assert snapshot["paths"] == [OVERRIDE_RELATIVE_PATH, override_head]
         assert snapshot["origin_proposal"]["id"] == proposal_id
         approved = snapshot["origin_proposal"]["approval"]
         assert approved["origin"] == "human"
@@ -289,9 +291,7 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
         overrides["metrics"][SEMANTIC_ORDERS_REF.removeprefix("metric:")] = (
             changed_metric
         )
-        (root / OVERRIDE_RELATIVE_PATH).write_text(dump_overrides_yaml(overrides))
-        git(root, "add", OVERRIDE_RELATIVE_PATH)
-        git(root, "commit", "-m", "Change metric calculation", author="Test")
+        seed_override_entries(root, overrides, commit=True, author="Test")
         updated = _run_build(settings, "incremental")
         assert updated["status"] == "succeeded", updated
         (new_metric,) = [
@@ -343,7 +343,7 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
         assert current["expression"] == "MAX(total)"
         assert current["filters"] == ["total > 0"]
         assert "全局指标" in current["grain_json"]
-        assert current["paths"] == [OVERRIDE_RELATIVE_PATH]
+        assert current["paths"] == [OVERRIDE_RELATIVE_PATH, override_head]
         assert current["version"] != old["version"]
         with sessions()() as db:
             stored = db.get(QueryPlanBinding, (retry_id, SEMANTIC_ORDERS_REF))
@@ -359,13 +359,13 @@ def test_uploaded_markdown_approval_reaches_query_provenance(tmp_path, monkeypat
 def test_ossie_and_manual_override_without_proposals(
     client, published, tmp_path, monkeypatch
 ):
+    from override_fixtures import seed_override_entries_locked
     from test_upload_extraction import _publish
 
-    from semantica_dataagent import knowledge
+    from semantica_dataagent import knowledge, revisions, semantic_overrides
     from semantica_dataagent.db import QueryPlanBinding, sessions
     from semantica_dataagent.semantic_overrides import (
         OVERRIDE_RELATIVE_PATH,
-        dump_overrides_yaml,
     )
     from semantica_dataagent.source_directory import git, repository
 
@@ -381,31 +381,39 @@ def test_ossie_and_manual_override_without_proposals(
         ossie_path = "ossie/model.yaml"
         (root / ossie_path).parent.mkdir()
         (root / ossie_path).write_text("name: Sales\n")
-        (root / OVERRIDE_RELATIVE_PATH).parent.mkdir()
-        (root / OVERRIDE_RELATIVE_PATH).write_text(
-            dump_overrides_yaml(
-                {
-                    "metrics": {
-                        "order-total": {
-                            "expression": "SUM(total)",
-                            "dialect": "doris",
-                            "concept_ref": "orders",
-                            "name": "Order total",
-                        }
+        seed_override_entries_locked(
+            root,
+            {
+                "metrics": {
+                    "order-total": {
+                        "expression": "SUM(total)",
+                        "dialect": "doris",
+                        "concept_ref": "orders",
+                        "name": "Order total",
                     }
                 }
-            )
+            },
+            commit_message="Import sources",
         )
         git(root, "add", ".")
         git(root, "commit", "-m", "Import sources", author="Test")
+        revisions.complete_batch(root)
     _publish(root, 1)
     commit = git(root, "rev-parse", "HEAD").decode().strip()
     graph_rows = []
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "execute", lambda *_: graph_rows)
-    for source, source_type, path in [
-        ("ossie", "ossie", ossie_path),
-        ("overrides", "override", OVERRIDE_RELATIVE_PATH),
+    override_head = revisions.head_path(
+        semantic_overrides.override_entry_path("metrics", "order-total")
+    ).as_posix()
+    for source, source_type, path, expected_paths in [
+        ("ossie", "ossie", ossie_path, [ossie_path]),
+        (
+            "overrides",
+            "override",
+            OVERRIDE_RELATIVE_PATH,
+            [OVERRIDE_RELATIVE_PATH, override_head],
+        ),
     ]:
         graph_rows[:] = [
             {
@@ -435,7 +443,7 @@ def test_ossie_and_manual_override_without_proposals(
         assert snapshot["origin_note"] == "无提案来源"
         assert snapshot["build"]["git_commit"] == {
             "sha": commit,
-            "paths": [path],
+            "paths": expected_paths,
             "source_change_sha": commit,
             "md_section": None,
         }

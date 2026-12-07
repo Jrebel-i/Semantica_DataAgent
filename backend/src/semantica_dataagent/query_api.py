@@ -77,7 +77,9 @@ from .proposal_suppression import trigger_evidence
 from .semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
     normalize_override_document,
+    override_entry_path,
     override_metric_ref,
+    read_model_overrides_at,
 )
 from .source_directory import git
 from .table_catalog import (
@@ -2105,28 +2107,35 @@ def _provenance_bindings(db, project_id, saved_plan, bindings):
         source_hashes = {}
 
     @cache
-    def committed_source(path):
+    def committed_source(path, *, revision=False):
         data = git(root, "show", f"{build.source_commit}:{path}")
+        if revision:
+            return path in source_hashes
         return hashlib.sha256(data).hexdigest() == source_hashes.get(path)
 
     @cache
     def override_metrics(commit):
-        return normalize_override_document(
-            yaml.safe_load(git(root, "show", f"{commit}:{OVERRIDE_RELATIVE_PATH}"))
-        )["metrics"]
+        return read_model_overrides_at(root, commit)["metrics"]
+
+    def override_head_path(binding):
+        from .revisions import head_path
+
+        slug = binding.metric_ref.removeprefix("metric:")
+        return head_path(override_entry_path("metrics", slug)).as_posix()
 
     def source_change(binding, source_type, paths):
         if not (build and build.source_commit and root and (root / ".git").is_dir()):
             return None
         try:
             if source_type == "override":
-                if not committed_source(OVERRIDE_RELATIVE_PATH):
-                    return None
                 slug = binding.metric_ref.removeprefix("metric:")
+                path = override_head_path(binding)
+                if not committed_source(path, revision=True):
+                    return None
                 entry = override_metrics(build.source_commit).get(slug)
                 if entry is None:
                     return None
-                history = path_history(OVERRIDE_RELATIVE_PATH)
+                history = path_history(path)
                 for newer, older in pairwise(history):
                     if override_metrics(older).get(slug) != entry:
                         return newer
@@ -2156,8 +2165,8 @@ def _provenance_bindings(db, project_id, saved_plan, bindings):
             "canonical" if source.get("source") or source.get("paths") else "unknown",
         )
         paths = source.get("paths", [])
-        if source_type == "override" and OVERRIDE_RELATIVE_PATH not in paths:
-            paths = sorted([*paths, OVERRIDE_RELATIVE_PATH])
+        if source_type == "override":
+            paths = sorted({*paths, override_head_path(binding)})
         change_sha = source_change(binding, source_type, paths)
         proposal = _origin_proposal(
             db, project_id, binding, source_type, paths, change_sha

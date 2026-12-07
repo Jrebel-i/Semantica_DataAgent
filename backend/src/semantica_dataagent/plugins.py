@@ -16,7 +16,7 @@ MODEL_SOURCE_ADAPTER = "canonical"
 OSSIE_MODEL_ROOT = Path(MODEL_ROOT, "knowledge", "ossie")
 OSSIE_MODEL_WRITER = "ossie_adapter"
 MODEL_WRITERS = frozenset({"approval", "evolution", OSSIE_MODEL_WRITER})
-MODEL_REVISION_WRITERS = frozenset({"approval", "evolution"})
+MODEL_REVISION_WRITERS = frozenset({"approval", "evolution", "overrides_adapter"})
 
 
 def _is_ossie_model_file(path: Path) -> bool:
@@ -27,8 +27,14 @@ def require_model_writer(path: Path, writer: str, *, revision: bool = False) -> 
     """Check the ownership contract before a model writer stages a change."""
     model_file_kind(path)
     owners = MODEL_REVISION_WRITERS if revision else MODEL_WRITERS
-    if writer not in owners or (
-        not revision and writer == OSSIE_MODEL_WRITER and not _is_ossie_model_file(path)
+    if (
+        writer not in owners
+        or (
+            not revision
+            and writer == OSSIE_MODEL_WRITER
+            and not _is_ossie_model_file(path)
+        )
+        or (writer == "overrides_adapter" and path.parts[1] != "overrides")
     ):
         raise ValueError(f"{path}: {writer!r} has no model write ownership")
 

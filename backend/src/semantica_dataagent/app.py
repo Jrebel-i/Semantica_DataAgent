@@ -123,12 +123,16 @@ async def lifespan(application):
         recover_interrupted_discovery_runs,
     )
     from .evolution_runner import recover_interrupted_evolution_runs
-    from .semantic_overrides import migrate_legacy_metadata_overrides
+    from .semantic_overrides import (
+        migrate_legacy_metadata_overrides,
+        migrate_legacy_override_files,
+    )
 
     await asyncio.to_thread(recover_applying)
     await asyncio.to_thread(recover_reverting)
     await asyncio.to_thread(recover_interrupted_evolution_runs)
     await asyncio.to_thread(recover_interrupted_discovery_runs)
+    await asyncio.to_thread(migrate_legacy_override_files)
     await asyncio.to_thread(migrate_legacy_metadata_overrides)
     from .pull_service import recover_pulls
 

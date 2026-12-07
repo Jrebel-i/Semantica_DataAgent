@@ -241,7 +241,7 @@ def test_duplicate_fields_and_field_outside_root(tmp_path):
     ("name", "data", "message"),
     [
         ("model/datasets/orders.yaml", {}, "invalid model aggregate path"),
-        ("model/overrides/sales.yaml", {}, "reserved"),
+        ("model/overrides/sales.yaml", {}, "id.*required"),
         ("model/datasets/shop/orders.yaml", {"table": TABLE}, "fields.*required"),
     ],
 )
@@ -346,6 +346,21 @@ def test_writer_ownership_registration(kind, suffix):
     assert require_model_writer(path, "evolution") is None
     with pytest.raises(ValueError, match=f"{path}.*puller.*no model write ownership"):
         require_model_writer(path, "puller")
+
+
+def test_override_writer_ownership_is_scoped_to_revisioned_overrides():
+    from semantica_dataagent.plugins import require_model_writer
+
+    override = Path("model/overrides/orders.yaml")
+    assert require_model_writer(override, "overrides_adapter", revision=True) is None
+    with pytest.raises(ValueError, match="overrides_adapter.*no model write ownership"):
+        require_model_writer(override, "overrides_adapter")
+    with pytest.raises(ValueError, match="overrides_adapter.*no model write ownership"):
+        require_model_writer(
+            Path("model/datasets/shop/orders.yaml"),
+            "overrides_adapter",
+            revision=True,
+        )
 
 
 def test_source_cannot_report_an_unregistered_model_file(tmp_path):

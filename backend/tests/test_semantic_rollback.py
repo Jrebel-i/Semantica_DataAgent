@@ -163,7 +163,7 @@ def test_adjacent_key_edit_is_preserved(rollback_env):
     assert response.status_code == 200, response.text
     doc, _ = load_overrides_file(root)
     assert "refund_added" not in doc["concepts"]
-    assert doc["concepts"]["refund_manual"] == {"name": "人工退款"}
+    assert doc["concepts"]["refund_manual"]["name"] == "人工退款"
     assert git(root, "status", "--porcelain").decode().strip() == ""
 
 

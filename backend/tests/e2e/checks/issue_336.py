@@ -135,7 +135,7 @@ def _propose(ctx, project_id, patch):
 
 
 def check_issue_336_deep_merge_approval_and_incremental_build(ctx):
-    import yaml
+    from checks.override_store import read_overrides
 
     suffix = ctx.generation[-8:]
     created = ctx.rest.post(
@@ -208,9 +208,7 @@ def check_issue_336_deep_merge_approval_and_incremental_build(ctx):
     )
 
     source = ctx.work_dir / "projects" / project_id / "source"
-    written = yaml.safe_load(
-        (source / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-    )
+    written = read_overrides(source)
     ctx.require(
         written["tables"]["issue336.orders"]
         == {

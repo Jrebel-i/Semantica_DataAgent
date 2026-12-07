@@ -3,7 +3,6 @@
 import json
 from contextlib import closing
 
-import yaml
 from checks.issue_423 import _build
 from checks.issue_426 import _current_generation
 from checks.issue_429 import _set_retention
@@ -13,8 +12,10 @@ from pymilvus import MilvusClient
 from semantica_dataagent.knowledge_fulltext import INDEX_V3
 from semantica_dataagent.semantic_overrides import (
     OVERRIDE_METRICS_DOC_PATH,
-    OVERRIDE_RELATIVE_PATH,
+    commit_override_changes,
+    write_override_document_locked,
 )
+from semantica_dataagent.source_directory import repository
 
 DOC = "document:issue-639/rules.md"
 CONCEPT = "concept:i639-orders"
@@ -35,6 +36,19 @@ def _search(ctx, query, scope="metrics", **params):
     )
     response.raise_for_status()
     return response.json()
+
+
+def _write_overrides(ctx, document):
+    message = "e2e issue-639 write model overrides"
+    with repository(ctx.source_dir) as root:
+        written = write_override_document_locked(
+            root,
+            document,
+            owner="overrides_adapter",
+            commit_message=message,
+            replace=True,
+        )
+        commit_override_changes(root, written, message=message, author="e2e")
 
 
 def _hit(ctx, query, ref, source, *, scope="metrics", **params):
@@ -177,12 +191,12 @@ def _assert_vector_generation(ctx, client, generation):
 def check_metric_recall(ctx):
     concepts = ctx.source_dir / "concepts.json"
     metrics = ctx.source_dir / "metric_definitions.json"
-    overrides = ctx.source_dir / OVERRIDE_RELATIVE_PATH
+    override_heads = ctx.source_dir / "model" / "revisions" / "heads" / "overrides"
     directory = ctx.source_dir / "knowledge" / "issue-639"
     ctx.require(
         not any(
             p.exists() or p.is_symlink()
-            for p in (concepts, metrics, overrides, directory)
+            for p in (concepts, metrics, override_heads, directory)
         ),
         "use a disposable source without this check's fixture paths",
     )
@@ -236,8 +250,7 @@ def check_metric_recall(ctx):
             },
         }
     }
-    overrides.parent.mkdir(exist_ok=True)
-    overrides.write_text(yaml.safe_dump(entries, allow_unicode=True), encoding="utf-8")
+    _write_overrides(ctx, entries)
     _build(ctx, "full")
     full = _current_generation(ctx)
 
@@ -287,9 +300,7 @@ def check_metric_recall(ctx):
         # Change a single source. The incremental publication must backfill
         # unchanged definitions and fence off retained old graph nodes.
         entries["metrics"]["i639-orphan"]["expression"] = "SUM(927439640)"
-        overrides.write_text(
-            yaml.safe_dump(entries, allow_unicode=True), encoding="utf-8"
-        )
+        _write_overrides(ctx, entries)
         _build(ctx, "incremental")
         incremental = _current_generation(ctx)
         ctx.require(

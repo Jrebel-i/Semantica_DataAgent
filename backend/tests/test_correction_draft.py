@@ -406,7 +406,7 @@ def test_correction_draft_routing_preview_and_guardrails(tmp_path: Path, monkeyp
         assert "@@" in d_body["diff"]
         assert d_body["gate_report"]["passed"] is True
 
-        # 2) generated=True Ossie derived doc -> routes to overrides/semantic_overrides.yaml
+        # 2) generated=True Ossie derived doc -> routes to model/overrides
         gen_draft = client.post(
             "/api/v1/corrections/draft",
             headers=member_headers,
@@ -420,13 +420,13 @@ def test_correction_draft_routing_preview_and_guardrails(tmp_path: Path, monkeyp
         assert gen_draft.status_code == 200, gen_draft.text
         g_body = gen_draft.json()
         assert g_body["target_kind"] == "override"
-        assert g_body["resolved_path"] == "overrides/semantic_overrides.yaml"
+        assert g_body["resolved_path"] == "model/overrides"
         assert g_body["source_generated"] is True
         assert g_body["structured_patch"]["version"] == 1
         assert g_body["gate_report"]["passed"] is True
-        assert "overrides/semantic_overrides.yaml" in g_body["diff"]
+        assert "model/overrides" in g_body["diff"]
 
-        # 3) Field metadata draft -> override on overrides/semantic_overrides.yaml
+        # 3) Field metadata draft -> override on model/overrides
         field_draft = client.post(
             "/api/v1/corrections/draft",
             headers=member_headers,
@@ -441,11 +441,11 @@ def test_correction_draft_routing_preview_and_guardrails(tmp_path: Path, monkeyp
         f_body = field_draft.json()
         assert f_body["target"] == "field:shop.orders.status"
         assert f_body["target_kind"] == "override"
-        assert f_body["resolved_path"] == "overrides/semantic_overrides.yaml"
+        assert f_body["resolved_path"] == "model/overrides"
         assert "fields" in f_body["structured_patch"]
         assert f_body["gate_report"]["passed"] is True
 
-        # 4) RELATES_TO relationship edge draft & submit -> override on semantic_overrides.yaml
+        # 4) RELATES_TO relationship edge draft & submit -> override on model/overrides
         rel_draft = client.post(
             "/api/v1/corrections/draft",
             headers=member_headers,
@@ -460,7 +460,7 @@ def test_correction_draft_routing_preview_and_guardrails(tmp_path: Path, monkeyp
         r_body = rel_draft.json()
         assert r_body["target"] == "relationship:shop.orders:shop.users:fk_orders_user"
         assert r_body["target_kind"] == "override"
-        assert r_body["resolved_path"] == "overrides/semantic_overrides.yaml"
+        assert r_body["resolved_path"] == "model/overrides"
         assert "relationships" in r_body["structured_patch"]
         assert r_body["gate_report"]["passed"] is True
 
@@ -478,9 +478,11 @@ def test_correction_draft_routing_preview_and_guardrails(tmp_path: Path, monkeyp
         )
         assert rel_submit.status_code == 201, rel_submit.text
 
-        # Draft endpoint is pure preview: no override file written, only submitted rel_submit exists
+        # Draft endpoint is pure preview: no override entry written, only submitted rel_submit exists
         src_dir = project_context.project_source_directory(project.id)
-        assert not (src_dir / "overrides" / "semantic_overrides.yaml").exists()
+        from semantica_dataagent.semantic_overrides import load_overrides_file
+
+        assert load_overrides_file(src_dir)[0]["relationships"] == {}
         with sessions()() as db:
             assert db.query(CorrectionProposal).count() == 1
 
@@ -503,7 +505,11 @@ def test_correction_draft_routing_preview_and_guardrails(tmp_path: Path, monkeyp
             params={"project": project.id},
         )
         assert approve_res.status_code == 200, approve_res.text
-        assert (src_dir / "overrides" / "semantic_overrides.yaml").exists()
+        approved_doc = load_overrides_file(src_dir)[0]
+        assert any(
+            approved_doc[section]
+            for section in ("tables", "fields", "relationships", "metrics", "concepts")
+        )
 
         # Finish queued incremental build so project can be archived -> 409 on draft
         from semantica_dataagent.db import Build
@@ -748,7 +754,7 @@ def test_correction_draft_auto_routes_without_target_across_all_three_lanes(
         b1 = r_override.json()
         assert b1["target"] == "field:shop.orders.amount"
         assert b1["target_kind"] == "override"
-        assert b1["resolved_path"] == "overrides/semantic_overrides.yaml"
+        assert b1["resolved_path"] == "model/overrides"
         assert b1["is_new_file"] is False
         assert b1["used_llm"] is True
 

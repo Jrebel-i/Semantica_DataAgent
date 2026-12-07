@@ -1659,7 +1659,6 @@ def test_upstream_table_deletion_skips_stale_override_without_blocking(
     _setup_db(tmp_path, monkeypatch)
     source = tmp_path / "source"
     (source / "ossie" / "inst_a").mkdir(parents=True)
-    (source / "overrides").mkdir(parents=True)
     model_path = source / "ossie" / "inst_a" / "model.yaml"
     model_path.write_text(
         yaml.safe_dump(
@@ -1671,34 +1670,33 @@ def test_upstream_table_deletion_skips_stale_override_without_blocking(
         ),
         encoding="utf-8",
     )
-    (source / "overrides" / "semantic_overrides.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "tables": {
-                    "shop.orders": {
-                        "database": "shop",
-                        "name": "orders",
-                        "comment": "审定订单注释",
-                    },
-                    "shop.users": {
-                        "database": "shop",
-                        "name": "users",
-                        "comment": "审定用户注释",
-                    },
+    from override_fixtures import seed_override_entries
+
+    seed_override_entries(
+        source,
+        {
+            "version": 1,
+            "tables": {
+                "shop.orders": {
+                    "database": "shop",
+                    "name": "orders",
+                    "comment": "审定订单注释",
                 },
-                "fields": {
-                    "shop.users.amount": {
-                        "database": "shop",
-                        "table": "users",
-                        "name": "amount",
-                        "comment": "用户金额",
-                    }
+                "shop.users": {
+                    "database": "shop",
+                    "name": "users",
+                    "comment": "审定用户注释",
                 },
             },
-            allow_unicode=True,
-        ),
-        encoding="utf-8",
+            "fields": {
+                "shop.users.amount": {
+                    "database": "shop",
+                    "table": "users",
+                    "name": "amount",
+                    "comment": "用户金额",
+                }
+            },
+        },
     )
 
     graph_store = _InMemoryGraph()

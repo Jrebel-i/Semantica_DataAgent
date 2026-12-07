@@ -312,10 +312,11 @@ def test_interrupted_approval_recovers_without_duplicate_commits(
     import threading
 
     from fastapi.testclient import TestClient
+    from test_source_api import upload
+
     from semantica_dataagent import corrections, knowledge
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.db import Build, CorrectionProposal, sessions
-    from test_source_api import upload
 
     app, token = initialized_app
     headers = {"Authorization": f"Bearer {token}"}
@@ -869,11 +870,15 @@ def test_user_can_submit_table_correction_via_rest(client, monkeypatch):
     "kind", [{}, {"target_kind": "override"}], ids=["inferred", "explicit"]
 )
 def test_concept_proposal_approves_and_round_trips_through_overrides(
-    client, tmp_path, kind
+    client, tmp_path, kind, monkeypatch
 ):
+    from override_fixtures import run_build_and_collect
+
+    from semantica_dataagent import revisions
     from semantica_dataagent.semantic_overrides import (
         apply_overrides_detailed,
         load_overrides_file,
+        override_entry_path,
     )
 
     c, token = client
@@ -913,17 +918,33 @@ def test_concept_proposal_approves_and_round_trips_through_overrides(
         "origin": "human",
         "verified_by_human": True,
     }
+    path = override_entry_path("concepts", "completed_refund")
+    revision = revisions.read(root, path)
+    assert revision is not None
+    assert revision.data["value"]["origin"] == "human"
+    assert [item.rev for item in revisions.history(root, path)] == [revision.rev]
+    assert not (root / "overrides" / ("semantic_" + "overrides.yaml")).exists()
+    assert approved.json()["commit_sha"] == approved.json()["commit_sha"].strip()
     (concept,) = apply_overrides_detailed([], source_dir=root).records
     assert concept.data["ref"] == "concept:completed_refund"
     assert concept.data["name"] == "已完成退款"
+    built = run_build_and_collect("default", monkeypatch)
+    assert any(
+        record.kind == "concept"
+        and record.data["ref"] == "concept:completed_refund"
+        and record.data["name"] == "已完成退款"
+        for record in built
+    )
 
     duplicate = c.post("/api/v1/corrections", headers=headers, json=payload)
     assert duplicate.status_code == 422, duplicate.text
-    assert "does not change semantic_overrides.yaml" in duplicate.json()["detail"]
+    assert "does not change model/overrides" in duplicate.json()["detail"]
 
 
 def test_concept_proposal_rejects_formatting_only_override_change(client, tmp_path):
-    from semantica_dataagent.semantic_overrides import override_file_path
+    from override_fixtures import seed_override_entries
+
+    from semantica_dataagent.semantic_overrides import load_overrides_file
 
     c, token = client
     headers = {"Authorization": f"Bearer {token}"}
@@ -950,23 +971,22 @@ def test_concept_proposal_rejects_formatting_only_override_change(client, tmp_pa
     pending = c.post("/api/v1/corrections", headers=headers, json=payload)
     assert pending.status_code == 201, pending.text
 
-    path = override_file_path(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    content = (
-        "# 退款口径\nversion: 1\nconcepts:\n  completed_refund: {name: 已完成退款}\n"
+    seed_override_entries(
+        root,
+        {"version": 1, "concepts": {"completed_refund": {"name": "已完成退款"}}},
     )
-    path.write_text(content, encoding="utf-8")
 
     approve_url = f"/api/v1/corrections/{pending.json()['id']}/approve"
     approval = c.post(approve_url, headers=headers)
     assert approval.status_code == 200, approval.text
     assert approval.json()["status"] == "needs_review"
     assert approval.json()["gate_report"]["approval_conflict"]
-    assert path.read_text(encoding="utf-8") == content
+    doc, _ = load_overrides_file(root)
+    assert doc["concepts"]["completed_refund"] == {"name": "已完成退款"}
 
     duplicate = c.post("/api/v1/corrections", headers=headers, json=payload)
     assert duplicate.status_code == 422, duplicate.text
-    assert "does not change semantic_overrides.yaml" in duplicate.json()["detail"]
+    assert "does not change model/overrides" in duplicate.json()["detail"]
 
 
 def test_concept_proposal_rejects_blank_rest_patch(client):

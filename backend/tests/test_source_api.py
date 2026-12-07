@@ -973,3 +973,111 @@ def test_generic_upload_cannot_modify_revision_objects_or_heads(source_client):
         upload(c, h, "model/knowledge/sales", {"other.yaml": "sibling"}).status_code
         == 200
     )
+
+
+def test_override_upload_writes_revision_chain_and_build_reads_it(
+    source_client, monkeypatch
+):
+    from override_fixtures import run_build_and_collect
+
+    from semantica_dataagent import revisions, semantic_overrides, source_directory
+
+    c, h, root = source_client
+    entry = (
+        "section: concepts\n"
+        "key: completed_refund\n"
+        "value:\n"
+        "  name: 已完成退款\n"
+        "  synonyms:\n"
+        "    - 退款完成\n"
+    )
+    preview = c.post(
+        "/api/v1/source/upload/preview",
+        headers=h,
+        json={
+            "target": "model/overrides",
+            "files": [{"path": "refund.yaml", "content_base64": payload(entry)}],
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["counts"] == {
+        "added": 1,
+        "overwritten": 0,
+        "unchanged": 0,
+        "deleted": 0,
+    }
+
+    first = upload(c, h, "model/overrides", {"refund.yaml": entry})
+    assert first.status_code == 200, first.text
+    assert first.json()["commit"]
+    assert not (root / "overrides" / ("semantic_" + "overrides.yaml")).exists()
+
+    path = semantic_overrides.override_entry_path("concepts", "completed_refund")
+    before = revisions.read(root, path)
+    assert before is not None
+    assert before.data["section"] == "concepts"
+    assert before.data["key"] == "completed_refund"
+    assert before.data["value"]["name"] == "已完成退款"
+    assert revisions.history(root, path) == [before]
+
+    updated = entry.replace("已完成退款", "已退款")
+    second = upload(c, h, "model/overrides", {"refund.yaml": updated})
+    assert second.status_code == 200, second.text
+    after = revisions.read(root, path)
+    assert after is not None and after.rev != before.rev
+    assert after.supersedes_rev == before.rev
+    assert [item.rev for item in revisions.history(root, path)] == [
+        before.rev,
+        after.rev,
+    ]
+    assert source_directory.git(root, "status", "--porcelain") == b""
+
+    document, _ = semantic_overrides.load_overrides_file(root)
+    assert document["concepts"]["completed_refund"]["name"] == "已退款"
+    (concept,) = semantic_overrides.apply_overrides_detailed(
+        [], source_dir=root
+    ).records
+    assert concept.data["ref"] == "concept:completed_refund"
+    assert concept.data["name"] == "已退款"
+    built = run_build_and_collect("default", monkeypatch)
+    assert any(
+        record.kind == "concept"
+        and record.data["ref"] == "concept:completed_refund"
+        and record.data["name"] == "已退款"
+        for record in built
+    )
+
+
+def test_override_upload_rejects_append_only_replace_and_generic_bypass(source_client):
+    from semantica_dataagent import revisions
+
+    c, h, root = source_client
+    entry = (
+        "section: concepts\n"
+        "key: completed_refund\n"
+        "value:\n"
+        "  name: 已完成退款\n"
+    )
+    body = {
+        "target": "model/overrides",
+        "files": [{"path": "refund.yaml", "content_base64": payload(entry)}],
+        "append_only": True,
+        "replace": True,
+    }
+    for endpoint in ("/api/v1/source/upload/preview", "/api/v1/source/upload"):
+        response = c.post(endpoint, headers=h, json=body)
+        assert response.status_code == 422, response.text
+
+    bypass = {
+        "target": "model",
+        "files": [
+            {"path": "overrides/refund.yaml", "content_base64": payload(entry)}
+        ],
+    }
+    for endpoint in ("/api/v1/source/upload/preview", "/api/v1/source/upload"):
+        response = c.post(endpoint, headers=h, json=bypass)
+        assert response.status_code == 422, response.text
+        assert "model/overrides" in response.json()["detail"]
+
+    assert not (root / "model" / "overrides" / "refund.yaml").exists()
+    assert list(revisions.active_entries(root, kind="overrides")) == []

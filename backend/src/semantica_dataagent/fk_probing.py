@@ -130,7 +130,7 @@ class FkCandidate:
     dim_overlap_ratio: float = 0.0
 
     def relationship_key(self) -> str:
-        """Deterministic key suitable for overrides/semantic_overrides.yaml relationships."""
+        """Deterministic key suitable for model/overrides relationships."""
         from_short = f"{self.from_database}_{self.from_table_name}"
         to_short = f"{self.to_database}_{self.to_table_name}"
         cols_part = "_".join(self.from_columns)

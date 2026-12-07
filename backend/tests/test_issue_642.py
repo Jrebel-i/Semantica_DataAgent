@@ -478,26 +478,30 @@ def test_soft_deprecation_fields_survive_override_materialization(
     from semantica_dataagent.semantic_overrides import apply_overrides_detailed
 
     configure(tmp_path, monkeypatch)
-    overrides = tmp_path / "overrides"
-    overrides.mkdir()
-    (overrides / "semantic_overrides.yaml").write_text(
-        """
-version: 1
-concepts:
-  orders:
-    name: 订单
-    deprecated: true
-    deprecated_reason: source_doc_deleted
-metrics:
-  order-count:
-    name: 订单数
-    expression: COUNT(*)
-    dialect: hive
-    concept_ref: orders
-    deprecated: true
-    deprecated_reason: source_doc_deleted
-""",
-        encoding="utf-8",
+    from override_fixtures import seed_override_entries
+
+    seed_override_entries(
+        tmp_path,
+        {
+            "version": 1,
+            "concepts": {
+                "orders": {
+                    "name": "订单",
+                    "deprecated": True,
+                    "deprecated_reason": "source_doc_deleted",
+                }
+            },
+            "metrics": {
+                "order-count": {
+                    "name": "订单数",
+                    "expression": "COUNT(*)",
+                    "dialect": "hive",
+                    "concept_ref": "orders",
+                    "deprecated": True,
+                    "deprecated_reason": "source_doc_deleted",
+                }
+            },
+        },
     )
     records = [
         Record(

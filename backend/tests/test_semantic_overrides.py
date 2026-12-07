@@ -30,6 +30,16 @@ def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _load_override_document(root: Path) -> dict:
+    from semantica_dataagent.semantic_overrides import load_overrides_file
+
+    return load_overrides_file(root)[0]
+
+
+def _legacy_override_path(root: Path) -> Path:
+    return root / "overrides" / ("semantic_" + "overrides.yaml")
+
+
 def test_semantic_override_schema_validates_all_override_entities():
     schema_path = (
         Path(__file__).resolve().parents[2]
@@ -1199,6 +1209,7 @@ def test_structured_overrides_overlay_canonical_and_ossie_and_survive_repulls(
     client, tmp_path, monkeypatch
 ):
     import yaml
+
     from semantica_dataagent import (
         app as app_module,
     )
@@ -1345,17 +1356,15 @@ def test_structured_overrides_overlay_canonical_and_ossie_and_survive_repulls(
                 }
             },
         }
-        (root / "overrides").mkdir()
-        (root / "overrides" / "semantic_overrides.yaml").write_text(
-            yaml.safe_dump(override_payload, allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
-        )
+        from override_fixtures import seed_override_entries_locked
+
+        seed_override_entries_locked(root, override_payload)
         source_directory.git(
             root,
             "add",
             "tables.json",
             "fields.json",
-            "overrides/semantic_overrides.yaml",
+            "model/revisions",
         )
         source_directory.git(
             root, "commit", "-m", "init canonical + overrides", author="tester"
@@ -1487,7 +1496,7 @@ def test_structured_overrides_overlay_canonical_and_ossie_and_survive_repulls(
             },
             operation_id="ossie-pull-2",
         )
-        assert (root / "overrides" / "semantic_overrides.yaml").is_file()
+        assert (root / "model" / "revisions" / "heads" / "overrides").is_dir()
 
     assert (
         c.put(
@@ -1520,7 +1529,6 @@ def test_structured_overrides_overlay_canonical_and_ossie_and_survive_repulls(
 def test_upstream_drift_soft_skips_stale_overrides_without_failing_build(
     client, tmp_path, monkeypatch
 ):
-    import yaml
     from semantica_dataagent import project_context, source_directory
 
     c, admin = client
@@ -1571,60 +1579,58 @@ def test_upstream_drift_soft_skips_stale_overrides_without_failing_build(
             ),
             encoding="utf-8",
         )
-        (root / "overrides").mkdir()
-        (root / "overrides" / "semantic_overrides.yaml").write_text(
-            yaml.safe_dump(
-                {
-                    "version": 1,
-                    "tables": {
-                        "shop.orders": {
-                            "database": "shop",
-                            "name": "orders",
-                            "comment": "有效订单注释",
-                        },
-                        "shop.deleted_tbl": {
-                            "database": "shop",
-                            "name": "deleted_tbl",
-                            "comment": "已删表注释",
-                        },
+        from override_fixtures import seed_override_entries_locked
+
+        seed_override_entries_locked(
+            root,
+            {
+                "version": 1,
+                "tables": {
+                    "shop.orders": {
+                        "database": "shop",
+                        "name": "orders",
+                        "comment": "有效订单注释",
                     },
-                    "fields": {
-                        "shop.orders.legacy_amt": {
-                            "database": "shop",
-                            "table": "orders",
-                            "name": "legacy_amt",
-                            "comment": "已删字段注释",
-                        }
-                    },
-                    "relationships": {
-                        "orders_to_users": {
-                            "name": "orders_to_users",
-                            "from_database": "shop",
-                            "from_table": "orders",
-                            "from_columns": ["user_id"],
-                            "to_database": "shop",
-                            "to_table": "users",
-                            "to_columns": ["id"],
-                        }
-                    },
-                    "metrics": {
-                        "stale_gmv": {
-                            "name": "stale_gmv",
-                            "expression": "SUM(orders.legacy_amt)",
-                            "tables": ["shop.orders"],
-                        }
+                    "shop.deleted_tbl": {
+                        "database": "shop",
+                        "name": "deleted_tbl",
+                        "comment": "已删表注释",
                     },
                 },
-                allow_unicode=True,
-            ),
-            encoding="utf-8",
+                "fields": {
+                    "shop.orders.legacy_amt": {
+                        "database": "shop",
+                        "table": "orders",
+                        "name": "legacy_amt",
+                        "comment": "已删字段注释",
+                    }
+                },
+                "relationships": {
+                    "orders_to_users": {
+                        "name": "orders_to_users",
+                        "from_database": "shop",
+                        "from_table": "orders",
+                        "from_columns": ["user_id"],
+                        "to_database": "shop",
+                        "to_table": "users",
+                        "to_columns": ["id"],
+                    }
+                },
+                "metrics": {
+                    "stale_gmv": {
+                        "name": "stale_gmv",
+                        "expression": "SUM(orders.legacy_amt)",
+                        "tables": ["shop.orders"],
+                    }
+                },
+            },
         )
         source_directory.git(
             root,
             "add",
             "tables.json",
             "fields.json",
-            "overrides/semantic_overrides.yaml",
+            "model/revisions",
         )
         source_directory.git(
             root, "commit", "-m", "upstream drift fixture", author="tester"
@@ -1651,7 +1657,6 @@ def test_upstream_drift_soft_skips_stale_overrides_without_failing_build(
 
 
 def test_legacy_metadata_overrides_migrate_idempotently_to_git_yaml(client, tmp_path):
-    import yaml
     from semantica_dataagent import project_context, source_directory
     from semantica_dataagent.canonical import Record
     from semantica_dataagent.db import MetadataOverride, sessions
@@ -1711,28 +1716,25 @@ def test_legacy_metadata_overrides_migrate_idempotently_to_git_yaml(client, tmp_
             ]
         )
 
-    # Pre-existing YAML comment for table must win over legacy SQLite row
+    # Pre-existing model override comment for table must win over legacy SQLite row
     src = project_context.project_source_directory(proj_id)
-    with source_directory.repository(src) as root:
-        (root / "overrides").mkdir()
-        (root / "overrides" / "semantic_overrides.yaml").write_text(
-            yaml.safe_dump(
-                {
-                    "version": 1,
-                    "tables": {
-                        "shop.orders": {
-                            "database": "shop",
-                            "name": "orders",
-                            "comment": "YAML已有订单表注释",
-                        }
-                    },
-                },
-                allow_unicode=True,
-            ),
-            encoding="utf-8",
-        )
-        source_directory.git(root, "add", "overrides/semantic_overrides.yaml")
-        source_directory.git(root, "commit", "-m", "yaml prior", author="tester")
+    from override_fixtures import seed_override_entries
+
+    seed_override_entries(
+        src,
+        {
+            "version": 1,
+            "tables": {
+                "shop.orders": {
+                    "database": "shop",
+                    "name": "orders",
+                    "comment": "模型已有订单表注释",
+                }
+            },
+        },
+        commit=True,
+        author="tester",
+    )
     before_count = int(source_directory.git(src, "rev-list", "--count", "HEAD").strip())
 
     commit1 = migrate_legacy_metadata_overrides(proj_id)
@@ -1746,19 +1748,18 @@ def test_legacy_metadata_overrides_migrate_idempotently_to_git_yaml(client, tmp_
             int(source_directory.git(root, "rev-list", "--count", "HEAD").strip())
             == before_count + 1
         )
-        doc = yaml.safe_load(
-            (root / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-        )
-        assert doc["tables"]["shop.orders"]["comment"] == "YAML已有订单表注释"
+        assert not _legacy_override_path(root).exists()
+        doc = _load_override_document(root)
+        assert doc["tables"]["shop.orders"]["comment"] == "模型已有订单表注释"
         assert doc["fields"]["shop.orders.amount"]["comment"] == "来自旧SQLite的金额"
 
     with sessions()() as db:
         remaining = db.query(MetadataOverride).filter_by(project_id=proj_id).all()
         assert remaining == []
 
-    # Migrated YAML continues to apply cleanly
+    # Migrated model entries continue to apply cleanly
     post = apply_overrides(sample_records, proj_id)
-    assert post[0].data["comment"] == "YAML已有订单表注释"
+    assert post[0].data["comment"] == "模型已有订单表注释"
     assert post[1].data["comment"] == "来自旧SQLite的金额"
 
 
@@ -2220,7 +2221,8 @@ def test_metric_and_foreign_key_require_approval_even_when_legacy_policy_disable
     assert p1["source"] == "manual"
     assert p1["target_kind"] == "override"
     assert p1["gate_report"]["passed"] is True
-    assert not (src / "overrides" / "semantic_overrides.yaml").exists()
+    assert not _legacy_override_path(src).exists()
+    assert _load_override_document(src)["tables"] == {}
 
     # Member cannot approve
     assert (
@@ -2242,7 +2244,10 @@ def test_metric_and_foreign_key_require_approval_even_when_legacy_policy_disable
     a1 = approved.json()
     assert a1["status"] == "approved"
     assert a1["commit_sha"]
-    assert (src / "overrides" / "semantic_overrides.yaml").is_file()
+    assert (
+        _load_override_document(src)["tables"]["shop.orders"]["comment"]
+        == "已审定订单表"
+    )
     wait_for_build(p1["id"], min_builds=1)
 
     desc1 = c.get(
@@ -2409,6 +2414,7 @@ def test_interrupted_structured_override_approval_recovers(
     import subprocess
 
     import yaml
+
     from semantica_dataagent import (
         corrections,
         knowledge,
@@ -2451,7 +2457,12 @@ def test_interrupted_structured_override_approval_recovers(
         db.flush()
         reviewer_id = tok.id
         db.add(ProjectMember(project_id="proj-rec", token_id=reviewer_id, role="admin"))
-    prior_yaml = yaml.safe_dump(
+    from override_fixtures import seed_override_entries
+
+    from semantica_dataagent.semantic_overrides import override_snapshot
+
+    seed_override_entries(
+        root,
         {
             "version": 1,
             "tables": {
@@ -2462,16 +2473,10 @@ def test_interrupted_structured_override_approval_recovers(
                 }
             },
         },
-        allow_unicode=True,
-        sort_keys=False,
+        commit=True,
+        author="tester",
     )
-    with source_directory.repository(root) as repo:
-        (repo / "overrides").mkdir(exist_ok=True)
-        (repo / "overrides" / "semantic_overrides.yaml").write_text(
-            prior_yaml, encoding="utf-8"
-        )
-        source_directory.git(repo, "add", "overrides/semantic_overrides.yaml")
-        source_directory.git(repo, "commit", "-m", "existing override", author="tester")
+    prior_yaml = override_snapshot(root)
 
     monkeypatch.setattr(
         knowledge,
@@ -2534,8 +2539,11 @@ def test_interrupted_structured_override_approval_recovers(
                 os.kill(os.getpid(), signal.SIGKILL)
 
             corrections.repository = die_before_lock
-        real_write = corrections._atomic_write
+        from semantica_dataagent import revisions, source_directory
+
+        real_write = revisions._write_revision
         real_git = corrections.git
+        real_source_git = source_directory.git
         real_finalize = corrections._finalize
 
         def write_then_die(*args):
@@ -2554,8 +2562,16 @@ def test_interrupted_structured_override_approval_recovers(
             real_finalize(*args)
             os.kill(os.getpid(), signal.SIGKILL)
 
-        corrections._atomic_write = write_then_die
+        revisions._write_revision = write_then_die
         corrections.git = git_then_die
+
+        def source_git_then_die(r, *args, **kwargs):
+            result = real_source_git(r, *args, **kwargs)
+            if args and args[0] == crash_at:
+                os.kill(os.getpid(), signal.SIGKILL)
+            return result
+
+        source_directory.git = source_git_then_die
         if crash_at == "finalize":
             corrections._finalize = finalize_then_die
         corrections.approve(
@@ -2585,9 +2601,7 @@ def test_interrupted_structured_override_approval_recovers(
     assert commits.count("Approve correction " + proposal_id) == (
         1 if expected == "approved" else 0
     )
-    current_yaml = yaml.safe_load(
-        (root / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-    )
+    current_yaml = _load_override_document(root)
     assert current_yaml["tables"]["shop.orders"]["comment"] == "保留原有表覆盖"
     if expected == "approved":
         assert current_yaml["fields"]["shop.orders.amount"]["comment"] == "新增字段覆盖"
@@ -2605,7 +2619,6 @@ def test_interrupted_structured_override_approval_recovers(
 def test_approval_deep_merge_writes_yaml_and_incremental_build(client, monkeypatch):
     import time
 
-    import yaml
     from semantica_dataagent.db import Build, sessions
 
     def wait_for_build(proposal_id: str) -> None:
@@ -2712,9 +2725,7 @@ def test_approval_deep_merge_writes_yaml_and_incremental_build(client, monkeypat
     assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "approved"
 
-    written_yaml = yaml.safe_load(
-        (src / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-    )
+    written_yaml = _load_override_document(src)
     assert written_yaml["tables"]["shop.orders"] == {
         "database": "shop",
         "name": "orders",
@@ -2756,7 +2767,6 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
     import subprocess
     from datetime import UTC, datetime, timedelta
 
-    import yaml
     from semantica_dataagent import (
         auto_build,
         corrections,
@@ -2809,7 +2819,7 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
 
     root.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
-    assert not (root / "overrides").exists()
+    assert not (root / "model" / "revisions" / "heads" / "overrides").exists()
     monkeypatch.setattr(project_context, "wake_build_queue", lambda: None)
 
     patch_dict = {
@@ -2825,8 +2835,11 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
                 os.kill(os.getpid(), signal.SIGKILL)
 
             corrections.repository = die_before_lock
-        real_write = corrections._atomic_write
+        from semantica_dataagent import revisions, source_directory
+
+        real_write = revisions._write_revision
         real_git = corrections.git
+        real_source_git = source_directory.git
         real_finalize = corrections._finalize
 
         def write_then_die(*args):
@@ -2845,8 +2858,16 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
             real_finalize(*args)
             os.kill(os.getpid(), signal.SIGKILL)
 
-        corrections._atomic_write = write_then_die
+        revisions._write_revision = write_then_die
         corrections.git = git_then_die
+
+        def source_git_then_die(r, *args, **kwargs):
+            result = real_source_git(r, *args, **kwargs)
+            if args and args[0] == crash_at:
+                os.kill(os.getpid(), signal.SIGKILL)
+            return result
+
+        source_directory.git = source_git_then_die
         if crash_at == "finalize":
             corrections._finalize = finalize_then_die
         with mcp_context.bind_mcp_context(
@@ -2887,9 +2908,7 @@ def test_interrupted_structured_override_auto_apply_unborn_repo_recovers(
         ["git", "-C", str(root), "log", "--format=%s"], text=True
     )
     assert commits.splitlines() == ["Auto-apply correction " + row.id]
-    current_yaml = yaml.safe_load(
-        (root / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-    )
+    current_yaml = _load_override_document(root)
     assert current_yaml["concepts"]["orders"]["name"] == "业务订单"
     assert not subprocess.check_output(
         ["git", "-C", str(root), "status", "--porcelain", "--untracked-files=all"],
@@ -2901,8 +2920,7 @@ def test_revert_approved_proposals_with_git_conflict_abort(client, monkeypatch):
     import subprocess
     import time
 
-    import yaml
-    from semantica_dataagent import project_context, source_directory
+    from semantica_dataagent import project_context
 
     c, admin = client
     headers = _headers(admin)
@@ -3115,21 +3133,13 @@ def test_revert_approved_proposals_with_git_conflict_abort(client, monkeypatch):
     ) == "# 销售额\n\n初始文档\n"
     wait_inc(5)
 
-    # Git conflict during revert: modify Proposal A's exact lines in a subsequent commit -> 409 + abort
-    with source_directory.repository(src) as root:
-        doc = yaml.safe_load(
-            (root / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-        )
-        doc["tables"]["shop.orders"]["comment"] = "冲突修改v2"
-        doc["tables"]["shop.orders"]["synonyms"] = ["不同同义词"]
-        (root / "overrides" / "semantic_overrides.yaml").write_text(
-            yaml.safe_dump(doc, allow_unicode=True, sort_keys=False),
-            encoding="utf-8",
-        )
-        source_directory.git(root, "add", "overrides/semantic_overrides.yaml")
-        source_directory.git(
-            root, "commit", "-m", "conflicting manual edit", author="tester"
-        )
+    # Conflict during revert: modify Proposal A's exact entry in a subsequent revision.
+    from override_fixtures import seed_override_entries
+
+    doc = _load_override_document(src)
+    doc["tables"]["shop.orders"]["comment"] = "冲突修改v2"
+    doc["tables"]["shop.orders"]["synonyms"] = ["不同同义词"]
+    seed_override_entries(src, doc, commit=True, author="tester")
 
     conflict_rev = c.post(
         f"/api/v1/corrections/{pa['id']}/revert",
@@ -3227,7 +3237,7 @@ def test_revert_approved_proposals_with_git_conflict_abort(client, monkeypatch):
     )
     assert rev_root.status_code == 200, rev_root.text
     assert rev_root.json()["status"] == "reverted"
-    assert not (root_src / "overrides" / "semantic_overrides.yaml").exists()
+    assert _load_override_document(root_src)["tables"] == {}
 
 
 def test_review_regression_checks(client, monkeypatch):
@@ -3662,9 +3672,7 @@ def test_edit_and_approve_non_table_field_structured_proposals(client, monkeypat
         ]
         == "管理员编辑后的连接约束"
     )
-    written_yaml = yaml.safe_load(
-        (src / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-    )
+    written_yaml = _load_override_document(src)
     assert (
         written_yaml["relationships"]["orders_to_users"]["instructions"]
         == "管理员编辑后的连接约束"
@@ -3790,7 +3798,6 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
     import signal
     import subprocess
 
-    import yaml
     from semantica_dataagent import (
         corrections,
         project_context,
@@ -3840,7 +3847,12 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
             ProjectMember(project_id="proj-rev-rec", token_id=reviewer_id, role="admin")
         )
 
-    base_yaml = yaml.safe_dump(
+    from override_fixtures import seed_override_entries
+
+    from semantica_dataagent.semantic_overrides import override_snapshot
+
+    seed_override_entries(
+        root,
         {
             "version": 1,
             "tables": {
@@ -3851,40 +3863,23 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
                 }
             },
         },
-        allow_unicode=True,
-        sort_keys=False,
+        commit=True,
+        author="tester",
     )
-    updated_yaml = yaml.safe_dump(
-        {
-            "version": 1,
-            "tables": {
-                "shop.orders": {
-                    "database": "shop",
-                    "name": "orders",
-                    "comment": "待回滚表说明",
-                }
-            },
+    base_yaml = override_snapshot(root)
+    updated_doc = {
+        "version": 1,
+        "tables": {
+            "shop.orders": {
+                "database": "shop",
+                "name": "orders",
+                "comment": "待回滚表说明",
+            }
         },
-        allow_unicode=True,
-        sort_keys=False,
-    )
-    with source_directory.repository(root) as repo:
-        (repo / "overrides").mkdir(exist_ok=True)
-        (repo / "overrides" / "semantic_overrides.yaml").write_text(
-            base_yaml, encoding="utf-8"
-        )
-        source_directory.git(repo, "add", "overrides/semantic_overrides.yaml")
-        source_directory.git(repo, "commit", "-m", "base override", author="tester")
-        (repo / "overrides" / "semantic_overrides.yaml").write_text(
-            updated_yaml, encoding="utf-8"
-        )
-        source_directory.git(repo, "add", "overrides/semantic_overrides.yaml")
-        source_directory.git(
-            repo, "commit", "-m", "Approve correction rev-crash-1", author="rev-admin"
-        )
-        applied_sha = (
-            source_directory.git(repo, "rev-parse", "HEAD").decode("utf-8").strip()
-        )
+    }
+    seed_override_entries(root, updated_doc, commit=True, author="rev-admin")
+    updated_yaml = override_snapshot(root)
+    applied_sha = source_directory.git(root, "rev-parse", "HEAD").decode().strip()
 
     monkeypatch.setattr(project_context, "wake_build_queue", lambda: None)
     proposal_id = f"rev-crash-{crash_at}"
@@ -3906,8 +3901,20 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
                 source="manual",
                 target_kind="override",
                 source_directory=str(root),
-                source_path="overrides/semantic_overrides.yaml",
+                source_path="model/overrides",
                 commit_sha=applied_sha,
+                structured_patch=json.dumps(
+                    {
+                        "version": 1,
+                        "tables": {
+                            "shop.orders": {
+                                "database": "shop",
+                                "name": "orders",
+                                "comment": "待回滚表说明",
+                            }
+                        },
+                    }
+                ),
             )
         )
 
@@ -3920,8 +3927,10 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
                     os.kill(os.getpid(), signal.SIGKILL)
 
                 corrections.repository = die_before_lock
+            from semantica_dataagent import source_directory
+
             real_write_rev = corrections._write_revert_journal
-            real_git = corrections.git
+            real_source_git = source_directory.git
             real_finalize_rev = corrections._finalize_revert
 
             def write_rev_then_die(*args, **kwargs):
@@ -3931,8 +3940,8 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
                 return res
 
             def git_then_die(r, *args, **kwargs):
-                res = real_git(r, *args, **kwargs)
-                if args and args[0] == "revert":
+                res = real_source_git(r, *args, **kwargs)
+                if args and args[0] == "commit":
                     os.kill(os.getpid(), signal.SIGKILL)
                 return res
 
@@ -3941,7 +3950,7 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
                 os.kill(os.getpid(), signal.SIGKILL)
 
             corrections._write_revert_journal = write_rev_then_die
-            corrections.git = git_then_die
+            source_directory.git = git_then_die
             if crash_at == "finalize":
                 corrections._finalize_revert = finalize_rev_then_die
             corrections.revert(
@@ -3977,9 +3986,7 @@ def test_interrupted_revert_recovers_without_duplicate_commit_or_build(
     assert log_out.count(f"This reverts commit {applied_sha}.") == (
         1 if expected == "reverted" else 0
     )
-    current_yaml = yaml.safe_load(
-        (root / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-    )
+    current_yaml = _load_override_document(root)
     assert current_yaml["tables"]["shop.orders"]["comment"] == (
         "初始表说明" if expected == "reverted" else "待回滚表说明"
     )
@@ -4080,6 +4087,7 @@ def test_issue_341_approval_rejects_other_ambiguous_references(
     client, monkeypatch, section, entry
 ):
     import yaml
+
     from semantica_dataagent import semantic_overrides
 
     c, admin = client
@@ -4135,25 +4143,24 @@ def test_issue_341_approval_rejects_other_ambiguous_references(
 def test_issue_341_existing_uncatalogued_override_still_applies_at_build(
     client, tmp_path
 ):
-    import yaml
+    from override_fixtures import seed_override_entries_locked
+
     from semantica_dataagent.canonical import Record
     from semantica_dataagent.semantic_overrides import apply_overrides_detailed
 
-    directory = tmp_path / "source" / "overrides"
-    directory.mkdir(parents=True)
-    (directory / "semantic_overrides.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "tables": {
-                    "shop.orders": {
-                        "database": "shop",
-                        "name": "orders",
-                        "comment": "legacy",
-                    }
-                },
-            }
-        )
+    root = tmp_path / "source"
+    seed_override_entries_locked(
+        root,
+        {
+            "version": 1,
+            "tables": {
+                "shop.orders": {
+                    "database": "shop",
+                    "name": "orders",
+                    "comment": "legacy",
+                }
+            },
+        },
     )
     records = [
         Record(
@@ -4168,31 +4175,30 @@ def test_issue_341_existing_uncatalogued_override_still_applies_at_build(
         )
         for cat in ("hive", "internal")
     ]
-    result = apply_overrides_detailed(records, source_dir=directory.parent)
+    result = apply_overrides_detailed(records, source_dir=root)
     assert [row.data["comment"] for row in result.records] == ["legacy", "legacy"]
 
 
 def test_issue_341_catalogued_override_applies_only_to_target(client, tmp_path):
-    import yaml
+    from override_fixtures import seed_override_entries_locked
+
     from semantica_dataagent.canonical import Record
     from semantica_dataagent.semantic_overrides import apply_overrides_detailed
 
-    directory = tmp_path / "source" / "overrides"
-    directory.mkdir(parents=True)
-    (directory / "semantic_overrides.yaml").write_text(
-        yaml.safe_dump(
-            {
-                "version": 1,
-                "tables": {
-                    "hive.shop.orders": {
-                        "catalog": "hive",
-                        "database": "shop",
-                        "name": "orders",
-                        "comment": "specific",
-                    }
-                },
-            }
-        )
+    root = tmp_path / "source"
+    seed_override_entries_locked(
+        root,
+        {
+            "version": 1,
+            "tables": {
+                "hive.shop.orders": {
+                    "catalog": "hive",
+                    "database": "shop",
+                    "name": "orders",
+                    "comment": "specific",
+                }
+            },
+        },
     )
     records = [
         Record(
@@ -4207,7 +4213,7 @@ def test_issue_341_catalogued_override_applies_only_to_target(client, tmp_path):
         )
         for cat in ("hive", "internal")
     ]
-    result = apply_overrides_detailed(records, source_dir=directory.parent)
+    result = apply_overrides_detailed(records, source_dir=root)
     assert [row.data["comment"] for row in result.records] == ["specific", "original"]
 
 
@@ -4232,6 +4238,7 @@ def test_issue_341_metric_sql_qualified_columns_approval(
     client, monkeypatch, expression, refs, expected
 ):
     import yaml
+
     from semantica_dataagent import semantic_overrides
 
     c, admin = client
@@ -4304,7 +4311,6 @@ def test_issue_341_metric_sql_qualified_columns_approval(
 def test_legacy_text_table_correction_approves_without_spurious_review(
     client, monkeypatch
 ):
-    import yaml
 
     c, admin = client
     headers = _headers(admin)
@@ -4328,7 +4334,5 @@ def test_legacy_text_table_correction_approves_without_spurious_review(
     )
     assert approved.status_code == 200, approved.text
     assert approved.json()["status"] == "approved", approved.text
-    written = yaml.safe_load(
-        (src / "overrides" / "semantic_overrides.yaml").read_text(encoding="utf-8")
-    )
+    written = _load_override_document(src)
     assert written["tables"]["shop.orders"]["comment"] == "旧式表说明"

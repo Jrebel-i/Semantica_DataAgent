@@ -8,11 +8,11 @@ import pytest
 import yaml
 from cryptography.fernet import Fernet
 from jsonschema import Draft202012Validator
+from override_fixtures import seed_override_entries
 from test_semantic_overrides import _headers, _setup_override_project, client  # noqa: F401
 
 from semantica_dataagent import (
     knowledge,
-    source_directory,
 )
 from semantica_dataagent import (
     semantic_overrides as overrides,
@@ -50,9 +50,7 @@ def source(tmp_path, monkeypatch):
 
 
 def apply(source, doc, records=()):
-    path = overrides.override_file_path(source)
-    path.parent.mkdir(exist_ok=True)
-    path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+    seed_override_entries(source, doc)
     return overrides.apply_overrides_detailed(list(records), source_dir=source)
 
 
@@ -590,12 +588,7 @@ def test_sqlite_migration_preserves_all_existing_yaml_sections(client, concepts)
         )
     src = project_context.project_source_directory(project_id)
     doc = {"version": 1, **legacy_sections(), **concepts}
-    with source_directory.repository(src) as root:
-        path = overrides.override_file_path(root)
-        path.parent.mkdir()
-        path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
-        source_directory.git(root, "add", overrides.OVERRIDE_RELATIVE_PATH)
-        source_directory.git(root, "commit", "-m", "已有覆盖层", author="tester")
+    seed_override_entries(src, doc, commit=True, author="tester")
 
     assert overrides.migrate_legacy_metadata_overrides(project_id)
     doc["fields"]["shop.orders.currency"] = {
@@ -604,7 +597,9 @@ def test_sqlite_migration_preserves_all_existing_yaml_sections(client, concepts)
         "name": "currency",
         "comment": "交易币种",
     }
-    assert yaml.safe_load(path.read_text(encoding="utf-8")) == doc
+    assert overrides.load_overrides_file(src)[0] == overrides.normalize_override_document(
+        doc
+    )
     assert overrides.migrate_legacy_metadata_overrides(project_id) is None
 
 
