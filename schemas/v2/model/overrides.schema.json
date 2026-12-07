@@ -6,7 +6,8 @@
     "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "not": {"pattern": "\\n"}},
     "section": {"enum": ["tables", "fields", "relationships", "metrics", "concepts"]},
     "key": {"type": "string", "minLength": 1},
-    "value": {"type": "object"}
+    "value": {"type": "object"},
+    "deleted": {"type": "boolean"}
   },
   "required": ["id", "section", "key", "value"],
   "additionalProperties": false,

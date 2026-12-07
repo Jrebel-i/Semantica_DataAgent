@@ -1,6 +1,7 @@
 import json
 
 import pytest
+from override_fixtures import seed_override_entries
 from test_model_storage import FIELD, TABLE, write
 
 from semantica_dataagent.canonical import CanonicalAdapter
@@ -32,9 +33,8 @@ def test_l1_edit_changes_effective_version_only(tmp_path, monkeypatch):
     write(tmp_path, DATASET, {"table": TABLE, "fields": [FIELD]})
 
     def build(comment):
-        write(
+        seed_override_entries(
             tmp_path,
-            "overrides/semantic_overrides.yaml",
             {
                 "version": 1,
                 "fields": {
@@ -85,9 +85,8 @@ def test_overlay_records_winner_and_inherited_candidate(tmp_path, monkeypatch):
         lambda _: ({}, {}),
     )
     write(tmp_path, DATASET, {"table": TABLE, "fields": [FIELD]})
-    write(
+    seed_override_entries(
         tmp_path,
-        "overrides/semantic_overrides.yaml",
         {
             "version": 1,
             "fields": {
@@ -191,9 +190,8 @@ def test_description_precedence_preserves_origin_and_verification(
             ],
         },
     )
-    write(
+    seed_override_entries(
         tmp_path,
-        "overrides/semantic_overrides.yaml",
         {
             "version": 1,
             "concepts": {
@@ -240,23 +238,26 @@ def test_l1_cannot_write_legacy_physical_field(tmp_path, monkeypatch):
         lambda _: ({}, {}),
     )
     write(tmp_path, DATASET, {"table": TABLE, "fields": [FIELD]})
+    from semantica_dataagent.semantic_overrides import override_entry_path
+
+    path = override_entry_path("fields", "shop.orders.id")
     write(
         tmp_path,
-        "overrides/semantic_overrides.yaml",
+        path.as_posix(),
         {
-            "version": 1,
-            "fields": {
-                "shop.orders.id": {
-                    "database": "shop",
-                    "table": "orders",
-                    "name": "id",
-                    "type": "bigint",
-                }
+            "id": path.stem,
+            "section": "fields",
+            "key": "shop.orders.id",
+            "value": {
+                "database": "shop",
+                "table": "orders",
+                "name": "id",
+                "type": "bigint",
             },
         },
     )
     with pytest.raises(
-        ValueError, match=r"fields.shop.orders.id.type cannot be written"
+        ValueError, match=r"value.*is not valid under any of the given schemas"
     ):
         apply_overrides_detailed(
             CanonicalAdapter().read(tmp_path, {}).records, source_dir=tmp_path
@@ -300,9 +301,8 @@ def test_rejected_relationship_uses_the_resolved_catalog(
             },
         ],
     )
-    write(
+    seed_override_entries(
         tmp_path,
-        "overrides/semantic_overrides.yaml",
         {
             "version": 1,
             "relationships": {override_name: {**join, "name": override_name}},
@@ -352,9 +352,8 @@ def test_incomplete_relationship_override_is_stale_without_a_fact_ref(
         lambda _: ({}, {}),
     )
     write(tmp_path, DATASET, {"table": TABLE, "fields": [FIELD]})
-    write(
+    seed_override_entries(
         tmp_path,
-        "overrides/semantic_overrides.yaml",
         {
             "version": 1,
             "relationships": {
@@ -401,9 +400,8 @@ def test_document_alias_is_applied_before_recording_the_effective_value(
             ],
         },
     )
-    write(
+    seed_override_entries(
         tmp_path,
-        "overrides/semantic_overrides.yaml",
         {
             "version": 1,
             "concepts": {

@@ -49,7 +49,7 @@ from .semantic_overrides import (
     merge_overrides_doc,
     normalize_override_document,
     normalize_structured_patch,
-    override_file_path,
+    override_snapshot,
     run_l1_gate,
     scrub_untrusted_text,
     validate_markdown_relpath,
@@ -323,7 +323,7 @@ def _build_system_prompt(allow_multi: bool) -> str:
         "已有知识文档列表与摘要、已有语义覆盖、以及触发输入）归纳高质量知识变更，并严格输出纯 JSON 对象（禁止输出 Markdown 代码块以外的解释）。\n"
         "路由规则（必须严格遵守）：\n"
         "1. 若项目类型为 warehouse，且变更属于单表/单字段说明、同义词、使用约束、外键关系(relationship)、单一指标口径(metric)或业务概念，"
-        '路由到 structured_patch（目标为 overrides/semantic_overrides.yaml），设置 route="override"。\n'
+        '路由到 structured_patch（目标为 model/overrides），设置 route="override"。\n'
         '   - structured_patch 必须符合 semantic_overrides v1 schema：{"version": 1, "tables"|"fields"|"relationships"|"metrics"|"concepts": {...}}。\n'
         "   - 表覆盖必填 database, name 及至少一项 comment/synonyms/instructions；字段覆盖必填 database, table, name 及至少一项 comment/synonyms/instructions。\n"
         "   - 外键覆盖必填 name, from_database, from_table, from_columns, to_database, to_table, to_columns。\n"
@@ -1334,7 +1334,7 @@ def check_duplicate_candidate(
                 return DuplicateCheckResult(
                     True,
                     duplicate_of="existing_knowledge",
-                    reason="该语义覆盖内容已存在于当前 semantic_overrides.yaml 中",
+                    reason="该语义覆盖内容已存在于当前 model/overrides 中",
                 )
         except ValueError:
             pass
@@ -1675,9 +1675,7 @@ def _build_single_candidate(
             )
 
         if src_dir and src_dir.is_dir():
-            yaml_path = override_file_path(src_dir)
-            if yaml_path.is_file():
-                original = yaml_path.read_text(encoding="utf-8")
+            original = override_snapshot(src_dir)
         if schema_error is None and structured_patch is not None:
             merged_yaml = dump_overrides_yaml(
                 merge_overrides_doc(dict(existing_overrides), structured_patch)
@@ -2093,7 +2091,7 @@ def describe_discovery_evidence(
 
     lines.append(
         "\n请结合现有表字段元数据与知识文档归纳高质量知识提案："
-        "单表/字段说明、默认过滤约束、外键关系与单一指标口径请路由至 overrides/semantic_overrides.yaml；"
+        "单表/字段说明、默认过滤约束、外键关系与单一指标口径请路由至 model/overrides；"
         "跨表业务口径与查询指南请优先合并进已有最匹配 Markdown 文档，无匹配时建议新建 Markdown 文档。"
         "同时从高频 SQL 归纳可复用的业务概念草稿：给出概念名、同义词候选和 maps_to 候选；"
         "maps_to 的 ref 使用 table:<database>.<table> 或 field:<database>.<table>.<column>，"
@@ -2426,12 +2424,7 @@ def _synthesize_batch(
                 and candidate.gate_report.get("passed")
             ):
                 index = batch_dup.merge_batch_index
-                yaml_path = override_file_path(src_dir) if src_dir else None
-                original = (
-                    yaml_path.read_text(encoding="utf-8")
-                    if yaml_path and yaml_path.is_file()
-                    else ""
-                )
+                original = override_snapshot(src_dir) if src_dir else ""
                 merged = _merge_synthesized_overrides(
                     results[index],
                     candidate,

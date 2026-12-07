@@ -11,6 +11,7 @@ from typing import Any, ClassVar
 import pytest
 from cryptography.fernet import Fernet
 from semantica.utils.exceptions import ProcessingError
+
 from semantica_dataagent.storage_errors import StorageUnavailable
 
 
@@ -286,7 +287,6 @@ def test_trace_evolution_synthesizes_pending_proposals_dedups_and_isolates_legac
     init_sha = _init_git_repo(
         src,
         {
-            "overrides/semantic_overrides.yaml": "version: 1\n",
             "knowledge/metrics/gmv.md": "# GMV 口径\n\n统计已支付订单金额。\n",
         },
     )
@@ -711,8 +711,9 @@ def test_legacy_truncation_preserves_watermark_and_scheduled_claim_is_atomic(
 
 
 def _run_with_langfuse(monkeypatch, handler, *, page_size=1):
-    from semantica_dataagent import evolution_runner
     from test_trace_sources import _make_source
+
+    from semantica_dataagent import evolution_runner
 
     source = _make_source(handler)
     monkeypatch.setattr(
@@ -749,6 +750,7 @@ def test_langfuse_run_reports_scan_terminal_state(
     tmp_path, monkeypatch, rows, reason, no_content
 ):
     import httpx
+
     from semantica_dataagent import evolution_runner, knowledge_synthesizer
 
     _setup_env(tmp_path, monkeypatch)
@@ -859,6 +861,7 @@ def test_delayed_update_cannot_skip_older_page_and_same_second_traces(
     tmp_path, monkeypatch
 ):
     import httpx
+
     from semantica_dataagent import evolution_runner
     from semantica_dataagent.db import (
         CorrectionProposal,
@@ -1050,6 +1053,7 @@ def test_cursor_loop_splits_windows_and_preserves_contiguous_coverage(
     tmp_path, monkeypatch
 ):
     import httpx
+
     from semantica_dataagent import (
         evolution_runner,
         knowledge_synthesizer,
@@ -1206,18 +1210,21 @@ def run_concept_evolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     _setup_env(tmp_path, monkeypatch)
     src = tmp_path / "src_concepts"
-    _init_git_repo(
+    from override_fixtures import seed_override_entries
+
+    seed_override_entries(
         src,
         {
-            "overrides/semantic_overrides.yaml": (
-                "version: 1\n"
-                "concepts:\n"
-                "  order-value:\n"
-                "    name: 订单金额\n"
-                "    maps_to:\n"
-                "      - ref: field:hive.shop.orders.amount\n"
-            )
+            "version": 1,
+            "concepts": {
+                "order-value": {
+                    "name": "订单金额",
+                    "maps_to": [{"ref": "field:hive.shop.orders.amount"}],
+                }
+            },
         },
+        commit=True,
+        author="Init",
     )
     tables = []
     for catalog, name in (

@@ -261,3 +261,181 @@ def test_unreadable_committed_object_does_not_fall_back_to_legacy(
         CanonicalAdapter().read(tmp_path, {})
     with pytest.raises(ValueError, match="unreadable revision"):
         revisions.read(tmp_path, ENTRY)
+
+
+def override_entry(section, key, comment):
+    table = key.split(".")[-1]
+    return {
+        "id": "override-" + key.replace(".", "-"),
+        "section": section,
+        "key": key,
+        "value": {"database": "shop", "name": table, "comment": comment},
+    }
+
+
+def test_append_many_rolls_back_every_head_when_one_publish_fails(
+    tmp_path, monkeypatch
+):
+    import pytest
+
+    from semantica_dataagent import revisions
+
+    first_path = Path("model/overrides/first.yaml")
+    second_path = Path("model/overrides/second.yaml")
+    changes = [
+        (first_path, override_entry("tables", "shop.orders", "first")),
+        (second_path, override_entry("tables", "shop.users", "second")),
+    ]
+    original = revisions._publish_head
+    calls = 0
+
+    def fail_second(root, path, revision):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("injected publish failure")
+        return original(root, path, revision)
+
+    monkeypatch.setattr(revisions, "_publish_head", fail_second)
+    with pytest.raises(OSError, match="injected publish failure"):
+        revisions.append_many(
+            tmp_path, changes, owner="overrides_adapter", commit_message=None
+        )
+    assert calls == 2
+    assert revisions.read(tmp_path, first_path) is None
+    assert revisions.read(tmp_path, second_path) is None
+    assert list(revisions.active_entries(tmp_path, kind="overrides")) == []
+    assert not (tmp_path / ".git" / "dataagent-revision-batch.json").exists()
+
+
+def test_append_many_without_commit_is_rolled_back_by_repository_recovery(tmp_path):
+    from semantica_dataagent import revisions, source_directory
+
+    path = Path("model/overrides/orders.yaml")
+    revisions.append_many(
+        tmp_path,
+        [(path, override_entry("tables", "shop.orders", "uncommitted"))],
+        owner="overrides_adapter",
+        commit_message="pending override batch",
+    )
+    assert revisions.read(tmp_path, path) is not None
+
+    with source_directory.repository(tmp_path):
+        pass
+    assert revisions.read(tmp_path, path) is None
+    assert not (tmp_path / ".git" / "dataagent-revision-batch.json").exists()
+
+
+def test_repository_recovery_rolls_back_interrupted_multi_entry_batch(tmp_path):
+    import subprocess
+    import sys
+
+    from semantica_dataagent import revisions, source_directory
+
+    first_path = Path("model/overrides/first.yaml")
+    second_path = Path("model/overrides/second.yaml")
+    program = """
+import os
+import sys
+from pathlib import Path
+from semantica_dataagent import revisions
+
+root = Path(sys.argv[1])
+first = Path("model/overrides/first.yaml")
+second = Path("model/overrides/second.yaml")
+original = revisions._publish_head
+calls = 0
+
+def interrupt(*args, **kwargs):
+    global calls
+    calls += 1
+    if calls == 2:
+        os._exit(73)
+    return original(*args, **kwargs)
+
+revisions._publish_head = interrupt
+revisions.append_many(
+    root,
+    [
+        (first, {
+            "id": "override-first",
+            "section": "tables",
+            "key": "shop.orders",
+            "value": {"database": "shop", "name": "orders", "comment": "first"},
+        }),
+        (second, {
+            "id": "override-second",
+            "section": "tables",
+            "key": "shop.users",
+            "value": {"database": "shop", "name": "users", "comment": "second"},
+        }),
+    ],
+    owner="overrides_adapter",
+    commit_message="interrupted override batch",
+)
+"""
+    crashed = subprocess.run(
+        [sys.executable, "-c", program, str(tmp_path)],
+        check=False,
+        timeout=30,
+    )
+    assert crashed.returncode == 73
+    assert revisions.read(tmp_path, first_path) is not None
+    assert (tmp_path / ".git" / "dataagent-revision-batch.json").is_file()
+
+    with source_directory.repository(tmp_path):
+        pass
+
+    assert revisions.read(tmp_path, first_path) is None
+    assert revisions.read(tmp_path, second_path) is None
+    assert list(revisions.active_entries(tmp_path, kind="overrides")) == []
+    assert not (tmp_path / ".git" / "dataagent-revision-batch.json").exists()
+
+
+def test_repository_recovery_keeps_heads_after_batch_commit(tmp_path):
+    from semantica_dataagent import revisions, source_directory
+
+    path = Path("model/overrides/orders.yaml")
+    message = "commit override batch"
+    with source_directory.repository(tmp_path):
+        pass
+    revisions.append_many(
+        tmp_path,
+        [(path, override_entry("tables", "shop.orders", "committed"))],
+        owner="overrides_adapter",
+        commit_message=message,
+    )
+    assert (
+        tmp_path / ".git" / "dataagent-revision-batch.json"
+    ).is_file()
+    source_directory.git(tmp_path, "add", "-A")
+    source_directory.git(tmp_path, "commit", "--quiet", "-m", message, author="Test")
+    before = revisions.read(tmp_path, path)
+    assert before is not None
+
+    with source_directory.repository(tmp_path):
+        pass
+    assert revisions.read(tmp_path, path) == before
+    assert not (tmp_path / ".git" / "dataagent-revision-batch.json").exists()
+    revisions.complete_batch(tmp_path)
+
+
+def test_append_many_finishes_uncommitted_batch_without_git(tmp_path):
+    from semantica_dataagent import revisions
+
+    first_path = Path("model/overrides/first.yaml")
+    second_path = Path("model/overrides/second.yaml")
+    written = revisions.append_many(
+        tmp_path,
+        [
+            (first_path, override_entry("tables", "shop.orders", "first")),
+            (second_path, override_entry("tables", "shop.users", "second")),
+        ],
+        owner="overrides_adapter",
+        commit_message=None,
+        finish=True,
+    )
+    assert len(written) == 2
+    assert revisions.read(tmp_path, first_path).data["value"]["comment"] == "first"
+    assert revisions.read(tmp_path, second_path).data["value"]["comment"] == "second"
+    assert not (tmp_path / ".git" / "dataagent-revision-batch.json").exists()

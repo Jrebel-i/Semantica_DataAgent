@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://semantica-dataagent.org/schemas/v2/semantic_override.schema.json",
   "title": "semantic_override",
-  "description": "Structured semantic overrides stored in source_directory/overrides/semantic_overrides.yaml",
+  "description": "Structured semantic overrides stored as independently versioned entries under source_directory/model/overrides",
   "type": "object",
   "properties": {
     "version": {

@@ -4,13 +4,13 @@ from semantica_dataagent import revisions, semantic_overrides
 
 
 def test_migration_retry_preserves_entries_after_interruption(tmp_path, monkeypatch):
-    source = tmp_path / semantic_overrides.OVERRIDE_RELATIVE_PATH
+    source = semantic_overrides.legacy_override_file_path(tmp_path)
     source.parent.mkdir(parents=True)
     source.write_text(
         "version: 1\ntables:\n  orders:\n    database: shop\n    name: orders\n"
         "    comment: Orders\nconcepts:\n  revenue:\n    name: Revenue\n"
     )
-    original = revisions.append
+    original = revisions._publish_head
     calls = 0
 
     def interrupt(*args, **kwargs):
@@ -20,10 +20,10 @@ def test_migration_retry_preserves_entries_after_interruption(tmp_path, monkeypa
             raise OSError("interrupted")
         return original(*args, **kwargs)
 
-    monkeypatch.setattr(revisions, "append", interrupt)
+    monkeypatch.setattr(revisions, "_publish_head", interrupt)
     with pytest.raises(OSError, match="interrupted"):
         semantic_overrides.migrate_override_file(tmp_path)
-    monkeypatch.setattr(revisions, "append", original)
+    monkeypatch.setattr(revisions, "_publish_head", original)
     report = semantic_overrides.migrate_override_file(tmp_path)
     assert report == {"before": 2, "after": 2, "differences": []}
     entries = list(revisions.active_entries(tmp_path, kind="overrides"))
@@ -37,7 +37,7 @@ def test_migration_retry_preserves_entries_after_interruption(tmp_path, monkeypa
 
 
 def test_migrated_entries_can_be_read_with_stable_revision_identity(tmp_path):
-    source = tmp_path / semantic_overrides.OVERRIDE_RELATIVE_PATH
+    source = semantic_overrides.legacy_override_file_path(tmp_path)
     source.parent.mkdir(parents=True)
     source.write_text("version: 1\nconcepts:\n  revenue:\n    name: Revenue\n")
     semantic_overrides.migrate_override_file(tmp_path)

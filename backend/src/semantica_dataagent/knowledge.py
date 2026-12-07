@@ -1689,13 +1689,6 @@ def read_sources(values, plugins):
                     )
             records.extend(result.records)
         _validate_model_references(records)
-        from .semantic_overrides import OVERRIDE_RELATIVE_PATH, override_file_path
-
-        override_file = override_file_path(directory)
-        if override_file.is_file():
-            hashes[OVERRIDE_RELATIVE_PATH] = hashlib.sha256(
-                override_file.read_bytes()
-            ).hexdigest()
         commit = None
         if (directory / ".git").is_dir():
             from .source_directory import git

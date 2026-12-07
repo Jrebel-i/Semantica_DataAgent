@@ -2,10 +2,8 @@
 
 from time import monotonic, sleep
 
-from semantica_dataagent.semantic_overrides import (
-    load_overrides_file,
-    override_file_path,
-)
+from semantica_dataagent.semantic_overrides import load_overrides_file
+from semantica_dataagent.source_directory import git
 
 
 def _latest_build(ctx):
@@ -53,27 +51,24 @@ def _approve_override(ctx, payload):
     ctx.require(result["status"] == "approved" and result["commit_sha"], str(result))
 
 
-def _check_formatting_only_patch(ctx, payload, proposal_id):
-    path = override_file_path(ctx.source_dir)
-    original = path.read_bytes()
-    formatted = b"# Keep this comment on the existing override.\n" + original
-    path.write_bytes(formatted)
-    try:
-        rejected = ctx.rest.post("/api/v1/corrections", json=payload)
-        ctx.require(rejected.status_code == 422, rejected.text)
-        ctx.require(
-            "does not change semantic_overrides.yaml" in rejected.json()["detail"],
-            rejected.text,
-        )
-        rejected = ctx.rest.post(f"/api/v1/corrections/{proposal_id}/approve")
-        ctx.require(rejected.status_code == 409, rejected.text)
-        ctx.require(
-            "does not change semantic_overrides.yaml" in rejected.json()["detail"],
-            rejected.text,
-        )
-        ctx.require(path.read_bytes() == formatted, "No-op proposal rewrote the YAML")
-    finally:
-        path.write_bytes(original)
+def _check_noop_patch(ctx, payload, proposal_id):
+    before = git(ctx.source_dir, "rev-parse", "HEAD").decode().strip()
+    rejected = ctx.rest.post("/api/v1/corrections", json=payload)
+    ctx.require(rejected.status_code == 422, rejected.text)
+    ctx.require(
+        "does not change model/overrides" in rejected.json()["detail"],
+        rejected.text,
+    )
+    rejected = ctx.rest.post(f"/api/v1/corrections/{proposal_id}/approve")
+    ctx.require(rejected.status_code == 409, rejected.text)
+    ctx.require(
+        "does not change model/overrides" in rejected.json()["detail"],
+        rejected.text,
+    )
+    ctx.require(
+        git(ctx.source_dir, "rev-parse", "HEAD").decode().strip() == before,
+        "No-op proposal created a revision commit",
+    )
 
 
 def check_concept_correction_round_trip(ctx):
@@ -105,13 +100,13 @@ def check_concept_correction_round_trip(ctx):
         for patch, detail in (
             ({"patch": ""}, "patch must not be blank"),
             ({"patch": entry["name"]}, "Concept corrections require structured_patch"),
-            (payload, "does not change semantic_overrides.yaml"),
+            (payload, "does not change model/overrides"),
         ):
             rejected = ctx.rest.post("/api/v1/corrections", json={**base, **patch})
             ctx.require(rejected.status_code == 422, f"Reject {ref}: {rejected.text}")
             ctx.require(detail in rejected.json()["detail"], rejected.text)
         if stale_id is not None:
-            _check_formatting_only_patch(ctx, payload, stale_id)
+            _check_noop_patch(ctx, payload, stale_id)
         refs.append(ref)
 
     return {"concept_refs": refs, "last_build_id": build_id}

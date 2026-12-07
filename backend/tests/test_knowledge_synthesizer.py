@@ -171,7 +171,7 @@ def test_synthesizer_auto_routes_override_existing_md_and_new_md(
     )
     assert res_override.target == "field:shop.orders.status"
     assert res_override.target_kind == "override"
-    assert res_override.resolved_path == "overrides/semantic_overrides.yaml"
+    assert res_override.resolved_path == "model/overrides"
     assert res_override.is_new_file is False
     assert res_override.gate_report["passed"] is True
     assert res_override.evidence["source_type"] == "evolution"
@@ -217,10 +217,20 @@ def test_synthesizer_anti_duplication_against_existing_and_pending(
     _setup_env(tmp_path, monkeypatch)
     src = tmp_path / "src_dup"
     _seed_project("projdup", project_type="warehouse", source_dir=src)
-    (src / "overrides").mkdir(parents=True)
-    (src / "overrides" / "semantic_overrides.yaml").write_text(
-        "version: 1\ntables:\n  shop.orders:\n    database: shop\n    name: orders\n    comment: 订单主表\n",
-        encoding="utf-8",
+    from override_fixtures import seed_override_entries
+
+    seed_override_entries(
+        src,
+        {
+            "version": 1,
+            "tables": {
+                "shop.orders": {
+                    "database": "shop",
+                    "name": "orders",
+                    "comment": "订单主表",
+                }
+            },
+        },
     )
     (src / "knowledge" / "metrics").mkdir(parents=True)
     (src / "knowledge" / "metrics" / "gmv.md").write_text(
@@ -745,19 +755,21 @@ def test_synthesizer_metric_update_not_false_duplicate_and_batch_dedup_resilienc
     _setup_env(tmp_path, monkeypatch)
     src = tmp_path / "src_batch"
     _seed_project("projbatch", project_type="warehouse", source_dir=src)
-    (src / "overrides").mkdir(parents=True)
-    (src / "overrides" / "semantic_overrides.yaml").write_text(
-        (
-            "version: 1\n"
-            "metrics:\n"
-            "  daily_gmv:\n"
-            "    name: daily_gmv\n"
-            "    expression: SUM(orders.amount)\n"
-            "    dialect: doris\n"
-            "    tables:\n"
-            "      - shop.orders\n"
-        ),
-        encoding="utf-8",
+    from override_fixtures import seed_override_entries
+
+    seed_override_entries(
+        src,
+        {
+            "version": 1,
+            "metrics": {
+                "daily_gmv": {
+                    "name": "daily_gmv",
+                    "expression": "SUM(orders.amount)",
+                    "dialect": "doris",
+                    "tables": ["shop.orders"],
+                }
+            },
+        },
     )
     tables = [
         {
@@ -1394,7 +1406,7 @@ def test_pending_coverage_uses_all_matching_proposals(tmp_path, monkeypatch):
             "coverage",
             target="table:shop.orders",
             target_kind="override",
-            resolved_path="overrides/semantic_overrides.yaml",
+            resolved_path="model/overrides",
             patch="",
             structured_patch=candidate,
             reason="补充说明",
@@ -1425,20 +1437,37 @@ def test_pending_coverage_uses_all_matching_proposals(tmp_path, monkeypatch):
 @pytest.mark.parametrize("base", ["absent", "invalid", "existing"])
 def test_concept_duplication_against_existing(tmp_path, monkeypatch, base):
     from semantica_dataagent import knowledge_synthesizer as synth
-    from semantica_dataagent.semantic_overrides import override_file_path
 
     _setup_env(tmp_path, monkeypatch)
     src = tmp_path / "src"
     _seed_project("concepts", source_dir=src if base != "absent" else None)
-    if base != "absent":
-        path = override_file_path(src)
-        path.parent.mkdir()
+    if base == "invalid":
+        path = src / "model" / "overrides" / "override-invalid.yaml"
+        path.parent.mkdir(parents=True)
         path.write_text(
-            "version: 2\n"
-            if base == "invalid"
-            else "version: 1\nconcepts:\n  booking:\n    name: 航班预订\n"
-            "    description: 已出票订单\n    synonyms: [订座]\n",
+            "id: override-invalid\n"
+            "section: concepts\n"
+            "key: booking\n"
+            "value:\n"
+            "  name: 航班预订\n"
+            "unexpected: true\n",
             encoding="utf-8",
+        )
+    elif base == "existing":
+        from override_fixtures import seed_override_entries
+
+        seed_override_entries(
+            src,
+            {
+                "version": 1,
+                "concepts": {
+                    "booking": {
+                        "name": "航班预订",
+                        "description": "已出票订单",
+                        "synonyms": ["订座"],
+                    }
+                },
+            },
         )
 
     def check(concepts):
@@ -1446,7 +1475,7 @@ def test_concept_duplication_against_existing(tmp_path, monkeypatch, base):
             "concepts",
             target="concept:booking",
             target_kind="override",
-            resolved_path="overrides/semantic_overrides.yaml",
+            resolved_path="model/overrides",
             patch="",
             structured_patch={"version": 1, "concepts": concepts},
             reason="补充预订定义",
@@ -1649,3 +1678,99 @@ def test_mixed_concept_coverage_requires_all_entries():
         frozenset(),
         frozenset(),
     )
+
+
+def test_ticket_synthesis_approval_writes_override_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from fastapi.testclient import TestClient
+    from override_fixtures import seed_override_entries
+
+    from semantica_dataagent import revisions, source_directory
+    from semantica_dataagent.app import app
+    from semantica_dataagent.semantic_overrides import (
+        apply_overrides_detailed,
+        load_overrides_file,
+        override_entry_path,
+    )
+
+    token = _setup_env(tmp_path, monkeypatch)
+    src = tmp_path / "src_ticket"
+    _seed_project("projticket", project_type="warehouse", source_dir=src)
+    seed_override_entries(
+        src,
+        {
+            "version": 1,
+            "concepts": {
+                "booking": {
+                    "name": "航班预订",
+                    "description": "已出票订单",
+                }
+            },
+        },
+    )
+    _mock_warehouse_graph(monkeypatch, [], [])
+
+    def stub_llm(_ctx: dict) -> dict:
+        return {
+            "route": "override",
+            "reason": "补充改签说明",
+            "structured_patch": {
+                "version": 1,
+                "concepts": {
+                    "booking": {
+                        "name": "航班预订",
+                        "description": "已出票订单，含改签",
+                    }
+                },
+            },
+        }
+
+    from semantica_dataagent import knowledge_synthesizer
+
+    candidate = knowledge_synthesizer.synthesize_knowledge(
+        project_id="projticket",
+        source_type="manual",
+        description="补充 booking 定义中的改签说明",
+        llm_fn=stub_llm,
+    )
+    assert candidate.target_kind == "override"
+    assert candidate.resolved_path == "model/overrides"
+    assert candidate.target == "concept:booking"
+    assert "已出票订单" in candidate.diff
+
+    with TestClient(app) as client:
+        headers = {"Authorization": f"Bearer {token}"}
+        created = client.post(
+            "/api/v1/corrections?project=projticket",
+            headers=headers,
+            json={
+                "target": candidate.target,
+                "reason": candidate.reason,
+                "structured_patch": candidate.structured_patch,
+                "target_kind": "override",
+            },
+        )
+        assert created.status_code == 201, created.text
+        proposal = created.json()
+
+        approved = client.post(
+            f"/api/v1/corrections/{proposal['id']}/approve?project=projticket",
+            headers=headers,
+        )
+        assert approved.status_code == 200, approved.text
+        assert approved.json()["status"] == "approved"
+        assert approved.json()["commit_sha"]
+
+    path = override_entry_path("concepts", "booking")
+    history = revisions.history(src, path)
+    assert len(history) == 2
+    assert history[-1].supersedes_rev == history[0].rev
+    assert history[-1].data["value"]["description"] == "已出票订单，含改签"
+    assert source_directory.git(src, "status", "--porcelain") == b""
+
+    document, _ = load_overrides_file(src)
+    assert document["concepts"]["booking"]["description"] == "已出票订单，含改签"
+    (concept,) = apply_overrides_detailed([], source_dir=src).records
+    assert concept.data["ref"] == "concept:booking"
+    assert concept.data["description"] == "已出票订单，含改签"

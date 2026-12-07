@@ -42,25 +42,24 @@ def test_physical_override_is_rejected_with_class_and_attribute(
 def test_unapproved_dtb_calculation_cannot_replace_platform_definition(
     tmp_path, monkeypatch
 ):
+    from override_fixtures import seed_override_entries
+
     from semantica_dataagent import semantic_overrides as overrides
     from semantica_dataagent.canonical import Record
 
     monkeypatch.setattr(overrides, "_load_legacy_sqlite_comments", lambda _: ({}, {}))
     root = tmp_path
-    path = overrides.override_file_path(root)
-    path.parent.mkdir()
-    path.write_text(
-        overrides.dump_overrides_yaml(
-            {
-                "metrics": {
-                    "orders": {
-                        "name": "Orders",
-                        "expression": "SUM(id)",
-                        "dialect": "spark",
-                    },
-                }
+    seed_override_entries(
+        root,
+        {
+            "metrics": {
+                "orders": {
+                    "name": "Orders",
+                    "expression": "SUM(id)",
+                    "dialect": "spark",
+                },
             }
-        )
+        },
     )
     base = Record(
         "metric_definition",
@@ -113,6 +112,8 @@ def test_unapproved_dtb_calculation_cannot_replace_platform_definition(
 def test_metric_overlay_only_applies_against_reviewed_dtb_baseline(
     tmp_path, monkeypatch, change
 ):
+    from override_fixtures import seed_override_entries
+
     from semantica_dataagent import semantic_overrides as overrides
     from semantica_dataagent.canonical import Record
 
@@ -137,9 +138,7 @@ def test_metric_overlay_only_applies_against_reviewed_dtb_baseline(
         origin="human",
         verified=True,
     )
-    path = overrides.override_file_path(tmp_path)
-    path.parent.mkdir()
-    path.write_text(overrides.dump_overrides_yaml(reviewed))
+    seed_override_entries(tmp_path, reviewed)
     records = (
         [Record("metric_definition", {**base, **change})] if change is not None else []
     )
@@ -178,6 +177,8 @@ def test_structural_provenance_uses_compatible_source_values(source, origin):
 
 
 def test_editing_approved_yaml_does_not_reuse_approval(tmp_path, monkeypatch):
+    from override_fixtures import seed_override_entries
+
     from semantica_dataagent import semantic_overrides as overrides
     from semantica_dataagent.canonical import Record
 
@@ -209,9 +210,7 @@ def test_editing_approved_yaml_does_not_reuse_approval(tmp_path, monkeypatch):
         verified=True,
     )
     patch["metrics"]["orders"]["expression"] = "MAX(id)"
-    path = overrides.override_file_path(tmp_path)
-    path.parent.mkdir()
-    path.write_text(overrides.dump_overrides_yaml(patch))
+    seed_override_entries(tmp_path, patch)
     result = overrides.apply_overrides_detailed([base], source_dir=tmp_path)
     assert result.records[0].data["expression"] == "COUNT(id)"
     assert result.stale_overrides

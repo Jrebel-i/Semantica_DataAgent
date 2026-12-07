@@ -32,12 +32,7 @@ from .db import (
     sessions,
 )
 from .refs import bounded_ref
-from .semantic_overrides import (
-    OVERRIDE_RELATIVE_PATH,
-    normalize_override_document,
-    strip_review_metadata,
-)
-from .source_directory import git
+from .semantic_overrides import read_model_overrides_at, strip_review_metadata
 
 LOGGER = logging.getLogger(__name__)
 _BREAKING = frozenset(
@@ -389,10 +384,12 @@ def _dtb_metric_repairs(root, commit, old, new, impacted_refs) -> list[dict]:
         if new.metric_hashes.get(ref) != digest
     }
     affected = changed | (old.metric_hashes.keys() & impacted_refs)
-    if not affected or not git(root, "ls-tree", commit, "--", OVERRIDE_RELATIVE_PATH):
+    if not affected:
         return []
-    raw = git(root, "show", f"{commit}:{OVERRIDE_RELATIVE_PATH}")
-    doc = normalize_override_document(yaml.safe_load(raw))
+    try:
+        doc = read_model_overrides_at(root, commit)
+    except ValueError:
+        return []
     repaired = []
     for key, entry in doc["metrics"].items():
         ref = f"metric:{key}"

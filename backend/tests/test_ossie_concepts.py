@@ -485,6 +485,8 @@ def test_dataset_metrics_use_selected_expression_and_supported_dialect(tmp_path)
 def test_ossie_concept_maps_survive_synonym_override_and_can_be_cleared(
     tmp_path, monkeypatch
 ):
+    from override_fixtures import seed_override_entries
+
     from semantica_dataagent.cli import initialize
 
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "test.db"))
@@ -507,12 +509,10 @@ def test_ossie_concept_maps_survive_synonym_override_and_can_be_cleared(
     assert _refs(result, "concept") == {"concept:sales__orders"}
     original = _records(result, "concept")[0].data["maps_to"]
     assert original == [{"ref": "field:db.orders.id"}]
-    path = semantic_overrides.override_file_path(tmp_path)
-    path.parent.mkdir()
     override = {"synonyms": ["交易"]}
     doc = {"version": 1, "concepts": {"sales__orders": override}}
     for expected in (original, []):
-        path.write_text(yaml.safe_dump(doc, allow_unicode=True), encoding="utf-8")
+        seed_override_entries(tmp_path, doc)
         records = semantic_overrides.apply_overrides_detailed(
             result.records, source_dir=tmp_path
         ).records

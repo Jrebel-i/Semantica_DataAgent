@@ -4,12 +4,15 @@ import base64
 import json
 
 from checks.issue_423 import _build
+
 from semantica_dataagent.markdown import section_instances
 from semantica_dataagent.semantic_overrides import (
     OVERRIDE_METRICS_CATEGORY,
     OVERRIDE_METRICS_SOURCE_KEY,
-    OVERRIDE_RELATIVE_PATH,
+    commit_override_changes,
+    write_override_document_locked,
 )
+from semantica_dataagent.source_directory import repository
 
 CATEGORY = "issue-641"
 DOC = f"document:{CATEGORY}/shop.orders.md"
@@ -94,23 +97,26 @@ def check_retrieval_modes(ctx):
         }
     )
     lineage_path.write_text(json.dumps(lineage))
-    override = ctx.source_dir / OVERRIDE_RELATIVE_PATH
-    override.parent.mkdir(exist_ok=True)
     metric_name = "蓝鲸独立指标"
-    override.write_text(
-        json.dumps(
-            {
-                "metrics": {
-                    "i641-standalone": {
-                        "name": metric_name,
-                        "dialect": "hive",
-                        "expression": "COUNT(*)",
-                    }
-                }
-            },
-            ensure_ascii=False,
+    message = "e2e issue-641 write model overrides"
+    override_document = {
+        "metrics": {
+            "i641-standalone": {
+                "name": metric_name,
+                "dialect": "hive",
+                "expression": "COUNT(*)",
+            }
+        }
+    }
+    with repository(ctx.source_dir) as root:
+        written = write_override_document_locked(
+            root,
+            override_document,
+            owner="overrides_adapter",
+            commit_message=message,
+            replace=True,
         )
-    )
+        commit_override_changes(root, written, message=message, author="e2e")
     _build(ctx, "full")
 
     hybrid = _search(ctx, TERM, top_k=20)

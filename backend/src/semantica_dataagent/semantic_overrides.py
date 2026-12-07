@@ -18,6 +18,7 @@ from functools import cached_property, lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
 from urllib.parse import unquote
+from uuid import uuid4
 
 import sqlglot
 import yaml
@@ -48,7 +49,10 @@ from .relationship_identity import relationship_ref
 
 logger = logging.getLogger(__name__)
 
-OVERRIDE_RELATIVE_PATH = "overrides/semantic_overrides.yaml"
+OVERRIDE_RELATIVE_PATH = "model/overrides"
+_LEGACY_OVERRIDE_DIR = "overrides"
+_LEGACY_OVERRIDE_STEM = "semantic_overrides"
+_LEGACY_OVERRIDE_SUFFIX = ".yaml"
 OVERRIDE_METRICS_DOC_PATH = "overrides/semantic_overrides/metrics.md"
 OVERRIDE_METRICS_CATEGORY = "语义覆盖指标"
 OVERRIDE_METRICS_SOURCE_KEY = (
@@ -441,7 +445,7 @@ def _schema_path() -> Path:
 
 @lru_cache(maxsize=1)
 def load_override_schema() -> dict[str, Any]:
-    """Load the JSON Schema for ``overrides/semantic_overrides.yaml``."""
+    """Load the JSON Schema for the structured override document."""
     return json.loads(_schema_path().read_text(encoding="utf-8"))
 
 
@@ -533,20 +537,42 @@ def normalize_structured_patch(patch: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def override_file_path(root: Path) -> Path:
-    """Return the path to ``overrides/semantic_overrides.yaml`` in a source directory."""
-    return root / OVERRIDE_RELATIVE_PATH
+def legacy_override_file_path(root: Path) -> Path:
+    """Return the retired aggregate file used only by the one-time migration."""
+    name = _LEGACY_OVERRIDE_STEM + _LEGACY_OVERRIDE_SUFFIX
+    return root / _LEGACY_OVERRIDE_DIR / name
 
 
-def load_overrides_file(root: Path) -> tuple[dict[str, Any], str | None]:
-    """Load and validate ``overrides/semantic_overrides.yaml`` if present."""
-    path = override_file_path(root)
+def _load_legacy_overrides_file(root: Path) -> tuple[dict[str, Any], str | None]:
+    path = legacy_override_file_path(root)
     if not path.is_file():
         return empty_overrides_doc(), None
     raw_bytes = path.read_bytes()
     sha = hashlib.sha256(raw_bytes).hexdigest()
     parsed = yaml.safe_load(raw_bytes.decode("utf-8"))
     return normalize_override_document(parsed), sha
+
+
+def load_overrides_file(root: Path) -> tuple[dict[str, Any], str | None]:
+    """Load the effective override document from independently versioned entries."""
+    document, entries = read_model_overrides(root)
+    digest = hashlib.sha256(
+        json.dumps(
+            [
+                dump_overrides_yaml(document),
+                sorted(
+                    [
+                        revision.data["section"],
+                        revision.data["key"],
+                        revision.rev,
+                    ]
+                    for revision in entries
+                ),
+            ],
+            ensure_ascii=False,
+        ).encode("utf-8")
+    ).hexdigest()
+    return document, digest
 
 
 def override_entry_path(section: str, key: str) -> Path:
@@ -565,22 +591,246 @@ def read_model_overrides(root: Path):
 
     document = empty_overrides_doc()
     entries = []
-    for path, revision in revisions.active_entries(root, kind="overrides"):
-        entry = revision.data
+    active = dict(revisions.active_entries(root, kind="overrides"))
+    for path, entry in _model_override_entries(root).items():
+        if entry.get("deleted") is True:
+            continue
         section, key = entry["section"], entry["key"]
         if key in document[section]:
             raise ValueError(f"{path}: duplicate override identity {section}.{key}")
         document[section][key] = entry["value"]
-        entries.append(revision)
+        if (revision := active.get(path)) is not None:
+            entries.append(revision)
     return normalize_override_document(document), entries
+
+
+def read_model_overrides_at(root: Path, commit: str) -> dict[str, Any]:
+    """Read the merged overlay from a historical Git commit."""
+    from .canonical import (
+        REVISION_ROOT,
+        _model_validator,
+        load_model_yaml,
+        validate_model_entry,
+    )
+    from .source_directory import git
+
+    heads_root = REVISION_ROOT / "heads" / "overrides"
+    objects_root = REVISION_ROOT / "objects"
+    model_root = Path(OVERRIDE_RELATIVE_PATH)
+    blobs: dict[Path, dict[str, Any]] = {}
+
+    def tree_files(path: Path) -> list[Path]:
+        raw = git(root, "ls-tree", "-r", "--name-only", commit, "--", path.as_posix())
+        return [Path(item) for item in raw.decode().splitlines() if item]
+
+    for head in tree_files(heads_root):
+        model_path = model_root / head.relative_to(heads_root)
+        rev = git(root, "show", f"{commit}:{head.as_posix()}").decode().strip()
+        if not rev:
+            raise ValueError(f"{head}: empty revision head")
+        obj_path = objects_root.joinpath(*model_path.parts[1:], f"{rev}.yaml")
+        obj = load_model_yaml(git(root, "show", f"{commit}:{obj_path.as_posix()}"))
+        _model_validator("revision").validate(obj)
+        if obj["revision"]["rev"] != rev:
+            raise ValueError(f"{obj_path}: revision ID differs from filename")
+        data = obj["data"]
+        validate_model_entry("overrides", data, obj_path.as_posix())
+        blobs[model_path] = data
+
+    for model_path in tree_files(model_root):
+        if model_path in blobs:
+            continue
+        blobs[model_path] = load_model_yaml(
+            git(root, "show", f"{commit}:{model_path.as_posix()}")
+        )
+
+    document = empty_overrides_doc()
+    for path, entry in sorted(blobs.items()):
+        validate_model_entry("overrides", entry, path.as_posix())
+        if entry.get("deleted") is True:
+            continue
+        section, key = entry["section"], entry["key"]
+        if key in document[section]:
+            raise ValueError(f"{path}: duplicate override identity {section}.{key}")
+        document[section][key] = entry["value"]
+    return normalize_override_document(document)
+
+
+def override_snapshot_at(root: Path, commit: str) -> str:
+    return dump_overrides_yaml(read_model_overrides_at(root, commit))
+
+
+def override_entry_data(section: str, key: str, value: Any) -> dict[str, Any]:
+    path = override_entry_path(section, key)
+    return {"id": path.stem, "section": section, "key": key, "value": value}
+
+
+def _override_change_data(
+    section: str,
+    key: str,
+    value: Any,
+    *,
+    deleted: bool,
+) -> dict[str, Any]:
+    data = override_entry_data(section, key, value)
+    if deleted:
+        data["deleted"] = True
+    return data
+
+
+def _model_override_entries(root: Path) -> dict[Path, dict[str, Any]]:
+    from . import revisions
+    from .canonical import load_model_yaml, model_file_kind, validate_model_entry
+    from .source_directory import safe
+
+    current = {
+        path: revision.data
+        for path, revision in revisions.active_entries(root, kind="overrides")
+    }
+    directory = safe(root, Path(OVERRIDE_RELATIVE_PATH))
+    if not directory.is_dir():
+        return current
+    for target in sorted(directory.iterdir()):
+        if target.is_symlink() or not target.is_file() or target.suffix != ".yaml":
+            continue
+        path = target.relative_to(root)
+        if path in current:
+            continue
+        data = load_model_yaml(target.read_bytes())
+        model_file_kind(path)
+        validate_model_entry("overrides", data, path.as_posix())
+        current[path] = data
+    return current
+
+
+def plan_override_changes(
+    root: Path,
+    document: dict[str, Any],
+    *,
+    replace: bool,
+    append_only: bool = False,
+) -> list[tuple[Path, dict[str, Any]]]:
+    """Plan append-only revisions from the effective document to a desired one."""
+    normalized = normalize_override_document(document)
+    current = _model_override_entries(root)
+    desired = {
+        override_entry_path(section, key): _override_change_data(
+            section, key, value, deleted=False
+        )
+        for section in _SECTION_KEYS
+        for key, value in normalized[section].items()
+    }
+    if append_only:
+        for path, data in desired.items():
+            existing = current.get(path)
+            if existing is None:
+                continue
+            if existing.get("deleted") is True:
+                raise ValueError(f"{path}: append-only upload cannot restore an entry")
+            if existing != data:
+                raise ValueError(f"{path}: append-only upload cannot replace an entry")
+    changes = []
+    for path, data in desired.items():
+        existing = current.get(path)
+        if existing is None or existing != data:
+            changes.append((path, data))
+    if replace:
+        desired_paths = set(desired)
+        for path, entry in current.items():
+            if path in desired_paths or entry.get("deleted") is True:
+                continue
+            changes.append(
+                (
+                    path,
+                    _override_change_data(
+                        entry["section"],
+                        entry["key"],
+                        entry["value"],
+                        deleted=True,
+                    ),
+                )
+            )
+    return changes
+
+
+def write_override_document_locked(
+    root: Path,
+    document: dict[str, Any],
+    *,
+    owner: str,
+    commit_message: str,
+    replace: bool,
+    append_only: bool = False,
+) -> list[tuple[Path, Any]]:
+    """Append prerequisite override revisions for a desired aggregate document."""
+    from . import revisions
+
+    changes = plan_override_changes(
+        root, document, replace=replace, append_only=append_only
+    )
+    written = revisions.append_many_locked(
+        root,
+        changes,
+        owner=owner,
+        commit_message=commit_message,
+    )
+    return list(zip((path for path, _ in changes), written, strict=True))
+
+
+def override_snapshot(root: Path) -> str:
+    document = read_model_overrides(root)[0]
+    if not any(document[section] for section in _SECTION_KEYS):
+        return ""
+    return dump_overrides_yaml(document)
+
+
+def commit_override_changes(
+    root: Path,
+    written: list[tuple[Path, Any]],
+    *,
+    message: str,
+    author: str,
+    allow_empty: bool = False,
+) -> str:
+    """Commit a staged override batch and retire its recovery journal."""
+    from . import revisions
+    from .source_directory import git
+
+    paths = [
+        path
+        for path in (
+            "model/revisions/heads/overrides",
+            "model/revisions/objects/overrides",
+            OVERRIDE_RELATIVE_PATH,
+        )
+        if (root / path).exists()
+    ]
+    if paths:
+        git(root, "add", "-A", "--", *paths)
+    if not written and not allow_empty:
+        return git(root, "rev-parse", "HEAD").decode().strip()
+    args = ["commit", "--quiet"]
+    if allow_empty:
+        args.append("--allow-empty")
+    args.extend(["-m", message])
+    try:
+        git(root, *args, author=author)
+    except Exception:
+        if written:
+            revisions.recover_pending(root)
+        raise
+    if written:
+        revisions.complete_batch(root)
+    return git(root, "rev-parse", "HEAD").decode().strip()
 
 
 def migrate_override_file(root: Path) -> dict[str, Any]:
     """Copy the legacy file to individually versioned model entries."""
     from . import revisions
 
-    document, digest = load_overrides_file(root)
+    document, digest = _load_legacy_overrides_file(root)
     expected = {}
+    changes = []
     for section in _SECTION_KEYS:
         for key, value in document[section].items():
             path = override_entry_path(section, key)
@@ -588,20 +838,27 @@ def migrate_override_file(root: Path) -> dict[str, Any]:
             data = {"id": identifier, "section": section, "key": key, "value": value}
             expected[path] = data
             current = revisions.read(root, path)
-            if current is None:
-                revisions.append(
-                    root, path, data, expected_rev=None, owner="overrides_adapter"
-                )
+            if current is None or current.data.get("deleted") is True:
+                changes.append((path, data))
             elif current.data != data:
                 raise ValueError(
                     f"{path}: existing override differs from migration source"
                 )
-    _, latest_digest = load_overrides_file(root)
+    if changes:
+        revisions.append_many(
+            root,
+            changes,
+            owner="overrides_adapter",
+            commit_message=None,
+            finish=True,
+        )
+    _, latest_digest = _load_legacy_overrides_file(root)
     if digest != latest_digest:
         raise ValueError("Override migration source changed during migration")
     actual = {
         path: revision.data
         for path, revision in revisions.active_entries(root, kind="overrides")
+        if revision.data.get("deleted") is not True
     }
     differences = [
         f"{path}: {'missing' if path not in actual else 'unexpected' if path not in expected else 'changed'}"
@@ -2249,11 +2506,11 @@ def _legacy_rows_to_patch(rows: list[MetadataOverride]) -> dict[str, Any] | None
 
 
 def migrate_legacy_metadata_overrides(project_id: str | None = None) -> str | None:
-    """Idempotently migrate legacy SQLite ``metadata_overrides`` rows into Git YAML.
+    """Idempotently migrate legacy SQLite ``metadata_overrides`` rows into model/.
 
     When a project has an initialized ``source_directory``, legacy rows that do
-    not already exist in ``overrides/semantic_overrides.yaml`` are merged in (with
-    existing YAML entries winning on conflicts), committed in a single Git commit,
+    not already exist in ``model/overrides`` are merged in (with existing entries
+    winning on conflicts), committed in a single Git commit,
     and removed from SQLite so future reverts cannot resurrect stale DB overrides.
     """
     from . import source_directory
@@ -2322,18 +2579,19 @@ def migrate_legacy_metadata_overrides(project_id: str | None = None) -> str | No
 
         commit_sha: str | None = None
         if added:
-            yaml_path = override_file_path(root)
-            _atomic_write_text(yaml_path, dump_overrides_yaml(merged))
-            source_directory.git(root, "add", OVERRIDE_RELATIVE_PATH)
-            source_directory.git(
+            message = f"迁移历史语义覆盖至 model/overrides ({uuid4().hex})"
+            written = write_override_document_locked(
                 root,
-                "commit",
-                "-m",
-                "迁移历史语义覆盖至 overrides/semantic_overrides.yaml",
-                author=LEGACY_MIGRATION_AUTHOR,
+                merged,
+                owner="overrides_adapter",
+                commit_message=message,
+                replace=False,
             )
-            commit_sha = (
-                source_directory.git(root, "rev-parse", "HEAD").decode("utf-8").strip()
+            commit_sha = commit_override_changes(
+                root,
+                written,
+                message=message,
+                author=LEGACY_MIGRATION_AUTHOR,
             )
 
     if migrated_targets:
