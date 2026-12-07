@@ -152,6 +152,24 @@ def test_evidence_token_binds_project_generation_subject_document_and_section(
     )
 
 
+def test_evidence_token_binds_knowledge_revision(monkeypatch):
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", "fixed-key")
+    monkeypatch.setattr(project_context.time, "time", lambda: 1000)
+    project = project_context.from_values({"knowledge_generation": "current"})
+    token = project_context.evidence_token(
+        project, "user:alice", "knowledge:orders@rev1", "section:a", expires=1300
+    )
+    assert project_context.valid_evidence_token(
+        project, "user:alice", "knowledge:orders@rev1", "section:a", token
+    )
+    assert not project_context.valid_evidence_token(
+        project, "user:alice", "knowledge:orders@rev2", "section:a", token
+    )
+    assert not project_context.valid_evidence_token(
+        project, "user:alice", "document:model/orders.md", "section:a", token
+    )
+
+
 def test_chunk_seed_cannot_introduce_table_in_structured(
     monkeypatch, scanned_categories
 ):
