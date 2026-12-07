@@ -61,8 +61,12 @@ def _decision(
         reasons.append("missing_evidence")
     if health.stale_overrides:
         reasons.append("stale_overrides")
+    if health.drifted_sections:
+        reasons.append("drifted_sections")
     if health.unscanned_documents:
         reasons.append("unscanned_or_incomplete")
+    if summary.narrative_limit_exceeded:
+        reasons.append("narrative_ratio_above_limit")
     if category == UNATTRIBUTED:
         reasons.append("unattributed")
     else:

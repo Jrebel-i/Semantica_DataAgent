@@ -3171,6 +3171,8 @@ export interface components {
         };
         /** CategoryCoverage */
         CategoryCoverage: {
+            /** Admission Blockers */
+            admission_blockers?: string[];
             counts?: components["schemas"]["Counts"];
             /**
              * Denominator
@@ -3178,6 +3180,13 @@ export interface components {
              */
             denominator: number;
             health?: components["schemas"]["Health"];
+            /**
+             * Narrative Limit Exceeded
+             * @default false
+             */
+            narrative_limit_exceeded: boolean;
+            /** Narrative Ratio */
+            narrative_ratio?: number | null;
             /** Reconciled Statement Ratio */
             reconciled_statement_ratio?: number | null;
         };
@@ -3564,10 +3573,19 @@ export interface components {
             categories: {
                 [key: string]: components["schemas"]["CategoryCoverage"];
             };
+            /**
+             * Complete Scan Rounds
+             * @default 0
+             */
+            complete_scan_rounds: number;
             /** Generation */
             generation: string;
             /** Project Id */
             project_id: string;
+            /** Statement Manifest Commit */
+            statement_manifest_commit?: string | null;
+            /** Statement Manifest Version */
+            statement_manifest_version?: string | null;
         };
         /** CredentialVersionRequest */
         CredentialVersionRequest: {

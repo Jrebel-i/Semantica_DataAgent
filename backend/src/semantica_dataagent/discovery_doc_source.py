@@ -1094,6 +1094,7 @@ def run_document_source(
                 project.generation,
                 observed_at_ns,
                 ((chunk, None) for chunk in rejected_units),
+                round_id=run_id,
             )
         chunks = [chunk for chunk in chunks if chunk["document_safe"] is True]
         if not chunks:
@@ -1186,7 +1187,7 @@ def run_document_source(
     ]
     if sweep:
         clean_chunks = list(_sweep_inputs(clean_chunks, max_chars))
-    scan_page = coverage.ScanPage(clean_chunks, observed_at_ns)
+        scan_page = coverage.ScanPage(clean_chunks, observed_at_ns, round_id=run_id)
     reconciliation = _Reconciliation(
         graph,
         project_id,
