@@ -136,3 +136,59 @@ test("个人设置页按项目写而不读地设置、替换与删除 Skill 个�
   await waitFor(() => expect(storedSecret).toBe(""));
   await screen.findByText(t.skillsSecretMissing);
 }, 15_000);
+
+test("个人设置页支持绑定与清空个人大模型 SK 且不回显明文", async () => {
+  const t = getMessages("zh");
+  let llmConfigured = false;
+  let savedKey = "";
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/me/dtb-token") {
+        return Response.json({ configured: false });
+      }
+      if (url === "/api/v1/me/llm-key" && method === "GET") {
+        return Response.json({ configured: llmConfigured });
+      }
+      if (url === "/api/v1/me/llm-key" && method === "PUT") {
+        const body = JSON.parse(String(init?.body)) as { api_key: string };
+        savedKey = body.api_key;
+        llmConfigured = Boolean(body.api_key);
+        return Response.json({ configured: llmConfigured });
+      }
+      if (url === "/api/v1/projects") {
+        return Response.json([]);
+      }
+      return new Response("", { status: 404 });
+    }),
+  );
+
+  render(
+    <PersonalSettingsPage
+      token="user-token"
+      messages={t}
+      language="zh"
+      onChangeLanguage={() => undefined}
+    />,
+  );
+
+  const llmInput = (await screen.findByLabelText(t.llmKey)) as HTMLInputElement;
+  fireEvent.change(llmInput, { target: { value: "sk-personal-secret-123" } });
+  const saveButtons = screen.getAllByRole("button", { name: t.saveSettings });
+  fireEvent.click(saveButtons[1]);
+
+  await waitFor(() => expect(savedKey).toBe("sk-personal-secret-123"));
+  await waitFor(() => expect(llmInput.value).toBe(""));
+  expect(screen.queryByText("sk-personal-secret-123")).toBeNull();
+
+  const deleteButtons = screen.getAllByRole("button", { name: /删\s*除/ });
+  await waitFor(() => {
+    expect((deleteButtons[1] as HTMLButtonElement).disabled).toBe(false);
+    expect(deleteButtons[1].className).not.toContain("ant-btn-loading");
+  });
+  fireEvent.click(deleteButtons[1]);
+  await waitFor(() => expect(savedKey).toBe(""));
+}, 15_000);

@@ -8,6 +8,7 @@ single, consistent verdict while credentials stay with the executor plugins.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Literal
 
@@ -215,6 +216,18 @@ PRESET_ROLES: tuple[PresetRole, ...] = (
 PRESET_IDS = frozenset(role.id for role in PRESET_ROLES)
 
 
+_DINGTALK_DISALLOWED_PERMISSIONS = frozenset(
+    {"user.manage", "role.manage", "platform.settings", "project.lifecycle"}
+)
+
+
+def is_allowed_dingtalk_default_role(role: Role) -> bool:
+    """Return True iff ``role`` may be assigned as the DingTalk first-login default role."""
+    if role.id == "platform_admin":
+        return False
+    return not (role_permissions(role) & _DINGTALK_DISALLOWED_PERMISSIONS)
+
+
 def validate_role_permissions(scope: str, permissions: list[str]) -> list[str]:
     """Return a sorted, de-duplicated list or raise 422 for invalid points."""
     unknown = sorted(set(permissions) - ALL_PERMISSIONS)
@@ -234,6 +247,122 @@ def role_permissions(role: Role) -> frozenset[str]:
     import json
 
     return frozenset(json.loads(role.permissions)) & ALL_PERMISSIONS
+
+
+@dataclass(frozen=True)
+class McpToolInfo:
+    name: str
+    description: str
+    permission: str | None = None
+    project_types: tuple[str, ...] | None = None
+
+
+# Replaced as one atomic snapshot when MCP tools are registered; readers never mutate it.
+_registered_mcp_tools: dict[str, McpToolInfo] = {}
+
+
+def register_mcp_tools(tools: Mapping[str, object]) -> None:
+    """Record the MCP server's live registered tools for dynamic role authorization."""
+    from .project_types import TOOL_PROJECT_TYPES
+
+    snapshot: dict[str, McpToolInfo] = {}
+    for key, tool in tools.items():
+        name = getattr(tool, "name", None) or key
+        if not isinstance(name, str) or not name:
+            continue
+        raw_desc = getattr(tool, "description", None) or ""
+        first_line = (
+            raw_desc.strip().splitlines()[0].strip() if raw_desc.strip() else ""
+        )
+        snapshot[name] = McpToolInfo(
+            name=name,
+            description=first_line,
+            permission=MCP_TOOL_PERMISSIONS.get(name),
+            project_types=TOOL_PROJECT_TYPES.get(name),
+        )
+    global _registered_mcp_tools
+    _registered_mcp_tools = snapshot
+
+
+def registered_mcp_tools() -> dict[str, McpToolInfo]:
+    """Return the dynamically registered MCP tool catalog."""
+    if not _registered_mcp_tools:
+        from .app import create_mcp
+
+        create_mcp()
+    return _registered_mcp_tools
+
+
+def role_mcp_tools(role: Role) -> frozenset[str]:
+    """Return the MCP tools explicitly granted to ``role``."""
+    import json
+
+    if role.mcp_tools is None:
+        if role.id == "platform_admin":
+            return frozenset(registered_mcp_tools())
+        perms = role_permissions(role)
+        return frozenset(
+            name for name, perm in MCP_TOOL_PERMISSIONS.items() if perm in perms
+        )
+    try:
+        parsed = json.loads(role.mcp_tools)
+    except (TypeError, ValueError):
+        return frozenset()
+    if not isinstance(parsed, list):
+        return frozenset()
+    return frozenset(item for item in parsed if isinstance(item, str) and item)
+
+
+def validate_role_mcp_tools(
+    mcp_tools: list[str], *, existing: frozenset[str] = frozenset()
+) -> list[str]:
+    """Return a sorted, de-duplicated MCP tool list or raise 422 for unknown tools."""
+    known = set(registered_mcp_tools())
+    requested = set(mcp_tools)
+    unknown = sorted(requested - known - existing)
+    if unknown:
+        raise HTTPException(status_code=422, detail=f"Unknown MCP tools: {unknown}")
+    return sorted(requested)
+
+
+def effective_mcp_tools(
+    db, user_id: str, project_id: str | None = None
+) -> frozenset[str]:
+    """Union of MCP tools granted by the user's roles and permitted by module permissions."""
+    user = db.get(User, user_id)
+    if user is None or user.status != "active":
+        return frozenset()
+    perms = effective_permissions(db, user_id, project_id)
+    platform_roles = (
+        db.query(Role)
+        .join(PlatformRoleBinding, PlatformRoleBinding.role_id == Role.id)
+        .filter(PlatformRoleBinding.user_id == user_id)
+        .all()
+    )
+    project_roles = (
+        db.query(Role)
+        .join(ProjectRoleBinding, ProjectRoleBinding.role_id == Role.id)
+        .filter(
+            ProjectRoleBinding.user_id == user_id,
+            ProjectRoleBinding.project_id == project_id,
+        )
+        .all()
+        if project_id is not None
+        else []
+    )
+    all_registered = set(registered_mcp_tools())
+    granted: set[str] = set()
+    for role in (*platform_roles, *project_roles):
+        if role.id == "platform_admin":
+            granted |= all_registered
+            continue
+        for tool_name in role_mcp_tools(role):
+            if tool_name not in all_registered:
+                continue
+            required_perm = MCP_TOOL_PERMISSIONS.get(tool_name)
+            if required_perm is None or required_perm in perms:
+                granted.add(tool_name)
+    return frozenset(granted)
 
 
 def platform_permissions(db, user_id: str) -> frozenset[str]:
@@ -641,6 +770,16 @@ def sync_preset_roles(db) -> None:
     for preset in PRESET_ROLES:
         row = db.get(Role, preset.id)
         payload = json.dumps(list(preset.permissions))
+        if preset.id == "platform_admin":
+            preset_tools = sorted(_registered_mcp_tools or MCP_TOOL_PERMISSIONS)
+        else:
+            preset_perms = set(preset.permissions)
+            preset_tools = sorted(
+                name
+                for name, perm in MCP_TOOL_PERMISSIONS.items()
+                if perm in preset_perms
+            )
+        tools_payload = json.dumps(preset_tools)
         if row is None:
             db.add(
                 Role(
@@ -650,6 +789,7 @@ def sync_preset_roles(db) -> None:
                     preset=True,
                     delegatable=preset.delegatable,
                     permissions=payload,
+                    mcp_tools=tools_payload,
                     created_at=now,
                     updated_at=now,
                 )
@@ -660,10 +800,19 @@ def sync_preset_roles(db) -> None:
             row.preset,
             row.delegatable,
             row.permissions,
-        ) != (preset.name, preset.scope, True, preset.delegatable, payload):
+            row.mcp_tools,
+        ) != (
+            preset.name,
+            preset.scope,
+            True,
+            preset.delegatable,
+            payload,
+            tools_payload,
+        ):
             row.name = preset.name
             row.scope = preset.scope
             row.preset = True
             row.delegatable = preset.delegatable
             row.permissions = payload
+            row.mcp_tools = tools_payload
             row.updated_at = now

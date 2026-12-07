@@ -2,8 +2,10 @@ import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
   Button,
+  Checkbox,
   Input,
   Modal,
+  Popconfirm,
   Select,
   Space,
   Table,
@@ -19,6 +21,8 @@ type UserRow = components["schemas"]["AdminUserView"];
 type UserIssued = components["schemas"]["AdminUserIssued"];
 type ProjectRow = components["schemas"]["ProjectView"];
 type RoleRow = components["schemas"]["RoleView"];
+type PermissionPointRow = components["schemas"]["PermissionPointView"];
+type McpToolRow = components["schemas"]["McpToolView"];
 type Membership = { project_id: string; role: "admin" | "member" };
 
 function localTime(value: string | null) {
@@ -58,6 +62,23 @@ export function UsersPage({
   const [projects, setProjects] = useState<ProjectRow[]>([]);
   const [platformRoles, setPlatformRoles] = useState<RoleRow[]>([]);
   const [projectRoles, setProjectRoles] = useState<RoleRow[]>([]);
+  const [allRoles, setAllRoles] = useState<RoleRow[]>([]);
+  const [permissionCatalog, setPermissionCatalog] = useState<
+    PermissionPointRow[]
+  >([]);
+  const [mcpToolCatalog, setMcpToolCatalog] = useState<McpToolRow[]>([]);
+  const [roleManageError, setRoleManageError] = useState("");
+  const [roleEditorOpen, setRoleEditorOpen] = useState(false);
+  const [editingRole, setEditingRole] = useState<RoleRow | null>(null);
+  const [roleFormName, setRoleFormName] = useState("");
+  const [roleFormScope, setRoleFormScope] = useState<"platform" | "project">(
+    "project",
+  );
+  const [roleFormDelegatable, setRoleFormDelegatable] = useState(false);
+  const [roleFormPermissions, setRoleFormPermissions] = useState<string[]>([]);
+  const [roleFormMcpTools, setRoleFormMcpTools] = useState<string[]>([]);
+  const [roleFormBusy, setRoleFormBusy] = useState(false);
+  const [roleFormError, setRoleFormError] = useState("");
   const [bindingProjectId, setBindingProjectId] = useState<string>();
   const [bindingRoleIds, setBindingRoleIds] = useState<string[]>([]);
   const [bindingBusy, setBindingBusy] = useState(false);
@@ -124,12 +145,20 @@ export function UsersPage({
         setProjects((await projRes.json()) as ProjectRow[]);
       }
       if (roleRes.ok) {
-        const catalog = (await roleRes.json()) as { roles?: RoleRow[] };
+        const catalog = (await roleRes.json()) as {
+          roles?: RoleRow[];
+          permissions?: PermissionPointRow[];
+          mcp_tools?: McpToolRow[];
+        };
+        const rolesList = catalog.roles ?? [];
+        setAllRoles(rolesList);
+        setPermissionCatalog(catalog.permissions ?? []);
+        setMcpToolCatalog(catalog.mcp_tools ?? []);
         setProjectRoles(
-          (catalog.roles ?? []).filter((item) => item.scope === "project"),
+          rolesList.filter((item) => item.scope === "project"),
         );
         setPlatformRoles(
-          (catalog.roles ?? []).filter((item) => item.scope === "platform"),
+          rolesList.filter((item) => item.scope === "platform"),
         );
       }
     } catch {
@@ -359,6 +388,88 @@ export function UsersPage({
       void refresh();
     } catch {
       setRolesError(t.userError);
+    }
+  }
+
+  function openCreateRoleModal() {
+    setEditingRole(null);
+    setRoleFormName("");
+    setRoleFormScope("project");
+    setRoleFormDelegatable(false);
+    setRoleFormPermissions([]);
+    setRoleFormMcpTools([]);
+    setRoleFormError("");
+    setRoleEditorOpen(true);
+  }
+
+  function openEditRoleModal(targetRole: RoleRow) {
+    setEditingRole(targetRole);
+    setRoleFormName(targetRole.name);
+    setRoleFormScope(targetRole.scope);
+    setRoleFormDelegatable(targetRole.delegatable);
+    setRoleFormPermissions(targetRole.permissions ?? []);
+    setRoleFormMcpTools(targetRole.mcp_tools ?? []);
+    setRoleFormError("");
+    setRoleEditorOpen(true);
+  }
+
+  async function handleSaveRole() {
+    if (!roleFormName.trim() || roleFormBusy) return;
+    setRoleFormBusy(true);
+    setRoleFormError("");
+    try {
+      const url = editingRole
+        ? `/api/v1/admin/roles/${editingRole.id}`
+        : "/api/v1/admin/roles";
+      const method = editingRole ? "PATCH" : "POST";
+      const payload = editingRole
+        ? {
+            name: roleFormName.trim(),
+            delegatable:
+              roleFormScope === "project" ? roleFormDelegatable : undefined,
+            permissions: roleFormPermissions,
+            mcp_tools: roleFormMcpTools,
+          }
+        : {
+            name: roleFormName.trim(),
+            scope: roleFormScope,
+            delegatable:
+              roleFormScope === "project" ? roleFormDelegatable : false,
+            permissions: roleFormPermissions,
+            mcp_tools: roleFormMcpTools,
+          };
+      const response = await fetch(url, {
+        method,
+        headers: { ...authHeaders, "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        setRoleFormError(await readErrorDetail(response, t.userError));
+        return;
+      }
+      setRoleEditorOpen(false);
+      await loadAux();
+    } catch {
+      setRoleFormError(t.userError);
+    } finally {
+      setRoleFormBusy(false);
+    }
+  }
+
+  async function handleDeleteRole(roleId: string) {
+    setRoleManageError("");
+    try {
+      const response = await fetch(`/api/v1/admin/roles/${roleId}`, {
+        method: "DELETE",
+        headers: authHeaders,
+      });
+      if (!response.ok) {
+        setRoleManageError(await readErrorDetail(response, t.userError));
+        return;
+      }
+      await loadAux();
+    } catch {
+      setRoleManageError(t.userError);
     }
   }
 
@@ -822,6 +933,240 @@ export function UsersPage({
           </Space>
         </Modal>
       )}
+
+      <section className="card section-card" style={{ marginTop: 24 }}>
+        <div className="card-title-row">
+          <div>
+            <h2 className="card-title">{t.rolesManagement}</h2>
+            <p className="field-hint">{t.rolesManagementHint}</p>
+          </div>
+          <Button type="primary" onClick={openCreateRoleModal}>
+            {t.createRole}
+          </Button>
+        </div>
+        {roleManageError && (
+          <Alert
+            type="error"
+            title={roleManageError}
+            style={{ marginBottom: 12 }}
+          />
+        )}
+        <TableScroll label={t.rolesManagement}>
+          <Table<RoleRow>
+            rowKey="id"
+            size="small"
+            pagination={false}
+            dataSource={allRoles}
+            columns={[
+              {
+                title: t.roleName,
+                dataIndex: "name",
+                render: (name: string, row: RoleRow) => (
+                  <Space size={6}>
+                    <span>{name}</span>
+                    <Tag color={row.preset ? "blue" : "default"}>
+                      {row.preset ? t.rolePreset : t.roleCustom}
+                    </Tag>
+                  </Space>
+                ),
+              },
+              {
+                title: t.roleScope,
+                dataIndex: "scope",
+                render: (scope: RoleRow["scope"]) =>
+                  scope === "platform"
+                    ? t.roleScopePlatform
+                    : t.roleScopeProject,
+              },
+              {
+                title: t.roleModulePermissions,
+                dataIndex: "permissions",
+                render: (perms: string[] | undefined) => (perms ?? []).length,
+              },
+              {
+                title: t.roleMcpTools,
+                dataIndex: "mcp_tools",
+                render: (tools: string[] | undefined) => (tools ?? []).length,
+              },
+              {
+                title: "",
+                key: "actions",
+                render: (_: unknown, row: RoleRow) =>
+                  row.preset ? (
+                    <Typography.Text type="secondary">
+                      {t.rolePreset}
+                    </Typography.Text>
+                  ) : (
+                    <Space size={8}>
+                      <Button
+                        size="small"
+                        onClick={() => openEditRoleModal(row)}
+                      >
+                        {t.editRole}
+                      </Button>
+                      <Popconfirm
+                        title={t.deleteRoleConfirm}
+                        okText={t.deleteRole}
+                        cancelText={t.cancel}
+                        onConfirm={() => void handleDeleteRole(row.id)}
+                      >
+                        <Button size="small" danger>
+                          {t.deleteRole}
+                        </Button>
+                      </Popconfirm>
+                    </Space>
+                  ),
+              },
+            ]}
+          />
+        </TableScroll>
+      </section>
+
+      <Modal
+        open={roleEditorOpen}
+        title={editingRole ? t.editRole : t.createRole}
+        okText={t.save}
+        cancelText={t.cancel}
+        confirmLoading={roleFormBusy}
+        okButtonProps={{ disabled: !roleFormName.trim() }}
+        onCancel={() => setRoleEditorOpen(false)}
+        onOk={() => void handleSaveRole()}
+      >
+        <Space orientation="vertical" size={12} style={{ width: "100%" }}>
+          {roleFormError && <Alert type="error" title={roleFormError} />}
+          <div className="field">
+            <label className="field-label" htmlFor="role-form-name">
+              {t.roleName}
+            </label>
+            <Input
+              id="role-form-name"
+              aria-label={t.roleName}
+              value={roleFormName}
+              onChange={(e) => setRoleFormName(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label className="field-label" htmlFor="role-form-scope">
+              {t.roleScope}
+            </label>
+            <Select
+              id="role-form-scope"
+              aria-label={t.roleScope}
+              value={roleFormScope}
+              disabled={Boolean(editingRole)}
+              style={{ width: "100%" }}
+              options={[
+                { value: "project", label: t.roleScopeProject },
+                { value: "platform", label: t.roleScopePlatform },
+              ]}
+              onChange={(nextScope) => {
+                setRoleFormScope(nextScope);
+                if (nextScope === "project") {
+                  const allowed = new Set(
+                    permissionCatalog
+                      .filter((p) => p.scope === "project")
+                      .map((p) => p.id),
+                  );
+                  setRoleFormPermissions((prev) =>
+                    prev.filter((id) => allowed.has(id)),
+                  );
+                }
+              }}
+            />
+          </div>
+          {roleFormScope === "project" && (
+            <Checkbox
+              checked={roleFormDelegatable}
+              onChange={(e) => setRoleFormDelegatable(e.target.checked)}
+            >
+              {t.roleDelegatable}
+            </Checkbox>
+          )}
+          <div className="field">
+            <div className="field-label">{t.roleModulePermissions}</div>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: 6,
+                maxHeight: 180,
+                overflowY: "auto",
+              }}
+            >
+              {permissionCatalog
+                .filter(
+                  (point) =>
+                    roleFormScope === "platform" || point.scope === "project",
+                )
+                .map((point) => (
+                  <Checkbox
+                    key={point.id}
+                    checked={roleFormPermissions.includes(point.id)}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setRoleFormPermissions((prev) =>
+                        checked
+                          ? [...prev, point.id]
+                          : prev.filter((id) => id !== point.id),
+                      );
+                    }}
+                  >
+                    {point.label}
+                  </Checkbox>
+                ))}
+            </div>
+          </div>
+          <div className="field">
+            <div className="field-label">{t.roleMcpTools}</div>
+            <div
+              style={{
+                display: "grid",
+                gridTemplateColumns: "1fr 1fr",
+                gap: 6,
+                maxHeight: 200,
+                overflowY: "auto",
+              }}
+            >
+              {mcpToolCatalog.map((tool) => (
+                <Checkbox
+                  key={tool.name}
+                  checked={roleFormMcpTools.includes(tool.name)}
+                  onChange={(e) => {
+                    const checked = e.target.checked;
+                    setRoleFormMcpTools((prev) =>
+                      checked
+                        ? [...prev, tool.name]
+                        : prev.filter((name) => name !== tool.name),
+                    );
+                  }}
+                >
+                  <span title={tool.description}>{tool.name}</span>
+                </Checkbox>
+              ))}
+              {roleFormMcpTools
+                .filter(
+                  (name) => !mcpToolCatalog.some((tool) => tool.name === name),
+                )
+                .map((offlineName) => (
+                  <Checkbox
+                    key={offlineName}
+                    checked
+                    onChange={() =>
+                      setRoleFormMcpTools((prev) =>
+                        prev.filter((name) => name !== offlineName),
+                      )
+                    }
+                  >
+                    <Space size={4}>
+                      <span>{offlineName}</span>
+                      <Tag>{t.roleOfflineTool}</Tag>
+                    </Space>
+                  </Checkbox>
+                ))}
+            </div>
+          </div>
+        </Space>
+      </Modal>
     </section>
   );
 }

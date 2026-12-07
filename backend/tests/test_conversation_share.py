@@ -27,6 +27,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     token = initialize()
     with TestClient(app) as test_client:
+        test_client.put(
+            "/api/v1/me/llm-key",
+            headers=_headers(token),
+            json={"api_key": "test-personal-llm-key"},
+        )
         yield test_client, token
 
 
@@ -456,6 +461,11 @@ def test_share_management_enforces_ownership_and_project_membership(
             "projects": [{"project_id": project["id"], "role": "member"}],
         },
     ).json()
+    c.put(
+        "/api/v1/me/llm-key",
+        headers=_headers(owner_user["token"]),
+        json={"api_key": "test-personal-llm-key"},
+    )
     other_user = c.post(
         "/api/v1/tokens",
         headers=_headers(admin),
@@ -465,6 +475,11 @@ def test_share_management_enforces_ownership_and_project_membership(
             "projects": [{"project_id": project["id"], "role": "member"}],
         },
     ).json()
+    c.put(
+        "/api/v1/me/llm-key",
+        headers=_headers(other_user["token"]),
+        json={"api_key": "test-personal-llm-key"},
+    )
 
     conv_id = _ask(
         c,
@@ -636,11 +651,21 @@ def test_revoked_owner_token_and_deleted_conversation_invalidate_share(
         headers=_headers(admin),
         json={"name": "share-user-a", "role": "user"},
     ).json()
+    c.put(
+        "/api/v1/me/llm-key",
+        headers=_headers(user_a["token"]),
+        json={"api_key": "test-personal-llm-key"},
+    )
     user_b = c.post(
         "/api/v1/tokens",
         headers=_headers(admin),
         json={"name": "share-user-b", "role": "user"},
     ).json()
+    c.put(
+        "/api/v1/me/llm-key",
+        headers=_headers(user_b["token"]),
+        json={"api_key": "test-personal-llm-key"},
+    )
     with sessions().begin() as db:
         for uid in (user_a["id"], user_b["id"]):
             db.add(

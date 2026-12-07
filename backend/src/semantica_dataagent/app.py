@@ -257,6 +257,7 @@ KEYS = (
         "langfuse_public_key",
         "langfuse_secret_key",
         "langfuse_capture_content",
+        "dingtalk_default_role_id",
     }
     | {auto_build.DEBOUNCE_KEY, upload_extraction.RECOVERY_AGE_KEY}
     | set(project_context.PROJECT_SETTING_KEYS)
@@ -756,6 +757,23 @@ def put_settings(
     generation = body.values.get(project_context.GENERATION_KEY)
     if generation and not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", generation):
         raise HTTPException(status_code=422, detail="Invalid generation")
+    if "dingtalk_default_role_id" in body.values:
+        default_role_id = (body.values.get("dingtalk_default_role_id") or "").strip()
+        if default_role_id:
+            from .db import Role
+            from .permissions import is_allowed_dingtalk_default_role
+
+            with sessions()() as db:
+                role_row = db.get(Role, default_role_id)
+                if role_row is None:
+                    raise HTTPException(
+                        status_code=422, detail="指定的钉钉默认角色不存在"
+                    )
+                if not is_allowed_dingtalk_default_role(role_row):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="禁止将平台管理员或含管理权限的角色设为钉钉默认初始角色",
+                    )
     timeout = body.values.get("assistant_timeout_seconds")
     if timeout:
         try:
@@ -1699,7 +1717,11 @@ def create_mcp():
             current_allowed_tools,
             current_project_type,
         )
-        from .permissions import MCP_TOOL_PERMISSIONS, effective_permissions
+        from .permissions import (
+            MCP_TOOL_PERMISSIONS,
+            effective_mcp_tools,
+            effective_permissions,
+        )
         from .project_types import supports_tool
 
         try:
@@ -1710,9 +1732,11 @@ def create_mcp():
         caller = _mcp_requester_var.get()
         is_eval_cred = caller is not None and caller.credential_type == "eval"
         caller_perms: frozenset[str] | None = None
+        caller_mcp_tools: frozenset[str] | None = None
         if not is_eval_cred and caller is not None and project_type is not None:
             with sessions()() as db:
                 caller_perms = effective_permissions(db, caller.id, project_id)
+                caller_mcp_tools = effective_mcp_tools(db, caller.id, project_id)
         return {
             "application_version": version("semantica-dataagent"),
             "schema_version": "v1",
@@ -1728,6 +1752,11 @@ def create_mcp():
                     or caller_perms is None
                     or MCP_TOOL_PERMISSIONS.get(tool.name) is None
                     or MCP_TOOL_PERMISSIONS[tool.name] in caller_perms
+                )
+                and (
+                    is_eval_cred
+                    or caller_mcp_tools is None
+                    or tool.name in caller_mcp_tools
                 )
             ),
             "prompts": sorted(
