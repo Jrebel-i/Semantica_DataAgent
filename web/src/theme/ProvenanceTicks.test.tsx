@@ -156,6 +156,54 @@ describe("ProvenanceTicks", () => {
     );
   });
 
+  test("two instances bind distinct evidence panel ids", () => {
+    const { container } = render(
+      <div>
+        <ProvenanceTicks
+          evidence={<span>证据甲</span>}
+          status="verified"
+          ticks={[true, true, false]}
+        />
+        <ProvenanceTicks
+          evidence={<span>证据乙</span>}
+          status="conflicted"
+          ticks={[false, true, true]}
+        />
+      </div>,
+    );
+
+    const buttons = screen.getAllByRole("button");
+    expect(buttons).toHaveLength(2);
+    const controls = buttons.map((button) =>
+      button.getAttribute("aria-controls"),
+    );
+    expect(controls.every((id): id is string => Boolean(id))).toBe(true);
+    expect(new Set(controls).size).toBe(2);
+
+    for (const id of controls) {
+      expect(container.querySelectorAll(`[id="${id}"]`)).toHaveLength(1);
+      expect(document.getElementById(id as string)).not.toBeNull();
+    }
+
+    const roots = Array.from(container.querySelectorAll(".sda-provenance"));
+    expect(roots).toHaveLength(2);
+    expect(roots[0]?.getAttribute("data-status")).toBe("verified");
+    expect(roots[1]?.getAttribute("data-status")).toBe("conflicted");
+  });
+
+  test("root data-status is present and follows status changes", () => {
+    const { container, rerender } = render(
+      <ProvenanceTicks status="verified" ticks={[true, false, false]} />,
+    );
+    const root = container.querySelector(".sda-provenance");
+    expect(root?.getAttribute("data-status")).toBe("verified");
+
+    rerender(<ProvenanceTicks status="stale" ticks={[true, false, false]} />);
+    expect(
+      container.querySelector(".sda-provenance")?.getAttribute("data-status"),
+    ).toBe("stale");
+  });
+
   test("controlled expansion reports the next state without hiding it", () => {
     const onExpandedChange = vi.fn();
     render(

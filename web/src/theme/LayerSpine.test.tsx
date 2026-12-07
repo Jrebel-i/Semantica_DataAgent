@@ -1,13 +1,16 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import {
-  LAYER_SPINE_ITEMS,
-  LayerSpine,
-  type OntologyLayerId,
-} from "./LayerSpine";
+import { LayerSpine, type OntologyLayerId } from "./LayerSpine";
 
 afterEach(cleanup);
+
+const expectedLayers = [
+  { id: "L0a", title: "物理事实" },
+  { id: "L0b", title: "算法推断" },
+  { id: "L1", title: "人类权威" },
+  { id: "L2", title: "LLM 推导" },
+] as const;
 
 const layerCases: Array<{
   name: string;
@@ -26,52 +29,78 @@ const layerCases: Array<{
 
 describe("LayerSpine", () => {
   test.each(layerCases)(
-    "$name keeps every layer in place and marks state",
+    "$name renders the four layers in literal order",
     ({ activeLayer, disabledLayers }) => {
-      render(
+      const { container } = render(
         <LayerSpine
           activeLayer={activeLayer}
           disabledLayers={disabledLayers}
         />,
       );
 
-      for (const item of LAYER_SPINE_ITEMS) {
+      const buttons = Array.from(
+        container.querySelectorAll(".sda-layer-spine__button"),
+      );
+      expect(buttons).toHaveLength(4);
+      expect(
+        buttons.map(
+          (button) => button.querySelector(".sda-layer-spine__id")?.textContent,
+        ),
+      ).toEqual(["L0a", "L0b", "L1", "L2"]);
+      expect(
+        buttons.map(
+          (button) =>
+            button.querySelector(".sda-layer-spine__title")?.textContent,
+        ),
+      ).toEqual(["物理事实", "算法推断", "人类权威", "LLM 推导"]);
+
+      for (const layer of expectedLayers) {
         const button = screen.getByRole("button", {
-          name: new RegExp(item.id),
+          name: new RegExp(layer.id),
         }) as HTMLButtonElement;
-        const disabled = disabledLayers.includes(item.id);
+        const disabled = disabledLayers.includes(layer.id);
         const expectedState = disabled
           ? "disabled"
-          : item.id === activeLayer
+          : layer.id === activeLayer
             ? "active"
             : "inactive";
 
         expect(button.disabled).toBe(disabled);
         expect(button.getAttribute("aria-current")).toBe(
-          item.id === activeLayer ? "page" : null,
+          layer.id === activeLayer ? "page" : null,
         );
         expect(button.getAttribute("data-state")).toBe(expectedState);
-        expect(button.getAttribute("title")).toBe(`${item.id} ${item.title}`);
-        expect(button.textContent).toBe(`${item.id}${item.title}`);
+        expect(button.getAttribute("title")).toBe(`${layer.id} ${layer.title}`);
+        expect(button.textContent).toBe(`${layer.id}${layer.title}`);
       }
     },
   );
 
-  test("only enabled layers fire the switch callback", () => {
+  test("disabled buttons are truly inert while enabled layers fire once", () => {
     const onLayerChange = vi.fn();
     render(
       <LayerSpine
-        activeLayer="L1"
-        disabledLayers={["L2"]}
+        activeLayer="L0a"
+        disabledLayers={["L0b", "L2"]}
         onLayerChange={onLayerChange}
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /L0b/ }));
-    expect(onLayerChange).toHaveBeenCalledWith("L0b");
-    expect(onLayerChange).toHaveBeenCalledTimes(1);
+    const disabledL0b = screen.getByRole("button", {
+      name: /L0b/,
+    }) as HTMLButtonElement;
+    const disabledL2 = screen.getByRole("button", {
+      name: /L2/,
+    }) as HTMLButtonElement;
+    expect(disabledL0b.disabled).toBe(true);
+    expect(disabledL2.disabled).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", { name: /L2/ }));
+    fireEvent.click(disabledL0b);
+    fireEvent.click(disabledL2);
+    expect(onLayerChange).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: /L1/ }));
+    expect(onLayerChange).toHaveBeenCalledWith("L1");
     expect(onLayerChange).toHaveBeenCalledTimes(1);
   });
 
