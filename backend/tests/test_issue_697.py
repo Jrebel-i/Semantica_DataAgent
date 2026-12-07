@@ -172,3 +172,104 @@ def test_record_batch_keeps_invalidated_statements_and_counts_only_complete_roun
     assert (
         coverage.complete_scan_rounds(manifest, {("document:metrics/a.md", "u1")}) == 1
     )
+
+
+def test_non_sweep_document_event_observes_and_records_the_scan_page(
+    database, tmp_path, monkeypatch
+):
+    from semantica_dataagent import discovery_doc_source, knowledge
+    from semantica_dataagent.auth import Requester
+    from semantica_dataagent.db import (
+        CoverageScan,
+        CoverageStatement,
+        Setting,
+        sessions,
+    )
+
+    _active_generation("test_generation")
+    source = tmp_path / "source"
+    source.mkdir()
+    with sessions().begin() as db:
+        db.add(Setting(key="source_directory", value=str(source)))
+
+    document_ref = "document:metrics/orders.md"
+    unit_ref = "chunk:metrics/orders.md:0"
+    section_ref = "section:" + "a" * 64
+    content = "订单按自然日结算。"
+    graph = object()
+
+    def execute(_graph, _query, parameters):
+        if parameters.get("doc_path") == "knowledge/metrics/orders.md":
+            return [
+                {
+                    "document_ref": document_ref,
+                    "chunk_ref": unit_ref,
+                    "category": "metrics",
+                    "source_file": "knowledge/metrics/orders.md",
+                    "section": "订单口径",
+                    "content": content,
+                    "section_ref": section_ref,
+                    "document_safe": True,
+                }
+            ]
+        return []
+
+    monkeypatch.setattr(knowledge, "read_graph", lambda _values: graph)
+    monkeypatch.setattr(knowledge, "execute", execute)
+
+    def llm(payload):
+        assert payload["chunks"] == [content]
+        return {
+            "coverage_complete": True,
+            "proposals": [
+                {
+                    "action": "conflict",
+                    "chunk_index": 0,
+                    "doc_ref": document_ref,
+                    "section_ref": section_ref,
+                    "statement": content,
+                    "source_quote": content,
+                    "reason": "口径存在争议",
+                }
+            ],
+        }
+
+    run_id = "issue-697-non-sweep"
+    result = discovery_doc_source.run_document_source(
+        "default",
+        run_id,
+        Requester(id="fixture", role="admin", token="", project_id="default"),
+        {"doc_source_categories": ["metrics"]},
+        [],
+        doc_path="knowledge/metrics/orders.md",
+        sweep=False,
+        llm_fn=llm,
+    )
+
+    assert result.errors == []
+    assert result.llm_used
+    with sessions()() as db:
+        scan = db.get(
+            CoverageScan,
+            ("default", "test_generation", document_ref, unit_ref),
+        )
+        statement = (
+            db.query(CoverageStatement)
+            .filter_by(
+                project_id="default",
+                generation="test_generation",
+                doc_ref=document_ref,
+                unit_ref=unit_ref,
+            )
+            .one()
+        )
+        manifest = coverage._read_statement_manifest(db, "default")
+
+    assert scan is not None
+    assert scan.complete
+    assert statement.category == "metrics"
+    assert statement.disposition == "conflict"
+    assert statement.evidence["statement"] == content
+    assert manifest["rounds"][run_id]["units"] == [[document_ref, unit_ref]]
+    assert not manifest["rounds"][run_id]["failed"]
+    assert coverage.complete_scan_rounds(manifest, {(document_ref, unit_ref)}) == 1
