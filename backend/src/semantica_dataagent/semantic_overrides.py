@@ -910,12 +910,10 @@ def migrate_legacy_override_files(
             continue
         with source_directory.repository(root) as locked:
             if source_directory.git(locked, "diff", "--cached", "--name-only").strip():
-                logger.warning(
-                    "Skipping legacy override file migration for project %s "
-                    "due to staged git changes",
-                    project_id,
+                raise ValueError(
+                    f"Project {project_id}: legacy override file migration is "
+                    "blocked by staged source changes"
                 )
-                continue
             message = f"迁移语义覆盖至 model/overrides ({uuid4().hex})"
             report, written = _migrate_override_file_locked(
                 locked, commit_message=message

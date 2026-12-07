@@ -69,3 +69,24 @@ def test_startup_migration_commits_once_and_is_idempotent(tmp_path, monkeypatch)
     assert semantic_overrides.migrate_legacy_override_files(["project"]) == report
     assert source_directory.git(tmp_path, "rev-list", "--count", "HEAD").strip() == b"1"
     assert source.is_file()
+
+
+def test_startup_migration_fails_fast_when_source_has_staged_changes(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import source_directory
+
+    source = semantic_overrides.legacy_override_file_path(tmp_path)
+    source.parent.mkdir(parents=True)
+    source.write_text("version: 1\nconcepts:\n  revenue:\n    name: Revenue\n")
+    with source_directory.repository(tmp_path):
+        (tmp_path / "staged.txt").write_text("staged")
+        source_directory.git(tmp_path, "add", "staged.txt")
+    monkeypatch.setattr(
+        semantic_overrides, "_resolve_project_source_dir", lambda _project: tmp_path
+    )
+
+    with pytest.raises(ValueError, match="blocked by staged source changes"):
+        semantic_overrides.migrate_legacy_override_files(["project"])
+    assert list(revisions.active_entries(tmp_path, kind="overrides")) == []
+    assert source.is_file()
