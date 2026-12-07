@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/model/metrics.schema.json",
+  "type": "object",
+  "properties": {
+    "metric": {"$ref": "../metric_definition.schema.json"},
+    "variants": {"type": "array", "items": {"$ref": "../metric_definition.schema.json"}}
+  },
+  "required": ["metric", "variants"],
+  "additionalProperties": false
+}

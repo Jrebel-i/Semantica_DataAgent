@@ -1,18 +1,21 @@
-"""Read canonical records from files named after their entity type."""
+"""Read canonical records from model aggregates and legacy entity files."""
 
 import csv
 import hashlib
 import io
 import json
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
+import yaml
 from jsonschema import Draft202012Validator, ValidationError, validate
 from openpyxl import load_workbook
+from referencing import Registry, Resource
 
 KINDS = {
     "tables": "table",
@@ -29,6 +32,16 @@ KINDS = {
 SCHEMAS = Path(__file__).resolve().parent / "schemas" / "v2"
 if not SCHEMAS.exists():
     SCHEMAS = Path(__file__).resolve().parents[3] / "schemas" / "v2"
+MODEL_ROOT = "model"
+# Number of path components after model/ (including the kind directory).
+MODEL_PATH_DEPTHS = {
+    "datasets": 3,
+    "metrics": 3,
+    "concepts": 2,
+    "knowledge": 3,
+    "overrides": 2,
+}
+
 _EXCLUDED_ROOTS: ContextVar[tuple[Path, ...]] = ContextVar(
     "canonical_excluded_roots", default=()
 )
@@ -66,6 +79,148 @@ def _load_schema_and_validator(kind: str) -> tuple[dict, Draft202012Validator]:
     return schema, Draft202012Validator(schema)
 
 
+def model_file_kind(path: Path) -> str:
+    parts = path.parts
+    kind = parts[1] if len(parts) > 1 else ""
+    if (
+        not parts
+        or parts[0] != MODEL_ROOT
+        or len(parts) - 1 != MODEL_PATH_DEPTHS.get(kind)
+        or path.suffix != ".yaml"
+        or any(part.startswith(".") or "\\" in part or "\x00" in part for part in parts)
+    ):
+        raise ValueError(f"{path}: invalid model aggregate path")
+    return kind
+
+
+if TYPE_CHECKING:
+    from yaml import SafeLoader as _SafeYamlLoader
+else:
+    _SafeYamlLoader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+
+
+class _ModelYamlLoader(_SafeYamlLoader):
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict:
+        result = {}
+        for key_node, value_node in node.value:
+            key = self.construct_object(key_node, deep=deep)
+            if not isinstance(key, str) or key in result:
+                raise ValueError(f"Invalid or duplicate YAML key: {key!r}")
+            result[key] = self.construct_object(value_node, deep=deep)
+        return result
+
+
+@cache
+def _model_validator(kind: str) -> Draft202012Validator:
+    schema = json.loads((SCHEMAS / MODEL_ROOT / f"{kind}.schema.json").read_bytes())
+    registry = Registry()
+    for record_kind in ("table", "field", "metric_definition", "concept"):
+        record_schema, _ = _load_schema_and_validator(record_kind)
+        registry = registry.with_resource(
+            record_schema["$id"], Resource.from_contents(record_schema)
+        )
+    return Draft202012Validator(schema, registry=registry)
+
+
+def _table_identity(data: dict, name_key: str) -> tuple[str, str, str]:
+    return data.get("catalog", ""), data["database"], data[name_key]
+
+
+def _project_model(kind: str, data: dict, source: str) -> list[Record]:
+    if kind == "datasets":
+        table = data["table"]
+        for column in data["fields"]:
+            if _table_identity(column, "table") != _table_identity(table, "name"):
+                raise ValueError(
+                    f"Field {column['name']!r} does not belong to the dataset table"
+                )
+        return [
+            Record("table", table, source),
+            *(Record("field", column, source) for column in data["fields"]),
+        ]
+    if kind == "metrics":
+        return [
+            Record("metric_definition", metric, source)
+            for metric in (data["metric"], *data["variants"])
+        ]
+    if kind == "concepts":
+        return [Record("concept", concept, source) for concept in data["concepts"]]
+    return [
+        Record(
+            "document",
+            {
+                "category": MODEL_ROOT,
+                "generated": True,
+                "path": f"{data['id']}/{rule['id']}.md",
+                "content": f"# {rule['kind']}: {rule['id']}\n\n{rule['content']}",
+            },
+            source,
+            f"{source}/__derived__/{rule['id']}.md",
+        )
+        for rule in data["rules"]
+    ]
+
+
+def _model_files(directory: Path) -> Iterator[Path]:
+    for path in directory.iterdir():
+        if path.is_symlink():
+            raise ValueError(f"{path}: symlinks are not supported in model/")
+        if path.is_dir():
+            yield from _model_files(path)
+        elif path.is_file():
+            yield path
+        else:
+            raise ValueError(f"{path}: expected a regular model file or directory")
+
+
+def _read_model(directory: Path) -> ReadResult:
+    root = directory / MODEL_ROOT
+    if root.is_symlink():
+        raise ValueError(f"{root}: expected a model directory")
+    try:
+        root.stat()
+    except FileNotFoundError:
+        return ReadResult([], {})
+    records = []
+    hashes = {}
+    aggregate_ids: dict[tuple[str, str], str] = {}
+    try:
+        files = sorted(_model_files(root))
+    except OSError as exc:
+        raise ValueError(f"{root}: {exc}") from exc
+    for path in files:
+        source = path.relative_to(directory).as_posix()
+        try:
+            kind = model_file_kind(Path(source))
+            if kind == "overrides":
+                raise ValueError(
+                    "model/overrides is reserved for the override migration"
+                )
+            raw = path.read_bytes()
+            data = yaml.load(raw.decode("utf-8-sig"), Loader=_ModelYamlLoader)
+            _model_validator(kind).validate(data)
+            if kind in {"concepts", "knowledge"}:
+                key = kind, data["id"]
+                if key in aggregate_ids:
+                    raise ValueError(
+                        f"Duplicate {kind} ID {key[1]!r}: {aggregate_ids[key]}"
+                    )
+                aggregate_ids[key] = source
+            projected = _project_model(kind, data, source)
+            hashes[source] = hashlib.sha256(raw).hexdigest()
+            for record in projected:
+                if record.source_key:
+                    hashes[record.source_key] = hashlib.sha256(
+                        record.data["content"].encode("utf-8")
+                    ).hexdigest()
+            records.extend(projected)
+        except ValidationError as exc:
+            raise ValueError(f"{path}: {exc.json_path}: {exc.message}") from exc
+        except (OSError, ValueError, yaml.YAMLError) as exc:
+            raise ValueError(f"{path}: {exc}") from exc
+    return ReadResult(records, hashes)
+
+
 class CanonicalAdapter:
     id = "canonical"
     version = "1.0.0"
@@ -80,14 +235,14 @@ class CanonicalAdapter:
         validate(parameters, self.parameters_schema)
         if not directory.is_dir():
             raise ValueError(f"Source directory does not exist: {directory}")
-        records = []
-        hashes = {}
+        model = _read_model(directory)
+        records, hashes = model.records, model.hashes
         base_resolved = directory.resolve()
         excluded = tuple(path.resolve() for path in _EXCLUDED_ROOTS.get())
         for path in sorted(directory.rglob("*")):
             parts = path.relative_to(directory).parts
             if ".git" in parts or (
-                parts and parts[0] in {"overrides", "dtb", "dimensions"}
+                parts and parts[0] in {"overrides", "dtb", "dimensions", MODEL_ROOT}
             ):
                 continue
             if not path.is_file() or path.suffix.lower() not in {

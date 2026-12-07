@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/model/concepts.schema.json",
+  "type": "object",
+  "properties": {
+    "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$", "not": {"pattern": "\\n"}},
+    "concepts": {"type": "array", "minItems": 1, "items": {"$ref": "../concept.schema.json"}}
+  },
+  "required": ["id", "concepts"],
+  "additionalProperties": false
+}

@@ -1531,6 +1531,96 @@ def incremental_storage(values, embedding_stats=None):
         graph_store.close()
 
 
+def _model_record_ref(record: Record) -> str | None:
+    from .markdown import doc_ref
+
+    data = record.data
+    if record.kind in {"table", "field", "relationship"}:
+        return reference(record.kind, data)
+    if record.kind in _ONTOLOGY_KINDS:
+        return bounded_ref(data["ref"])
+    if record.kind == "document":
+        return doc_ref(data["category"], data["path"])
+    return None
+
+
+def _model_record_references(record: Record):
+    from .concept_stage import grain_field_refs
+
+    data = record.data
+    if record.kind == "concept":
+        for item in data.get("maps_to", ()):
+            yield item["ref"], ("table:", "field:")
+        for ref in data.get("references", ()):
+            yield ref, ("document:",)
+    elif record.kind == "metric_definition":
+        if "concept_ref" in data:
+            yield data["concept_ref"], ("concept:",)
+        dependencies = data.get("dependencies", {})
+        for ref in dependencies.get("table_refs", data.get("table_refs", ())):
+            yield ref, ("table:",)
+        for refs in dependencies.get("field_refs", {}).values():
+            for ref in refs:
+                yield ref, ("field:",)
+        for ref in dependencies.get("relationship_refs", ()):
+            yield ref, ("relationship:",)
+        if isinstance(grain := data.get("grain"), dict):
+            for ref in grain_field_refs(grain):
+                yield ref, ("field:",)
+    if "replaced_by" in data:
+        yield (
+            data["replaced_by"],
+            ("concept:",) if record.kind == "concept" else ("metric:",),
+        )
+    for evidence in data.get("evidence", ()):
+        yield evidence["doc_ref"], ("document:",)
+
+
+def _validate_model_references(records: list[Record]) -> None:
+    """Resolve model references against the whole source snapshot."""
+    from .canonical import MODEL_ROOT
+    from .markdown import section_instances
+
+    def in_model(record: Record) -> bool:
+        return (record.source_file or "").startswith(f"{MODEL_ROOT}/")
+
+    model_records = [record for record in records if in_model(record)]
+    if not model_records:
+        return
+    by_ref: dict[str, Record] = {}
+    for record in records:
+        ref = _model_record_ref(record)
+        if ref is None:
+            continue
+        previous = by_ref.setdefault(ref, record)
+        if previous is not record and (in_model(previous) or in_model(record)):
+            raise ValueError(
+                f"Duplicate model ID {ref!r}: {previous.source_file} vs {record.source_file}"
+            )
+    sections_by_doc: dict[str, set[str]] = {}
+    for record in model_records:
+        for ref, allowed in _model_record_references(record):
+            if not ref.startswith(allowed) or bounded_ref(ref) not in by_ref:
+                raise ValueError(
+                    f"{record.source_file}: Dangling model reference {ref!r}"
+                )
+        for evidence in record.data.get("evidence", ()):
+            if "section_ref" not in evidence:
+                continue
+            doc_ref = bounded_ref(evidence["doc_ref"])
+            doc = by_ref[doc_ref]
+            if doc_ref not in sections_by_doc:
+                sections_by_doc[doc_ref] = {
+                    section.ref
+                    for section in section_instances(doc_ref, doc.data["content"])
+                }
+            if evidence["section_ref"] not in sections_by_doc[doc_ref]:
+                raise ValueError(
+                    f"{record.source_file}: Dangling model reference "
+                    f"{evidence['section_ref']!r} in {doc.source_file}"
+                )
+
+
 def read_sources(values, plugins):
     directory = project_context.from_values(values).source_directory
     lock = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
@@ -1538,6 +1628,7 @@ def read_sources(values, plugins):
         fcntl.flock(lock, fcntl.LOCK_SH)
         records, hashes, adapter_stats = [], {}, {}
         from .canonical import exclude_directories
+        from .plugins import check_model_source_path
         from .project_types import supports_project_type
         from .source_directory import relative, safe
 
@@ -1555,13 +1646,19 @@ def read_sources(values, plugins):
             if callable(owned):
                 for raw_path in owned(parameters):
                     try:
-                        candidate = (directory / relative(raw_path)).resolve()
+                        claimed = relative(raw_path)
+                        candidate = (directory / claimed).resolve()
                     except ValueError:
                         continue
+                    check_model_source_path(claimed, plugin.id)
                     if candidate != base_resolved and candidate.is_relative_to(
                         base_resolved
                     ):
-                        owned_dirs.append(candidate)
+                        check_model_source_path(
+                            candidate.relative_to(base_resolved), plugin.id
+                        )
+                        if plugin.id != "canonical":
+                            owned_dirs.append(candidate)
 
         for category, plugin, enabled, parameters in plugins:
             if category != "source" or not enabled:
@@ -1578,6 +1675,7 @@ def read_sources(values, plugins):
             )
 
             for path, digest in result.hashes.items():
+                check_model_source_path(relative(path), plugin.id)
                 if safe(directory, relative(path)).is_file() is False and not any(
                     record.source_key == path for record in result.records
                 ):
@@ -1602,6 +1700,7 @@ def read_sources(values, plugins):
                         f"Source adapter {plugin.id} did not report record provenance"
                     )
             records.extend(result.records)
+        _validate_model_references(records)
         from .semantic_overrides import OVERRIDE_RELATIVE_PATH, override_file_path
 
         override_file = override_file_path(directory)

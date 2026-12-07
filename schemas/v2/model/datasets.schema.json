@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/model/datasets.schema.json",
+  "type": "object",
+  "properties": {
+    "table": {"$ref": "../table.schema.json"},
+    "fields": {"type": "array", "items": {"$ref": "../field.schema.json"}}
+  },
+  "required": ["table", "fields"],
+  "additionalProperties": false
+}

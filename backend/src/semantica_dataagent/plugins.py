@@ -4,12 +4,32 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from importlib.metadata import entry_points
+from pathlib import Path
 from typing import Any, ClassVar, Literal, Protocol
 
 from jsonschema import Draft202012Validator
 
 from . import project_context
-from .canonical import Record
+from .canonical import MODEL_ROOT, Record, model_file_kind
+
+MODEL_SOURCE_ADAPTER = "canonical"
+MODEL_WRITERS = frozenset({"approval", "evolution"})
+
+
+def require_model_writer(path: Path, writer: str) -> None:
+    """Check the ownership contract before a model writer stages a change."""
+    model_file_kind(path)
+    if writer not in MODEL_WRITERS:
+        raise ValueError(f"{path}: {writer!r} has no model write ownership")
+
+
+def check_model_source_path(path: Path, adapter_id: str) -> None:
+    """Reject source ownership claims and provenance in model/ from rival adapters."""
+    if path.parts[:1] == (MODEL_ROOT,) and adapter_id != MODEL_SOURCE_ADAPTER:
+        raise ValueError(
+            f"Source adapter {adapter_id!r} claims {path}, owned by {MODEL_SOURCE_ADAPTER!r}"
+        )
+
 
 GROUPS = {
     "source": "semantica_dataagent.source_adapters",
