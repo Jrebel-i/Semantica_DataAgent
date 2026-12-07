@@ -343,7 +343,7 @@ def _build_metrics(metric_rows, allowed_refs: set[str] | None) -> list[dict[str,
         metric = {
             "name": props["ref"].removeprefix("metric:"),
             "expression": {
-                "dialects": [
+                "nonportable_dialects": [
                     {"dialect": props["dialect"], "expression": props["expression"]}
                 ]
             },
@@ -361,6 +361,7 @@ def validate_ossie_document(document: dict[str, Any]) -> None:
         document,
         context="Exported Ossie document failed schema validation",
         error_cls=OssieExportError,
+        semantic_only=True,
     )
 
 
