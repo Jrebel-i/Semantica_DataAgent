@@ -34,3 +34,18 @@ def test_migration_retry_preserves_entries_after_interruption(tmp_path, monkeypa
     assert all(len(revisions.history(tmp_path, path)) == 1 for path, _ in entries)
     assert semantic_overrides.migrate_override_file(tmp_path) == report
     assert source.is_file()
+
+
+def test_migrated_entries_can_be_read_with_stable_revision_identity(tmp_path):
+    source = tmp_path / semantic_overrides.OVERRIDE_RELATIVE_PATH
+    source.parent.mkdir(parents=True)
+    source.write_text("version: 1\nconcepts:\n  revenue:\n    name: Revenue\n")
+    semantic_overrides.migrate_override_file(tmp_path)
+
+    document, entries = semantic_overrides.read_model_overrides(tmp_path)
+    assert document["concepts"] == {"revenue": {"name": "Revenue"}}
+    [entry] = entries
+    assert entry.data["id"].startswith("override-")
+    assert entry.supersedes_rev is None
+    path = semantic_overrides.override_entry_path("concepts", "revenue")
+    assert revisions.read(tmp_path, path, rev=entry.rev) == entry

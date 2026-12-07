@@ -549,6 +549,32 @@ def load_overrides_file(root: Path) -> tuple[dict[str, Any], str | None]:
     return normalize_override_document(parsed), sha
 
 
+def override_entry_path(section: str, key: str) -> Path:
+    """Return the stable model path for an override's logical identity."""
+    if section not in _SECTION_KEYS:
+        raise ValueError(f"Unknown override section: {section}")
+    identifier = "override-" + hashlib.sha256(
+        json.dumps([section, key], ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+    return Path("model/overrides") / f"{identifier}.yaml"
+
+
+def read_model_overrides(root: Path):
+    """Return the merged overlay and its independently versioned entries."""
+    from . import revisions
+
+    document = empty_overrides_doc()
+    entries = []
+    for path, revision in revisions.active_entries(root, kind="overrides"):
+        entry = revision.data
+        section, key = entry["section"], entry["key"]
+        if key in document[section]:
+            raise ValueError(f"{path}: duplicate override identity {section}.{key}")
+        document[section][key] = entry["value"]
+        entries.append(revision)
+    return normalize_override_document(document), entries
+
+
 def migrate_override_file(root: Path) -> dict[str, Any]:
     """Copy the legacy file to individually versioned model entries."""
     from . import revisions
@@ -557,13 +583,8 @@ def migrate_override_file(root: Path) -> dict[str, Any]:
     expected = {}
     for section in _SECTION_KEYS:
         for key, value in document[section].items():
-            identifier = (
-                "override-"
-                + hashlib.sha256(
-                    json.dumps([section, key], ensure_ascii=False).encode("utf-8")
-                ).hexdigest()
-            )
-            path = Path("model/overrides") / f"{identifier}.yaml"
+            path = override_entry_path(section, key)
+            identifier = path.stem
             data = {"id": identifier, "section": section, "key": key, "value": value}
             expected[path] = data
             current = revisions.read(root, path)
