@@ -1,0 +1,56 @@
+:root {
+  --sda-color-paper: #f7f8f7;
+  --sda-color-surface: #ffffff;
+  --sda-color-ink: #1a1f1c;
+  --sda-color-ink-muted: #5c6660;
+  --sda-color-line: #d8ded9;
+  --sda-color-primary: #2f5d50;
+  --sda-color-verified: #2f6b4f;
+  --sda-color-inferred: #8a6a1f;
+  --sda-color-stale: #7a5a4a;
+  --sda-color-conflicted: #a63b2e;
+
+  --sda-font-sans: "IBM Plex Sans SC", "IBM Plex Sans", "Noto Sans SC",
+    "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  --sda-font-mono: "IBM Plex Mono", "SFMono-Regular", Consolas,
+    "Liberation Mono", monospace;
+  --sda-font-reading: "LXGW WenKai", "LXGW WenKai Screen", "Newsreader Variable",
+    "Noto Serif SC", "Source Han Serif SC", "Songti SC", STSong, SimSun, serif;
+  --sda-interface-font-size: 13px;
+  --sda-interface-line-height: 1.5;
+  --sda-reading-font-size: 16px;
+  --sda-reading-line-height: 1.75;
+  --sda-reading-measure: 68ch;
+}
+
+.sda-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.sda-reading {
+  max-width: var(--sda-reading-measure);
+  color: var(--sda-color-ink);
+  font-family: var(--sda-font-reading);
+  font-size: var(--sda-reading-font-size);
+  line-height: var(--sda-reading-line-height);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sda-layer-spine *,
+  .sda-provenance *,
+  .sda-stamp * {
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+  }
+}
+
