@@ -1,6 +1,70 @@
 {
   "components": {
     "schemas": {
+      "Adjudication": {
+        "properties": {
+          "attribute": {
+            "title": "Attribute",
+            "type": "string"
+          },
+          "build_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Id"
+          },
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/Candidate"
+            },
+            "title": "Candidates",
+            "type": "array"
+          },
+          "fact_ref": {
+            "title": "Fact Ref",
+            "type": "string"
+          },
+          "rejected_reasons": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Rejected Reasons",
+            "type": "object"
+          },
+          "stage": {
+            "enum": [
+              "build",
+              "approval",
+              "tier3"
+            ],
+            "title": "Stage",
+            "type": "string"
+          },
+          "winners": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Winners",
+            "type": "array"
+          }
+        },
+        "required": [
+          "fact_ref",
+          "attribute",
+          "candidates",
+          "winners",
+          "rejected_reasons",
+          "build_id",
+          "stage"
+        ],
+        "title": "Adjudication",
+        "type": "object"
+      },
       "AdminUserCreate": {
         "additionalProperties": false,
         "properties": {
@@ -1232,6 +1296,68 @@
         "title": "AssistantCatalogView",
         "type": "object"
       },
+      "AttributeProvenance": {
+        "properties": {
+          "confidence": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confidence"
+          },
+          "derived_from": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Derived From",
+            "type": "array"
+          },
+          "evidence_refs": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Evidence Refs",
+            "type": "array"
+          },
+          "layer": {
+            "enum": [
+              "L0a",
+              "L0b",
+              "L1",
+              "L2"
+            ],
+            "title": "Layer",
+            "type": "string"
+          },
+          "origin": {
+            "enum": [
+              "dtb",
+              "md",
+              "human",
+              "llm"
+            ],
+            "title": "Origin",
+            "type": "string"
+          },
+          "verified": {
+            "default": false,
+            "title": "Verified",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "origin",
+          "layer"
+        ],
+        "title": "AttributeProvenance",
+        "type": "object"
+      },
       "AuthStatusView": {
         "properties": {
           "dingtalk_enabled": {
@@ -1733,6 +1859,32 @@
           "logs"
         ],
         "title": "BuildView",
+        "type": "object"
+      },
+      "Candidate": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AttributeProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "value": {
+            "$ref": "#/components/schemas/JsonValue"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "Candidate",
         "type": "object"
       },
       "CardinalityBatch": {
@@ -4960,6 +5112,24 @@
         "title": "EdgeView",
         "type": "object"
       },
+      "EntryFingerprints": {
+        "properties": {
+          "entry_effective_version": {
+            "title": "Entry Effective Version",
+            "type": "string"
+          },
+          "l0b_inference_fingerprint": {
+            "title": "L0B Inference Fingerprint",
+            "type": "string"
+          }
+        },
+        "required": [
+          "l0b_inference_fingerprint",
+          "entry_effective_version"
+        ],
+        "title": "EntryFingerprints",
+        "type": "object"
+      },
       "EvalQuestionCreate": {
         "additionalProperties": false,
         "properties": {
@@ -6467,6 +6637,16 @@
             ],
             "title": "Display Name"
           },
+          "fingerprints": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/EntryFingerprints"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "instructions": {
             "anyOf": [
               {
@@ -6502,6 +6682,28 @@
           "partition": {
             "title": "Partition",
             "type": "boolean"
+          },
+          "provenance": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Provenance"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Source layer and evidence by attribute name."
+          },
+          "ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref"
           },
           "synonyms": {
             "anyOf": [
@@ -7278,6 +7480,7 @@
         "title": "JobView",
         "type": "object"
       },
+      "JsonValue": {},
       "McpServiceAccountCreate": {
         "additionalProperties": false,
         "properties": {
@@ -9036,6 +9239,22 @@
           "created_at"
         ],
         "title": "ProposalView",
+        "type": "object"
+      },
+      "Provenance": {
+        "properties": {
+          "attributes": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/AttributeProvenance"
+            },
+            "title": "Attributes",
+            "type": "object"
+          }
+        },
+        "required": [
+          "attributes"
+        ],
+        "title": "Provenance",
         "type": "object"
       },
       "ProvenanceApproval": {
@@ -12532,6 +12751,71 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/api/v1/adjudications": {
+      "get": {
+        "operationId": "adjudications_api_v1_adjudications_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "fact_ref",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Fact Ref",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Adjudication"
+                  },
+                  "title": "Response Adjudications Api V1 Adjudications Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Adjudications"
+      }
+    },
     "/api/v1/admin/roles": {
       "get": {
         "operationId": "list_roles_api_v1_admin_roles_get",

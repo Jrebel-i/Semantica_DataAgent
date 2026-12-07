@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Literal
+from urllib.parse import unquote
 
 import sqlglot
 import yaml
@@ -24,8 +25,25 @@ from jsonschema import Draft202012Validator
 from pydantic import BaseModel, Field
 from sqlglot import exp
 
+from .adjudications import (
+    OVERRIDE_SELECTORS,
+    Adjudication,
+    Candidate,
+    override_attributes,
+    override_fact_refs,
+)
 from .canonical import Record
 from .db import MetadataOverride, sessions
+from .provenance import (
+    DESCRIPTIVE_ATTRIBUTES,
+    FACT_KINDS,
+    attribute_sources,
+    fact_values,
+    finalize_fact,
+    mark_override,
+    override_source,
+    validate_attribute_sources,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -190,6 +208,7 @@ class OverrideApplyResult:
 
     records: list[Record]
     stale_overrides: list[dict[str, str]] = field(default_factory=list)
+    adjudications: list[Adjudication] = field(default_factory=list)
     applied_count: int = 0
     materialized_metrics: dict[str, str] = field(default_factory=dict)
 
@@ -265,6 +284,19 @@ class _SchemaIndex:
                 cname = str(col.get("name") or "")
                 if cname:
                     index.tables[key].add(cname)
+        return index
+
+    @classmethod
+    def from_entity_hashes(cls, hashes: Mapping[str, str]) -> _SchemaIndex:
+        index = cls()
+        for ref in hashes:
+            if not ref.startswith("table:"):
+                continue
+            parts = tuple(unquote(part) for part in ref[len("table:") :].split("."))
+            if len(parts) == 3:
+                index._register_table((parts[0], parts[1], parts[2]))
+            elif len(parts) == 2:
+                index._register_table(("", parts[0], parts[1]))
         return index
 
     @cached_property
@@ -424,15 +456,13 @@ def empty_overrides_doc() -> dict[str, Any]:
 
 # Identity keys select an existing node. Only presentation keys can be written.
 _DISPLAY_ATTRIBUTES = frozenset({"comment", "display_name", "synonyms", "instructions"})
-_PHYSICAL_SELECTORS = {
-    "tables": frozenset({"catalog", "database", "name"}),
-    "fields": frozenset({"catalog", "database", "table", "name"}),
-}
 
 
 def _physical_override_errors(doc: Mapping[str, Any]) -> list[str]:
     errors = []
-    for section, selectors in _PHYSICAL_SELECTORS.items():
+    for kind in ("table", "field"):
+        section = f"{kind}s"
+        selectors = OVERRIDE_SELECTORS[kind]
         entries = doc.get(section)
         if not isinstance(entries, dict):
             continue
@@ -1090,6 +1120,14 @@ def strip_review_metadata(entry: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in entry.items() if key not in _REVIEW_ATTRIBUTES}
 
 
+def _is_dtb_inference(record: Record, attributes: tuple[str, ...]) -> bool:
+    sources = attribute_sources(record.kind, record.data)
+    return any(
+        sources.get(key, {}).get("origin") == "dtb" and sources[key]["layer"] == "L0b"
+        for key in attributes
+    )
+
+
 def _dtb_records(root: Path, project_id: str) -> list[Record]:
     from .plugins import configured
 
@@ -1222,22 +1260,82 @@ def _apply_entity_overlay(
 ) -> None:
     if "comment" in entry and entry["comment"] is not None:
         rec.data["comment"] = entry["comment"]
+        mark_override(rec.data, entry, "comment")
     if "display_name" in entry:
         rec.data["display_name"] = entry["display_name"]
+        mark_override(rec.data, entry, "display_name")
     if entry.get("synonyms"):
         rec.data["synonyms"] = list(entry["synonyms"])
+        mark_override(rec.data, entry, "synonyms")
     if entry.get("instructions"):
         rec.data["instructions"] = entry["instructions"]
+        mark_override(rec.data, entry, "instructions")
     desc = _compose_search_description(
         rec.data.get("description"),
         entry.get("synonyms"),
         entry.get("instructions"),
     )
-    if desc:
+    if desc and desc != rec.data.get("description"):
         rec.data["description"] = desc
+        mark_override(rec.data, entry, "description")
     _attach_override_source(rec)
     for lk in _legacy_key_variants(rec.data.get("catalog"), *legacy_parts):
         matched_legacy_keys.add(lk)
+
+
+_LAYER_PRIORITY = {"L0a": 0, "L0b": 0, "L2": 1, "L1": 2}
+
+
+def _overlay_adjudications(
+    fact_ref: str,
+    record: Record,
+    baseline: dict,
+    sources: dict,
+    build_id: int | None,
+) -> list[Adjudication]:
+    before = fact_values(baseline)
+    declared = record.data.get("provenance", {}).get("attributes", {})
+    effective = {**sources, **declared}
+    decisions = []
+    for attribute, value in sorted(fact_values(record.data).items()):
+        if attribute not in declared:
+            continue
+        origin = effective[attribute]
+        inherited = sources.get(attribute)
+        if inherited == origin and value == before[attribute]:
+            continue
+        candidates = []
+        rejected = {}
+        winner = "override"
+        if inherited is not None:
+            candidates.append(
+                Candidate(id="source", value=before[attribute], provenance=inherited)
+            )
+            if (
+                attribute in DESCRIPTIVE_ATTRIBUTES
+                and _LAYER_PRIORITY[inherited["layer"]]
+                > _LAYER_PRIORITY[origin["layer"]]
+            ):
+                winner = "source"
+                record.data[attribute] = before[attribute]
+                effective[attribute] = inherited
+                rejected["override"] = "Lower source layer priority"
+            else:
+                rejected["source"] = "Superseded by the effective override"
+        candidates.append(Candidate(id="override", value=value, provenance=origin))
+        decisions.append(
+            Adjudication(
+                fact_ref=fact_ref,
+                attribute=attribute,
+                candidates=candidates,
+                winners=[winner],
+                rejected_reasons=rejected,
+                build_id=build_id,
+                stage="build",
+            )
+        )
+    record.data["provenance"] = {"attributes": effective}
+    return decisions
 
 
 def apply_overrides_detailed(
@@ -1245,6 +1343,8 @@ def apply_overrides_detailed(
     project_id: str = "default",
     *,
     source_dir: Path | None = None,
+    build_id: int | None = None,
+    document_aliases: Mapping[str, str] | None = None,
 ) -> OverrideApplyResult:
     """Overlay Git-tracked structured overrides (and SQLite fallback) onto build records."""
     resolved_dir = source_dir or _resolve_project_source_dir(project_id)
@@ -1253,9 +1353,6 @@ def apply_overrides_detailed(
         doc, _ = load_overrides_file(resolved_dir)
 
     legacy_tables, legacy_fields = _load_legacy_sqlite_comments(project_id)
-    has_yaml = any(doc[s] for s in _SECTION_KEYS)
-    if not has_yaml and not legacy_tables and not legacy_fields:
-        return OverrideApplyResult(records=records)
 
     copied = [
         Record(
@@ -1272,6 +1369,47 @@ def apply_overrides_detailed(
     field_records = [r for r in copied if r.kind == "field"]
 
     stale_overrides: list[dict[str, str]] = []
+    adjudications: list[Adjudication] = []
+
+    def reject_override(
+        kind: str, key: str, entry: dict, reason: str, existing: Record | None = None
+    ) -> None:
+        refs = override_fact_refs(kind, key, entry, schema_index)
+        attrs = override_attributes(kind, entry) or ["$entry"]
+        inherited = attribute_sources(existing.kind, existing.data) if existing else {}
+        for fact_ref in refs:
+            for attribute in attrs:
+                candidates = []
+                winners = []
+                if existing is not None and attribute in inherited:
+                    candidates.append(
+                        Candidate(
+                            id="source",
+                            value=existing.data[attribute],
+                            provenance=inherited[attribute],
+                        )
+                    )
+                    winners.append("source")
+                candidates.append(
+                    Candidate(
+                        id="override",
+                        value=entry.get(attribute),
+                        provenance=override_source(entry),
+                    )
+                )
+                adjudications.append(
+                    Adjudication(
+                        fact_ref=fact_ref,
+                        attribute=attribute,
+                        candidates=candidates,
+                        winners=winners,
+                        rejected_reasons={"override": reason},
+                        build_id=build_id,
+                        stage="build",
+                    )
+                )
+        stale_overrides.append({"kind": kind, "key": key, "reason": reason})
+
     applied_count = 0
     matched_table_legacy_keys: set[str] = set()
     matched_field_legacy_keys: set[str] = set()
@@ -1280,12 +1418,8 @@ def apply_overrides_detailed(
         cat, db_name, tbl_name = _table_entry_keys(entry)
         targets = _match_record_table_keys(cat, db_name, tbl_name, table_records)
         if not targets:
-            stale_overrides.append(
-                {
-                    "kind": "table",
-                    "key": key,
-                    "reason": f"Table {db_name}.{tbl_name} not found",
-                }
+            reject_override(
+                "table", key, entry, f"Table {db_name}.{tbl_name} not found"
             )
             continue
         for rec in targets:
@@ -1303,12 +1437,8 @@ def apply_overrides_detailed(
             cat, db_name, tbl_name, fld_name, field_records
         )
         if not targets:
-            stale_overrides.append(
-                {
-                    "kind": "field",
-                    "key": key,
-                    "reason": f"Field {db_name}.{tbl_name}.{fld_name} not found",
-                }
+            reject_override(
+                "field", key, entry, f"Field {db_name}.{tbl_name}.{fld_name} not found"
             )
             continue
         for rec in targets:
@@ -1327,6 +1457,7 @@ def apply_overrides_detailed(
         ):
             if lk not in matched_table_legacy_keys and lk in legacy_tables:
                 rec.data["comment"] = legacy_tables[lk]
+                mark_override(rec.data, {}, "comment")
                 applied_count += 1
                 break
     for rec in field_records:
@@ -1338,6 +1469,7 @@ def apply_overrides_detailed(
         ):
             if lk not in matched_field_legacy_keys and lk in legacy_fields:
                 rec.data["comment"] = legacy_fields[lk]
+                mark_override(rec.data, {}, "comment")
                 applied_count += 1
                 break
 
@@ -1345,7 +1477,8 @@ def apply_overrides_detailed(
     dtb_relation_keys = {
         _relationship_key(r.data)
         for r in copied
-        if r.kind == "relationship" and r.data.get("origin") == "dtb"
+        if r.kind == "relationship"
+        and _is_dtb_inference(r, ("from_columns", "to_columns"))
     }
     rel_index_by_key: dict[tuple[str, str, str, str, str, str, str], int] = {}
     concepts_by_ref: dict[str, Record] = {}
@@ -1364,21 +1497,20 @@ def apply_overrides_detailed(
             key, entry, schema_index
         )
         if rel_errors or from_key is None or to_key is None:
-            stale_overrides.append(
-                {
-                    "kind": "relationship",
-                    "key": key,
-                    "reason": rel_errors[0] if rel_errors else "Target table missing",
-                }
+            reject_override(
+                "relationship",
+                key,
+                entry,
+                rel_errors[0] if rel_errors else "Target table missing",
             )
             continue
         if (*from_key, *to_key, entry["name"]) in dtb_relation_keys:
-            stale_overrides.append(
-                {
-                    "kind": "relationship",
-                    "key": key,
-                    "reason": f"Class 1: relationships.{key} cannot replace a DTB JOIN",
-                }
+            reject_override(
+                "relationship",
+                key,
+                entry,
+                f"Class 1: relationships.{key} cannot replace a DTB JOIN",
+                copied[rel_index_by_key[(*from_key, *to_key, entry["name"])]],
             )
             continue
         rel_data: dict[str, Any] = {
@@ -1406,6 +1538,7 @@ def apply_overrides_detailed(
         rel_data.update(
             structure_provenance("relationship", {"source": "overrides", **entry})
         )
+        mark_override(rel_data, entry, *fact_values(rel_data))
         new_rec = Record(
             "relationship",
             rel_data,
@@ -1434,16 +1567,15 @@ def apply_overrides_detailed(
         if existing is not None and "dialect" not in entry:
             entry = {**entry, "dialect": existing.data["dialect"]}
         baseline = entry.get("dtb_baseline_hash")
-        if baseline and (existing is None or existing.data.get("origin") != "dtb"):
-            stale_overrides.append(
-                {
-                    "kind": "metric",
-                    "key": key,
-                    "reason": "Class 2: original DTB metric is missing",
-                }
+        has_dtb_baseline = existing is not None and _is_dtb_inference(
+            existing, _CALCULATION_ATTRIBUTES
+        )
+        if baseline and not has_dtb_baseline:
+            reject_override(
+                "metric", key, entry, "Class 2: original DTB metric is missing"
             )
             continue
-        if existing is not None and existing.data.get("origin") == "dtb":
+        if existing is not None and has_dtb_baseline:
             binds_calculation = (
                 any(
                     attr in entry and entry[attr] != existing.data.get(attr)
@@ -1457,25 +1589,19 @@ def apply_overrides_detailed(
                 or not reviewed_hash_matches
                 or baseline != dtb_metric_hash(existing.data)
             ):
-                stale_overrides.append(
-                    {
-                        "kind": "metric",
-                        "key": key,
-                        "reason": "Class 2: DTB calculation requires approval against the current baseline",
-                    }
+                reject_override(
+                    "metric",
+                    key,
+                    entry,
+                    "Class 2: DTB calculation requires approval against the current baseline",
+                    existing,
                 )
                 continue
         metric_errors = _validate_metric_entry(
             key, entry, schema_index, check_schema=True
         )
         if metric_errors:
-            stale_overrides.append(
-                {
-                    "kind": "metric",
-                    "key": key,
-                    "reason": metric_errors[0],
-                }
-            )
+            reject_override("metric", key, entry, metric_errors[0], existing)
             continue
         valid_metrics[key] = entry
         applied_count += 1
@@ -1508,6 +1634,7 @@ def apply_overrides_detailed(
             if "origin" in existing.data or "origin" in entry:
                 existing.data.update(provenance)
             existing.data.update(entry, source="overrides")
+            mark_override(existing.data, entry, *fact_values(entry))
             _attach_override_source(existing)
         elif "name" in entry:
             concept = Record(
@@ -1517,16 +1644,15 @@ def apply_overrides_detailed(
                 source_key=OVERRIDE_RELATIVE_PATH,
                 source_files=(OVERRIDE_RELATIVE_PATH,),
             )
+            mark_override(concept.data, entry, *fact_values(concept.data))
             copied.append(concept)
             concepts_by_ref[ref] = concept
         else:
-            stale_overrides.append(
-                {"kind": "concept", "key": slug, "reason": f"{ref}: missing name"}
-            )
+            reject_override("concept", slug, entry, f"{ref}: missing name")
             continue
         applied_count += 1
 
-    from .knowledge import reference
+    from .knowledge import _model_record_ref, reference, rewrite_document_refs
 
     materialized_metrics = {}
     for key, entry in valid_metrics.items():
@@ -1552,6 +1678,7 @@ def apply_overrides_detailed(
             }
             if updates:
                 existing.data.update(updates, source="overrides")
+                mark_override(existing.data, entry, *updates)
                 _attach_override_source(existing)
             continue
         concept_ref = (
@@ -1559,17 +1686,11 @@ def apply_overrides_detailed(
         )
         if entry.get("dialect") not in _METRIC_DEFINITION_DIALECTS:
             reason = "方言暂不支持生成指标定义"
-            stale_overrides.append({"kind": "metric", "key": key, "reason": reason})
+            reject_override("metric", key, entry, reason)
             continue
         orphaned = bool(concept_ref and concept_ref not in concepts_by_ref)
         if orphaned and existing is not None:
-            stale_overrides.append(
-                {
-                    "kind": "metric",
-                    "key": key,
-                    "reason": f"Concept {concept_ref} not found",
-                }
-            )
+            reject_override("metric", key, entry, f"Concept {concept_ref} not found")
             continue
         if existing is None and (
             orphaned or not concept_ref or not _SLUG_PATTERN.fullmatch(key)
@@ -1619,6 +1740,11 @@ def apply_overrides_detailed(
                 }
             else:
                 metric_data["table_refs"] = table_refs
+        changed_attributes = {
+            attr
+            for attr, value in fact_values(metric_data).items()
+            if attr in entry or existing is None or existing.data.get(attr) != value
+        }
         version = metric_definition_version(metric_data)
         metric_data["definition_version"] = version
         if "dependencies" in entry:
@@ -1638,9 +1764,12 @@ def apply_overrides_detailed(
                     "table_refs"
                 ]
                 existing.data.pop("dependencies")
+                changed_attributes.add("table_refs")
+            mark_override(metric_data, entry, *changed_attributes)
             existing.data.update(metric_data)
             _attach_override_source(existing)
             continue
+        mark_override(metric_data, entry, *changed_attributes)
         copied.append(
             Record(
                 "metric_definition",
@@ -1657,9 +1786,26 @@ def apply_overrides_detailed(
             project_id,
             json.dumps(materialized_metrics, ensure_ascii=False, sort_keys=True),
         )
+    if document_aliases:
+        records = rewrite_document_refs(records, document_aliases)
+        copied = rewrite_document_refs(copied, document_aliases)
+    for index, rec in enumerate(copied):
+        if rec.kind in FACT_KINDS:
+            baseline = records[index].data if index < len(records) else {}
+            validate_attribute_sources(rec.kind, baseline)
+            sources = attribute_sources(rec.kind, baseline)
+            if rec.data != baseline and (adjudication_ref := _model_record_ref(rec)):
+                adjudications.extend(
+                    _overlay_adjudications(
+                        adjudication_ref, rec, baseline, sources, build_id
+                    )
+                )
+            finalize_fact(rec.kind, rec.data, baseline, sources)
+
     return OverrideApplyResult(
         records=copied,
         stale_overrides=stale_overrides,
+        adjudications=adjudications,
         applied_count=applied_count,
         materialized_metrics=materialized_metrics,
     )

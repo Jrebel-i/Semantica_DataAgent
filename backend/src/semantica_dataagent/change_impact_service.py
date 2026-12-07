@@ -17,6 +17,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from . import knowledge, project_context
+from .adjudications import Adjudication, Candidate, current_build
 from .change_impact_diff import Change, diff_snapshots, read_snapshot
 from .db import (
     Build,
@@ -1043,6 +1044,46 @@ def _dtb_reproposal(corrections, actor, project_id, run_id, candidate) -> dict:
         )
 
 
+def _tier3_adjudications(candidates, proposals, build_id, failure_reason):
+    decisions = []
+    for item in candidates:
+        ref = item["entity_ref"]
+        related = [
+            f"proposal:{proposal['proposal_id']}"
+            for proposal in proposals
+            if proposal["entity_ref"] == ref
+            and proposal["broken_ref"] == item["broken_ref"]
+        ]
+        candidate_refs = sorted(
+            set(item.get("candidates") or [item["broken_ref"]]) | set(related)
+        )
+        reasons = {
+            candidate: (
+                "Repair proposed; awaiting publication"
+                if candidate in related
+                else failure_reason
+            )
+            for candidate in candidate_refs
+        }
+        decisions.append(
+            Adjudication(
+                fact_ref=bounded_ref(ref),
+                attribute="expression"
+                if item.get("reason_type") == _DTB_BASELINE_CHANGED
+                else "dependencies",
+                candidates=[
+                    Candidate(id=candidate, value=candidate)
+                    for candidate in candidate_refs
+                ],
+                winners=[],
+                rejected_reasons=reasons,
+                build_id=build_id,
+                stage="tier3",
+            ).model_dump(mode="json")
+        )
+    return decisions
+
+
 def _process_tier3_run(run_id: int) -> None:
     with sessions().begin() as db:
         run = db.get(ChangeImpactRun, run_id)
@@ -1069,6 +1110,8 @@ def _process_tier3_run(run_id: int) -> None:
         candidates = [item for item in result.get("tier3_candidates") or () if item]
         if not candidates:
             return
+        build = current_build(db, run.project_id)
+        build_id = tier3.get("build_id", build.id if build is not None else None)
         actor = _repair_actor(db, run.project_id)
         if actor is None:
             tier3.update(
@@ -1077,15 +1120,25 @@ def _process_tier3_run(run_id: int) -> None:
                 errors=["no active user"],
             )
             result["tier3"] = tier3
+            result["adjudications"] = _tier3_adjudications(
+                candidates, (), build_id, "No active user can propose a repair"
+            )
             run.analysis_result = result
             return
         project_id = run.project_id
         tier3.update(
             status="running",
+            build_id=build_id,
             started_at=datetime.now(UTC).isoformat(),
             attempts=int(tier3.get("attempts") or 0) + 1,
         )
         result["tier3"] = tier3
+        result["adjudications"] = _tier3_adjudications(
+            candidates,
+            tier3.get("proposals", ()),
+            build_id,
+            "Repair evaluation is running",
+        )
         run.analysis_result = result
 
     from . import corrections, knowledge_synthesizer
@@ -1212,6 +1265,9 @@ def _process_tier3_run(run_id: int) -> None:
                         saved.append(proposals[-1])
                     tier3_saved["proposals"] = saved
                     result["tier3"] = tier3_saved
+                    result["adjudications"] = _tier3_adjudications(
+                        candidates, saved, build_id, "Repair evaluation is running"
+                    )
                     run.analysis_result = result
 
     with sessions().begin() as db:
@@ -1234,6 +1290,9 @@ def _process_tier3_run(run_id: int) -> None:
             errors=errors,
         )
         result["tier3"] = tier3
+        result["adjudications"] = _tier3_adjudications(
+            candidates, saved_by_id.values(), build_id, "No repair was published"
+        )
         run.analysis_result = result
 
 

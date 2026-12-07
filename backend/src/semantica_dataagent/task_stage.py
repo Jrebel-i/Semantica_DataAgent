@@ -7,6 +7,7 @@ import sqlglot
 from sqlglot import exp
 
 from .plugins import parse_task
+from .provenance import graph_fact_metadata
 from .refs import bounded_ref
 from .stage_contract import StageResult, delete_batches
 
@@ -53,6 +54,7 @@ def resolve_task(task, declared, parsed):
 
 def _provenance(record, build_id):
     return {
+        **graph_fact_metadata(record.data),
         "source_file": record.source_file,
         "source_key": record.source_key or record.source_file,
         "source_files": list(record.source_files),
@@ -70,6 +72,7 @@ def _edge_provenance(task, declarations, build_id):
         "source_key": task.source_key or task.source_file,
         "source_files": sorted(files),
         "build_id": build_id,
+        **(graph_fact_metadata(declarations[0].data) if len(declarations) == 1 else {}),
     }
 
 
@@ -374,6 +377,7 @@ def write(records, generation, storage):
         known = {record.data["name"] for record in all_tasks}
         edges.extend(
             {
+                **graph_fact_metadata(record.data),
                 "upstream": record.data["upstream"],
                 "downstream": record.data["downstream"],
                 "evidence": record.data["evidence"],
@@ -513,7 +517,7 @@ def write(records, generation, storage):
                 )
         known_tasks = {task.data["name"] for task in all_tasks}
         orphan_edges = [
-            record.data
+            {**record.data, **graph_fact_metadata(record.data)}
             for record in all_declarations
             if record.data.get("task_id") not in known_tasks
             and (
@@ -638,7 +642,12 @@ def write_column_lineage(
             if source in schema.get(upstream, []) and target in schema.get(
                 downstream, []
             ):
-                rows.append({**record.data, **_provenance(record, storage.build_id)})
+                rows.append(
+                    {
+                        **record.data,
+                        **_provenance(record, storage.build_id),
+                    }
+                )
     delete_batches(
         storage.execute,
         "MATCH (:SDAField {generation:$generation})-[r:FIELD_DEPENDS_ON]->(:SDAField {generation:$generation})",

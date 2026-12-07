@@ -211,6 +211,7 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
         "/api/v1/projects/{project_id}/evolution/runs/{run_id}",
     ): "project:evolution.manage",
     # Knowledge read, browse, search, builds, source uploads, corrections, gaps, historical tickets, eval questions
+    ("GET", "/api/v1/adjudications"): "project:knowledge.read",
     ("GET", "/api/v1/tables"): "project:knowledge.read",
     ("GET", "/api/v1/tables/{database}/{table}"): "project:knowledge.read",
     ("GET", "/api/v1/table-lineage"): "project:knowledge.read",
@@ -391,6 +392,7 @@ def _assert_mcp_role_matrix(client, tokens_by_role, project_id, monkeypatch):
         ListToolsRequest,
         TextContent,
     )
+
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.mcp_context import bind_mcp_context

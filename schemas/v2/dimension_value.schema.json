@@ -4,6 +4,9 @@
   "title": "dimension_value",
   "type": "object",
   "properties": {
+    "provenance": {"$ref": "provenance.schema.json"},
+    "fingerprints": {"$ref": "provenance.schema.json#/$defs/fingerprints"},
+    "state": {"$ref": "provenance.schema.json#/$defs/state"},
     "catalog": {
       "type": "string",
       "minLength": 1
