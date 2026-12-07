@@ -48,7 +48,7 @@ DIMENSIONS_METADATA_SQL = (
     "FROM mysql.data_tool_box_emr.metadata_table "
     "WHERE catalog_type='HIVE' AND status='在用' AND database_name='dimensions'"
     ") a LEFT JOIN mysql.data_tool_box_emr.metadata_column b ON a.table_id=b.table_id "
-    "ORDER BY a.table_id, b.seq_no"
+    "ORDER BY a.table_id, b.seq_no, b.column_name"
 )
 PARTITION_SEQ_NO = 10001
 MAX_ROW_LIMIT = 500000
@@ -505,7 +505,8 @@ def _partition_stats_sql(names=None):
         "where catalog_type='HIVE' and status='在用' and database_name='dimensions'"
         f"{selected}"
         ") a left join mysql.data_tool_box_emr.metadata_partition b on a.table_id=b.table_id"
-        ") tt) kk where rk=1"
+        ") tt) kk where rk=1 "
+        "ORDER BY database_name, table_name, partition_name, partition_id"
     )
 
 
@@ -843,7 +844,9 @@ class DtbAiGatewayFetcher:
                 )
             result = []
             for table in grouped.values():
-                table["columns"].sort(key=lambda column: column["seq_no"])
+                table["columns"].sort(
+                    key=lambda column: (column["seq_no"], column["name"])
+                )
                 if not table["columns"] and table["error"] is None:
                     table["error"] = "missing_columns_metadata"
                 table.pop("_seen")
@@ -954,14 +957,19 @@ class DtbAiGatewayFetcher:
             raise TableFailure("partition_stats_field_mismatch")
         if dimension_limit is None:
             dimension_limit = 100 if maximum is not None else 50000
+        # A lookahead row distinguishes a full sample from an exact-limit result.
+        query_limit = min(dimension_limit + 1, MAX_ROW_LIMIT)
+        # Positional ordering covers all projected columns without interpolating
+        # remote column names. Ties across every column have identical values.
+        order = ", ".join(str(index) for index in range(1, len(columns) + 1))
         content = self.query_download(
             client,
             base_url,
             token,
-            f"SELECT * FROM hive.dimensions.{name}{where} LIMIT {dimension_limit}",
+            f"SELECT * FROM hive.dimensions.{name}{where} ORDER BY {order} LIMIT {query_limit}",
             "json",
             data_source="doris_query",
-            row_limit=dimension_limit,
+            row_limit=query_limit,
             allow_truncation=True,
         )
         try:
@@ -988,7 +996,16 @@ class DtbAiGatewayFetcher:
                 for row in data
             ):
                 raise ValueError("Invalid dimension rows")
-            rows = [dict(zip(names, row, strict=True)) for row in data]
+            if set(names) != {column["name"] for column in columns}:
+                raise ValueError("Dimension result does not match metadata")
+            names_and_positions = sorted((name, i) for i, name in enumerate(names))
+            rows = sorted(
+                json.dumps(
+                    {name: row[i] for name, i in names_and_positions},
+                    ensure_ascii=False,
+                )
+                for row in data[:dimension_limit]
+            )
         except (ValueError, TypeError, KeyError, UnicodeError) as exc:
             raise TableFailure("invalid_dimension_rows") from exc
         meta = {
@@ -1009,7 +1026,12 @@ class DtbAiGatewayFetcher:
             "partition_field": field if partition_columns else None,
             "latest_partition": value if partition_columns else None,
             "estimated_rows": estimated,
-            "truncated": len(rows) >= dimension_limit,
+            "row_limit": dimension_limit,
+            "row_limit_reached": len(rows) == dimension_limit,
+            "row_limit_uncertain": (
+                query_limit == dimension_limit and len(data) == dimension_limit
+            ),
+            "truncated": len(data) > dimension_limit,
         }
         if estimated is not None and len(rows) != estimated:
             meta["row_count_differs"] = True
@@ -1018,7 +1040,7 @@ class DtbAiGatewayFetcher:
                 meta, ensure_ascii=False
             ).encode(),
             f"dimensions/{name}/current/rows.jsonl": b"".join(
-                (json.dumps(row, ensure_ascii=False) + "\n").encode() for row in rows
+                (row + "\n").encode() for row in rows
             ),
         }
 
@@ -1066,7 +1088,8 @@ class DtbAiGatewayFetcher:
         ):
             raise ValueError("Invalid sample_limit")
         tables = self.fetch_dimensions_metadata(client, base_url, token)
-        tables.sort(key=lambda table: table["tableName"])
+        tables.sort(key=lambda table: (table["tableName"], table["tableId"]))
+        available_tables = len(tables)
         if maximum is not None:
             tables = tables[:maximum]
         names = ",".join("'" + table["tableName"] + "'" for table in tables)
@@ -1078,6 +1101,10 @@ class DtbAiGatewayFetcher:
             table_sql += (
                 f" WHERE a.database_name='dimensions' AND a.table_name IN ({names})"
             )
+        task_sql += (
+            " ORDER BY a.task_id, a.modify_time DESC, a.version_id, a.project_id"
+        )
+        table_sql += " ORDER BY a.database_name, a.table_name, a.table_id, b.seq_no, b.column_name"
         files = {
             "任务信息.json": self.query_download(
                 client, base_url, token, task_sql, "json", row_limit=0
@@ -1136,17 +1163,14 @@ class DtbAiGatewayFetcher:
                 dest = root / "dtb" / "snapshot" / name
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(content)
-            result = DtbSnapshotReader().read(
-                root,
-                {
-                    "dimensions_path": "dtb/snapshot/dimensions",
-                    "dimension_row_limit": effective_row_limit,
-                },
-            )
+            result = DtbSnapshotReader().read(root, include_dimensions=False)
             counts = {
                 "tables": sum(r.kind == "table" for r in result.records),
                 "tasks": sum(r.kind == "task" for r in result.records),
                 "failures": failures,
+                "dimension_tables_available": available_tables,
+                "dimension_tables_selected": len(tables),
+                "metadata_query_row_limit": self.metadata_row_limit,
             }
             if result.stats.get("table_rows_skipped") or result.stats.get(
                 "task_rows_unreadable"
