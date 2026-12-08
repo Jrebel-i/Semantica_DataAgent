@@ -2789,6 +2789,16 @@ def run_build(build_id, *, verify_projection=None):
                         generation_row.build_id = build_id
 
 
+def discard_unpublished_generation(db, row, actor_id):
+    from .corrections import discard_candidate_locks
+    from .upload_extraction import discard_candidate_jobs
+
+    build = project_context.successful_generation_build(db, row)
+    if build is not None and not build.go_live_settled:
+        discard_candidate_locks(db, build, actor_id)
+        discard_candidate_jobs(db, build)
+
+
 def _prune_keep(db, project, pointer, rows):
     from .migration_category_state import (
         all_admitted,
@@ -2797,18 +2807,19 @@ def _prune_keep(db, project, pointer, rows):
         managed_categories,
     )
 
-    keep = {pointer.name} if pointer is not None else set()
+    keep = {pointer.generation} if pointer is not None else set()
     for row in rows:
         if len(keep) >= project.generation_retention:
             break
         keep.add(row.name)
 
     states = category_states(db, project.project_id)
-    if pointer is None or not managed_categories(states):
+    current = db.get(KnowledgeGeneration, pointer.generation) if pointer else None
+    if current is None or not managed_categories(states):
         return keep
 
     candidate = rollback = None
-    pointer_time = pointer.created_at or ""
+    pointer_time = current.created_at or ""
     for row in rows:
         created_at = row.created_at or ""
         newer = candidate is None and created_at > pointer_time
@@ -2831,13 +2842,10 @@ def _prune_keep(db, project, pointer, rows):
 
 
 def prune_generations(values):
-    from .corrections import discard_candidate_locks
-
     project = project_context.from_values(values)
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         pointer = generation_pointer(db, project.project_id)
-        current = db.get(KnowledgeGeneration, pointer.generation) if pointer else None
         rows = (
             db.query(KnowledgeGeneration)
             .filter_by(project_id=project.project_id)
@@ -2853,33 +2861,37 @@ def prune_generations(values):
         keep = _prune_keep(
             db,
             project,
-            current,
+            pointer,
             [row for row in rows if row.name not in abandoned and not row.deleting],
         )
-        if pointer is not None:
-            keep.add(pointer.generation)
         expired = []
         for row in rows:
             if row.name not in keep:
-                build = project_context.successful_generation_build(db, row)
-                if build is not None and not build.go_live_settled:
-                    discard_candidate_locks(db, build, "system")
+                if not row.deleting:
+                    discard_unpublished_generation(db, row, "system")
                 row.deleting = True
                 expired.append(row.name)
     for name in expired:
-        delete_generation_data(project_context.with_generation(values, name))
-        with sessions().begin() as db:
-            row = db.get(KnowledgeGeneration, name)
-            pointer = generation_pointer(db, project.project_id)
-            if row and (pointer is None or pointer.generation != name):
-                db.delete(row)
+        _delete_claimed_generation(values, project.project_id, name)
+
+
+def _delete_claimed_generation(values, project_id, name):
+    delete_generation_data(project_context.with_generation(values, name))
+    with sessions().begin() as db:
+        row = db.get(KnowledgeGeneration, name)
+        if row is not None and row.project_id == project_id and row.deleting:
+            db.delete(row)
 
 
 def cleanup_interrupted_generations():
-    """Retry cleanup until both stores have removed each unpublished generation."""
-    import logging
-
+    """Retry interrupted unpublished builds and claimed retention deletions."""
     with sessions()() as db:
+        claimed = [
+            (row.project_id, row.name)
+            for row in db.query(KnowledgeGeneration).filter_by(deleting=True)
+            if (pointer := generation_pointer(db, row.project_id)) is None
+            or pointer.generation != row.name
+        ]
         candidates = [
             (row.id, row.generation, row.project_id or "default")
             for row in db.query(Build).filter(
@@ -2894,6 +2906,11 @@ def cleanup_interrupted_generations():
                 == row.generation
             )
         ]
+    for project_id, name in claimed:
+        try:
+            _delete_claimed_generation(_project_settings(project_id), project_id, name)
+        except Exception:
+            logger.exception("Could not clean claimed generation %s", name)
     for build_id, generation, project_id in candidates:
         try:
             values = _project_settings(project_id)
@@ -2903,9 +2920,7 @@ def cleanup_interrupted_generations():
                 if row and row.error:
                     row.error += "; unpublished storage cleaned"
         except Exception:  # retry on next startup
-            logging.getLogger(__name__).exception(
-                "Could not clean interrupted generation %s", generation
-            )
+            logger.exception("Could not clean interrupted generation %s", generation)
 
 
 def delete_generation_data(values):
