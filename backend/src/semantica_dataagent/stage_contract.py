@@ -53,6 +53,10 @@ class StorageHandles:
     rebuilt_doc_refs: set[str] = field(default_factory=set)
     rebuilt_task_names: set[str] = field(default_factory=set)
     _precomputed_vectors: dict[str, list[float]] = field(default_factory=dict)
+    _d1_chunks_valid: bool = True
+    _d1_vectors_valid: bool = True
+    _d1_chunk_count: int = 0
+    _d1_vector_count: int = 0
 
     previous_generation: str | None = None
 
@@ -60,6 +64,12 @@ class StorageHandles:
         from .knowledge import execute
 
         rows = parameters.get("rows")
+        if "CREATE (p:SDAEntity:SDAChunk)" in query and rows is not None:
+            with self._lock:
+                self._d1_chunk_count += len(rows)
+                self._d1_chunks_valid &= all(
+                    isinstance(row.get("generated"), bool) for row in rows
+                )
         if (
             "UNWIND $rows AS row" not in query
             or rows is None
@@ -76,6 +86,13 @@ class StorageHandles:
                 )
             )
         return result
+
+    def d1_marked(self):
+        return (
+            self._d1_chunks_valid
+            and self._d1_vectors_valid
+            and self._d1_chunk_count == self._d1_vector_count
+        )
 
     def embedding_counts(self) -> dict[str, int]:
         return {
@@ -203,6 +220,12 @@ class StorageHandles:
                 ids=pending_ids.copy(),
                 metadata=pending_metadata.copy(),
             )
+            docs = [item for item in pending_metadata if item.get("scope") == "docs"]
+            with self._lock:
+                self._d1_vector_count += len(docs)
+                self._d1_vectors_valid &= all(
+                    isinstance(item.get("generated"), bool) for item in docs
+                )
             pending_vectors.clear()
             pending_ids.clear()
             pending_metadata.clear()

@@ -607,6 +607,7 @@ class KnowledgeGeneration(Base):
     build_id: Mapped[int | None]
     created_at: Mapped[str | None]
     deleting: Mapped[bool] = mapped_column(default=False, server_default="0")
+    d1_marked: Mapped[bool] = mapped_column(default=False, server_default="0")
 
 
 class GenerationPointer(Base):
