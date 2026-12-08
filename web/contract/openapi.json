@@ -2701,6 +2701,58 @@
         "title": "CategoryFreezeView",
         "type": "object"
       },
+      "CategoryStatus": {
+        "properties": {
+          "adjudications": {
+            "title": "Adjudications",
+            "type": "null"
+          },
+          "blockers": {
+            "default": [],
+            "items": {
+              "type": "string"
+            },
+            "title": "Blockers",
+            "type": "array"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "effective": {
+            "title": "Effective",
+            "type": "null"
+          },
+          "input": {
+            "title": "Input",
+            "type": "null"
+          },
+          "obligations": {
+            "title": "Obligations",
+            "type": "null"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
+          },
+          "status": {
+            "title": "Status",
+            "type": "null"
+          }
+        },
+        "required": [
+          "category"
+        ],
+        "title": "CategoryStatus",
+        "type": "object"
+      },
       "CategoryView": {
         "properties": {
           "description": {
@@ -8803,6 +8855,58 @@
         "title": "MetricVersionSnapshot",
         "type": "object"
       },
+      "MigrationStatus": {
+        "properties": {
+          "categories": {
+            "items": {
+              "$ref": "#/components/schemas/CategoryStatus"
+            },
+            "title": "Categories",
+            "type": "array"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "overall": {
+            "title": "Overall",
+            "type": "string"
+          },
+          "parent_snapshot": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent Snapshot"
+          },
+          "read_decision": {
+            "$ref": "#/components/schemas/ReadDecisionPlaceholder"
+          },
+          "snapshot_hash": {
+            "title": "Snapshot Hash",
+            "type": "string"
+          },
+          "snapshot_id": {
+            "title": "Snapshot Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "snapshot_id",
+          "generation",
+          "snapshot_hash",
+          "parent_snapshot",
+          "overall",
+          "categories",
+          "read_decision"
+        ],
+        "title": "MigrationStatus",
+        "type": "object"
+      },
       "ModelCapability": {
         "properties": {
           "description": {
@@ -11619,6 +11723,35 @@
           "plan_bindings"
         ],
         "title": "QueryProvenance",
+        "type": "object"
+      },
+      "ReadDecisionPlaceholder": {
+        "properties": {
+          "category_state": {
+            "title": "Category State",
+            "type": "null"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "mode": {
+            "title": "Mode",
+            "type": "null"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "null"
+          },
+          "source_doc_readable": {
+            "title": "Source Doc Readable",
+            "type": "null"
+          }
+        },
+        "required": [
+          "generation"
+        ],
+        "title": "ReadDecisionPlaceholder",
         "type": "object"
       },
       "RecoveryResult": {
@@ -19834,6 +19967,50 @@
           }
         ],
         "summary": "Create Or Rotate My Personal Sa"
+      }
+    },
+    "/api/v1/migrations/{snapshot_id}/status": {
+      "get": {
+        "operationId": "migration_status_api_v1_migrations__snapshot_id__status_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MigrationStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Migration Status"
       }
     },
     "/api/v1/plugins": {

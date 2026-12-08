@@ -708,9 +708,11 @@ def test_source_history_time_has_utc_offset(client, tmp_path):
     assert not utc_failures(history.json()), history.text
 
 
-def test_category_freeze_time_fields_have_utc_offset(client, tmp_path):
+def test_category_freeze_time_fields_have_utc_offset(client, tmp_path, monkeypatch):
+    from semantica_dataagent import migration_snapshots
     from semantica_dataagent.source_directory import consistent_read, git
 
+    monkeypatch.setattr(migration_snapshots, "read_generation_units", lambda *_: [])
     c, admin_token = client
     headers = {"Authorization": f"Bearer {admin_token}"}
     repo = tmp_path / "freeze-repository"

@@ -1406,6 +1406,9 @@ app.include_router(discovery_router)
 from .coverage_api import router as coverage_router
 
 app.include_router(coverage_router)
+from .migration_api import router as migration_router
+
+app.include_router(migration_router)
 app.include_router(pull_instances_router)
 app.include_router(rerank_router)
 from .auth_api import router as auth_router
