@@ -9,6 +9,11 @@ from pydantic import BaseModel
 
 from . import knowledge, project_context
 from .auth import Requester, current_requester, current_user
+from .document_coexistence import (
+    DocumentCoexistence,
+    compare_document,
+    published_projections,
+)
 from .knowledge_refs import (
     entries_from_data,
     knowledge_ref,
@@ -27,6 +32,7 @@ router = APIRouter()
 class DocumentSummary(BaseModel):
     ref: str
     path: str
+    coexistence: DocumentCoexistence | None = None
 
 
 class CategoryView(BaseModel):
@@ -61,6 +67,7 @@ class DocumentView(BaseModel):
     knowledge_refs: list[str] | None = None
     knowledge: list[dict] | None = None
     state: dict | None = None
+    coexistence: DocumentCoexistence | None = None
 
 
 def _discovery_project(project_id) -> ProjectContext:
@@ -80,6 +87,7 @@ def list_categories(project_id=None) -> list[dict]:
         RETURN c.name AS name, c.ref AS ref, collect(properties(d)) AS docs ORDER BY name""",
         {"generation": project.generation},
     )
+    projections = published_projections(project.source_directory_value)
     result = []
     for row in rows:
         docs = sorted(
@@ -101,7 +109,11 @@ def list_categories(project_id=None) -> list[dict]:
                 "ref": row["ref"],
                 "description": description,
                 "documents": [
-                    {"ref": d["ref"], "path": d["path"]}
+                    {
+                        "ref": d["ref"],
+                        "path": d["path"],
+                        "coexistence": compare_document(d, projections),
+                    }
                     for d in docs
                     if d["path"] != "index.md"
                 ],
@@ -251,6 +263,12 @@ def read_document(
             result["knowledge_ref"] = match["ref"]
             if match.get("state"):
                 result["state"] = match["state"]
+    if not structured and section is None and section_ref is None:
+        coexistence = compare_document(
+            doc, published_projections(project.source_directory_value)
+        )
+        if coexistence is not None:
+            result["coexistence"] = coexistence
     if section is None and not allowed_evidence:
         result["sections"] = sections
     return render_document_view(result)

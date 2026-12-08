@@ -4562,6 +4562,13 @@ export interface components {
             /** Of */
             of: number | "未知";
         };
+        /** DocumentCoexistence */
+        DocumentCoexistence: {
+            /** Divergent */
+            divergent: boolean | null;
+            /** Entries */
+            entries: string[];
+        };
         /** DocumentContext */
         DocumentContext: {
             backfill: components["schemas"]["BackfillState"];
@@ -4606,6 +4613,7 @@ export interface components {
         };
         /** DocumentSummary */
         DocumentSummary: {
+            coexistence?: components["schemas"]["DocumentCoexistence"] | null;
             /** Path */
             path: string;
             /** Ref */
@@ -4615,6 +4623,7 @@ export interface components {
         DocumentView: {
             /** Category */
             category: string;
+            coexistence?: components["schemas"]["DocumentCoexistence"] | null;
             /** Content */
             content: string;
             /** Content Sha256 */

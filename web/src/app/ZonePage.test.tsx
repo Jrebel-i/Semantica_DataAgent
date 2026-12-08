@@ -486,3 +486,95 @@ test.each([
     }
   },
 );
+
+test.each([
+  [
+    "divergent",
+    {
+      divergent: true,
+      entries: ["knowledge:orders/policy@0123456789abcdef0123456789abcdef"],
+    },
+    false,
+    true,
+  ],
+  [
+    "matching",
+    {
+      divergent: false,
+      entries: ["knowledge:orders/policy@0123456789abcdef0123456789abcdef"],
+    },
+    false,
+    false,
+  ],
+  ["unmapped", undefined, false, false],
+  ["historical", undefined, true, false],
+] as const)(
+  "%s document exposes the correct migration and write state",
+  async (label, coexistence, historical, divergent) => {
+    const ref = "document:model/orders/policy.md";
+    const revision = "0123456789abcdef0123456789abcdef";
+    const row = { ref, path: "orders/policy.md", coexistence };
+    const requests: URL[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        requests.push(url);
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/categories")
+          return Response.json([
+            {
+              ref: "category:model",
+              name: "model",
+              description: "",
+              documents: [row],
+            },
+          ]);
+        if (url.pathname.endsWith("/category-freezes"))
+          return Response.json({ categories: [] });
+        if (url.pathname === "/api/v1/document")
+          return Response.json({
+            ...row,
+            category: "model",
+            content: "历史或当前正文",
+            generated: historical,
+          });
+        return Response.json([]);
+      }),
+    );
+    renderZone(
+      "documents",
+      `coexistence-${label}`,
+      historical ? { initialRef: `${ref}@${revision}` } : {},
+    );
+    if (!historical) {
+      fireEvent.click(await screen.findByRole("option", { name: /model/ }));
+      const rowButton = screen.getByRole("button", {
+        name: /orders\/policy\.md/,
+      });
+      expect(rowButton.textContent?.includes(messages.documentDivergence)).toBe(
+        divergent,
+      );
+      fireEvent.click(rowButton);
+    }
+    expect(await screen.findByText("历史或当前正文")).toBeTruthy();
+    expect(screen.queryAllByText("Markdown 与结构化条目存在分歧")).toHaveLength(
+      divergent ? 2 : 0,
+    );
+    const writeButtons = screen.queryAllByRole<HTMLButtonElement>("button", {
+      name: messages.proposeCorrection,
+    });
+    expect(writeButtons.map((button) => button.disabled)).toEqual(
+      historical ? [] : [Boolean(coexistence)],
+    );
+    expect(screen.queryAllByText("已结构化，修改走条目/纠错")).toHaveLength(
+      coexistence ? 1 : 0,
+    );
+    expect(
+      requests
+        .filter((url) => url.pathname === "/api/v1/document")
+        .map((url) => url.searchParams.get("rev")),
+    ).toEqual([historical ? revision : null]);
+  },
+);

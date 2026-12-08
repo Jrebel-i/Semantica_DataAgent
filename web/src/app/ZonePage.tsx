@@ -879,6 +879,9 @@ export function ZonePage({
                         {freeze?.write_locked && (
                           <Tag color="orange">{t.migrationFrozen}</Tag>
                         )}
+                        {category.documents.some(
+                          (row) => row.coexistence?.divergent === true,
+                        ) && <Tag color="orange">{t.documentDivergence}</Tag>}
                       </button>
                     </li>
                   );
@@ -901,6 +904,9 @@ export function ZonePage({
                       }}
                     >
                       {row.path}
+                      {row.coexistence?.divergent === true && (
+                        <Tag color="orange">{t.documentDivergence}</Tag>
+                      )}
                     </button>
                   ))}
                   {(() => {
@@ -943,7 +949,34 @@ export function ZonePage({
                     <h2>{document.path}</h2>
                     {document.generated && <Tag>{t.generatedReadOnly}</Tag>}
                   </header>
+                  {document.coexistence && (
+                    <>
+                      {document.coexistence.divergent !== false && (
+                        <Alert
+                          type="warning"
+                          title={
+                            document.coexistence.divergent
+                              ? t.documentDivergence
+                              : t.documentComparisonUnavailable
+                          }
+                        />
+                      )}
+                      <ul>
+                        {document.coexistence.entries.map((ref) => {
+                          const href = hrefFor(ref, { project });
+                          return (
+                            href && (
+                              <li key={ref}>
+                                <a href={href}>{ref}</a>
+                              </li>
+                            )
+                          );
+                        })}
+                      </ul>
+                    </>
+                  )}
                   {!selection?.rev &&
+                    document.state?.lifecycle !== "retired" &&
                     (() => {
                       const category = categories.find(
                         (row) =>
@@ -969,6 +1002,13 @@ export function ZonePage({
                             )}
                           </p>
                           <Button disabled title={t.frozenEntryDisabled}>
+                            {t.proposeCorrection}
+                          </Button>
+                        </>
+                      ) : document.coexistence ? (
+                        <>
+                          <p>{t.structuredDocumentReadOnly}</p>
+                          <Button disabled title={t.structuredDocumentReadOnly}>
                             {t.proposeCorrection}
                           </Button>
                         </>

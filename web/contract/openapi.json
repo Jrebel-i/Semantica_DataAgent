@@ -5339,6 +5339,34 @@
         "title": "DiscoveryStageCount",
         "type": "object"
       },
+      "DocumentCoexistence": {
+        "properties": {
+          "divergent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Divergent"
+          },
+          "entries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries",
+          "divergent"
+        ],
+        "title": "DocumentCoexistence",
+        "type": "object"
+      },
       "DocumentContext": {
         "properties": {
           "backfill": {
@@ -5477,6 +5505,16 @@
       },
       "DocumentSummary": {
         "properties": {
+          "coexistence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentCoexistence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -5498,6 +5536,16 @@
           "category": {
             "title": "Category",
             "type": "string"
+          },
+          "coexistence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentCoexistence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "content": {
             "title": "Content",

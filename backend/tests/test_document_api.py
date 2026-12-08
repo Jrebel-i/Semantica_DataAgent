@@ -207,6 +207,7 @@ def test_read_document_returns_structured_reference_for_current_entry(
         "knowledge": [item],
         "knowledge_refs": [knowledge_ref],
         "knowledge_ref": knowledge_ref,
+        "coexistence": {"entries": [knowledge_ref], "divergent": False},
         "state": item["state"],
         "sections": [],
     }
@@ -517,6 +518,48 @@ def test_read_document_by_legacy_anchor_returns_its_structured_identity(
         "knowledge": [item],
         "knowledge_refs": [item["ref"]],
         "knowledge_ref": item["ref"],
+        "coexistence": {"entries": [item["ref"]], "divergent": None},
         "state": item["state"],
         "sections": [],
     }
+
+
+@pytest.mark.parametrize("markdown, divergent", [("旧版", True), ("新版", False)])
+def test_mapped_markdown_has_consistent_list_and_detail_status(
+    tmp_path, monkeypatch, markdown, divergent
+):
+    from semantica_dataagent import document_api
+
+    root, _ = _seed_retired_rule(tmp_path)
+    ref = "document:model/orders/policy.md"
+    lossless = {
+        "ref": ref,
+        "path": "orders/policy.md",
+        "category": "model",
+        "content": f"# rule: policy\n\n{markdown}\n",
+    }
+    legacy = {
+        "ref": "document:model/legacy.md",
+        "path": "legacy.md",
+        "category": "model",
+        "content": "# 还未迁移",
+    }
+    values = {"knowledge_generation": "test", "source_directory": str(root)}
+    monkeypatch.setattr(document_api.knowledge, "settings", lambda: values)
+    monkeypatch.setattr(document_api.knowledge, "_project_settings", lambda _: values)
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
+
+    def execute(_graph, _query, params):
+        if "ref" in params:
+            return [{"doc": lossless if params["ref"] == ref else legacy}]
+        return [{"name": "model", "ref": "category:model", "docs": [lossless, legacy]}]
+
+    monkeypatch.setattr(document_api.knowledge, "execute", execute)
+    rows = {row["ref"]: row for row in document_api.list_categories()[0]["documents"]}
+    detail = document_api.read_document(ref)
+    assert rows[ref].get("coexistence") == detail.get("coexistence")
+    assert detail.get("coexistence") is not None
+    assert detail["coexistence"]["divergent"] is divergent
+    assert detail["coexistence"]["entries"][0].startswith("knowledge:orders/policy@")
+    assert not rows[legacy["ref"]].get("coexistence")
+    assert not document_api.read_document(legacy["ref"]).get("coexistence")
