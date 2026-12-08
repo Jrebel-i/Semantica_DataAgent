@@ -3,6 +3,7 @@ import { Alert, Button, Modal, Tag } from "antd";
 import type { Messages } from "./i18n";
 import type { SkillAuditView, SkillMetadata, SkillView } from "./chat/types";
 import { readErrorDetail } from "./httpErrors";
+import { buildZipArchive } from "./zipPack";
 
 function formatUtc(value: string) {
   const date = new Date(value);
@@ -17,6 +18,7 @@ export function SkillsPage({
   messages: Messages;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
+  const folderRef = useRef<HTMLInputElement>(null);
   const [skills, setSkills] = useState<SkillView[]>([]);
   const [audit, setAudit] = useState<SkillAuditView[]>([]);
   const [loading, setLoading] = useState(true);
@@ -56,12 +58,10 @@ export function SkillsPage({
     void load();
   }, [load]);
 
-  async function handleFileSelect(file: File | undefined) {
-    if (!file) return;
+  async function previewZipBytes(bytes: ArrayBuffer, filename: string) {
     setError("");
     setSubmitting(true);
     try {
-      const bytes = await file.arrayBuffer();
       const response = await fetch("/api/v1/skills/preview", {
         method: "POST",
         headers: {
@@ -74,11 +74,52 @@ export function SkillsPage({
         throw new Error(await readErrorDetail(response, t.skillsUploadError));
       }
       const meta = (await response.json()) as SkillMetadata;
-      setPreview({ bytes, filename: file.name, meta });
+      setPreview({ bytes, filename, meta });
     } catch (caught) {
       setPreview(null);
       setError(caught instanceof Error ? caught.message : t.skillsUploadError);
     } finally {
+      setSubmitting(false);
+    }
+  }
+
+  async function handleFileSelect(file: File | undefined) {
+    if (!file) return;
+    const bytes = await file.arrayBuffer();
+    await previewZipBytes(bytes, file.name);
+  }
+
+  async function handleFolderSelect(files: FileList | null) {
+    if (!files || files.length === 0) return;
+    const list = Array.from(files).filter((file) => {
+      const rel = (file.webkitRelativePath || file.name).replace(/\\/g, "/");
+      const parts = rel.split("/");
+      return !parts.some(
+        (part) =>
+          part === ".DS_Store" ||
+          part === ".git" ||
+          part === "__MACOSX" ||
+          part === "node_modules",
+      );
+    });
+    if (list.length === 0) return;
+    setError("");
+    setSubmitting(true);
+    try {
+      const entries = await Promise.all(
+        list.map(async (file) => ({
+          path: file.webkitRelativePath || file.name,
+          data: new Uint8Array(await file.arrayBuffer()),
+        })),
+      );
+      const firstRoot = (
+        list[0].webkitRelativePath || list[0].name
+      ).split("/")[0];
+      const bytes = buildZipArchive(entries);
+      await previewZipBytes(bytes, `${firstRoot || "skill"}.zip`);
+    } catch (caught) {
+      setPreview(null);
+      setError(caught instanceof Error ? caught.message : t.skillsUploadError);
       setSubmitting(false);
     }
   }
@@ -176,7 +217,7 @@ export function SkillsPage({
       <section className="card section-card">
         <div className="card-title-row">
           <h2 className="card-title">{t.skillsUploadTitle}</h2>
-          <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
             <input
               ref={fileRef}
               type="file"
@@ -189,6 +230,26 @@ export function SkillsPage({
                 event.target.value = "";
               }}
             />
+            <input
+              ref={folderRef}
+              type="file"
+              multiple
+              // @ts-expect-error webkitdirectory is supported by Chromium/Firefox/Safari
+              webkitdirectory=""
+              directory=""
+              className="composer-file-input"
+              aria-label={t.skillsSelectFolder}
+              onChange={(event) => {
+                void handleFolderSelect(event.target.files);
+                event.target.value = "";
+              }}
+            />
+            <Button
+              loading={submitting}
+              onClick={() => folderRef.current?.click()}
+            >
+              {t.skillsSelectFolder}
+            </Button>
             <Button
               type="primary"
               loading={submitting}

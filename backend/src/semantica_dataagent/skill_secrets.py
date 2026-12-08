@@ -7,7 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy import text
 
 from .crypto import decrypt
-from .db import SkillSecret, sessions
+from .db import PersonalEnvVar, SkillSecret, sessions
 from .skill_catalog import (
     prepare_project_skills,
     prepare_skill,
@@ -24,6 +24,11 @@ def skill_run_secrets(requester, project_id, name):
         with sessions().begin() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             require_prepared_skill(db, requester, project_id, name, version)
+            env_rows = (
+                db.query(PersonalEnvVar)
+                .filter_by(owner_id=requester.id)
+                .all()
+            )
             rows = (
                 db.query(SkillSecret)
                 .filter_by(
@@ -31,7 +36,8 @@ def skill_run_secrets(requester, project_id, name):
                 )
                 .all()
             )
-            encrypted = {row.secret_name: row.ciphertext for row in rows}
+            encrypted = {row.var_name: row.encrypted_value for row in env_rows}
+            encrypted.update({row.secret_name: row.ciphertext for row in rows})
             if any(key not in encrypted for key in snapshot.secrets):
                 raise HTTPException(409, "Required Skill secret missing")
         try:
@@ -59,6 +65,7 @@ def project_skill_run_secrets(
                 )
             prepared_meta, candidates = prepare_project_skills(requester, project_id)
             encrypted_by_skill: dict[str, dict[str, str]] = {}
+            personal_env_encrypted: dict[str, str] = {}
             valid_names: set[str] = set()
             if candidates:
                 with sessions().begin() as db:
@@ -66,6 +73,14 @@ def project_skill_run_secrets(
                     valid_names = require_prepared_project_skills(
                         db, requester, project_id, prepared_meta
                     )
+                    env_rows = (
+                        db.query(PersonalEnvVar)
+                        .filter_by(owner_id=requester.id)
+                        .all()
+                    )
+                    personal_env_encrypted = {
+                        row.var_name: row.encrypted_value for row in env_rows
+                    }
                     candidate_names = [
                         snap.name for snap in candidates if snap.name in valid_names
                     ]
@@ -100,7 +115,10 @@ def project_skill_run_secrets(
                     continue
                 if not snap.secrets:
                     continue
-                encrypted = encrypted_by_skill.get(snap.name, {})
+                encrypted = {
+                    **personal_env_encrypted,
+                    **encrypted_by_skill.get(snap.name, {}),
+                }
                 if any(key not in encrypted for key in snap.secrets):
                     continue
                 try:

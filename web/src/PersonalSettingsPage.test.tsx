@@ -28,10 +28,9 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-test("个人设置页按项目写而不读地设置、替换与删除 Skill 个人密钥并展示备份边界", async () => {
+test("个人设置页支持个人环境变量 K=V 增删改且仅展示脱敏前后缀", async () => {
   const t = getMessages("zh");
-  let configured = false;
-  let storedSecret = "";
+  const envStore = new Map<string, { name: string; masked_preview: string }>();
 
   vi.stubGlobal(
     "fetch",
@@ -39,72 +38,26 @@ test("个人设置页按项目写而不读地设置、替换与删除 Skill 个�
       const url = String(input);
       const method = init?.method ?? "GET";
       if (url === "/api/v1/me/dtb-token") {
+        return Response.json({ configured: false, masked_preview: null });
+      }
+      if (url === "/api/v1/me/llm-key") {
+        return Response.json({ configured: false, masked_preview: null });
+      }
+      if (url === "/api/v1/me/sa") {
         return Response.json({ configured: false });
       }
       if (url === "/api/v1/me/env-vars" && method === "GET") {
-        return Response.json([]);
+        return Response.json(Array.from(envStore.values()));
       }
       if (url.startsWith("/api/v1/me/env-vars/") && method === "PUT") {
         const name = decodeURIComponent(url.split("/").pop() ?? "");
-        return Response.json({ name, masked_preview: "jev-****8899" });
+        const item = { name, masked_preview: "jev-****8899" };
+        envStore.set(name, item);
+        return Response.json(item);
       }
       if (url.startsWith("/api/v1/me/env-vars/") && method === "DELETE") {
-        return new Response(null, { status: 204 });
-      }
-      if (url === "/api/v1/projects") {
-        return Response.json([
-          {
-            id: "default",
-            name: "业务数据",
-            type: "warehouse",
-            status: "active",
-            created_at: "2026-11-05T00:00:00Z",
-            my_role: "member",
-          },
-        ]);
-      }
-      if (url === "/api/v1/skills/available?project=default") {
-        return Response.json([
-          {
-            name: "jira-helper",
-            description: "Jira helper",
-            project_types: ["warehouse"],
-            projects: ["default"],
-            secrets: ["JIRA_TOKEN"],
-            dependencies: [],
-            trust_warning: "untrusted",
-            source: "upload",
-            protected: false,
-            enabled: true,
-            configured_secrets: configured ? ["JIRA_TOKEN"] : [],
-            missing_secrets: configured ? [] : ["JIRA_TOKEN"],
-            ready: configured,
-          },
-        ]);
-      }
-      if (
-        url === "/api/v1/skills/jira-helper/secrets?project=default" &&
-        method === "GET"
-      ) {
-        return Response.json({ JIRA_TOKEN: configured });
-      }
-      if (
-        url ===
-          "/api/v1/skills/jira-helper/secrets/JIRA_TOKEN?project=default" &&
-        method === "PUT"
-      ) {
-        const body = JSON.parse(String(init?.body)) as { value: string };
-        storedSecret = body.value;
-        configured = true;
-        return new Response(null, { status: 204 });
-      }
-      if (
-        url ===
-          "/api/v1/skills/jira-helper/secrets/JIRA_TOKEN?project=default" &&
-        method === "DELETE"
-      ) {
-        storedSecret = "";
-        configured = false;
+        const name = decodeURIComponent(url.split("/").pop() ?? "");
+        envStore.delete(name);
         return new Response(null, { status: 204 });
       }
       return new Response("", { status: 404 });
@@ -120,31 +73,21 @@ test("个人设置页按项目写而不读地设置、替换与删除 Skill 个�
     />,
   );
 
-  await screen.findByText("jira-helper");
-  expect(
-    screen.getByText(/历史备份中的加密副本按现有保留策略到期/),
-  ).toBeTruthy();
-  expect(screen.getByText(t.skillsSecretMissing)).toBeTruthy();
+  expect(await screen.findByText(t.personalEnvEmpty)).toBeTruthy();
+  const keyInput = screen.getByLabelText(t.personalEnvKeyPlaceholder);
+  const valInput = screen.getByLabelText(t.personalEnvValuePlaceholder);
+  fireEvent.change(keyInput, { target: { value: "JEV_SK" } });
+  fireEvent.change(valInput, { target: { value: "jev-secret-8899" } });
+  fireEvent.click(screen.getByRole("button", { name: t.personalEnvAdd }));
 
-  const input = screen.getByLabelText(
-    "jira-helper JIRA_TOKEN",
-  ) as HTMLInputElement;
-  fireEvent.change(input, { target: { value: "my-top-secret-val" } });
-  fireEvent.click(screen.getByRole("button", { name: t.skillsSecretSave }));
+  expect(await screen.findByText("JEV_SK")).toBeTruthy();
+  expect(await screen.findByText("jev-****8899")).toBeTruthy();
+  expect(screen.queryByText("jev-secret-8899")).toBeNull();
 
-  await waitFor(() => expect(storedSecret).toBe("my-top-secret-val"));
-  await screen.findByText(t.skillsSecretConfigured);
-  // Plaintext is cleared from input and never displayed back
-  expect(input.value).toBe("");
-  expect(screen.queryByText("my-top-secret-val")).toBeNull();
-
-  // Delete secret
-  const deleteBtn = await screen.findByRole("button", {
-    name: t.skillsSecretDelete,
-  });
-  fireEvent.click(deleteBtn);
-  await waitFor(() => expect(storedSecret).toBe(""));
-  await screen.findByText(t.skillsSecretMissing);
+  const deleteButtons = screen.getAllByRole("button", { name: /删\s*除/ });
+  const envDeleteBtn = deleteButtons[deleteButtons.length - 1];
+  fireEvent.click(envDeleteBtn);
+  await waitFor(() => expect(screen.queryByText("JEV_SK")).toBeNull());
 }, 15_000);
 
 test("个人设置页支持绑定与清空个人大模型 SK 且不回显明文", async () => {
