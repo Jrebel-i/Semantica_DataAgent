@@ -1652,6 +1652,12 @@ def _build_single_candidate(
             structured_for_document = bool(
                 any(normalized[key] for key in ("relationships", "metrics", "concepts"))
                 and not any(normalized[key] for key in ("tables", "fields"))
+                and not any(
+                    raw_patch.strip()
+                    and str(entry.get("description") or "").strip() == raw_patch.strip()
+                    for section in ("relationships", "metrics", "concepts")
+                    for entry in normalized[section].values()
+                )
             )
             if structured_for_document:
                 structured_target = _derive_override_target(normalized) or ""

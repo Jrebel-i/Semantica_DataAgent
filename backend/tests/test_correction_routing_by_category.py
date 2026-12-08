@@ -179,3 +179,45 @@ def test_new_document_target_uses_its_path_category(
         },
     )
     assert candidate.target_kind == expected
+
+
+def test_full_markdown_in_description_does_not_become_a_concept(tmp_path, monkeypatch):
+    from semantica_dataagent import knowledge_synthesizer as synth
+    from semantica_dataagent.db import ProjectSetting, sessions
+
+    _setup_env(tmp_path, monkeypatch)
+    _seed_project("routing", source_dir=tmp_path / "source")
+    doc = {
+        "ref": "document:metrics/guide.md",
+        "category": "metrics",
+        "path": "guide.md",
+        "source_file": "knowledge/metrics/guide.md",
+        "title": "指南",
+        "content": "# 指南\n",
+    }
+    _mock_warehouse_graph(monkeypatch, [doc], [])
+    with sessions().begin() as db:
+        db.add(
+            ProjectSetting(
+                project_id="routing",
+                key="migration_category_state",
+                value=json.dumps({"metrics": {"state": "adopted"}}),
+            )
+        )
+    markdown = "# 常见问题\n\n## 如何排查？\n\n先检查过滤条件。\n"
+    proposal = synth.synthesize_knowledge(
+        project_id="routing",
+        source_type="manual",
+        description="补充排障指南",
+        target=doc["ref"],
+        llm_fn=lambda _: {
+            "route": "existing_document",
+            "patch": markdown,
+            "structured_patch": {
+                "version": 1,
+                "concepts": {"guide": {"name": "指南", "description": markdown}},
+            },
+        },
+    )
+    assert proposal.target_kind == "document"
+    assert proposal.patch == markdown
