@@ -197,6 +197,7 @@ def register_manifest_changes(
     build = db.get(Build, build_id)
     if build is None or build.project_id != project_id:
         raise ValueError("Published build not found in project")
+    candidate = not build.go_live_settled
     actor = requester_id or resolve_event_requester(db, project_id, build.triggered_by)
     event_key = f"build:{build_id}"
     now = datetime.now(UTC)
@@ -227,20 +228,21 @@ def register_manifest_changes(
         affected_paths = {doc_path}
         if old_doc_path:
             affected_paths.add(old_doc_path)
-        for pending in db.scalars(
-            select(Job).where(
-                Job.project_id == project_id,
-                Job.doc_path.in_(affected_paths),
-                Job.status == "pending",
-                Job.event_key != event_key,
-            )
-        ).all():
-            pending.status = "skipped"
-            pending.message = "superseded by a later published change"
-            pending.updated_at = now
-        candidates = db.scalars(
-            select(Job)
-            .where(
+        if not candidate:
+            for pending in db.scalars(
+                select(Job).where(
+                    Job.project_id == project_id,
+                    Job.doc_path.in_(affected_paths),
+                    Job.status == "pending",
+                    Job.event_key != event_key,
+                )
+            ).all():
+                pending.status = "skipped"
+                pending.message = "superseded by a later published change"
+                pending.updated_at = now
+        row = None
+        if change_type in {"A", "M"}:
+            uploads = select(Job).where(
                 Job.project_id == project_id,
                 Job.doc_path == doc_path,
                 Job.document_sha256 == event["sha256"],
@@ -248,9 +250,9 @@ def register_manifest_changes(
                 Job.source_commit.is_not(None),
                 Job.event_key != event_key,
             )
-            .order_by(Job.id.desc())
-        ).all()
-        row = candidates[0] if candidates and change_type in {"A", "M"} else None
+            if candidate:
+                uploads = uploads.where(Job.generation.is_(None))
+            row = db.scalar(uploads.order_by(Job.id.desc()).limit(1))
         if row is None:
             row = Job(
                 project_id=project_id,
@@ -284,12 +286,10 @@ def register_manifest_changes(
             row.generation = build.generation
             row.build_requested = False
             row.updated_at = now
-            if change_type in {"A", "M"}:
-                row.status = "pending" if row.status == "skipped" else row.status
-                row.message = None
-            else:
-                row.status = "skipped"
-                row.message = "document metadata change handled without extraction"
+            row.status = "pending" if row.status == "skipped" else row.status
+            row.message = None
+        if candidate and row.status == "pending":
+            row.status = "queued"
         created += 1
     return created
 
@@ -552,6 +552,24 @@ def _covered_jobs(
                 )
             )
         pending = jobs.all()
+        candidate_build_ids = (
+            set(
+                db.scalars(
+                    select(Build.id).where(
+                        Build.id.in_(
+                            {
+                                job.build_id
+                                for job in pending
+                                if job.build_id is not None
+                            }
+                        ),
+                        Build.go_live_settled.is_(False),
+                    )
+                )
+            )
+            if recover
+            else set()
+        )
         matches = {}
         preferred = {
             job.id: job.generation for job in pending if recover and job.generation
@@ -565,6 +583,9 @@ def _covered_jobs(
             hashes = json.loads(build.source_hashes or "{}")
             remaining = []
             for job in pending:
+                if job.build_id in candidate_build_ids and job.build_id != build.id:
+                    remaining.append(job)
+                    continue
                 if hashes.get(job.doc_path) != job.document_sha256:
                     remaining.append(job)
                     continue

@@ -794,17 +794,21 @@ def _overlapping_auto_review(
     return False
 
 
-def publish_auto_reviews(
-    db, build, generation: str, switched_at: datetime, records
-) -> None:
-    """Start review for revisions served by the snapshot that is switching in."""
-    published = {
+def auto_review_revisions(records) -> dict[str, str]:
+    return {
         item["id"]: item["rev"]
         for record in records
         if record.kind in {"concept", "metric_definition"}
         for item in entries_from_data(record.data)
         if item.get("rev")
     }
+
+
+def publish_auto_reviews(
+    db, build, generation: str, switched_at: datetime, records
+) -> None:
+    """Start review for revisions served by the snapshot that is switching in."""
+    published = auto_review_revisions(records)
     rows = db.scalars(
         select(CorrectionProposal)
         .filter_by(project_id=build.project_id, approval_tier="auto")
