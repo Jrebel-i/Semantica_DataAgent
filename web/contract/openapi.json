@@ -2446,9 +2446,28 @@
             ],
             "title": "Finished At"
           },
+          "generation": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
+          "go_live_settled": {
+            "title": "Go Live Settled",
+            "type": "boolean"
+          },
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "live": {
+            "title": "Live",
+            "type": "boolean"
           },
           "logs": {
             "items": {
@@ -2530,6 +2549,9 @@
           "build_type",
           "triggered_by",
           "source_commit",
+          "generation",
+          "live",
+          "go_live_settled",
           "logs"
         ],
         "title": "BuildView",
@@ -8697,6 +8719,15 @@
             ],
             "title": "Build Id"
           },
+          "build_state": {
+            "enum": [
+              "pending",
+              "candidate_ready",
+              "effective"
+            ],
+            "title": "Build State",
+            "type": "string"
+          },
           "change_type": {
             "enum": [
               "A",
@@ -8800,6 +8831,7 @@
           "old_doc_path",
           "status",
           "generation",
+          "build_state",
           "batch_id",
           "created_at",
           "updated_at",
@@ -10414,6 +10446,21 @@
             "title": "Auto Build",
             "type": "boolean"
           },
+          "candidate_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Commit"
+          },
+          "candidate_pending": {
+            "title": "Candidate Pending",
+            "type": "boolean"
+          },
           "due_in_seconds": {
             "anyOf": [
               {
@@ -10447,6 +10494,17 @@
             ],
             "title": "Last Build Id"
           },
+          "serving_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Serving Commit"
+          },
           "source_commit": {
             "anyOf": [
               {
@@ -10463,6 +10521,7 @@
               "pending",
               "building",
               "effective",
+              "candidate_ready",
               "failed",
               "unknown"
             ],
@@ -10475,6 +10534,9 @@
           "due_in_seconds",
           "last_build_id",
           "source_commit",
+          "serving_commit",
+          "candidate_commit",
+          "candidate_pending",
           "auto_build",
           "error"
         ],
@@ -18891,6 +18953,24 @@
               "minimum": 1,
               "title": "Limit",
               "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source_commit",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "maxLength": 64,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Source Commit"
             }
           },
           {

@@ -36,6 +36,7 @@ const statusColors: Record<SourceStatus["state"], string> = {
   pending: "gold",
   building: "blue",
   effective: "green",
+  candidate_ready: "cyan",
   failed: "red",
   unknown: "default",
 };
@@ -44,13 +45,17 @@ function statusLabel(status: SourceStatus, t: Messages) {
   const seconds = Math.max(0, Math.ceil(status.due_in_seconds ?? 0));
   switch (status.state) {
     case "pending":
-      return status.due_in_seconds === null
-        ? t.sourceStatusPendingNoTime
-        : t.sourceStatusPending.replace("{seconds}", String(seconds));
+      return status.error === "auto_build_disabled"
+        ? t.uploadWaitingForBuild
+        : status.due_in_seconds === null
+          ? t.sourceStatusPendingNoTime
+          : t.sourceStatusPending.replace("{seconds}", String(seconds));
     case "building":
       return t.sourceStatusBuilding;
     case "effective":
       return t.sourceStatusEffective;
+    case "candidate_ready":
+      return t.sourceStatusCandidateReady;
     case "failed":
       return status.error
         ? t.sourceStatusFailed.replace("{reason}", status.error)
@@ -64,6 +69,8 @@ function statusHeading(status: SourceStatus | null, t: Messages) {
   switch (status?.state) {
     case "effective":
       return t.sourceStatusEffectiveHeading;
+    case "candidate_ready":
+      return t.sourceStatusCandidateReady;
     case "pending":
       return t.sourceStatusPendingHeading;
     case "building":
@@ -682,12 +689,15 @@ function ProjectSourcePage({
             <div className="source-status-heading">
               {statusHeading(status, t)}
             </div>
-            {(status?.last_build_id || status?.source_commit) && (
+            {status?.state === "effective" && status.candidate_pending && (
+              <div className="muted">{t.sourceStatusCandidateReady}</div>
+            )}
+            {(status?.last_build_id || status?.serving_commit) && (
               <div className="muted source-status-sub">
                 {status.last_build_id ? `#${status.last_build_id}` : ""}
-                {status.last_build_id && status.source_commit ? " · " : ""}
-                {status.source_commit
-                  ? `${t.sourceLatestCommit} ${status.source_commit.slice(0, 7)}`
+                {status.last_build_id && status.serving_commit ? " · " : ""}
+                {status.serving_commit
+                  ? `${t.sourceServingCommit} ${status.serving_commit.slice(0, 7)}`
                   : ""}
               </div>
             )}

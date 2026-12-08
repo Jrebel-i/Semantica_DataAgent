@@ -11,16 +11,18 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import func, select, text, update
 
-from . import project_context, upload_extraction
+from . import migration_category_state, project_context, upload_extraction
 from .build_queue import active_build, has_successful_full_build
 from .db import (
     Build,
     CorrectionBatchBuild,
     CorrectionProposal,
     DocumentExtractionJob,
+    KnowledgeGeneration,
     ProjectPendingBuild,
     ProjectSetting,
     Setting,
+    generation_pointer,
     sessions,
 )
 
@@ -312,7 +314,9 @@ def _source_head(project_id: str) -> str | None:
 
 def source_status(project_id: str) -> dict[str, object]:
     now = datetime.now(UTC)
+    head = _source_head(project_id)
     with sessions()() as db:
+        db.execute(text("BEGIN"))
         pending = db.get(ProjectPendingBuild, project_id)
         builds = db.query(Build).filter(
             func.coalesce(Build.project_id, "default") == project_id
@@ -324,8 +328,7 @@ def source_status(project_id: str) -> dict[str, object]:
         running = builds.filter(Build.status == "running").first() is not None
         queued_incremental = (
             builds.filter(
-                Build.status == "queued",
-                Build.build_type == "incremental",
+                Build.status == "queued", Build.build_type == "incremental"
             ).first()
             is not None
         )
@@ -339,26 +342,43 @@ def source_status(project_id: str) -> dict[str, object]:
             _due_seconds(pending.due_at, now) if pending and not waiting else None
         )
         source_commit = latest_success.source_commit if latest_success else None
-        error = None
-        if latest is not None and latest.status == "failed" and latest.error:
-            error = latest.error[:MAX_ERROR_CHARS]
-
-    if waiting:
-        error = "auto_build_disabled"
-    head = _source_head(project_id)
+        head_built = head is not None and (
+            source_commit == head
+            or builds.filter(
+                Build.status == "succeeded", Build.source_commit == head
+            ).first()
+            is not None
+        )
+        pointer = generation_pointer(db, project_id)
+        serving = db.get(KnowledgeGeneration, pointer.generation) if pointer else None
+        serving_build = (
+            project_context.successful_generation_build(db, serving)
+            if serving is not None and serving.project_id == project_id
+            else None
+        )
+        serving_commit = serving_build.source_commit if serving_build else None
+        candidate = _source_candidate(db, project_id, serving)
+        candidate_commit = candidate.source_commit if candidate else None
+    error = None
     if running:
         state = "building"
-    elif queued_incremental or pending is not None:
+    elif queued_incremental or (pending is not None and not waiting):
         state = "pending"
     elif queued:
         state = "building"
+    elif waiting:
+        state = "pending"
+        error = "auto_build_disabled"
     elif latest is None:
         state = "unknown"
     elif latest.status == "failed":
         state = "failed"
-    elif source_commit is not None and head is not None and source_commit == head:
+        error = latest.error[:MAX_ERROR_CHARS] if latest.error else None
+    elif head_built and head == serving_commit:
         state = "effective"
-    elif latest.status == "succeeded":
+    elif head_built and head == candidate_commit:
+        state = "candidate_ready"
+    elif head_built or latest.status == "succeeded":
         state = "pending"
     else:
         state = "unknown"
@@ -367,9 +387,46 @@ def source_status(project_id: str) -> dict[str, object]:
         "due_in_seconds": remaining if pending is not None else None,
         "last_build_id": latest.id if latest is not None else None,
         "source_commit": source_commit,
+        "serving_generation": pointer.generation if pointer else None,
+        "serving_commit": serving_commit,
+        "candidate_commit": candidate_commit,
+        "candidate_pending": candidate is not None,
         "auto_build": enabled,
-        "error": error if waiting or state == "failed" else None,
+        "error": error,
     }
+
+
+def _source_candidate(db, project_id: str, serving: KnowledgeGeneration | None):
+    states = migration_category_state.category_states(db, project_id)
+    if not migration_category_state.managed_categories(states):
+        return None
+    rows = (
+        select(KnowledgeGeneration, Build)
+        .join(Build, Build.id == KnowledgeGeneration.build_id)
+        .where(
+            KnowledgeGeneration.project_id == project_id,
+            KnowledgeGeneration.d1_marked.is_(True),
+            KnowledgeGeneration.deleting.is_(False),
+            Build.project_id == project_id,
+            Build.status == "succeeded",
+            Build.go_live_settled.is_(False),
+        )
+        .order_by(KnowledgeGeneration.created_at.desc(), Build.id.desc())
+    )
+    if serving is not None:
+        rows = rows.where(KnowledgeGeneration.name != serving.name)
+        if serving.created_at is not None:
+            rows = rows.where(
+                (KnowledgeGeneration.created_at > serving.created_at)
+                | (
+                    (KnowledgeGeneration.created_at == serving.created_at)
+                    & (Build.id > (serving.build_id or 0))
+                )
+            )
+    for row, build in db.execute(rows):
+        if migration_category_state.eligible(db, project_id, row.name, exclusive=True):
+            return build
+    return None
 
 
 class PendingBuildScheduler:

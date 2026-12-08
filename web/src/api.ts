@@ -3706,8 +3706,14 @@ export interface components {
             fallback_reason?: string | null;
             /** Finished At */
             finished_at: string | null;
+            /** Generation */
+            generation: string | null;
+            /** Go Live Settled */
+            go_live_settled: boolean;
             /** Id */
             id: number;
+            /** Live */
+            live: boolean;
             /** Logs */
             logs: components["schemas"]["BuildLog"][];
             /** Parse Failures */
@@ -5813,6 +5819,11 @@ export interface components {
             /** Build Id */
             build_id: number | null;
             /**
+             * Build State
+             * @enum {string}
+             */
+            build_state: "pending" | "candidate_ready" | "effective";
+            /**
              * Change Type
              * @enum {string}
              */
@@ -6413,19 +6424,25 @@ export interface components {
         ProjectSourceStatus: {
             /** Auto Build */
             auto_build: boolean;
+            /** Candidate Commit */
+            candidate_commit: string | null;
+            /** Candidate Pending */
+            candidate_pending: boolean;
             /** Due In Seconds */
             due_in_seconds: number | null;
             /** Error */
             error: string | null;
             /** Last Build Id */
             last_build_id: number | null;
+            /** Serving Commit */
+            serving_commit: string | null;
             /** Source Commit */
             source_commit: string | null;
             /**
              * State
              * @enum {string}
              */
-            state: "pending" | "building" | "effective" | "failed" | "unknown";
+            state: "pending" | "building" | "effective" | "candidate_ready" | "failed" | "unknown";
         };
         /** ProjectUpdate */
         ProjectUpdate: {
@@ -10194,6 +10211,7 @@ export interface operations {
             query?: {
                 before?: number | null;
                 limit?: number;
+                source_commit?: string | null;
                 project?: string | null;
             };
             header?: never;

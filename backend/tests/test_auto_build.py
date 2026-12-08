@@ -206,7 +206,14 @@ def test_auto_build_switch_skips_and_discards_requests(tmp_path, monkeypatch):
 def test_auto_applied_correction_waits_for_build(tmp_path, monkeypatch, release):
     from semantica_dataagent import auto_build, knowledge
     from semantica_dataagent.app import app
-    from semantica_dataagent.db import Build, CorrectionBatchBuild, sessions
+    from semantica_dataagent.db import (
+        Build,
+        CorrectionBatchBuild,
+        GenerationPointer,
+        KnowledgeGeneration,
+        generation_pointer,
+        sessions,
+    )
     from semantica_dataagent.semantic_overrides import load_overrides_file
     from semantica_dataagent.source_directory import git
 
@@ -221,6 +228,15 @@ def test_auto_applied_correction_waits_for_build(tmp_path, monkeypatch, release)
             row = db.get(Build, build_id)
             row.source_commit = git(source, "rev-parse", "HEAD").decode().strip()
             row.status = "succeeded"
+            row.generation = f"correction_{build_id}"
+            db.add(KnowledgeGeneration(name=row.generation, build_id=build_id))
+            pointer = generation_pointer(db)
+            if pointer is None:
+                db.add(
+                    GenerationPointer(project_id="default", generation=row.generation)
+                )
+            else:
+                pointer.generation = row.generation
 
     monkeypatch.setattr(knowledge, "run_build", run_build)
     with TestClient(app, headers=headers(token)) as client:
@@ -279,6 +295,7 @@ def test_auto_applied_correction_waits_for_build(tmp_path, monkeypatch, release)
         status = client.get(status_url).json()
         assert status["state"] == "effective"
         assert status["source_commit"] == created["commit_sha"]
+        assert status["serving_commit"] == created["commit_sha"]
         assert status["error"] is None
         with sessions()() as db:
             batch = db.get(CorrectionBatchBuild, created["batch_id"])

@@ -997,6 +997,9 @@ class BuildView(BaseModel):
     build_type: Literal["full", "incremental"]
     triggered_by: str | None
     source_commit: str | None
+    generation: str | None
+    live: bool
+    go_live_settled: bool
     fallback_reason: str | None = None
     logs: list[BuildLog]
 
@@ -1040,6 +1043,7 @@ def build_stale_overrides(value: str | None) -> list[StaleOverrideWarning]:
 def build_view(
     row: Build,
     *,
+    serving_build_id: int | None,
     include_parse_failures: bool = True,
     include_logs: bool = True,
 ) -> BuildView:
@@ -1059,9 +1063,22 @@ def build_view(
         build_type=row.build_type or "full",
         triggered_by=row.triggered_by,
         source_commit=row.source_commit,
+        generation=row.generation,
+        live=row.status == "succeeded" and row.id == serving_build_id,
+        go_live_settled=row.go_live_settled,
         fallback_reason=getattr(row, "fallback_reason", None),
         logs=build_logs(row.logs) if include_logs else [],
     )
+
+
+def _serving_build_id(db, project_id: str) -> int | None:
+    pointer = generation_pointer(db, project_id)
+    if pointer is None:
+        return None
+    generation = db.get(KnowledgeGeneration, pointer.generation)
+    if generation is None or generation.project_id != project_id:
+        return None
+    return generation.build_id
 
 
 class GenerationView(BaseModel):
@@ -1278,7 +1295,10 @@ def start_build(
         build_type, token_name, project_id=scope.project_id, notify=False
     )
     with sessions()() as db:
-        result = build_view(db.get(Build, build_id))
+        result = build_view(
+            db.get(Build, build_id),
+            serving_build_id=_serving_build_id(db, scope.project_id),
+        )
     project_context.wake_build_queue()
     return result
 
@@ -1296,9 +1316,11 @@ def builds(
         query = db.query(Build).filter(Build.project_id == scope.project_id)
         if correction_proposal_id is not None:
             query = query.filter(Build.correction_proposal_id == correction_proposal_id)
+        serving_build_id = _serving_build_id(db, scope.project_id)
         return [
             build_view(
                 row,
+                serving_build_id=serving_build_id,
                 include_parse_failures=include_parse_failures,
                 include_logs=include_logs,
             )
@@ -1316,7 +1338,7 @@ def build_detail(
         row = db.get(Build, build_id)
         if row is None or (row.project_id or "default") != scope.project_id:
             raise HTTPException(status_code=404, detail="Build not found")
-        return build_view(row)
+        return build_view(row, serving_build_id=_serving_build_id(db, scope.project_id))
 
 
 class CardinalityDeclaration(BaseModel):
@@ -2647,8 +2669,11 @@ def document_extraction_jobs(
     ],
     before: Annotated[int | None, Query(gt=0)] = None,
     limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    source_commit: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
 ):
-    return upload_extraction.list_jobs(scope.project_id, before, limit)
+    return upload_extraction.list_jobs(
+        scope.project_id, before, limit, source_commit=source_commit
+    )
 
 
 @app.post(

@@ -459,20 +459,13 @@ def _build_boundary(project_id: str) -> BuildBoundaryView:
     from . import auto_build
 
     status = auto_build.source_status(project_id)
-    with sessions()() as db:
-        pointer = generation_pointer(db, project_id)
-        generation = (
-            pointer.generation
-            if pointer is not None
-            else project_context.DEFAULT_PROJECT_ID
-        )
     enabled = bool(status["auto_build"])
     state = str(status["state"])
     return BuildBoundaryView(
         state=state,
         last_build_id=status["last_build_id"],
-        effective_source_commit=status["source_commit"],
-        generation=generation,
+        effective_source_commit=status["serving_commit"],
+        generation=status["serving_generation"] or project_context.DEFAULT_PROJECT_ID,
         auto_build=enabled,
         error=status["error"],
         retry_allowed=state == "failed",
