@@ -11,12 +11,15 @@ from . import knowledge, project_context
 from .auth import Requester, current_requester, current_user
 from .knowledge_refs import (
     entries_from_data,
+    knowledge_ref,
+    knowledge_reference_index,
     parse_ref,
     resolve_knowledge_ref,
 )
 from .markdown import section_body, section_instances, section_range, source_lines
 from .project_api import project_permission_scope
 from .project_context import ProjectContext
+from .reading_view import render_document_view
 
 router = APIRouter()
 
@@ -48,6 +51,7 @@ class DocumentView(BaseModel):
     category: str
     path: str
     content: str
+    content_sha256: str
     start_line: int
     end_line: int
     generated: bool
@@ -78,7 +82,10 @@ def list_categories(project_id=None) -> list[dict]:
     )
     result = []
     for row in rows:
-        docs = [d for d in row["docs"] if d]
+        docs = sorted(
+            (d for d in row["docs"] if d),
+            key=lambda item: (item.get("path") or "", item.get("ref") or ""),
+        )
         index = next((d for d in docs if d["path"] == "index.md"), {})
         description = next(
             (
@@ -109,6 +116,7 @@ def read_document(
     project_id=None,
     *,
     section_ref: str | None = None,
+    rev: str | None = None,
     evidence_token: str | None = None,
     subject: str | None = None,
 ) -> dict:
@@ -137,6 +145,22 @@ def read_document(
         and (not rollout or evidence_token is not None)
     ):
         raise project_context.RetrievalForbidden("A signed section is required")
+    if rev is not None:
+        historical = _read_requested_revision(
+            project,
+            doc_id,
+            rev,
+            section,
+            section_ref,
+            allowed_evidence,
+            structured=structured,
+            rollout=rollout,
+        )
+        if historical is not None:
+            return render_document_view(historical)
+        if structured:
+            raise project_context.RetrievalForbidden("A signed section is required")
+        raise ValueError(f"{doc_id}: unknown revision {rev!r}")
     rows = knowledge.execute(
         knowledge.read_graph(values),
         """MATCH (d:SDAEntity:SDADocument {generation:$generation})
@@ -164,6 +188,13 @@ def read_document(
             "rollout": rollout,
         },
     )
+    rows = sorted(
+        rows,
+        key=lambda row: (
+            (row.get("doc") or {}).get("ref") or "",
+            (row.get("doc") or {}).get("path") or "",
+        ),
+    )
     if not rows:
         if knowledge_ref:
             historical = _read_source_document(
@@ -176,7 +207,7 @@ def read_document(
                 rollout=rollout,
             )
             if historical is not None:
-                return historical
+                return render_document_view(historical)
         if structured:
             raise project_context.RetrievalForbidden("A signed section is required")
         raise ValueError("Document not found")
@@ -222,7 +253,53 @@ def read_document(
                 result["state"] = match["state"]
     if section is None and not allowed_evidence:
         result["sections"] = sections
-    return result
+    return render_document_view(result)
+
+
+def _read_requested_revision(
+    project: ProjectContext,
+    doc_id: str,
+    rev: str,
+    section: str | None,
+    section_ref: str | None,
+    allowed_evidence: bool,
+    *,
+    structured: bool,
+    rollout: list[str],
+) -> dict | None:
+    """Resolve ``?rev=`` against the structured entry's immutable history."""
+    try:
+        root = project.source_directory
+    except (KeyError, TypeError, ValueError):
+        return None
+    if doc_id.startswith("knowledge:"):
+        parsed = parse_ref(doc_id)
+        if parsed.rev is not None and parsed.rev != rev:
+            raise ValueError(f"{doc_id}: conflicting requested revision {rev!r}")
+        candidates = [knowledge_ref(parsed.id, rev)]
+    else:
+        entries = knowledge_reference_index(root)["by_document"].get(doc_id, [])
+        candidates = sorted(
+            {
+                item["ref"]
+                for item in entries
+                if item.get("rev") == rev and item.get("ref")
+            }
+        )
+    for candidate in candidates:
+        result = _read_source_document(
+            project,
+            candidate,
+            section,
+            section_ref,
+            allowed_evidence,
+            structured=structured,
+            rollout=rollout,
+        )
+        if result is not None:
+            result["ref"] = doc_id
+            return result
+    return None
 
 
 def _read_source_document(
@@ -347,6 +424,10 @@ def document_route(
     section_ref: Annotated[
         str | None, Query(description="Instance ref from the document's sections list")
     ] = None,
+    rev: Annotated[
+        str | None,
+        Query(description="Immutable knowledge revision to render from history"),
+    ] = None,
     evidence_token: Annotated[str | None, Header(alias="X-Dataagent-Evidence")] = None,
 ):
     """Read a published document or a source-line range from its section table."""
@@ -360,6 +441,7 @@ def document_route(
             section,
             scope.project_id,
             section_ref=section_ref,
+            rev=rev,
             evidence_token=evidence_token,
             subject=project_context.evidence_subject(requester),
         )

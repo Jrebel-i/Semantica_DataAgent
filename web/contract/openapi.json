@@ -5146,6 +5146,10 @@
             "title": "Content",
             "type": "string"
           },
+          "content_sha256": {
+            "title": "Content Sha256",
+            "type": "string"
+          },
           "doc_ref": {
             "anyOf": [
               {
@@ -5249,6 +5253,7 @@
           "category",
           "path",
           "content",
+          "content_sha256",
           "start_line",
           "end_line",
           "generated"
@@ -16967,6 +16972,24 @@
               ],
               "description": "Instance ref from the document's sections list",
               "title": "Section Ref"
+            }
+          },
+          {
+            "description": "Immutable knowledge revision to render from history",
+            "in": "query",
+            "name": "rev",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Immutable knowledge revision to render from history",
+              "title": "Rev"
             }
           },
           {

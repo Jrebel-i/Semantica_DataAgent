@@ -1492,14 +1492,16 @@ def read_document(
     doc_id: str,
     section: str | None = None,
     section_ref: str | None = None,
+    rev: str | None = None,
     evidence_token: str | None = None,
 ) -> dict:
-    """Read a document, knowledge entry, or the exact signed section."""
+    """Read a document, knowledge entry, or an immutable historical revision."""
     return _read_document(
         doc_id,
         section,
         project_id=_mcp_project_arg(),
         section_ref=section_ref,
+        rev=rev,
         evidence_token=evidence_token,
         subject=project_context.mcp_retrieval_subject(),
     )
