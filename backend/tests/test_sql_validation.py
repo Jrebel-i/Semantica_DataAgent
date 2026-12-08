@@ -1309,6 +1309,15 @@ def test_validate_sql_cites_replacement_relationship(monkeypatch):
     path = sql_validation.find_join_path(["hive.shop.orders", "hive.shop.customers"])
     assert path["steps"][0]["keys"] == ["customer_id=id"]
     assert path["steps"][0]["evidence"] == result["joins"][0]["evidence"]
+    obsolete_sql = sql_validation.validate_sql(
+        "SELECT o.id FROM hive.shop.orders o JOIN hive.shop.customers c "
+        "ON o.id = c.id WHERE o.dt = '2025-01-01'",
+        dialect="hive",
+    )
+    assert all(
+        proof["type"] != "relationship"
+        for proof in obsolete_sql["joins"][0]["evidence"]
+    )
 
 
 def test_demo_question_d25_sql_and_table_refs():

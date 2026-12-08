@@ -424,8 +424,9 @@ def test_single_knowledge_hit_exposes_status_for_the_cited_entry(monkeypatch):
 @pytest.mark.parametrize(
     "table_name", ["orders", "shipments", "customers", "products", "returns"]
 )
+@pytest.mark.parametrize("unrelated_chunk", [False, True])
 def test_structured_table_search_follows_effective_relationship_without_chunks(
-    monkeypatch, scanned_categories, lifecycle, table_name
+    monkeypatch, scanned_categories, lifecycle, table_name, unrelated_chunk
 ):
     import json
 
@@ -443,9 +444,20 @@ def test_structured_table_search_follows_effective_relationship_without_chunks(
 
     def graph(_store, query, params):
         if "queryNodes" in query:
-            return [{"source": "exact", "item": direct}] + [
+            rows = [{"source": "exact", "item": direct}] + [
                 {"source": "fulltext", "item": item} for item in alternatives
             ]
+            if unrelated_chunk:
+                rows.append(
+                    {
+                        "source": "fulltext",
+                        "item": {
+                            "ref": "document:unrelated.md#chunk-1",
+                            "type": "document",
+                        },
+                    }
+                )
+            return rows
         if "RELATES_TO" in query:
             assert params["generation"] == "test"
             assert params["refs"] == [
@@ -469,7 +481,7 @@ def test_structured_table_search_follows_effective_relationship_without_chunks(
         "_project_settings",
         lambda _: {
             "knowledge_generation": "test",
-            "knowledge_retrieval_mode": "structured",
+            "knowledge_retrieval_mode": "hybrid" if unrelated_chunk else "structured",
         },
     )
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0]])
