@@ -6,7 +6,12 @@ from datetime import UTC, datetime
 from threading import Event, get_ident
 
 import pytest
-from semantica_dataagent import knowledge, migration_category_state, project_context
+from semantica_dataagent import (
+    coverage,
+    knowledge,
+    migration_category_state,
+    project_context,
+)
 from semantica_dataagent.db import (
     Build,
     CorrectionProposal,
@@ -16,6 +21,8 @@ from semantica_dataagent.db import (
     generation_pointer,
     sessions,
 )
+from semantica_dataagent.knowledge import prune_generations
+from semantica_dataagent.storage_errors import StorageUnavailable
 from sqlalchemy import event, select
 from test_candidate_readiness import (
     ADDED_PATH,
@@ -95,7 +102,7 @@ def test_exclusive_retention_adds_one_candidate_and_one_admitted_rollback(
     monkeypatch.setattr(
         migration_category_state,
         "admitted_categories",
-        lambda db, project, name: (
+        lambda db, project, name, **kwargs: (
             frozenset({CATEGORY})
             if name in {"rollback", "older_rollback"}
             else frozenset()
@@ -105,6 +112,26 @@ def test_exclusive_retention_adds_one_candidate_and_one_admitted_rollback(
     _prune()
 
     assert _remaining() == {GEN, "newest_settled", "candidate", "rollback"}
+
+
+def test_prune_leaves_rollback_in_place_if_admission_cannot_be_read(
+    prune_project, monkeypatch
+):
+    _adopt(prune_project)
+    _retention(1)
+    _make_generation("rollback", 9, settled=True)
+    _freeze("rollback")
+
+    def unavailable(*args, **kwargs):
+        raise StorageUnavailable("coverage temporarily unavailable")
+
+    monkeypatch.setattr(coverage, "read_report_with_unscanned", unavailable)
+    with pytest.raises(StorageUnavailable, match="admission for cleanup"):
+        _prune()
+
+    with sessions()() as db:
+        assert not db.get(KnowledgeGeneration, "rollback").deleting
+    assert _remaining() == {GEN, "rollback"}
 
 
 def test_abandoned_candidates_fill_neither_retention_nor_candidate_slots(prune_project):
@@ -120,10 +147,19 @@ def test_abandoned_candidates_fill_neither_retention_nor_candidate_slots(prune_p
     assert _remaining() == {GEN, "retained_settled", "candidate"}
 
 
-def test_build_keeps_new_candidate_with_retention_one(serving_build):  # noqa: F811
+def test_build_keeps_new_candidate_with_retention_one(
+    serving_build,  # noqa: F811
+    monkeypatch,
+):
     source, current = serving_build
     _set_category("adopted", current)
-    _retention(1)
+    settings = knowledge.settings
+    monkeypatch.setattr(
+        knowledge,
+        "settings",
+        lambda project_id=None: {**settings(project_id), "generation_retention": "1"},
+    )
+    monkeypatch.setattr(knowledge, "prune_generations", prune_generations)
     (source / ADDED_PATH).write_bytes((DEMO / ADDED_PATH).read_bytes())
     _commit(source)
     build_id = _submit_build()

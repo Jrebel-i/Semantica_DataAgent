@@ -2833,7 +2833,7 @@ def _prune_keep(db, project, pointer, rows):
             if build is not None and not build.go_live_settled:
                 candidate = row.name
                 keep.add(candidate)
-        elif all_admitted(db, project, row.name, states):
+        elif all_admitted(db, project, row.name, states, require_known=True):
             rollback = row.name
             keep.add(rollback)
         if candidate is not None and rollback is not None:
