@@ -199,44 +199,34 @@ test("downloads the authenticated skill using the attachment filename", async ()
   expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:skill");
 });
 
-test("creates and revokes user MCP SA credentials in DingTalk session mode", async () => {
-  const saList: Array<{
-    id: string;
-    name: string;
-    token_prefix: string;
-    status: "active" | "revoked";
-    created_at: string;
-    last_used_at: string | null;
-    revoked_at: string | null;
-  }> = [];
+test("generates, rotates, and revokes 1:1 personal SA in session mode and populates Cursor/Claude/Codex", async () => {
+  let activeSa: {
+    configured: boolean;
+    id?: string;
+    masked_preview?: string;
+    created_at?: string;
+    last_used_at?: string | null;
+  } = { configured: false };
   const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url === "/api/v1/me/mcp-sa" && (!init?.method || init.method === "GET")) {
-      return new Response(JSON.stringify(saList), { status: 200 });
+    if (url === "/api/v1/me/sa" && (!init?.method || init.method === "GET")) {
+      return new Response(JSON.stringify(activeSa), { status: 200 });
     }
-    if (url === "/api/v1/me/mcp-sa" && init?.method === "POST") {
-      const body = JSON.parse(String(init.body)) as { name: string };
-      const created = {
+    if (url === "/api/v1/me/sa" && init?.method === "POST") {
+      activeSa = {
+        configured: true,
         id: "sa-1",
-        name: body.name,
-        token_prefix: "sda_sa_1234567",
-        status: "active" as const,
+        masked_preview: "sda_sa_12345...cret",
         created_at: "2026-12-07T10:00:00Z",
         last_used_at: null,
-        revoked_at: null,
       };
-      saList.push(created);
       return new Response(
-        JSON.stringify({ ...created, token: "sda_sa_1234567890secret" }),
+        JSON.stringify({ ...activeSa, token: "sda_sa_1234567890secret" }),
         { status: 201 },
       );
     }
-    if (url === "/api/v1/me/mcp-sa/sa-1" && init?.method === "DELETE") {
-      saList[0] = {
-        ...saList[0],
-        status: "revoked",
-        revoked_at: "2026-12-07T10:05:00Z",
-      };
+    if (url === "/api/v1/me/sa" && init?.method === "DELETE") {
+      activeSa = { configured: false };
       return new Response(null, { status: 204 });
     }
     return new Response(null, { status: 404 });
@@ -255,23 +245,26 @@ test("creates and revokes user MCP SA credentials in DingTalk session mode", asy
   expect(screen.getByLabelText("Claude Code 命令").textContent).toContain(
     "<YOUR_MCP_SA_TOKEN>",
   );
+  expect(screen.getByLabelText("Cursor mcp.json").textContent).toContain(
+    "<YOUR_MCP_SA_TOKEN>",
+  );
   expect(screen.getByLabelText("Claude Code 命令").textContent).not.toContain(
     "sda_sess_web_only",
   );
 
-  fireEvent.change(screen.getByLabelText("名称"), {
-    target: { value: "Claude Laptop" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: "生成 SA 凭据" }));
+  fireEvent.click(screen.getByRole("button", { name: "生成个人 SA" }));
 
   expect(
-    await screen.findByText(/SA 凭据已生成并自动填入下方配置命令/),
+    await screen.findByText(/个人 SA 已生成，请立即复制保存/),
   ).toBeTruthy();
   expect(screen.getByLabelText("Claude Code 命令").textContent).toContain(
     "sda_sa_1234567890secret",
   );
-  expect(await screen.findByText("Claude Laptop")).toBeTruthy();
+  expect(screen.getByLabelText("Cursor mcp.json").textContent).toContain(
+    "sda_sa_1234567890secret",
+  );
+  expect(await screen.findByText("sda_sa_12345...cret")).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("button", { name: /吊\s*销/ }));
-  expect(await screen.findByText("SA 凭据已吊销")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "吊销 SA" }));
+  expect(await screen.findByText("个人 SA 已吊销")).toBeTruthy();
 });

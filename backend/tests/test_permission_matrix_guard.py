@@ -22,6 +22,8 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/auth/status"): "public",
     ("GET", "/api/v1/auth/dingtalk/start"): "public",
     ("POST", "/api/v1/auth/dingtalk/callback"): "public",
+    ("POST", "/api/v1/auth/admin/login"): "public",
+    ("PUT", "/api/v1/auth/admin/password"): "authenticated_self",
     ("POST", "/api/v1/auth/logout"): "authenticated_self",
     ("GET", "/api/v1/shared/{share_id}"): "anonymous_share",
     (
@@ -32,6 +34,9 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/mcp"): "mcp_redirect",
     ("DELETE", "/mcp"): "mcp_redirect",
     ("GET", "/api/v1/me"): "authenticated_self",
+    ("GET", "/api/v1/me/sa"): "authenticated_self",
+    ("POST", "/api/v1/me/sa"): "authenticated_self",
+    ("DELETE", "/api/v1/me/sa"): "authenticated_self",
     ("GET", "/api/v1/me/mcp-sa"): "authenticated_self",
     ("POST", "/api/v1/me/mcp-sa"): "authenticated_self",
     ("DELETE", "/api/v1/me/mcp-sa/{sa_id}"): "authenticated_self",
