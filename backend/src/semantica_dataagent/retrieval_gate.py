@@ -187,7 +187,9 @@ class AdmissionDetail:
         return not self.blockers
 
 
-def admission_detail(db, snapshot, project: project_context.ProjectContext):
+def admission_detail(
+    db, snapshot, project: project_context.ProjectContext, *, admission_graph=None
+):
     """Evaluate D11 for each category in the specified generation's snapshot."""
     if (snapshot.project_id, snapshot.generation) != (
         project.project_id,
@@ -233,7 +235,11 @@ def admission_detail(db, snapshot, project: project_context.ProjectContext):
             allow_legacy=True,
         ):
             report, unscanned = coverage.read_report_with_unscanned(
-                project, None, db=db
+                project,
+                None,
+                db=db,
+                admission_only=True,
+                admission_graph=admission_graph,
             )
             categories = report.categories
         else:

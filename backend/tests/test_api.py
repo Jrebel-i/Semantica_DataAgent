@@ -1203,6 +1203,20 @@ def test_table_detail_route_looks_up_dotted_names_and_returns_404(client, monkey
     assert c.get("/api/v1/tables/shop/missing", headers=headers).status_code == 404
 
 
+@pytest.fixture
+def readable_describe(monkeypatch):
+    from semantica_dataagent import migration_category_state as lifecycle
+
+    monkeypatch.setattr(
+        lifecycle,
+        "read_policy",
+        lambda project, category: lifecycle.ReadDecision(
+            project.generation, "hybrid", True, "non_exclusive", None
+        ),
+    )
+
+
+@pytest.mark.usefixtures("readable_describe")
 def test_describe_summary_counts_without_materializing_fields(monkeypatch):
     from semantica_dataagent import knowledge
 
@@ -1228,6 +1242,7 @@ def test_describe_summary_counts_without_materializing_fields(monkeypatch):
     assert "collect(properties(f))" in queries[-1]
 
 
+@pytest.mark.usefixtures("readable_describe")
 def test_table_view_includes_deduplicated_relationships_and_generated_documents(
     client, monkeypatch
 ):

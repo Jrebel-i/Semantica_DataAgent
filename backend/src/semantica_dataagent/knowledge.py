@@ -3029,24 +3029,78 @@ def existing_refs(refs, project_id=None):
     return {row["ref"] for row in rows if row.get("ref")}
 
 
-def _section_pointers(project, refs, subject, *, rollout=()):
-    if not refs:
-        return {}
+def _cypher_document_visible(node):
+    return f"(coalesce({node}.generated, false) OR NOT coalesce({node}.category, '') IN $hidden)"
+
+
+def _cypher_chunk_visible(node):
+    return (
+        f"{_cypher_document_visible(node)} AND "
+        f"($excluded_source IS NULL OR coalesce({node}.source_key, '') <> $excluded_source)"
+    )
+
+
+def _milvus_chunk_visible(hidden, excluded_source):
+    filters = []
+    if hidden:
+        category = 'metadata["category"]'
+        # A missing category is equivalent to an empty string. Milvus negation
+        # alone does not include missing JSON keys.
+        missing = f"not exists {category} or " if "" not in hidden else ""
+        filters.append(
+            f'(metadata["generated"] == true or {missing}'
+            f"{category} not in {json.dumps(hidden, ensure_ascii=False)})"
+        )
+    if excluded_source:
+        filters.append(
+            '(not exists metadata["source_key"] or metadata["source_key"] != '
+            + json.dumps(excluded_source, ensure_ascii=False)
+            + ")"
+        )
+    return " and ".join(filters)
+
+
+def _section_pointers(
+    project, refs, subject, *, hidden=(), excluded_source=None, direct_refs=()
+):
+    if not refs and not direct_refs:
+        return {}, set()
     rows = execute(
         read_graph(project.values),
-        """MATCH (owner:SDAEntity {generation:$generation})-[:HAS_EVIDENCE]->(e:SDAEvidence {generation:$generation})
-        WHERE owner.ref IN $refs AND e.status = 'fresh'
-          AND (size($rollout) = 0 OR NOT EXISTS {
-            MATCH (owner)-[:HAS_EVIDENCE]->(other:SDAEvidence {generation:$generation})
-            WHERE other.category IS NOT NULL AND NOT other.category IN $rollout
-          })
-        MATCH (d:SDADocument {generation:$generation, ref:e.doc_ref})-[:HAS_SECTION]->(s:SDASection {generation:$generation, ref:e.section_ref})
-        RETURN DISTINCT owner.ref AS owner_ref, d.ref AS doc_ref, s.ref AS section_ref
+        f"""CALL {{
+          MATCH (owner:SDAEntity {{generation:$generation}})-[:HAS_EVIDENCE]->(e:SDAEvidence {{generation:$generation}})
+          WHERE owner.ref IN $refs AND e.status = 'fresh'
+          MATCH (d:SDADocument {{generation:$generation, ref:e.doc_ref}})-[:HAS_SECTION]->(s:SDASection {{generation:$generation, ref:e.section_ref}})
+          WHERE {_cypher_chunk_visible("d")}
+          RETURN DISTINCT owner.ref AS owner_ref, d.ref AS doc_ref, s.ref AS section_ref,
+                          d.category AS category, d.generated AS generated, null AS direct_ref
+          UNION ALL
+          UNWIND $direct_refs AS ref
+          MATCH (d:SDADocument {{generation:$generation}})
+          WHERE d.ref = ref OR (ref STARTS WITH 'knowledge:' AND
+                (d.knowledge_ref = ref OR ref IN coalesce(d.knowledge_refs, [])))
+          WITH ref, collect(d) AS documents
+          WHERE all(d IN documents WHERE {_cypher_chunk_visible("d")})
+          UNWIND documents AS d
+          RETURN null AS owner_ref, d.ref AS doc_ref, null AS section_ref,
+                 d.category AS category, d.generated AS generated, ref AS direct_ref
+        }}
+        RETURN owner_ref, doc_ref, section_ref, category, generated, direct_ref
         ORDER BY owner_ref, doc_ref, section_ref""",
-        {"generation": project.generation, "refs": refs, "rollout": list(rollout)},
+        {
+            "generation": project.generation,
+            "refs": refs,
+            "hidden": list(hidden),
+            "excluded_source": excluded_source,
+            "direct_refs": direct_refs,
+        },
     )
     pointers = {}
+    visible_refs = set()
     for row in rows:
+        if row["direct_ref"] is not None:
+            visible_refs.add(row["direct_ref"])
+            continue
         doc_ref, section_ref = row["doc_ref"], row["section_ref"]
         pointer = {"doc_ref": doc_ref, "section_ref": section_ref}
         if subject:
@@ -3056,7 +3110,7 @@ def _section_pointers(project, refs, subject, *, rollout=()):
             if token is not None:
                 pointer["evidence_token"] = token
         pointers.setdefault(row["owner_ref"], []).append(pointer)
-    return pointers
+    return pointers, visible_refs
 
 
 def describe(
@@ -3068,9 +3122,18 @@ def describe(
     *,
     subject=None,
 ):
+    from .migration_category_state import NoReadableGeneration, read_policy
+
     values = _project_settings(project_id)
     project = project_context.from_values(values)
+    decision = read_policy(project, category=None)
+    if decision.generation is None:
+        raise NoReadableGeneration()
+    if project.generation != decision.generation:
+        values = project_context.with_generation(values, decision.generation)
     store = read_graph(values)
+    if isinstance(store, _EmptyGraph):
+        raise NoReadableGeneration()
     # Three-part requests match the stored catalog exactly; a catalog-less
     # knowledge generation cannot answer them, so it returns nothing instead of
     # falling back to a same-named table in another (or unknown) catalog.
@@ -3091,14 +3154,16 @@ def describe(
               AND ($database IS NULL OR t.database = $database)
               AND ($search IS NULL OR toLower(t.name) CONTAINS toLower($search))"""
     parameters = {
-        "generation": project.generation,
+        "generation": decision.generation,
         "names": names,
         "catalog_names": catalog_names,
         "database": database,
         "search": search,
-        "structured": project.retrieval_mode == "structured",
-        "rollout": sorted(project.active_structured_categories),
+        "hidden": sorted(decision.hidden_categories),
     }
+    linked_documents = f"""
+            OPTIONAL MATCH (t)-[:HAS_DOCUMENT]->(d:SDADocument {{generation:$generation}})
+            WHERE {_cypher_document_visible("d")}"""
     if summary:
         rows = execute(
             store,
@@ -3107,20 +3172,14 @@ def describe(
             OPTIONAL MATCH (t)-[:HAS_FIELD]->(f:SDAField {generation:$generation})
             WITH t, count(f) AS field_count,
                  sum(CASE WHEN f.partition = true THEN 1 ELSE 0 END) AS partition_count
-            OPTIONAL MATCH (t)-[:HAS_DOCUMENT]->(d:SDADocument {generation:$generation})
+            """
+            + linked_documents
+            + """
             RETURN properties(t) AS table, field_count,
                    count(d) AS document_count,
-                   ($structured AND
-                      (size($rollout) = 0 OR all(category IN collect(d.category) WHERE category IN $rollout))
-                   ) AS structured_documents,
                    partition_count > 0 AS has_partition
             ORDER BY coalesce(table.catalog, ''),table.database,table.name""",
             parameters,
-        )
-        pointers = _section_pointers(
-            project,
-            [row["table"]["ref"] for row in rows if row.get("structured_documents")],
-            subject,
         )
         summary_rows = []
         for row in rows:
@@ -3130,11 +3189,7 @@ def describe(
                 "comment": row["table"].get("comment", ""),
                 "ref": row["table"]["ref"],
                 "field_count": row["field_count"],
-                "document_count": (
-                    len(pointers.get(row["table"]["ref"], []))
-                    if row.get("structured_documents")
-                    else row["document_count"]
-                ),
+                "document_count": row["document_count"],
                 "has_partition": bool(row["has_partition"]),
                 **{
                     key: row["table"][key]
@@ -3152,24 +3207,17 @@ def describe(
         + """
             OPTIONAL MATCH (t)-[:HAS_FIELD]->(f:SDAField {generation:$generation})
             WITH t, collect(properties(f)) AS fields
-            OPTIONAL MATCH (t)-[:HAS_DOCUMENT]->(d:SDADocument {generation:$generation})
-            WITH t, fields, collect({ref:d.ref, path:d.path, category:d.category, generated:coalesce(d.generated, false)}) AS documents
+        """
+        + linked_documents
+        + """
+            WITH t, fields, collect(d { .ref, .path, category:coalesce(d.category, ''), generated:coalesce(d.generated, false) }) AS documents
             OPTIONAL MATCH (t)-[r_out:RELATES_TO]->(:SDATable {generation:$generation})
             WITH t, fields, documents, collect(properties(r_out)) AS out_rels
             OPTIONAL MATCH (:SDATable {generation:$generation})-[r_in:RELATES_TO]->(t)
             RETURN properties(t) AS table, fields,
               documents,
-              ($structured AND
-                (size($rollout) = 0 OR all(d IN documents WHERE d.category IS NULL OR d.category IN $rollout))
-              ) AS structured_documents,
               out_rels, collect(properties(r_in)) AS in_rels ORDER BY coalesce(table.catalog, ''),table.database,table.name""",
         parameters,
-    )
-
-    pointers = _section_pointers(
-        project,
-        [row["table"]["ref"] for row in rows if row.get("structured_documents")],
-        subject,
     )
 
     def _format_table_row(row):
@@ -3203,11 +3251,7 @@ def describe(
         return {
             **row["table"],
             "fields": row["fields"],
-            "documents": (
-                pointers.get(row["table"]["ref"], [])
-                if row.get("structured_documents")
-                else docs
-            ),
+            "documents": docs,
             "relationships": [rels_by_ref[k] for k in sorted(rels_by_ref)],
         }
 
@@ -3330,13 +3374,30 @@ def _expose_knowledge_refs(results):
     return results
 
 
-def _attach_evidence_pointers(hits, project, subject, rollout=()):
+def _attach_evidence_pointers(
+    hits, project, subject, *, hidden=(), excluded_source=None
+):
     """Attach signed section pointers to the final search hits."""
-    pointers = _section_pointers(
+    check_direct = bool(hidden or excluded_source)
+    direct_refs = (
+        sorted(
+            {
+                ref
+                for hit in hits
+                if hit.get("section_ref") and "evidence" not in hit
+                for ref in hit.get("knowledge_refs") or []
+            }
+        )
+        if check_direct
+        else []
+    )
+    pointers, visible_refs = _section_pointers(
         project,
         [hit["ref"] for hit in hits if hit["type"] in {"concept", "metric"}],
         subject,
-        rollout=rollout,
+        hidden=hidden,
+        excluded_source=excluded_source,
+        direct_refs=direct_refs,
     )
     for hit in hits:
         if hit["ref"] in pointers:
@@ -3348,6 +3409,8 @@ def _attach_evidence_pointers(hits, project, subject, rollout=()):
             continue
         hit["evidence"] = []
         for ref in refs:
+            if check_direct and ref not in visible_refs:
+                continue
             pointer = {"doc_ref": ref, "section_ref": section_ref}
             token = project_context.evidence_token(project, subject, ref, section_ref)
             if token is not None:
@@ -3574,10 +3637,7 @@ def _search_with_meta(
         raise project_context.RetrievalForbidden("Document search is disabled")
     if category is not None and scope not in ("docs", "all"):
         raise ValueError("category requires docs or all scope")
-    # Category decisions supersede the legacy rollout. Per-item visibility is
-    # applied by the retrieval visibility contract.
-    rollout = []
-    hide_docs = False
+    hidden = sorted(decision.hidden_categories)
     if effective_mode == "structured":
         category = None
     from .semantic_overrides import OVERRIDE_METRICS_SOURCE_KEY
@@ -3595,28 +3655,6 @@ def _search_with_meta(
     search_scopes = (
         ["tables", "fields", "docs", "concepts"] if scope == "tables" else scopes
     )
-    # A table linked to both rollout and non-rollout documents is hybrid as
-    # a whole. Its rollout documents can seed that table without exposing the
-    # chunk in the final document channel.
-    seed_only_docs = []
-    if rollout and not hide_docs and scope in {"tables", "all"}:
-        seed_only_docs = [
-            row["ref"]
-            for row in execute(
-                read_graph(values),
-                """MATCH (d:SDADocument {generation:$generation})<-[:HAS_DOCUMENT]-(t:SDATable {generation:$generation})
-                WHERE d.category IN $rollout
-                  AND EXISTS {
-                    MATCH (t)-[:HAS_DOCUMENT]->(linked:SDADocument {generation:$generation})
-                    WHERE linked.category IS NOT NULL AND NOT linked.category IN $rollout
-                  }
-                RETURN DISTINCT d.ref AS ref ORDER BY ref""",
-                {"generation": generation, "rollout": rollout},
-            )
-        ]
-    if hide_docs:
-        scopes = [name for name in scopes if name != "docs"]
-        search_scopes = [name for name in search_scopes if name != "docs"]
     # In metrics scope, concept aliases and exact field names can seed graph
     # recall without consuming the metric fulltext or vector candidate budget.
     exact_scopes = (
@@ -3634,10 +3672,8 @@ def _search_with_meta(
         "scopes": search_scopes,
         "exact_scopes": exact_scopes,
         "category": category,
-        "rollout": rollout,
-        "hide_docs": hide_docs,
+        "hidden": hidden,
         "excluded_source": excluded_source,
-        "seed_only_docs": seed_only_docs,
     }
 
     def lexical():
@@ -3680,11 +3716,7 @@ def _search_with_meta(
           WHERE node.generation = $generation AND ((node:SDATable AND 'tables' IN $scopes) OR (node:SDAField AND 'fields' IN $scopes) OR (node:SDATask AND 'tasks' IN $scopes) OR (node:SDAChunk AND 'docs' IN $scopes) OR (node:SDAConcept AND 'concepts' IN $scopes) OR (node:SDAMetricDefinition AND 'metrics' IN $scopes))
             AND ($category IS NULL OR node.category = $category
               OR (node:SDAMetricDefinition AND $category IN coalesce(node.evidence_categories, [])))
-            AND (NOT node:SDAChunk OR (
-              (node.doc_id IN $seed_only_docs OR
-                (NOT $hide_docs AND NOT coalesce(node.category, '') IN $rollout))
-              AND ($excluded_source IS NULL OR coalesce(node.source_key, '') <> $excluded_source)
-            ))
+            AND (NOT node:SDAChunk OR ({_cypher_chunk_visible("node")}))
           RETURN 'fulltext' AS source, properties(node) AS item ORDER BY score DESC LIMIT $limit
         }} RETURN source, item"""
         return execute(
@@ -3710,30 +3742,10 @@ def _search_with_meta(
                     f'json_contains(metadata["evidence_categories"], {category_literal}))'
                 )
             predicate += f" and ({category_predicate})"
-        if "docs" in search_scopes and (rollout or excluded_source):
-            doc_filters = []
-            if rollout:
-                allowed = [
-                    'metadata["category"] not in '
-                    + json.dumps(rollout, ensure_ascii=False)
-                ]
-                if seed_only_docs:
-                    allowed.append(
-                        'metadata["doc_id"] in '
-                        + json.dumps(seed_only_docs, ensure_ascii=False)
-                    )
-                doc_filters.append("(" + " or ".join(allowed) + ")")
-            if excluded_source:
-                doc_filters.append(
-                    '(not exists metadata["source_key"] or metadata["source_key"] != '
-                    + json.dumps(excluded_source, ensure_ascii=False)
-                    + ")"
-                )
-            predicate += (
-                ' and (metadata["scope"] != "docs" or ('
-                + " and ".join(doc_filters)
-                + "))"
-            )
+        if "docs" in search_scopes:
+            doc_filter = _milvus_chunk_visible(hidden, excluded_source)
+            if doc_filter:
+                predicate += f' and (metadata["scope"] != "docs" or ({doc_filter}))'
         try:
             client = read_vectors(values)
             _count_round_trip("milvus")
@@ -3801,46 +3813,38 @@ def _search_with_meta(
     if seeds and scope != "docs":
         rows = execute(
             read_graph(values),
-            """CALL {
-              MATCH (c:SDAConcept {generation:$generation})-[m:MAPS_TO]->(:SDAEntity {generation:$generation})
+            f"""CALL {{
+              MATCH (c:SDAConcept {{generation:$generation}})-[m:MAPS_TO]->(:SDAEntity {{generation:$generation}})
               RETURN count(m) > 0 AS has_maps_to
-            }
-            MATCH (seed:SDAEntity {generation:$generation}) WHERE seed.ref IN $seeds
-            CALL {
+            }}
+            MATCH (seed:SDAEntity {{generation:$generation}}) WHERE seed.ref IN $seeds
+            CALL {{
               WITH seed
-              MATCH (seed)-[:HAS_FIELD|PRODUCES|DEPENDS_ON|HAS_METRIC]-(n:SDAEntity {generation:$generation})
+              MATCH (seed)-[:HAS_FIELD|PRODUCES|DEPENDS_ON|HAS_METRIC]-(n:SDAEntity {{generation:$generation}})
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
                 null AS mapping_target, 'structural' AS row_kind,
                 (((n:SDATable AND 'tables' IN $scopes) OR (n:SDAField AND 'fields' IN $scopes)
-                  OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes)
+                  OR (n:SDATask AND 'tasks' IN $scopes) OR (n:SDAChunk AND 'docs' IN $scopes AND {_cypher_chunk_visible("n")})
                   OR (n:SDAMetricDefinition AND 'metrics' IN $scopes)
                   OR (n:SDAConcept AND seed:SDAMetricDefinition AND 'concepts' IN $scopes))
                   AND ($category IS NULL OR n.category = $category
                     OR (n:SDAMetricDefinition AND $category IN coalesce(n.evidence_categories, [])))) AS visible
               UNION
               WITH seed
-              MATCH (seed:SDATable)-[:HAS_DOCUMENT]->(:SDADocument {generation:$generation})-[:HAS_CHUNK]->(n:SDAChunk {generation:$generation})
-              WHERE NOT $hide_docs AND 'docs' IN $scopes
-                AND NOT coalesce(n.category, '') IN $rollout
-                AND ($excluded_source IS NULL OR coalesce(n.source_key, '') <> $excluded_source)
-                AND (size($rollout) = 0 OR EXISTS {
-                  MATCH (seed)-[:HAS_DOCUMENT]->(linked:SDADocument {generation:$generation})
-                  WHERE linked.category IS NOT NULL AND NOT linked.category IN $rollout
-                })
+              MATCH (seed:SDATable)-[:HAS_DOCUMENT]->(:SDADocument {{generation:$generation}})-[:HAS_CHUNK]->(n:SDAChunk {{generation:$generation}})
+              WHERE 'docs' IN $scopes AND ($category IS NULL OR n.category = $category)
+                AND {_cypher_chunk_visible("n")}
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
                 null AS mapping_target, 'structural' AS row_kind,
-                ('docs' IN $scopes AND ($category IS NULL OR n.category = $category)) AS visible
+                true AS visible
               UNION
               WITH seed
-              MATCH (seed:SDAChunk)<-[:HAS_CHUNK]-(:SDADocument {generation:$generation})<-[:HAS_DOCUMENT]-(n:SDATable {generation:$generation})
-              WHERE NOT $hide_docs AND (size($rollout) = 0 OR EXISTS {
-                  MATCH (n)-[:HAS_DOCUMENT]->(linked:SDADocument {generation:$generation})
-                  WHERE linked.category IS NOT NULL AND NOT linked.category IN $rollout
-                })
+              MATCH (seed:SDAChunk)<-[:HAS_CHUNK]-(:SDADocument {{generation:$generation}})<-[:HAS_DOCUMENT]-(n:SDATable {{generation:$generation}})
+              WHERE {_cypher_chunk_visible("seed")}
               RETURN n AS item, null AS concept_ref, null AS concept_name,
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
@@ -3848,9 +3852,9 @@ def _search_with_meta(
                 ('tables' IN $scopes AND ($category IS NULL OR n.category = $category)) AS visible
               UNION
               WITH seed
-              MATCH (seed:SDAConcept {generation:$generation})-[m:MAPS_TO]->(n:SDAEntity {generation:$generation})
+              MATCH (seed:SDAConcept {{generation:$generation}})-[m:MAPS_TO]->(n:SDAEntity {{generation:$generation}})
               WHERE n:SDAField OR n:SDATable
-              OPTIONAL MATCH (n)<-[:HAS_FIELD]-(t:SDATable {generation:$generation})
+              OPTIONAL MATCH (n)<-[:HAS_FIELD]-(t:SDATable {{generation:$generation}})
               RETURN CASE WHEN $scopes = ['tables'] THEN coalesce(t, n) ELSE n END AS item,
                 seed.ref AS concept_ref, seed.name AS concept_name,
                 m.description AS mapping_description, m.condition AS mapping_condition,
@@ -3859,9 +3863,9 @@ def _search_with_meta(
                 'mapping' AS row_kind, true AS visible
               UNION
               WITH seed
-              MATCH (concept:SDAConcept {generation:$generation})-[m:MAPS_TO]->(seed:SDAEntity {generation:$generation})
+              MATCH (concept:SDAConcept {{generation:$generation}})-[m:MAPS_TO]->(seed:SDAEntity {{generation:$generation}})
               WHERE seed:SDAField OR seed:SDATable
-              OPTIONAL MATCH (seed)<-[:HAS_FIELD]-(t:SDATable {generation:$generation})
+              OPTIONAL MATCH (seed)<-[:HAS_FIELD]-(t:SDATable {{generation:$generation}})
               RETURN concept AS item, concept.ref AS concept_ref, concept.name AS concept_name,
                 m.description AS mapping_description, m.condition AS mapping_condition,
                 m.is_primary AS mapping_is_primary, seed.ref AS target_ref,
@@ -3869,7 +3873,7 @@ def _search_with_meta(
                 'mapping' AS row_kind, true AS visible
               UNION
               WITH seed
-              MATCH (seed:SDATable {generation:$generation})-[:HAS_FIELD]->(field:SDAField {generation:$generation})<-[m:MAPS_TO]-(concept:SDAConcept {generation:$generation})
+              MATCH (seed:SDATable {{generation:$generation}})-[:HAS_FIELD]->(field:SDAField {{generation:$generation}})<-[m:MAPS_TO]-(concept:SDAConcept {{generation:$generation}})
               RETURN concept AS item, concept.ref AS concept_ref, concept.name AS concept_name,
                 m.description AS mapping_description, m.condition AS mapping_condition,
                 m.is_primary AS mapping_is_primary, field.ref AS target_ref,
@@ -3881,13 +3885,13 @@ def _search_with_meta(
                 null AS mapping_description, null AS mapping_condition,
                 null AS mapping_is_primary, null AS target_ref, null AS table_ref,
                 null AS mapping_target, 'none' AS row_kind, true AS visible
-            }
-            WITH seed, has_maps_to, {
+            }}
+            WITH seed, has_maps_to, {{
               item:item, concept_ref:concept_ref, concept_name:concept_name,
               mapping_description:mapping_description, mapping_condition:mapping_condition,
               mapping_is_primary:mapping_is_primary, target_ref:target_ref,
               table_ref:table_ref, row_kind:row_kind, visible:visible
-            } AS row, mapping_target
+            }} AS row, mapping_target
             WHERE row.row_kind = 'none' OR row.visible
             // Prioritize matching physical targets before slicing each mapping list.
             WITH seed, has_maps_to, row,
@@ -3978,12 +3982,6 @@ def _search_with_meta(
         for source in ("exact", "alias", "fulltext", "vector"):
             sources[source] = [
                 item for item in sources[source] if _item_in_scopes(item, scopes)
-            ]
-    if seed_only_docs and scope == "all":
-        hidden_docs = set(seed_only_docs)
-        for source, items in sources.items():
-            sources[source] = [
-                item for item in items if item.get("doc_id") not in hidden_docs
             ]
     weights = {**SOURCE_WEIGHTS, "graph": 1.5} if scope == "tables" else SOURCE_WEIGHTS
     fusion_limit = (
@@ -4089,8 +4087,10 @@ def _search_with_meta(
                 hit["grain"] = json.loads(hit["grain_json"])
             except json.JSONDecodeError:
                 logger.warning("Invalid metric grain JSON for %s", hit["ref"])
-    if effective_mode == "structured" and subject:
-        _attach_evidence_pointers(final_hits, project, subject, rollout)
+    if subject and (effective_mode == "structured" or hidden):
+        _attach_evidence_pointers(
+            final_hits, project, subject, hidden=hidden, excluded_source=excluded_source
+        )
     return SearchResult(
         hits=final_hits,
         project_id=project.project_id,

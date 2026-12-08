@@ -13924,7 +13924,7 @@
             "type": "string"
           },
           "document_count": {
-            "description": "Count of linked documents in hybrid/docs or signed section pointers in structured.",
+            "description": "Count of visible linked documents.",
             "title": "Document Count",
             "type": "integer"
           },

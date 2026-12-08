@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal
 
@@ -125,7 +125,7 @@ def eligible(
 
 
 def admitted_categories(
-    db: Session, project: ProjectContext, generation: str
+    db: Session, project: ProjectContext, generation: str, *, admission_graph=None
 ) -> frozenset[str]:
     snapshot = db.scalar(
         select(MigrationManifest)
@@ -140,7 +140,7 @@ def admitted_categories(
     return frozenset(
         name
         for name, detail in retrieval_gate.admission_detail(
-            db, snapshot, target
+            db, snapshot, target, admission_graph=admission_graph
         ).items()
         if detail.admitted
     )
@@ -163,6 +163,7 @@ class ReadDecision:
     source_doc_readable: bool
     reason: str
     category_state: CategoryState | None
+    hidden_categories: frozenset[str] = frozenset()
 
 
 def read_decision(
@@ -186,7 +187,13 @@ def read_decision(
     return ReadDecision(generation, mode, True, reason, state)
 
 
-def degrade_cas(project_id: str, generation: str | None, categories: set[str]) -> None:
+def degrade_cas(
+    project_id: str,
+    generation: str | None,
+    categories: set[str],
+    *,
+    admission_graph=None,
+) -> None:
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         pointer = generation_pointer(db, project_id)
@@ -203,9 +210,13 @@ def degrade_cas(project_id: str, generation: str | None, categories: set[str]) -
         readable = eligible(db, project_id, generation, exclusive=True)
         admitted = frozenset()
         if readable:
-            values = project_context._read_settings(db, project_id)
+            values = project_context.normalize_values(
+                project_context._read_settings(db, project_id)
+            )
             project = project_context.from_values(values, project_id)
-            admitted = admitted_categories(db, project, generation)
+            admitted = admitted_categories(
+                db, project, generation, admission_graph=admission_graph
+            )
         for name in sorted(adopted - admitted):
             update_category(
                 db,
@@ -228,6 +239,9 @@ def read_policy(
 ) -> ReadDecision:
     """Resolve request policy and recheck any degradation in its own transaction."""
     project_id = project.project_id
+    # The CAS rereads the pointer, freeze state and coverage rows under the
+    # writer lock against the same generation's graph snapshot.
+    admission_graph = {}
     with sessions().begin() as db:
         db.execute(text("BEGIN"))
         pointer_row = generation_pointer(db, project_id)
@@ -247,10 +261,13 @@ def read_policy(
             name for name, entry in states.items() if entry["state"] == "adopted"
         }
         admitted = (
-            admitted_categories(db, project, generation)
-            if readable and adopted and (category is None or category in adopted)
+            admitted_categories(
+                db, project, generation, admission_graph=admission_graph
+            )
+            if readable and adopted
             else frozenset()
         )
+        hidden = frozenset(adopted & admitted)
 
     if category is not None and readable:
         adopted.intersection_update((category,))
@@ -260,7 +277,12 @@ def read_policy(
             project_context.read_purpose(project_id) == "runtime"
             and generation == pointer
         ):
-            degrade_cas(project_id, generation, lost)
+            if readable:
+                degrade_cas(
+                    project_id, generation, lost, admission_graph=admission_graph
+                )
+            else:
+                degrade_cas(project_id, generation, lost)
         logger.warning(
             "Migration admission lost project=%s generation=%s categories=%s",
             project_id,
@@ -288,5 +310,5 @@ def read_policy(
         and readable
         and (lost or any(entry["state"] == "degraded" for entry in states.values()))
     ):
-        return ReadDecision(generation, "hybrid", True, "admission_lost", None)
-    return decision
+        return ReadDecision(generation, "hybrid", True, "admission_lost", None, hidden)
+    return replace(decision, hidden_categories=hidden)
