@@ -18,6 +18,8 @@ const messages = {
     milvusAddress: "Milvus 地址",
     embeddingAddress: "嵌入服务地址",
     embeddingModel: "嵌入模型",
+    rerankAddress: "Rerank 服务地址",
+    rerankModel: "Rerank 模型",
     sourceDirectory: "源目录",
     sourceHint: "上传知识源文件、浏览目录并比较版本。",
     sourceSelectFile: "从左侧目录选择文件查看内容与历史。",
@@ -29,6 +31,8 @@ const messages = {
     neo4jAddressHint: "bolt:// 地址，不得包含用户信息或查询参数。",
     milvusAddressHint: "Milvus HTTP 地址。",
     embeddingAddressHint: "兼容 OpenAI embeddings 的服务地址。",
+    rerankAddressHint: "兼容 /rerank 协议的重排服务地址（例如 http://rerank:7997）。",
+    rerankModelHint: "重排模型名称（例如 model/bge-reranker-v2-m3）。",
     sourceDirectoryHint: "知识源文件所在目录，构建从这里读取。",
     scheduleIntervalHint: "自动增量构建间隔（秒），0 表示关闭。",
     generationRetentionHint: "保留的知识代数量。",
@@ -1418,6 +1422,8 @@ const messages = {
     milvusAddress: "Milvus address",
     embeddingAddress: "Embedding address",
     embeddingModel: "Embedding model",
+    rerankAddress: "Rerank address",
+    rerankModel: "Rerank model",
     sourceDirectory: "Source directory",
     sourceHint:
       "Upload knowledge source files, browse the tree and compare versions.",
@@ -1432,6 +1438,9 @@ const messages = {
       "bolt:// address without user information or query parameters.",
     milvusAddressHint: "Milvus HTTP address.",
     embeddingAddressHint: "OpenAI-compatible embeddings endpoint.",
+    rerankAddressHint:
+      "Rerank service base URL supporting /rerank (e.g. http://rerank:7997).",
+    rerankModelHint: "Rerank model identifier (e.g. model/bge-reranker-v2-m3).",
     sourceDirectoryHint: "Directory containing knowledge sources for builds.",
     scheduleIntervalHint:
       "Automatic incremental build interval in seconds; 0 disables it.",
