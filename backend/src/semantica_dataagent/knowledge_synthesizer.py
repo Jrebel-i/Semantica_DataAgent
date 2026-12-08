@@ -34,6 +34,7 @@ from .crypto import decrypt
 from .db import (
     CorrectionProposal,
     ProjectEvolutionConfig,
+    ProjectSetting,
     Provider,
     Setting,
     sessions,
@@ -317,6 +318,19 @@ def route_decision(
     }
 
 
+def _migration_category_state(project_id: str, category: str) -> str:
+    with sessions()() as db:
+        row = db.get(ProjectSetting, (project_id, "migration_category_state"))
+        value = row.value if row else None
+    try:
+        data = json.loads(value) if value else None
+    except (TypeError, ValueError):
+        return "pending"
+    entry = data.get(category) if isinstance(data, dict) else None
+    state = entry.get("state") if isinstance(entry, dict) else None
+    return state if state in ("adopted", "degraded") else "pending"
+
+
 def _build_system_prompt(allow_multi: bool) -> str:
     base = (
         "你是企业级数仓语义知识库演进与纠错专家。请根据输入的脱敏上下文（项目类型、表与字段元数据、"
@@ -344,6 +358,8 @@ def _build_system_prompt(allow_multi: bool) -> str:
         '设置 route="new_document"，new_doc_path 为相对路径 `<markdown_root>/<category>/<slug>.md`（禁止路径穿越、隐藏文件、非 .md 后缀及顶层目录），'
         "target 为 `document:<new_doc_path>`，并在 patch 中输出规范的完整 Markdown 内容。\n"
         "4. 若 caller 已显式指定可编辑目标 target，则遵守该目标类型输出对应 patch 或 structured_patch。\n"
+        "5. 文档纠错请始终提供完整 Markdown patch；若内容可表达为 relationship、metric 或 concept，"
+        "同时提供符合 schema 的 structured_patch。FAQ 和排障指南不得转为结构化条目。\n"
     )
     if allow_multi:
         return (
@@ -1533,6 +1549,25 @@ def _match_existing_doc(
     return None
 
 
+def _fetch_editable_document(
+    values: Mapping[str, Any], generation: str, target: str
+) -> dict[str, Any] | None:
+    node = fetch_node(values, generation, target)
+    if (
+        node is None
+        or node.get("generated")
+        or not node.get("source_file")
+        or str(node["source_file"]).startswith("ossie/")
+    ):
+        return None
+    return {
+        "ref": target,
+        "category": str(node.get("category") or ""),
+        "source_file": str(node["source_file"]),
+        "content": str(node.get("content") or ""),
+    }
+
+
 def _derive_override_target(structured_patch: Mapping[str, Any]) -> str | None:
     for prefix, section in _OVERRIDE_TARGET_SECTIONS:
         entries = structured_patch.get(section)
@@ -1599,7 +1634,87 @@ def _build_single_candidate(
         else default_reference_sql
     )
 
-    if explicit_target and explicit_generated:
+    route_by_category = (
+        source_type in {"manual", "evolution"} and not explicit_generated
+    )
+    document = explicit_doc
+    new_document_target = ""
+    if route_by_category:
+        if explicit_target:
+            if document is None and explicit_target.startswith("document:"):
+                new_document_target = explicit_target
+        elif route == "new_document" and new_doc_path:
+            new_document_target = new_doc_path
+        else:
+            document = _match_existing_doc(raw_target, all_docs)
+            if (
+                document is None
+                and route == "existing_document"
+                and raw_target.startswith("document:")
+            ):
+                document = _fetch_editable_document(values, generation, raw_target)
+            if document is None:
+                new_document_target = new_doc_path or (
+                    raw_target
+                    if route != "existing_document"
+                    and raw_target.startswith("document:")
+                    else ""
+                )
+    category = str((document or {}).get("category") or "")
+    if not category and new_document_target:
+        try:
+            rel_path = _normalize_new_doc_target(new_document_target, md_root)
+        except ValueError:
+            pass
+        else:
+            category = Path(rel_path).relative_to(md_root).parts[0]
+    structured_for_document = False
+    if (
+        route_by_category
+        and (document or new_document_target)
+        and category
+        and category.lower() not in {"faq", "faqs"}
+        and isinstance(raw_structured, Mapping)
+        and _migration_category_state(project_id, category) in {"adopted", "degraded"}
+    ):
+        try:
+            normalized = normalize_structured_patch(dict(raw_structured))
+        except ValueError:
+            pass
+        else:
+            structured_for_document = bool(
+                any(normalized[key] for key in ("relationships", "metrics", "concepts"))
+                and not any(normalized[key] for key in ("tables", "fields"))
+                and not any(
+                    raw_patch.strip()
+                    and str(entry.get("description") or "").strip() == raw_patch.strip()
+                    for section in ("relationships", "metrics", "concepts")
+                    for entry in normalized[section].values()
+                )
+            )
+            if structured_for_document:
+                structured_target = _derive_override_target(normalized) or ""
+                structured_for_document = run_l1_gate(
+                    target=structured_target,
+                    patch=dump_overrides_yaml(normalized),
+                    reason=reason,
+                    structured_patch=normalized,
+                    target_kind="override",
+                    project_id=project_id,
+                ).passed
+
+    if structured_for_document and proj_type != "document":
+        route = "override"
+        raw_target = _derive_override_target(normalized) or ""
+        raw_patch = ""
+    elif route_by_category and document:
+        route = "existing_document"
+        raw_target = str(document["ref"])
+    elif new_document_target:
+        route = "new_document"
+        raw_target = new_document_target
+        new_doc_path = new_document_target
+    elif explicit_target and explicit_generated:
         route = "override"
         raw_target = explicit_target
     elif (
@@ -1697,23 +1812,13 @@ def _build_single_candidate(
                 "大模型未生成有效的 Markdown 文档内容，请重试或切换为手工编辑"
             )
         target_kind = "document"
-        matched_doc = explicit_doc or _match_existing_doc(raw_target, all_docs)
-        if matched_doc is None and raw_target.startswith("document:"):
-            fetched = fetch_node(values, generation, raw_target)
-            if (
-                fetched is not None
-                and fetched.get("source_file")
-                and not fetched.get("generated")
-                and not str(fetched.get("source_file") or "").startswith("ossie/")
-            ):
-                matched_doc = {
-                    "ref": raw_target,
-                    "category": str(fetched.get("category") or ""),
-                    "path": str(fetched.get("path") or ""),
-                    "source_file": str(fetched.get("source_file") or ""),
-                    "title": str(fetched.get("title") or ""),
-                    "content": str(fetched.get("content") or ""),
-                }
+        matched_doc = document or _match_existing_doc(raw_target, all_docs)
+        if (
+            route == "existing_document"
+            and matched_doc is None
+            and raw_target.startswith("document:")
+        ):
+            matched_doc = _fetch_editable_document(values, generation, raw_target)
         if route == "existing_document" and matched_doc is not None:
             raw_target = str(matched_doc["ref"])
             resolved_path = str(matched_doc.get("source_file") or raw_target)

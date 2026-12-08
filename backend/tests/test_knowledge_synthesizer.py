@@ -1781,3 +1781,62 @@ def test_ticket_synthesis_approval_writes_override_revision(
         and record.data["description"] == "已出票订单，含改签"
         for record in built
     )
+
+
+def test_adopted_document_category_routes_valid_concept_candidate(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import knowledge_synthesizer as synth
+    from semantica_dataagent.db import ProjectSetting, sessions
+
+    _setup_env(tmp_path, monkeypatch)
+    src = tmp_path / "source"
+    _seed_project("routing", source_dir=src)
+    doc = {
+        "ref": "document:metrics/gmv.md",
+        "category": "metrics",
+        "path": "gmv.md",
+        "source_file": "knowledge/metrics/gmv.md",
+        "title": "GMV",
+        "content": "# GMV\n",
+    }
+    _mock_warehouse_graph(monkeypatch, [doc], [])
+    with sessions().begin() as db:
+        db.add(
+            ProjectSetting(
+                project_id="routing",
+                key="migration_category_state",
+                value=json.dumps({"metrics": {"state": "adopted"}}),
+            )
+        )
+    candidate = synth.synthesize_knowledge(
+        project_id="routing",
+        source_type="manual",
+        description="更新 GMV",
+        target=doc["ref"],
+        llm_fn=lambda _: {
+            "route": "existing_document",
+            "patch": "# GMV\n金额合计\n",
+            "structured_patch": {
+                "version": 1,
+                "concepts": {"gmv": {"name": "GMV", "description": "金额合计"}},
+            },
+        },
+    )
+    assert candidate.target_kind == "override"
+    assert candidate.target == "concept:gmv"
+
+
+def test_invalid_category_state_json_defaults_to_pending(tmp_path, monkeypatch):
+    from semantica_dataagent import knowledge_synthesizer as synth
+    from semantica_dataagent.db import ProjectSetting, sessions
+
+    _setup_env(tmp_path, monkeypatch)
+    _seed_project("badstate", source_dir=tmp_path / "source")
+    with sessions().begin() as db:
+        db.add(
+            ProjectSetting(
+                project_id="badstate", key="migration_category_state", value="{"
+            )
+        )
+    assert synth._migration_category_state("badstate", "metrics") == "pending"
