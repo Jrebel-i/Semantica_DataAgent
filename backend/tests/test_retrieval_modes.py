@@ -1,7 +1,6 @@
 """Project retrieval mode behavior at the shared search boundary."""
 
 import pytest
-
 from semantica_dataagent import coverage, knowledge, project_context
 
 
@@ -278,7 +277,6 @@ def test_parse_coverage_threshold_rejects_non_number_with_friendly_error():
 def settings_client(tmp_path, monkeypatch):
     from cryptography.fernet import Fernet
     from fastapi.testclient import TestClient
-
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
 
@@ -420,3 +418,71 @@ def test_single_knowledge_hit_exposes_status_for_the_cited_entry(monkeypatch):
             ),
         }
     ]
+
+
+@pytest.mark.parametrize("lifecycle", ["active", "suppressed"])
+@pytest.mark.parametrize(
+    "table_name", ["orders", "shipments", "customers", "products", "returns"]
+)
+def test_structured_table_search_follows_effective_relationship_without_chunks(
+    monkeypatch, scanned_categories, lifecycle, table_name
+):
+    import json
+
+    scanned_categories("operations")
+    direct = {
+        "ref": f"table:operations.{table_name}",
+        "type": "table",
+        "name": table_name,
+    }
+    alternatives = [
+        {"ref": f"table:history.{table_name}_{year}", "type": "table"}
+        for year in (2025, 2024, 2023)
+    ]
+    related = {"ref": "table:finance.payments", "type": "table", "name": "payments"}
+
+    def graph(_store, query, params):
+        if "queryNodes" in query:
+            return [{"source": "exact", "item": direct}] + [
+                {"source": "fulltext", "item": item} for item in alternatives
+            ]
+        if "RELATES_TO" in query:
+            assert params["generation"] == "test"
+            assert params["refs"] == [
+                direct["ref"],
+                *(item["ref"] for item in alternatives),
+            ]
+            return [
+                {
+                    "item": related,
+                    "relationship": {"state": json.dumps({"lifecycle": lifecycle})},
+                }
+            ]
+        return []
+
+    class EmptyVectors:
+        def search(self, **_kwargs):
+            return [[]]
+
+    monkeypatch.setattr(
+        knowledge,
+        "_project_settings",
+        lambda _: {
+            "knowledge_generation": "test",
+            "knowledge_retrieval_mode": "structured",
+        },
+    )
+    monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0]])
+    monkeypatch.setattr(knowledge, "collection_name", lambda _: "test")
+    monkeypatch.setattr(knowledge, "read_vectors", lambda _: EmptyVectors())
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: None)
+    monkeypatch.setattr(knowledge, "execute", graph)
+
+    hits = knowledge.search(table_name, "tables", 5)
+    expected = [direct["ref"], *(item["ref"] for item in alternatives)]
+    if lifecycle == "active":
+        expected.append(related["ref"])
+    assert [hit["ref"] for hit in hits] == expected
+    assert hits[0]["sources"] == ["exact"]
+    if lifecycle == "active":
+        assert hits[4]["sources"] == ["graph"]

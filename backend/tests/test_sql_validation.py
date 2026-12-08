@@ -1257,3 +1257,85 @@ def test_issue_344_strong_relationship_path_preferred_to_table_lineage():
     path = join_path(["warehouse.t0", "warehouse.t1"], data)
     assert len(path["steps"]) == 2
     assert all(step["strength"] == "strong" for step in path["steps"])
+
+
+@pytest.mark.parametrize("lifecycle", ["active", "suppressed", "retired"])
+def test_join_path_respects_published_relationship_lifecycle(lifecycle):
+    original = _catalog_relationship_snapshot()
+    relation = {
+        **original.relationships[0],
+        "state": json.dumps({"lifecycle": lifecycle}),
+    }
+    data = Snapshot(original.tables, [], [], relationships=[relation])
+    result = join_path(["hive.shop.orders", "hive.shop.customers"], data)
+    if lifecycle == "active":
+        assert result["strength"] == "strong"
+        assert result["steps"][0]["evidence"][0]["ref"] == ORDERS_CUSTOMER_REF
+    else:
+        assert result.get("strength") != "strong"
+
+
+def test_validate_sql_cites_replacement_relationship(monkeypatch):
+    from semantica_dataagent import sql_validation
+
+    original = _catalog_relationship_snapshot()
+    replacement = original.relationships[0]
+    obsolete = {
+        **replacement,
+        "ref": relationship_ref(
+            ("hive", "shop", "orders"), ("hive", "shop", "customers"), [("id", "id")]
+        ),
+        "from_columns": ["id"],
+        "state": json.dumps({"lifecycle": "suppressed"}),
+    }
+    data = Snapshot(original.tables, [], [], relationships=[obsolete, replacement])
+    monkeypatch.setattr(sql_validation, "load_snapshot", lambda: data)
+    result = sql_validation.validate_sql(
+        "SELECT o.id FROM hive.shop.orders o JOIN hive.shop.customers c "
+        "ON o.customer_id = c.id WHERE o.dt = '2025-01-01'",
+        dialect="hive",
+    )
+    assert result["status"] == "pass"
+    assert result["joins"][0]["evidence"] == [
+        {
+            "type": "relationship",
+            "strength": "strong",
+            "name": "orders_customer",
+            "ref": ORDERS_CUSTOMER_REF,
+            "from_columns": ["customer_id"],
+            "to_columns": ["id"],
+        }
+    ]
+    path = sql_validation.find_join_path(["hive.shop.orders", "hive.shop.customers"])
+    assert path["steps"][0]["keys"] == ["customer_id=id"]
+    assert path["steps"][0]["evidence"] == result["joins"][0]["evidence"]
+
+
+def test_demo_question_d25_sql_and_table_refs():
+    import sqlite3
+
+    import yaml
+
+    questions = Path(__file__).resolve().parents[2] / "eval" / "demo" / "questions.yaml"
+    question = next(
+        item for item in yaml.safe_load(questions.read_text()) if item["id"] == "d25"
+    )
+    sql = question["reference_sql"]
+    result = check_sql(sql, "hive", snapshot())
+    assert result["status"] == "pass"
+    assert {item["ref"] for item in result["tables"]} == {
+        "table:shop.orders",
+        "table:shop.payments",
+    }
+
+    with sqlite3.connect(":memory:") as db:
+        db.executescript(
+            """
+            ATTACH ':memory:' AS shop;
+            CREATE TABLE shop.orders (id INTEGER);
+            CREATE TABLE shop.payments (id INTEGER);
+            INSERT INTO shop.orders VALUES (1), (2);
+            INSERT INTO shop.payments VALUES (1), (1), (3);
+            """
+        )
+        assert db.execute(sql).fetchall() == [(1,)]

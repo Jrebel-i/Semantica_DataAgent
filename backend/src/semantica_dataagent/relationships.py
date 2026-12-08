@@ -1,5 +1,6 @@
 """Reconcile relationships after writing or removing source-owned nodes."""
 
+import json
 import re
 from collections import defaultdict
 
@@ -13,6 +14,14 @@ _IDENT = r'(?:[`"]?[A-Za-z_][A-Za-z0-9_]*[`"]?)'
 _TABLE_MENTION_RE = re.compile(
     rf'(?<![A-Za-z0-9_`"]){_IDENT}(?:\s*\.\s*{_IDENT})+(?![A-Za-z0-9_`"])'
 )
+
+
+def is_effective_relationship(relationship: dict) -> bool:
+    """Read lifecycle from the generation's projected relationship."""
+    state = relationship.get("state")
+    if isinstance(state, str):
+        state = json.loads(state)
+    return state is None or state.get("lifecycle", "active") == "active"
 
 
 def link_document_sections(execute, generation, rows, previous_generation=None):

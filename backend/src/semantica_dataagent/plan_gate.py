@@ -23,6 +23,7 @@ from .db import (
     generation_pointer,
 )
 from .relationship_identity import relationship_ref
+from .relationships import is_effective_relationship
 from .source_directory import relative
 from .table_catalog import match_table, table_lookup
 
@@ -872,6 +873,7 @@ def _resolve_loaded_bindings(
             ),
         }
         for edge in relationships
+        if is_effective_relationship(edge["relationship"])
     ]
     relationship_refs = {edge["identity_ref"] for edge in relationships}
     if declared_refs - relationship_refs and any(
