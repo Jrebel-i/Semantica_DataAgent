@@ -100,6 +100,7 @@ from .semantic_overrides import (
     override_entry_path,
     override_metric_ref,
     override_snapshot,
+    read_model_overrides_at,
     run_l1_gate,
     strip_review_metadata,
     validate_markdown_relpath,
@@ -758,8 +759,116 @@ def _review_state(report: Mapping, now: datetime) -> ReviewState:
     return state
 
 
+def _make_unpublished_lock(report, commit):
+    refs = [
+        {key: revision[key] for key in ("section", "key", "rev")}
+        for revision in report.get("revisions", ())
+        if not revision.get("generation")
+    ]
+    if refs:
+        report["unpublished_lock_initialized"] = True
+        report["unpublished_lock"] = {
+            "revision_refs": refs,
+            "commit": commit,
+            "candidate_builds": [],
+        }
+
+
+def _unpublished_lock(row, report):
+    # Upgrade pre-#768 proposals as they encounter a submission or a build.
+    if (
+        "unpublished_lock" not in report
+        and not report.get("unpublished_lock_initialized")
+        and "auto_review_generation" not in report
+        and row.approval_tier == "auto"
+        and row.status in ("auto_applied", "reverting")
+        and row.commit_sha
+    ):
+        _make_unpublished_lock(report, row.commit_sha)
+        if "unpublished_lock" in report:
+            row.gate_report = json.dumps(report, ensure_ascii=False)
+    return report.get("unpublished_lock")
+
+
+def _invalidate_unpublished_refs(db, row, report, head, commit, actor_id, *, reason):
+    from .project_audit import record_project_audit
+
+    lock = report["unpublished_lock"]
+    applied = _parse_override_snapshot(row.patch, "提案后 YAML")
+    removed = []
+    remaining = []
+    for ref in lock["revision_refs"]:
+        section, key = ref["section"], ref["key"]
+        same = _override_snapshot_value(head, section, key) == _override_snapshot_value(
+            applied, section, key
+        )
+        (remaining if same else removed).append(ref)
+    if removed:
+        if remaining:
+            lock["revision_refs"] = remaining
+        else:
+            del report["unpublished_lock"]
+        report["unpublished_lock_initialized"] = True
+        row.gate_report = json.dumps(report, ensure_ascii=False)
+        actor = db.get(User, actor_id)
+        record_project_audit(
+            db,
+            project_id=row.project_id,
+            actor_id=actor_id,
+            actor_name=actor.name if actor is not None else actor_id,
+            action="migration_unpublished_revisions_invalidated",
+            detail={
+                "proposal_id": row.id,
+                "commit": commit,
+                "reason": reason,
+                "released": removed,
+            },
+        )
+    return remaining
+
+
+def _revision_lock_rows(db, project_id):
+    return db.scalars(
+        select(CorrectionProposal)
+        .filter_by(project_id=project_id, approval_tier="auto")
+        .where(CorrectionProposal.status.in_(("auto_applied", "reverting", "reverted")))
+    )
+
+
+def _reconcile_unpublished_locks(
+    db, project_id, root, commit, actor_id, *, withdrawn_id=None
+):
+    head = None
+    for row in _revision_lock_rows(db, project_id):
+        if (
+            not row.source_directory
+            or Path(row.source_directory).expanduser().resolve() != root
+        ):
+            continue
+        report = json.loads(row.gate_report or "{}")
+        if _unpublished_lock(row, report):
+            if head is None:
+                head = read_model_overrides_at(root, commit)
+            _invalidate_unpublished_refs(
+                db,
+                row,
+                report,
+                head,
+                commit,
+                actor_id,
+                reason="withdrawn" if row.id == withdrawn_id else "head_overwritten",
+            )
+
+
+def reconcile_uploaded_revision_locks(project_id, root, commit, actor_id):
+    """Reconcile against the committed upload while the source lock is held."""
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        _reconcile_unpublished_locks(db, project_id, root, commit, actor_id)
+
+
 def _overlapping_auto_review(
-    db, project_id, patch, *, include_unpublished=False, excluding=None
+    db, project_id, patch, *, source_directory, actor_id, excluding=None
 ) -> bool:
     keys = _override_keys(patch)
     now = datetime.now(UTC)
@@ -768,6 +877,8 @@ def _overlapping_auto_review(
     rows = db.query(CorrectionProposal).filter_by(
         project_id=project_id, approval_tier="auto"
     )
+    root = Path(source_directory).expanduser().resolve()
+    head = None
     for row in rows.filter(
         CorrectionProposal.status.in_(
             ("pending", "applying", "auto_applied", "reverting", "reverted")
@@ -780,12 +891,26 @@ def _overlapping_auto_review(
         report = json.loads(row.gate_report or "{}")
         if "auto_apply_decision" not in report:
             continue
-        if (
-            include_unpublished
-            and row.status != "reverted"
-            and "auto_review" not in report
-        ):
+        # Concurrent submissions also share the pre-commit auto-approval reservation.
+        if row.status in ("pending", "applying"):
             return True
+        lock = (
+            _unpublished_lock(row, report)
+            if row.source_directory
+            and Path(row.source_directory).expanduser().resolve() == root
+            else None
+        )
+        if lock and any(
+            (ref["section"], ref["key"]) in keys for ref in lock["revision_refs"]
+        ):
+            if head is None:
+                commit = git(root, "rev-parse", "HEAD").decode().strip()
+                head = read_model_overrides_at(root, commit)
+            remaining = _invalidate_unpublished_refs(
+                db, row, report, head, commit, actor_id, reason="head_overwritten"
+            )
+            if any((ref["section"], ref["key"]) in keys for ref in remaining):
+                return True
         if _review_state(report, now).write_locked and any(
             revision["generation"] and (revision["section"], revision["key"]) in keys
             for revision in report.get("revisions", ())
@@ -804,6 +929,29 @@ def auto_review_revisions(records) -> dict[str, str]:
     }
 
 
+def _revision_in_snapshot(ref, revisions):
+    return (
+        revisions.get(override_entry_path(ref["section"], ref["key"]).stem)
+        == ref["rev"]
+    )
+
+
+def record_candidate_revision_locks(db, build):
+    published = build.pending_auto_reviews
+    if not published:
+        return
+    for row in _revision_lock_rows(db, build.project_id):
+        report = json.loads(row.gate_report or "{}")
+        lock = _unpublished_lock(row, report)
+        if lock and any(
+            _revision_in_snapshot(ref, published) for ref in lock["revision_refs"]
+        ):
+            candidates = lock["candidate_builds"]
+            if build.id not in candidates:
+                candidates.append(build.id)
+                row.gate_report = json.dumps(report, ensure_ascii=False)
+
+
 def publish_auto_reviews(
     db, build, generation: str, switched_at: datetime, published: Mapping[str, str]
 ) -> None:
@@ -817,6 +965,7 @@ def publish_auto_reviews(
         report = json.loads(row.gate_report or "{}")
         if "auto_apply_decision" not in report:
             continue
+        _unpublished_lock(row, report)
         revisions = report.get("revisions") or ()
         observed = []
         superseded = False
@@ -839,6 +988,13 @@ def publish_auto_reviews(
                 row.gate_report = json.dumps(report, ensure_ascii=False)
             continue
         if "auto_review_generation" in report:
+            newly_observed = [
+                revision for revision in observed if not revision.get("generation")
+            ]
+            if newly_observed:
+                for revision in newly_observed:
+                    revision["generation"] = generation
+                row.gate_report = json.dumps(report, ensure_ascii=False)
             continue
         if not observed:
             if superseded:
@@ -885,17 +1041,13 @@ def _settle_candidate_locks(db, build, actor_id, *, published):
         if not lock:
             continue
         refs = lock["revision_refs"]
-        remaining = [
-            ref
-            for ref in refs
-            if published.get(override_entry_path(ref["section"], ref["key"]).stem)
-            != ref["rev"]
-        ]
+        remaining = [ref for ref in refs if not _revision_in_snapshot(ref, published)]
         candidates = lock.get("candidate_builds", [])
         if len(remaining) == len(refs) and build.id not in candidates:
             continue
         if refs and not remaining:
             del report["unpublished_lock"]
+            report["unpublished_lock_initialized"] = True
         else:
             lock["revision_refs"] = remaining
             lock["candidate_builds"] = [
@@ -1821,7 +1973,11 @@ def propose_in_project(
                     and _ontology_origin_allowed(part_target, trigger_evidence)
                 )
                 window_conflict = auto_allowed and _overlapping_auto_review(
-                    db, project_id, part, include_unpublished=True
+                    db,
+                    project_id,
+                    part,
+                    source_directory=project.source_directory_value,
+                    actor_id=requester.id,
                 )
                 if window_conflict:
                     conflict_report = CorrectionProposal.gate_report
@@ -2600,6 +2756,7 @@ def _finalize(proposal_id: str, commit_sha: str) -> ProposalView:
             row.approval_origin = "auto_l1"
             report = json.loads(row.gate_report or "{}")
             report["auto_applied_at"] = datetime.now(UTC).isoformat()
+            _make_unpublished_lock(report, commit_sha)
             row.gate_report = json.dumps(report, ensure_ascii=False)
             auto_build.finish_correction_batch_member(
                 db, row.project_id, batch_id, triggered_by
@@ -2612,6 +2769,17 @@ def _finalize(proposal_id: str, commit_sha: str) -> ProposalView:
                 correction_proposal_id=row.id,
                 project_id=row.project_id,
             )
+        if row.target_kind == "override" and source_dir_val:
+            root = Path(source_dir_val).expanduser().resolve()
+            head_commit = git(root, "rev-parse", "HEAD").decode().strip()
+            if is_human_review or head_commit != commit_sha:
+                _reconcile_unpublished_locks(
+                    db,
+                    row.project_id,
+                    root,
+                    head_commit,
+                    row.reviewer_id or row.owner_id,
+                )
         db.flush()
         result = ProposalView.model_validate(
             row, context={"metric_binding_impact": True} if is_human_review else None
@@ -3643,7 +3811,8 @@ def _apply_proposal(
                         db,
                         row_project_id,
                         effective_structured,
-                        include_unpublished=True,
+                        source_directory=root,
+                        actor_id=row.owner_id,
                         excluding=row.id,
                     ):
                         decision = decide_auto_apply(blocked="review_window_conflict")
@@ -4183,7 +4352,12 @@ def _build_structured_revert_plan(
 
 
 def _finalize_revert(
-    proposal_id: str, revert_sha: str, actor_name: str, *, mode: str = "git"
+    proposal_id: str,
+    revert_sha: str,
+    actor_name: str,
+    *,
+    mode: str = "git",
+    actor_id: str = "system",
 ) -> ProposalView:
     source_dir_val: str | None = None
     with sessions().begin() as db:
@@ -4192,14 +4366,23 @@ def _finalize_revert(
         if row is None or row.status != "reverting":
             raise ValueError("Proposal is not reverting")
         source_dir_val = row.source_directory
+        report = json.loads(row.gate_report or "{}")
+        _unpublished_lock(row, report)
+        if "rollback_review" in report:
+            del report["rollback_review"]
+            row.gate_report = json.dumps(report, ensure_ascii=False)
         row.status = "reverted"
         row.revert_commit_sha = revert_sha
         row.reverted_at = datetime.now(UTC)
         row.auto_applied = False
-        report = json.loads(row.gate_report or "{}")
-        if "rollback_review" in report:
-            report.pop("rollback_review")
-            row.gate_report = json.dumps(report, ensure_ascii=False)
+        if source_dir_val and (
+            row.target_kind == "override" or row.source_path == OVERRIDE_RELATIVE_PATH
+        ):
+            root = Path(source_dir_val).expanduser().resolve()
+            commit = git(root, "rev-parse", "HEAD").decode().strip()
+            _reconcile_unpublished_locks(
+                db, row.project_id, root, commit, actor_id, withdrawn_id=row.id
+            )
         proposal_suppression.write_revert_entry(
             db,
             proposal_id,
@@ -4345,7 +4528,15 @@ def _recover_git_reverting_row(snap: _RevertingSnapshot) -> None:
         )
         matched_sha = _find_revert_commit(root, commit_sha) if commit_sha else None
         if matched_sha:
-            _finalize_revert(snap.id, matched_sha, actor_name, mode=mode)
+            _finalize_revert(
+                snap.id,
+                matched_sha,
+                actor_name,
+                mode=mode,
+                actor_id=str(journal.get("actor_id") or "system")
+                if journal
+                else "system",
+            )
             return
         if mode == "structured":
             source_path = str(journal.get("source_path") or "") if journal else ""
@@ -4496,6 +4687,7 @@ def revert(
                         "commit_sha": commit_sha,
                         "pre_revert_head": pre_revert_head,
                         "actor_name": actor_name,
+                        "actor_id": requester.id,
                         **plan,
                     },
                 )
@@ -4519,7 +4711,11 @@ def revert(
                         allow_empty=True,
                     )
                     return _finalize_revert(
-                        proposal_id, revert_sha, actor_name, mode="structured"
+                        proposal_id,
+                        revert_sha,
+                        actor_name,
+                        mode="structured",
+                        actor_id=requester.id,
                     )
                 path = safe(root, relative(source_path))
                 if plan.get("delete_file"):

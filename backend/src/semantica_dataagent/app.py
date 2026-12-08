@@ -2494,6 +2494,7 @@ def upload_sources(
     requester: Annotated[Requester, Depends(current_requester)],
 ):
     from . import source_directory as source
+    from .semantic_overrides import OVERRIDE_RELATIVE_PATH
 
     validate_source_gap(body, scope.project_id)
     category_root = source_category_root(scope)
@@ -2598,6 +2599,12 @@ def upload_sources(
             delete_root.as_posix() if delete_root else None,
             append_only=body.append_only,
         )
+        if target.as_posix() == OVERRIDE_RELATIVE_PATH:
+            from .corrections import reconcile_uploaded_revision_locks
+
+            reconcile_uploaded_revision_locks(
+                scope.project_id, root, commit, requester.id
+            )
         if documents:
             try:
                 if journal_prepared:
