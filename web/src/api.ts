@@ -4327,6 +4327,8 @@ export interface components {
             category: string;
             /** Content */
             content: string;
+            /** Content Sha256 */
+            content_sha256: string;
             /** Doc Ref */
             doc_ref?: string | null;
             /** End Line */
@@ -9157,6 +9159,8 @@ export interface operations {
                 section?: string | null;
                 /** @description Instance ref from the document's sections list */
                 section_ref?: string | null;
+                /** @description Immutable knowledge revision to render from history */
+                rev?: string | null;
                 project?: string | null;
             };
             header?: {
