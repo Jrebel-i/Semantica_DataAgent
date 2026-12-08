@@ -359,10 +359,13 @@ def test_scan_page_api_rolls_back_and_resumes_without_replaying_done_page(
     assert _obligations(snapshot) == {first: ("expressed", None, snapshot)}
 
     record_unit = coverage.record_unit
+    written = []
 
     def fail_after_write(db, key, *args):
         accepted = record_unit(db, key, *args)
-        if key["unit_ref"] == "chunk:21":
+        assert accepted
+        written.append(key["unit_ref"])
+        if len(written) == 2:
             raise StorageUnavailable("injected after writing both units")
         return accepted
 
@@ -370,6 +373,7 @@ def test_scan_page_api_rolls_back_and_resumes_without_replaying_done_page(
         patch.setattr(coverage, "record_unit", fail_after_write)
         failed = scan(run_id=run_id, page=1)
     assert failed.status_code == 503, failed.text
+    assert sorted(written) == ["chunk:20", "chunk:21"]
     states, counts = _scan_rows(snapshot)
     assert [state for state, _ in states] == ["done"] * 20 + ["failed"] * 2
     assert [timestamp for _, timestamp in states[-2:]] == [None, None]
