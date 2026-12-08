@@ -43,6 +43,7 @@ from .db import (
     Build,
     GenerationPointer,
     KnowledgeGeneration,
+    MigrationGenerationState,
     Project,
     generation_pointer,
     sessions,
@@ -2788,50 +2789,84 @@ def run_build(build_id, *, verify_projection=None):
                         generation_row.build_id = build_id
 
 
+def _prune_keep(db, project, pointer, rows):
+    from .migration_category_state import (
+        all_admitted,
+        category_states,
+        eligible,
+        managed_categories,
+    )
+
+    keep = {pointer.name} if pointer is not None else set()
+    for row in rows:
+        if len(keep) >= project.generation_retention:
+            break
+        keep.add(row.name)
+
+    states = category_states(db, project.project_id)
+    if pointer is None or not managed_categories(states):
+        return keep
+
+    candidate = rollback = None
+    pointer_time = pointer.created_at or ""
+    for row in rows:
+        created_at = row.created_at or ""
+        newer = candidate is None and created_at > pointer_time
+        older = rollback is None and created_at < pointer_time
+        if not (newer or older) or not eligible(
+            db, project.project_id, row.name, exclusive=True
+        ):
+            continue
+        if newer:
+            build = project_context.successful_generation_build(db, row)
+            if build is not None and not build.go_live_settled:
+                candidate = row.name
+                keep.add(candidate)
+        elif all_admitted(db, project, row.name, states):
+            rollback = row.name
+            keep.add(rollback)
+        if candidate is not None and rollback is not None:
+            break
+    return keep
+
+
 def prune_generations(values):
     from .corrections import discard_candidate_locks
 
     project = project_context.from_values(values)
-    retention = project.generation_retention
-    with sessions()() as db:
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
         pointer = generation_pointer(db, project.project_id)
+        current = db.get(KnowledgeGeneration, pointer.generation) if pointer else None
         rows = (
             db.query(KnowledgeGeneration)
-            .filter(
-                KnowledgeGeneration.project_id == project.project_id,
-            )
+            .filter_by(project_id=project.project_id)
             .order_by(KnowledgeGeneration.created_at.desc())
             .all()
         )
-        keep = {pointer.generation} if pointer is not None else set()
+        abandoned = {
+            row.generation
+            for row in db.query(MigrationGenerationState)
+            .filter_by(project_id=project.project_id)
+            .filter(MigrationGenerationState.abandoned_at.is_not(None))
+        }
+        keep = _prune_keep(
+            db,
+            project,
+            current,
+            [row for row in rows if row.name not in abandoned and not row.deleting],
+        )
+        if pointer is not None:
+            keep.add(pointer.generation)
+        expired = []
         for row in rows:
-            if len(keep) >= retention:
-                break
-            keep.add(row.name)
-        expired = [row.name for row in rows if row.name not in keep]
-    for name in expired:
-        from sqlalchemy import select, update
-
-        with sessions().begin() as db:
-            claimed = db.execute(
-                update(KnowledgeGeneration)
-                .where(KnowledgeGeneration.name == name)
-                .where(KnowledgeGeneration.project_id == project.project_id)
-                .where(
-                    KnowledgeGeneration.name
-                    != select(GenerationPointer.generation)
-                    .where(GenerationPointer.project_id == project.project_id)
-                    .scalar_subquery()
-                )
-                .values(deleting=True)
-            ).rowcount
-            if claimed:
-                row = db.get(KnowledgeGeneration, name)
+            if row.name not in keep:
                 build = project_context.successful_generation_build(db, row)
                 if build is not None and not build.go_live_settled:
                     discard_candidate_locks(db, build, "system")
-        if not claimed:
-            continue
+                row.deleting = True
+                expired.append(row.name)
+    for name in expired:
         delete_generation_data(project_context.with_generation(values, name))
         with sessions().begin() as db:
             row = db.get(KnowledgeGeneration, name)
