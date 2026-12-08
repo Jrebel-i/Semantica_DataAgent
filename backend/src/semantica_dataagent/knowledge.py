@@ -3040,9 +3040,11 @@ def _section_pointers(project, refs, subject, *, rollout=()):
         doc_ref, section_ref = row["doc_ref"], row["section_ref"]
         pointer = {"doc_ref": doc_ref, "section_ref": section_ref}
         if subject:
-            pointer["evidence_token"] = project_context.evidence_token(
+            token = project_context.evidence_token(
                 project, subject, doc_ref, section_ref
             )
+            if token is not None:
+                pointer["evidence_token"] = token
         pointers.setdefault(row["owner_ref"], []).append(pointer)
     return pointers
 
@@ -3334,16 +3336,13 @@ def _attach_evidence_pointers(hits, project, subject, rollout=()):
         section_ref = hit.get("section_ref")
         if not refs or not section_ref or "evidence" in hit:
             continue
-        hit["evidence"] = [
-            {
-                "doc_ref": ref,
-                "section_ref": section_ref,
-                "evidence_token": project_context.evidence_token(
-                    project, subject, ref, section_ref
-                ),
-            }
-            for ref in refs
-        ]
+        hit["evidence"] = []
+        for ref in refs:
+            pointer = {"doc_ref": ref, "section_ref": section_ref}
+            token = project_context.evidence_token(project, subject, ref, section_ref)
+            if token is not None:
+                pointer["evidence_token"] = token
+            hit["evidence"].append(pointer)
     return hits
 
 

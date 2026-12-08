@@ -664,20 +664,27 @@ async def plan(
 
     expected_generation = None
     baseline_generation = None
-    if EVAL_MODE_HEADER in request.headers:
+    is_evaluation = EVAL_MODE_HEADER in request.headers
+    if is_evaluation:
         credential = generation_bound_eval_credential(
             request.headers.get(EVAL_HEADER), resolved_project_id
         )
         expected_generation = credential.generation
         baseline_generation = request.headers.get(EVAL_BASELINE_HEADER) or None
-    return await _create_plan(
-        body,
-        user,
-        source="rest",
-        project_id=resolved_project_id,
-        expected_generation=expected_generation,
-        baseline_generation=baseline_generation,
+    evaluation = (
+        project_context.bind_evaluation_read(resolved_project_id, expected_generation)
+        if is_evaluation
+        else nullcontext()
     )
+    with evaluation:
+        return await _create_plan(
+            body,
+            user,
+            source="rest",
+            project_id=resolved_project_id,
+            expected_generation=expected_generation,
+            baseline_generation=baseline_generation,
+        )
 
 
 async def _create_plan(
@@ -712,14 +719,8 @@ async def _create_plan(
         resolved_project_id, expected_generation
     ):
         raise HTTPException(404, "Generation not found")
-    knowledge_snapshot = (
-        project_context.bind_generation(resolved_project_id, expected_generation)
-        if expected_generation is not None
-        else nullcontext()
-    )
     try:
-        with knowledge_snapshot:
-            tables, latest_partition = _partition_analysis(tree, project_id=project_id)
+        tables, latest_partition = _partition_analysis(tree, project_id=project_id)
     except HTTPException:
         _call_config(resolved_project_id)
         raise
@@ -1048,7 +1049,7 @@ async def _execute(
         stage = "table_catalog"
         generation = saved_plan.get("evaluation_generation")
         knowledge_snapshot = (
-            project_context.bind_generation(project_id, generation)
+            project_context.bind_evaluation_read(project_id, generation)
             if generation is not None
             else nullcontext()
         )

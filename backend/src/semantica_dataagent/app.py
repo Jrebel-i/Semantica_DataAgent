@@ -1996,23 +1996,23 @@ class MCPAuthentication:
                         status_code=422,
                     )(scope, receive, send)
                     return
-                with bind_mcp_context(
-                    requester,
-                    project_id=project_id,
-                    project_error=project_error,
-                    project_error_status=project_error_status,
-                    suppress_trajectory=True,
-                    evaluation_read_only=True,
-                    allowed_tools=effective_tools,
-                    evaluation_mode=evaluation_mode,
+                with (
+                    bind_mcp_context(
+                        requester,
+                        project_id=project_id,
+                        project_error=project_error,
+                        project_error_status=project_error_status,
+                        suppress_trajectory=True,
+                        evaluation_read_only=True,
+                        allowed_tools=effective_tools,
+                        evaluation_mode=evaluation_mode,
+                    ),
+                    project_context.bind_evaluation_read(
+                        requester.project_id,
+                        bound_generation if project_error is None else None,
+                    ),
                 ):
-                    if bound_generation and project_error is None:
-                        with project_context.bind_generation(
-                            requester.project_id, bound_generation
-                        ):
-                            await self.inner.state.mcp_app(scope, receive, send)
-                    else:
-                        await self.inner.state.mcp_app(scope, receive, send)
+                    await self.inner.state.mcp_app(scope, receive, send)
                 return
 
             eval_binding = resolve_eval_binding(
@@ -2020,20 +2020,19 @@ class MCPAuthentication:
             )
             if eval_binding is not None:
                 bound_project, bound_generation = eval_binding
-                with bind_mcp_context(
-                    requester,
-                    request.headers.get(CONVERSATION_HEADER),
-                    request.headers.get(TURN_HEADER),
-                    project_id=bound_project,
-                    suppress_trajectory=True,
+                with (
+                    bind_mcp_context(
+                        requester,
+                        request.headers.get(CONVERSATION_HEADER),
+                        request.headers.get(TURN_HEADER),
+                        project_id=bound_project,
+                        suppress_trajectory=True,
+                    ),
+                    project_context.bind_evaluation_read(
+                        bound_project, bound_generation
+                    ),
                 ):
-                    if bound_generation:
-                        with project_context.bind_generation(
-                            bound_project, bound_generation
-                        ):
-                            await self.inner.state.mcp_app(scope, receive, send)
-                    else:
-                        await self.inner.state.mcp_app(scope, receive, send)
+                    await self.inner.state.mcp_app(scope, receive, send)
                 return
 
             query_project = request.query_params.get(PROJECT_QUERY)
