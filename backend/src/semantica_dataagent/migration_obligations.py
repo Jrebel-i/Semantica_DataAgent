@@ -1,0 +1,163 @@
+"""Text anchors and settlement rules for migration snapshots."""
+
+import hashlib
+import re
+from dataclasses import dataclass
+from unicodedata import normalize
+
+from sqlalchemy import select
+
+from .db import (
+    CoverageScan,
+    CoverageStatement,
+    MigrationAdjudication,
+    MigrationManifest,
+    MigrationObligation,
+)
+
+_NUMBERING = re.compile(r"^(?:\d+(?:\.\d+)*[.)）][ \t]+|\d+、[ \t]*)")
+_TERMINAL_KINDS = ("revoked", "merged", "non_semantic")
+DEFAULT_OBLIGATION_RETENTION = 10
+
+
+def obligation_key(doc_ref: str, statement: str) -> str:
+    """Use NFC, strip leading ordered-list markers, and collapse Unicode whitespace.
+
+    Keep case, punctuation and numbers inside the statement. Section and chunk
+    references are input metadata and never enter the text anchor.
+    """
+    statement = normalize("NFC", statement).lstrip()
+    normalized_text = " ".join(_NUMBERING.sub("", statement).split())
+    if not normalized_text:
+        raise ValueError("Migration statement is empty")
+    return hashlib.sha256(f"{doc_ref}\x00{normalized_text}".encode()).hexdigest()
+
+
+def adjudication_effective(obligation: MigrationObligation) -> str | None:
+    """Read the binding already recorded for this snapshot."""
+    return obligation.resolved_by
+
+
+def active_terminal_adjudications(project_id):
+    return (
+        select(MigrationAdjudication)
+        .filter_by(project_id=project_id, scope="project", active=True)
+        .where(MigrationAdjudication.kind.in_(_TERMINAL_KINDS))
+    )
+
+
+def matches_fingerprint(evidence, fingerprint):
+    return (
+        evidence.get("migration_fingerprint", evidence.get("chunk_sha256"))
+        == fingerprint
+    )
+
+
+@dataclass
+class _Inherited:
+    origin_snapshot: str
+    resolved_by: str | None = None
+
+
+def inherit_obligations(db, snapshot, units):
+    project_id = snapshot.project_id
+    active = {
+        row.id: row for row in db.scalars(active_terminal_adjudications(project_id))
+    }
+    by_key = {(row.doc_ref, row.obligation_key): row.id for row in active.values()}
+    inherited = {}
+    # Prefer the oldest retained source for provenance. An origin can outlive its manifest.
+    sources = (
+        select(MigrationObligation)
+        .outerjoin(
+            MigrationManifest,
+            MigrationManifest.snapshot_id == MigrationObligation.snapshot_id,
+        )
+        .where(MigrationObligation.project_id == project_id)
+        .order_by(MigrationManifest.snapshot_at_ns, MigrationObligation.snapshot_id)
+    )
+    for row in db.scalars(sources):
+        key = (row.doc_ref, row.obligation_key)
+        entry = inherited.setdefault(key, _Inherited(row.origin_snapshot))
+        binding = active.get(adjudication_effective(row))
+        if binding is not None and (binding.doc_ref, binding.obligation_key) == key:
+            entry.resolved_by = binding.id
+
+    inventory = {
+        (unit["category"], unit["doc_ref"], unit["unit_ref"]): unit["fingerprint"]
+        for unit in units
+        if unit["kind"] in ("chunk", "section", "forced_include")
+    }
+    # Coverage is generation-scoped. Only use complete observations of the frozen content.
+    coverage = (
+        select(CoverageStatement)
+        .join(
+            CoverageScan,
+            (
+                (CoverageScan.project_id == CoverageStatement.project_id)
+                & (CoverageScan.generation == CoverageStatement.generation)
+                & (CoverageScan.doc_ref == CoverageStatement.doc_ref)
+                & (CoverageScan.unit_ref == CoverageStatement.unit_ref)
+            ),
+        )
+        .where(CoverageScan.complete.is_(True))
+        .where(
+            CoverageStatement.project_id == project_id,
+            CoverageStatement.generation == snapshot.generation,
+        )
+    )
+    if inventory:
+        for row in db.scalars(coverage):
+            fingerprint = inventory.get((row.category, row.doc_ref, row.unit_ref))
+            if fingerprint is None or not matches_fingerprint(
+                row.evidence, fingerprint
+            ):
+                continue
+            key = (row.doc_ref, obligation_key(row.doc_ref, row.evidence["statement"]))
+            inherited.setdefault(key, _Inherited(snapshot.snapshot_id))
+
+    # The union also retains removed units' unresolved obligations. An inactive
+    # binding (including a reopened one) falls back to a matching active ruling.
+    for (doc_ref, key), entry in inherited.items():
+        binding = entry.resolved_by or by_key.get((doc_ref, key))
+        db.add(
+            MigrationObligation(
+                project_id=project_id,
+                snapshot_id=snapshot.snapshot_id,
+                doc_ref=doc_ref,
+                obligation_key=key,
+                origin_snapshot=entry.origin_snapshot,
+                status="adjudicated" if binding else "unsettled",
+                resolved_by=binding,
+            )
+        )
+
+
+def obligation_can_be_collected(
+    db, obligation: MigrationObligation, retention: int = DEFAULT_OBLIGATION_RETENTION
+) -> bool:
+    """Require N newer project snapshots and a retained copy in a newer snapshot."""
+    source = db.get(MigrationManifest, obligation.snapshot_id)
+    if source is None:
+        return False
+    newer = (
+        select(MigrationManifest.snapshot_id)
+        .filter_by(project_id=obligation.project_id)
+        .where(MigrationManifest.snapshot_at_ns > source.snapshot_at_ns)
+    )
+    window = max(retention, DEFAULT_OBLIGATION_RETENTION)
+    if len(db.scalars(newer.limit(window)).all()) < window:
+        return False
+    return (
+        db.scalar(
+            select(MigrationObligation.snapshot_id)
+            .filter_by(
+                project_id=obligation.project_id,
+                doc_ref=obligation.doc_ref,
+                obligation_key=obligation.obligation_key,
+            )
+            .where(MigrationObligation.snapshot_id.in_(newer))
+            .limit(1)
+        )
+        is not None
+    )
