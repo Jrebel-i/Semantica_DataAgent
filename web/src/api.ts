@@ -7539,7 +7539,7 @@ export interface components {
             database: string;
             /**
              * Document Count
-             * @description Count of linked documents in hybrid/docs or signed section pointers in structured.
+             * @description Count of visible linked documents.
              */
             document_count: number;
             /** Field Count */

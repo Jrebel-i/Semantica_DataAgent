@@ -133,9 +133,7 @@ class TableSummary(_OmitOptionalResponseFields, StructureProvenance):
     comment: str
     ref: str
     field_count: int
-    document_count: int = Field(
-        description="Count of linked documents in hybrid/docs or signed section pointers in structured."
-    )
+    document_count: int = Field(description="Count of visible linked documents.")
     has_partition: bool
 
 
