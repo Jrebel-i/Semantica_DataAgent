@@ -539,6 +539,8 @@ def test_proposal_submit_reject_and_retry_stay_open_while_frozen(
 
     created = _submit_document(client, headers, patch="frozen draft\n")
     assert created.status_code == 201, created.text
+    assert created.json()["status"] == "pending"
+    assert created.json()["approval_tier"] == "manual"
     rejected = client.post(
         f"/api/v1/corrections/{created.json()['id']}/reject", headers=headers
     )
@@ -869,3 +871,35 @@ def test_interrupted_freeze_leaves_no_half_record(freeze_env, monkeypatch):
     frozen = _freeze(client, headers, "sales", commit)
     assert frozen.status_code == 200, frozen.text
     assert frozen.json()["state"] == "frozen"
+
+
+def test_category_write_lock_routes_automatic_correction_to_review(
+    freeze_env, monkeypatch
+):
+    client, headers, root = freeze_env
+    assert (
+        _upload(client, headers, "knowledge/sales", {"a.md": "old\n"}).status_code
+        == 200
+    )
+    _patch_knowledge(monkeypatch)
+    assert _freeze(client, headers, "sales", _head(root)).status_code == 200
+    created = client.post(
+        "/api/v1/corrections",
+        headers=headers,
+        json={
+            "target": "concept:sales_refund",
+            "reason": "新增退款概念",
+            "structured_patch": {"concepts": {"sales_refund": {"name": "退款"}}},
+            "evidence": {"doc_ref": "document:sales/a.md"},
+        },
+    )
+    assert created.status_code == 201, created.text
+    result = created.json()
+    assert result["status"] == "needs_review"
+    assert result["batch_id"] is None
+    assert result["commit_sha"] is None
+    assert result["gate_report"]["auto_apply_decision"] == {
+        "row": 2,
+        "action": "needs_review",
+        "reason": "category_write_locked",
+    }

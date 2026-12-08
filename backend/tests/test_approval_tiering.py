@@ -1,13 +1,18 @@
 """Approval routing at the proposal boundary and persisted batch publication."""
 
+import hashlib
+import json
 import os
 import signal
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from threading import Barrier
 
 import pytest
 from alembic import command
 from alembic.script import ScriptDirectory
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from test_auto_build import configure
 from test_clarification import _requester, bound
@@ -19,15 +24,22 @@ from semantica_dataagent.db import (
     Build,
     CorrectionBatchBuild,
     CorrectionProposal,
+    GenerationPointer,
     KnowledgeGap,
+    KnowledgeGeneration,
     Project,
     ProjectPendingBuild,
     ProjectSetting,
     Setting,
     sessions,
 )
-from semantica_dataagent.semantic_overrides import load_overrides_file
-from semantica_dataagent.source_directory import git
+from semantica_dataagent.semantic_overrides import (
+    commit_override_changes,
+    load_overrides_file,
+    normalize_structured_patch,
+    write_override_document_locked,
+)
+from semantica_dataagent.source_directory import git, repository
 
 
 @pytest.fixture
@@ -172,7 +184,7 @@ RELATIONSHIP = {
 }
 
 
-def test_metric_markdown_and_foreign_key_always_require_human_approval(approval):
+def test_new_metric_markdown_and_foreign_key_require_human_approval(approval):
     _, requester, _ = approval
     with sessions().begin() as db:
         db.add(
@@ -242,16 +254,53 @@ def test_synonym_append_uses_effective_concept_operation_and_provenance(
         ]
 
 
-def test_approved_definition_edit_and_removal_require_review(approval):
+def test_inferred_definition_edit_and_removal_require_review(approval):
     _, requester, _ = approval
     propose(
         requester, entry={"name": "已完成退款", "synonyms": ["退款完成", "成功退款"]}
     )
-    assert_manual(propose(requester, entry={"name": "退款已到账"}))
-    assert_manual(propose(requester, entry={"synonyms": []}))
-    assert_manual(
-        propose(requester, entry={"synonyms": ["成功退款", "退款完成", "退款到账"]})
-    )
+    for entry in (
+        {"name": "退款已到账"},
+        {"synonyms": []},
+        {"synonyms": ["成功退款", "退款完成", "退款到账"]},
+    ):
+        result = propose(requester, entry=entry)
+        assert_manual(result)
+        assert result["gate_report"]["auto_apply_decision"] == {
+            "row": 4,
+            "action": "manual",
+            "reason": "inferred_edit",
+        }
+
+
+def _approve_base_definition(approval):
+    from semantica_dataagent.app import app
+
+    _, requester, token = approval
+    set_project_switch(project_context.ONTOLOGY_AUTO_APPLY_ENABLED_KEY, "false")
+    created = propose(requester, entry={"name": "已完成退款"})
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    response = client.post(f"/api/v1/corrections/{created['id']}/approve")
+    assert response.status_code == 200, response.text
+    set_project_switch(project_context.ONTOLOGY_AUTO_APPLY_ENABLED_KEY, "true")
+    return response.json()
+
+
+def test_approved_definition_description_can_apply_automatically(approval):
+    previous = _approve_base_definition(approval)
+    _, requester, _ = approval
+    created = propose(requester, entry={"description": "退款资金到账后记为完成"})
+    assert created["status"] == "auto_applied"
+    report = created["gate_report"]
+    assert report["auto_apply_decision"] == {
+        "row": 5,
+        "action": "auto",
+        "reason": "unchanged_behavior",
+    }
+    [revision] = report["revisions"]
+    assert revision["supersedes_rev"] == previous["gate_report"]["revisions"][0]["rev"]
+    assert revision["generation"] is None
+    assert "auto_review" not in report
 
 
 def test_mapping_requires_one_known_endpoint_and_no_conflicting_term(approval):
@@ -675,3 +724,384 @@ def test_migration_preserves_history_and_has_one_head(tmp_path, monkeypatch):
         assert db.execute("SELECT version_num FROM alembic_version").fetchall() == [
             (head,)
         ]
+
+
+def test_automatic_submission_records_the_adjudication(approval):
+    _, requester, _ = approval
+    result = propose(requester)
+    decision = result["gate_report"]["auto_apply_decision"]
+    assert decision == {"row": 3, "action": "auto", "reason": "validated_addition"}
+    (record,) = result["gate_report"]["adjudications"]
+    assert record["fact_ref"] == "concept:completed_refund"
+    assert record["stage"] == "approval"
+    assert record["winners"] == [f"proposal:{result['id']}"]
+    assert record["rejected_reasons"] == {}
+
+
+@pytest.mark.parametrize(
+    ("facts", "row", "action", "reason"),
+    [
+        (
+            {
+                "red_line": True,
+                "blocked": "write_locked",
+                "addition": True,
+                "machine_checked": True,
+            },
+            1,
+            "reject",
+            "red_line",
+        ),
+        (
+            {"blocked": "write_locked", "addition": True, "machine_checked": True},
+            2,
+            "needs_review",
+            "write_locked",
+        ),
+        ({"credibility": "conflicted"}, 2, "needs_review", "conflicted"),
+        ({"credibility": "stale"}, 2, "needs_review", "stale"),
+        ({"addition": True, "machine_checked": True}, 3, "auto", "validated_addition"),
+        ({"credibility": "inferred"}, 4, "manual", "inferred_edit"),
+        (
+            {
+                "credibility": "verified",
+                "machine_checked": True,
+                "assertions_preserved": True,
+                "behavior_unchanged": True,
+            },
+            5,
+            "auto",
+            "unchanged_behavior",
+        ),
+        (
+            {
+                "credibility": "verified",
+                "machine_checked": True,
+                "behavior_unchanged": True,
+            },
+            5,
+            "manual",
+            "unchanged_behavior",
+        ),
+        (
+            {
+                "credibility": "verified",
+                "machine_checked": True,
+                "assertions_preserved": True,
+                "behavior_assessed": True,
+            },
+            6,
+            "auto",
+            "changed_behavior",
+        ),
+        (
+            {
+                "credibility": "verified",
+                "machine_checked": True,
+                "assertions_preserved": True,
+            },
+            6,
+            "manual",
+            "changed_behavior",
+        ),
+        (
+            {"sql_rewrite": True, "machine_checked": True, "regression_passed": True},
+            7,
+            "auto",
+            "metric_regression",
+        ),
+        (
+            {"sql_rewrite": True, "machine_checked": True},
+            7,
+            "manual",
+            "metric_regression",
+        ),
+        ({"addition": True}, 8, "manual", "no_auto_rule"),
+    ],
+)
+def test_decision_table(facts, row, action, reason):
+    assert corrections.decide_auto_apply(**facts).as_dict() == {
+        "row": row,
+        "action": action,
+        "reason": reason,
+    }
+
+
+def test_concurrent_automatic_changes_conflict(approval, monkeypatch):
+    _approve_base_definition(approval)
+    root, requester, _ = approval
+    rendezvous = Barrier(2, timeout=15)
+    read_published = corrections._published_concepts
+
+    def published(project_id):
+        if not rendezvous.broken and not release.is_set():
+            rendezvous.wait()
+            release.set()
+        return read_published(project_id)
+
+    from threading import Event
+
+    release = Event()
+    monkeypatch.setattr(corrections, "_published_concepts", published)
+
+    def attempt(description):
+        try:
+            return propose(requester, entry={"description": description})
+        except HTTPException as exc:
+            assert exc.status_code == 409
+            assert exc.detail["code"] == "review_window_conflict"
+            return exc.detail
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = list(
+            executor.map(attempt, ["退款结果见资金流水", "退款结果见账单明细"])
+        )
+    [accepted] = [result for result in results if result.get("auto_applied")]
+    [conflict] = [result for result in results if result.get("code")]
+    with sessions()() as db:
+        row = db.get(CorrectionProposal, conflict["proposal_ids"][0])
+        assert row.status == "needs_review"
+        assert row.batch_id is None
+        assert row.commit_sha is None
+    assert git(root, "rev-parse", "HEAD").decode().strip() == accepted["commit_sha"]
+
+
+def test_review_window_begins_at_cutover(approval, monkeypatch):
+    from test_entity_incremental_build import (
+        _InMemoryGraph,
+        _InMemoryVectors,
+        _wire_stores,
+    )
+
+    root, requester, _ = approval
+    _approve_base_definition(approval)
+    with repository(root):
+        path = root / "model/datasets/shop/refunds.yaml"
+        path.parent.mkdir(parents=True)
+        path.write_text(
+            "table: {database: shop, name: refunds, comment: Refund facts}\nfields: []\n",
+            encoding="utf-8",
+        )
+        git(root, "add", "--", str(path.relative_to(root)))
+        git(root, "commit", "-m", "Add refunds table", author="tester")
+    created = propose(requester, entry={"description": "按退款到账判定"})
+    assert created["status"] == "auto_applied"
+    [submitted_revision] = created["gate_report"]["revisions"]
+    assert submitted_revision["section"] == "concepts"
+    assert submitted_revision["key"] == "completed_refund"
+    assert submitted_revision["generation"] is None
+    assert "auto_review" not in created["gate_report"]
+    auto_build.process_due_pending_builds(datetime.now(UTC) + timedelta(minutes=2))
+    with sessions().begin() as db:
+        build_id = db.get(CorrectionBatchBuild, created["batch_id"]).build_id
+        db.get(Build, build_id).status = "running"
+    store_settings = _wire_stores(
+        monkeypatch, root, _InMemoryGraph(), _InMemoryVectors()
+    )
+    knowledge.run_build(build_id)
+    with sessions()() as db:
+        build = db.get(Build, build_id)
+        assert build.status == "succeeded", build.error
+        generation = (
+            db.query(GenerationPointer).filter_by(project_id="default").one().generation
+        )
+        cutover = db.get(KnowledgeGeneration, generation).created_at
+        proposal = db.get(CorrectionProposal, created["id"])
+        report = corrections.ProposalView.model_validate(proposal).gate_report
+        assert report["auto_review_generation"] == generation
+        assert report["revisions"] == [{**submitted_revision, "generation": generation}]
+        review = report["auto_review"]
+        assert review["status"] == "pending_review"
+        assert review["write_locked"] is True
+        assert datetime.fromisoformat(
+            review["review_started_at"]
+        ) == datetime.fromisoformat(cutover)
+        assert datetime.fromisoformat(
+            review["review_deadline"]
+        ) - datetime.fromisoformat(cutover) == timedelta(days=7)
+    # The in-memory build stores materialize facts, but don't implement the
+    # concept catalog aggregation used by the proposal boundary.
+    store_settings["knowledge_generation"] = generation
+    monkeypatch.setattr(corrections, "_published_concepts", lambda _: {})
+    with pytest.raises(HTTPException) as conflict:
+        propose(requester, entry={"description": "同键更新"})
+    assert conflict.value.status_code == 409
+    with sessions().begin() as db:
+        proposal = db.get(CorrectionProposal, created["id"])
+        report = json.loads(proposal.gate_report)
+        report["auto_review"]["review_deadline"] = datetime.now(UTC).isoformat()
+        proposal.gate_report = json.dumps(report)
+    with sessions()() as db:
+        proposal = corrections.ProposalView.model_validate(
+            db.get(CorrectionProposal, created["id"])
+        )
+        assert proposal.gate_report["auto_review"]["status"] == "none"
+        assert not proposal.gate_report["auto_review"]["write_locked"]
+
+
+def test_failed_auto_write_releases_reserved_quota(approval, monkeypatch):
+    _, requester, _ = approval
+    set_limit(1)
+    with monkeypatch.context() as fault:
+
+        def fail_write(*args, **kwargs):
+            raise OSError("injected write failure")
+
+        fault.setattr(corrections, "write_override_document_locked", fail_write)
+        failed = propose(requester, "failed_refund")
+    assert failed["status"] == "needs_review"
+    assert failed["batch_id"] is None
+    assert failed["commit_sha"] is None
+    assert propose(requester, "successful_refund")["auto_applied"]
+    assert_manual(propose(requester, "over_quota"))
+
+
+def test_verified_alias_addition_uses_effective_behavior_assessment(approval):
+    _approve_base_definition(approval)
+    _, requester, _ = approval
+    created = propose(requester, entry={"synonyms": ["退款完成"]})
+    assert created["status"] == "auto_applied"
+    assert created["gate_report"]["auto_apply_decision"] == {
+        "row": 6,
+        "action": "auto",
+        "reason": "changed_behavior",
+    }
+
+
+def test_admission_blockers_pause_automatic_correction(approval):
+    root, requester, _ = approval
+    result = propose(
+        requester, extra_gate_report={"admission_blockers": ["empty_denominator"]}
+    )
+    assert result["status"] == "needs_review"
+    assert result["gate_report"]["auto_apply_decision"] == {
+        "row": 2,
+        "action": "needs_review",
+        "reason": "admission_blockers",
+    }
+    assert result["batch_id"] is None
+    assert not root.exists()
+
+
+def test_red_line_precedes_admission_and_candidate_evidence(approval):
+    from semantica_dataagent.app import app
+
+    _, requester, token = approval
+    metric = {
+        **METRIC["metrics"]["daily_refund"],
+        "filters": ["refunds.amount > 0"],
+    }
+    patch = {"version": 1, "metrics": {"daily_refund": metric}}
+    with bound(requester):
+        previous = corrections.propose_in_project(
+            "default",
+            "metric:daily_refund",
+            reason="限制退款范围",
+            structured_patch=patch,
+        )
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    response = client.post(f"/api/v1/corrections/{previous['id']}/approve")
+    assert response.status_code == 200, response.text
+    with bound(requester):
+        result = corrections.propose_in_project(
+            "default",
+            "metric:daily_refund",
+            reason="更新退款指标",
+            structured_patch=METRIC,
+            extra_gate_report={"admission_blockers": ["empty_denominator"]},
+        )
+    assert_manual(result)
+    assert result["gate_report"]["auto_apply_decision"] == {
+        "row": 1,
+        "action": "reject",
+        "reason": "red_line",
+    }
+
+
+@pytest.mark.parametrize("matching_candidate", [True, False])
+def test_metric_rewrite_requires_report_for_exact_candidate(
+    approval, matching_candidate
+):
+    from semantica_dataagent.app import app
+
+    root, requester, token = approval
+    with bound(requester):
+        previous = corrections.propose_in_project(
+            "default", "metric:daily_refund", reason="现行口径", structured_patch=METRIC
+        )
+    client = TestClient(app, headers={"Authorization": f"Bearer {token}"})
+    approved = client.post(f"/api/v1/corrections/{previous['id']}/approve")
+    assert approved.status_code == 200, approved.text
+    base, _ = load_overrides_file(root)
+    new_metric = {
+        **METRIC["metrics"]["daily_refund"],
+        "expression": "SUM(refunds.total)",
+    }
+    patch = normalize_structured_patch(
+        {"version": 1, "metrics": {"daily_refund": new_metric}}
+    )
+    candidate = "cand_refund_metric"
+    candidate_source = (
+        project_context.candidate_generations_dir("default") / candidate / "source"
+    )
+    with repository(candidate_source):
+        revisions = write_override_document_locked(
+            candidate_source,
+            patch if matching_candidate else normalize_structured_patch(METRIC),
+            owner="approval",
+            commit_message="Candidate metric definition",
+            replace=False,
+        )
+        commit_override_changes(
+            candidate_source,
+            revisions,
+            message="Candidate metric definition",
+            author="tester",
+        )
+    with sessions().begin() as db:
+        generation = corrections._published_generation(db, "default")
+        db.add(
+            KnowledgeGeneration(
+                name=candidate,
+                project_id="default",
+                build_id=0,
+                created_at=datetime.now(UTC).isoformat(),
+            )
+        )
+    assessment = {
+        "definition_digest": corrections._definition_digest(
+            generation, "", patch, base
+        ),
+        "patch_sha256": hashlib.sha256(
+            json.dumps(patch, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest(),
+        "machine_checked": True,
+        "constraints_preserved": True,
+        "paired_report": {
+            "release_gate": {
+                "passed": True,
+                "source": "candidate_double_read",
+                "blockers": [],
+            },
+            "evidence": {
+                "baseline_generation": generation,
+                "candidate_generation": candidate,
+            },
+            "metadata": {"project": "default"},
+        },
+    }
+    with bound(requester):
+        created = corrections.propose_in_project(
+            "default",
+            "metric:daily_refund",
+            reason="候选代回归验证计算变更",
+            structured_patch=patch,
+            extra_gate_report={"auto_apply_assessment": assessment},
+        )
+    assert created["gate_report"]["auto_apply_decision"] == {
+        "row": 7,
+        "action": "auto" if matching_candidate else "manual",
+        "reason": "metric_regression",
+    }
+    assert created["status"] == ("auto_applied" if matching_candidate else "pending")
+    assert "paired_report" not in created["gate_report"]["auto_apply_assessment"]
