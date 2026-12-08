@@ -243,9 +243,9 @@ function snapshotStatus(
     overall: missing.length > 0 ? "scanning" : "scanned",
     read_decision: {
       generation,
-      mode: null,
-      source_doc_readable: null,
-      reason: null,
+      mode: "hybrid",
+      source_doc_readable: true,
+      reason: "non_exclusive",
       category_state: null,
     },
     categories: [

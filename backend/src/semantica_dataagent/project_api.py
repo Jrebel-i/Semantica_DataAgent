@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import exists, func, or_, select, text
 
-from . import project_context, retrieval_history
+from . import migration_category_state, project_context, retrieval_history
 from .api_time import UtcDatetime
 from .auth import Requester, admin, current_requester
 from .db import (
@@ -681,7 +681,7 @@ def put_retrieval_settings(
     change = retrieval_history.prepare(scope, values)
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
-        record_retrieval_change(db, scope.project_id, change, requester)
+        record_retrieval_change(db, scope.project_id, change, requester, values)
         for key, value in values.items():
             project_context.write_project_setting_value(
                 db, scope.project_id, key, value or None
@@ -689,8 +689,12 @@ def put_retrieval_settings(
     return change.view or retrieval_history.view(scope)
 
 
-def record_retrieval_change(db, project_id, change, requester):
+def record_retrieval_change(db, project_id, change, requester, updates):
     _reverify_project_write_auth(db, requester.id, project_id, "project.settings")
+    try:
+        migration_category_state.check_structured_categories(db, project_id, updates)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     if change is not None:
         try:
             retrieval_history.record(db, change, requester)

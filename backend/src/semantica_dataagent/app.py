@@ -26,6 +26,7 @@ from . import (
     auto_build,
     change_impact_service,
     knowledge,
+    migration_category_state,
     project_context,
     rerank_config,
     upload_extraction,
@@ -65,6 +66,7 @@ from .permissions import (
     RELATIONSHIP_CARDINALITY_PERMISSION,
 )
 from .project_api import (
+    _reverify_project_write_auth,
     project_permission_scope,
     project_scope,
     record_retrieval_change,
@@ -544,6 +546,13 @@ async def retrieval_forbidden(
     )
 
 
+@app.exception_handler(migration_category_state.NoReadableGeneration)
+async def no_readable_generation(
+    _request: Request, exc: migration_category_state.NoReadableGeneration
+):
+    return JSONResponse(status_code=503, content={"code": str(exc), "detail": str(exc)})
+
+
 @app.get("/api/v1/settings")
 def get_settings(
     request: Request, requester: Annotated[Requester, Depends(current_requester)]
@@ -665,7 +674,9 @@ def put_settings(
         with sessions().begin() as db:
             if retrieval_updates:
                 db.execute(text("BEGIN IMMEDIATE"))
-                record_retrieval_change(db, scope.project_id, change, requester)
+                record_retrieval_change(
+                    db, scope.project_id, change, requester, body.values
+                )
             for key, value in body.values.items():
                 project_context.write_project_setting_value(
                     db,
@@ -862,7 +873,7 @@ def put_settings(
                 )
         if retrieval_updates:
             record_retrieval_change(
-                db, project_context.DEFAULT_PROJECT_ID, change, requester
+                db, project_context.DEFAULT_PROJECT_ID, change, requester, body.values
             )
         for key, value in body.values.items():
             if key in project_context.RETRIEVAL_SETTING_KEYS:
@@ -1130,9 +1141,13 @@ def switch_generation(
     scope: Annotated[
         ProjectContext, Depends(project_permission_scope("knowledge.publish"))
     ],
+    requester: Annotated[Requester, Depends(current_requester)],
 ):
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
+        _reverify_project_write_auth(
+            db, requester.id, scope.project_id, "knowledge.publish"
+        )
         row = db.get(KnowledgeGeneration, name)
         if row is None:
             raise HTTPException(status_code=404, detail="Generation not found")
@@ -1146,6 +1161,15 @@ def switch_generation(
             raise HTTPException(
                 status_code=409, detail="Generation has no successful build"
             )
+        states = migration_category_state.category_states(db, scope.project_id)
+        exclusive = bool(migration_category_state.managed_categories(states))
+        if not migration_category_state.eligible(
+            db, scope.project_id, name, exclusive=exclusive
+        ) or (
+            exclusive
+            and not migration_category_state.all_admitted(db, scope, name, states)
+        ):
+            raise HTTPException(409, "Generation is not eligible for this project")
         pointer = generation_pointer(db, scope.project_id)
         if pointer is None:
             db.add(GenerationPointer(project_id=scope.project_id, generation=name))
@@ -1996,23 +2020,23 @@ class MCPAuthentication:
                         status_code=422,
                     )(scope, receive, send)
                     return
-                with bind_mcp_context(
-                    requester,
-                    project_id=project_id,
-                    project_error=project_error,
-                    project_error_status=project_error_status,
-                    suppress_trajectory=True,
-                    evaluation_read_only=True,
-                    allowed_tools=effective_tools,
-                    evaluation_mode=evaluation_mode,
+                with (
+                    bind_mcp_context(
+                        requester,
+                        project_id=project_id,
+                        project_error=project_error,
+                        project_error_status=project_error_status,
+                        suppress_trajectory=True,
+                        evaluation_read_only=True,
+                        allowed_tools=effective_tools,
+                        evaluation_mode=evaluation_mode,
+                    ),
+                    project_context.bind_evaluation_read(
+                        requester.project_id,
+                        bound_generation if project_error is None else None,
+                    ),
                 ):
-                    if bound_generation and project_error is None:
-                        with project_context.bind_generation(
-                            requester.project_id, bound_generation
-                        ):
-                            await self.inner.state.mcp_app(scope, receive, send)
-                    else:
-                        await self.inner.state.mcp_app(scope, receive, send)
+                    await self.inner.state.mcp_app(scope, receive, send)
                 return
 
             eval_binding = resolve_eval_binding(
@@ -2020,20 +2044,19 @@ class MCPAuthentication:
             )
             if eval_binding is not None:
                 bound_project, bound_generation = eval_binding
-                with bind_mcp_context(
-                    requester,
-                    request.headers.get(CONVERSATION_HEADER),
-                    request.headers.get(TURN_HEADER),
-                    project_id=bound_project,
-                    suppress_trajectory=True,
+                with (
+                    bind_mcp_context(
+                        requester,
+                        request.headers.get(CONVERSATION_HEADER),
+                        request.headers.get(TURN_HEADER),
+                        project_id=bound_project,
+                        suppress_trajectory=True,
+                    ),
+                    project_context.bind_evaluation_read(
+                        bound_project, bound_generation
+                    ),
                 ):
-                    if bound_generation:
-                        with project_context.bind_generation(
-                            bound_project, bound_generation
-                        ):
-                            await self.inner.state.mcp_app(scope, receive, send)
-                    else:
-                        await self.inner.state.mcp_app(scope, receive, send)
+                    await self.inner.state.mcp_app(scope, receive, send)
                 return
 
             query_project = request.query_params.get(PROJECT_QUERY)

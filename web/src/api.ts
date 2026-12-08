@@ -1448,6 +1448,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/migrations/{snapshot_id}/adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Adopt Category */
+        post: operations["adopt_category_api_v1_migrations__snapshot_id__adopt_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/migrations/{snapshot_id}/obligations": {
         parameters: {
             query?: never;
@@ -3070,6 +3087,24 @@ export interface components {
              * @enum {string}
              */
             status: "active" | "disabled";
+        };
+        /** AdoptCategory */
+        AdoptCategory: {
+            /** Category */
+            category: string;
+        };
+        /** AdoptedCategory */
+        AdoptedCategory: {
+            /** Category */
+            category: string;
+            /** Generation */
+            generation: string;
+            /**
+             * State
+             * @default adopted
+             * @constant
+             */
+            state: "adopted";
         };
         /** AgentModelPair */
         AgentModelPair: {
@@ -5939,7 +5974,7 @@ export interface components {
             overall: "frozen" | "scanning" | "scanned" | "admitted" | "abandoned" | "superseded";
             /** Parent Snapshot */
             parent_snapshot: string | null;
-            read_decision: components["schemas"]["ReadDecisionPlaceholder"];
+            read_decision: components["schemas"]["ReadDecisionView"];
             /** Run Id */
             run_id: string;
             /** Snapshot Hash */
@@ -6928,18 +6963,18 @@ export interface components {
             plan_bindings: components["schemas"]["ProvenanceBinding"][];
             query: components["schemas"]["ProvenanceQuery"];
         };
-        /** ReadDecisionPlaceholder */
-        ReadDecisionPlaceholder: {
+        /** ReadDecisionView */
+        ReadDecisionView: {
             /** Category State */
-            category_state?: null;
+            category_state: ("pending" | "adopted" | "degraded") | null;
             /** Generation */
-            generation: string;
+            generation: string | null;
             /** Mode */
-            mode?: null;
+            mode: ("docs" | "hybrid" | "structured") | "unavailable";
             /** Reason */
-            reason?: null;
+            reason: string;
             /** Source Doc Readable */
-            source_doc_readable?: null;
+            source_doc_readable: boolean;
         };
         /** RecoveryResult */
         RecoveryResult: {
@@ -11314,6 +11349,41 @@ export interface operations {
             };
         };
     };
+    adopt_category_api_v1_migrations__snapshot_id__adopt_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdoptCategory"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdoptedCategory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     list_obligations_api_v1_migrations__snapshot_id__obligations_get: {
         parameters: {
             query?: never;
@@ -11431,7 +11501,9 @@ export interface operations {
     };
     migration_status_api_v1_migrations__snapshot_id__status_get: {
         parameters: {
-            query?: never;
+            query?: {
+                category?: string | null;
+            };
             header?: never;
             path: {
                 snapshot_id: string;

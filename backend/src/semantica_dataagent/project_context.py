@@ -25,7 +25,7 @@ import shutil
 import time
 import uuid
 from collections.abc import Iterable, Mapping
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
@@ -641,6 +641,7 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
 
 
 RetrievalMode = Literal["docs", "hybrid", "structured"]
+ReadPurpose = Literal["runtime", "evaluation"]
 RETRIEVAL_MODES = get_args(RetrievalMode)
 RETRIEVAL_MODE_KEY = "knowledge_retrieval_mode"
 STRUCTURED_CATEGORIES_KEY = "structured_categories"
@@ -729,9 +730,19 @@ def evidence_token(
     section_ref: str,
     *,
     expires: int | None = None,
-) -> str:
+    purpose: ReadPurpose | None = None,
+) -> str | None:
+    # V1 has no purpose claim. Evaluation signing waits for the V2 contract.
+    if (purpose or read_purpose(project.project_id)) == "evaluation":
+        return None
     if expires is None:
         expires = int(time.time()) + EVIDENCE_TTL_SECONDS
+    return _sign_evidence(project, subject, doc_ref, section_ref, expires)
+
+
+def _sign_evidence(
+    project: ProjectContext, subject: str, doc_ref: str, section_ref: str, expires: int
+) -> str:
     configured_key = os.environ.get("DATAAGENT_ENCRYPTION_KEY")
     root_key = configured_key.encode() if configured_key else _evidence_fallback_key
     key = hmac.digest(
@@ -773,7 +784,7 @@ def valid_evidence_token(
         return False
     expires = int(expiry)
     return int(time.time()) < expires and hmac.compare_digest(
-        token, evidence_token(project, subject, doc_ref, section_ref, expires=expires)
+        token, _sign_evidence(project, subject, doc_ref, section_ref, expires)
     )
 
 
@@ -820,6 +831,29 @@ _GENERATION_PATTERN = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
 _bound_generations: ContextVar[dict[str, str] | None] = ContextVar(
     "project_bound_generations", default=None
 )
+_evaluation_project: ContextVar[str | None] = ContextVar(
+    "evaluation_read_project", default=None
+)
+
+
+def read_purpose(project_id: str) -> ReadPurpose:
+    return "evaluation" if _evaluation_project.get() == project_id else "runtime"
+
+
+@contextmanager
+def bind_evaluation_read(project_id: str, generation: str | None = None):
+    """Mark a read after the entry point has verified evaluation credentials."""
+    token = _evaluation_project.set(project_id)
+    try:
+        with bind_generation(project_id, generation) if generation else nullcontext():
+            yield
+    finally:
+        _evaluation_project.reset(token)
+
+
+def read_generation(project_id: str, pointer: str | None) -> str | None:
+    bound = bound_generation(project_id)
+    return bound if bound is not None else pointer
 
 
 def bound_generation(project_id: str) -> str | None:
@@ -1000,7 +1034,13 @@ class ProjectContext:
         return assess(self)
 
     @property
+    def migration_exclusive(self) -> bool:
+        return bool(self._values.get("_migration_exclusive"))
+
+    @property
     def active_structured_categories(self) -> frozenset[str]:
+        if self.migration_exclusive:
+            return frozenset()
         if evaluation_search_mode(self.project_id, None) is not None:
             return frozenset()
         if self.configured_retrieval_mode != "structured":
@@ -1009,6 +1049,8 @@ class ProjectContext:
 
     @property
     def retrieval_mode(self) -> RetrievalMode:
+        if self.migration_exclusive:
+            return "hybrid"
         sample = evaluation_search_mode(self.project_id, None)
         if sample is not None:
             return sample
@@ -1020,6 +1062,8 @@ class ProjectContext:
     def search_mode_before_gate(self, requested: RetrievalMode | None) -> RetrievalMode:
         """Resolve request mode for cursor routing, which only distinguishes docs."""
         configured = self.configured_retrieval_mode
+        if self.migration_exclusive:
+            return "hybrid" if configured == "structured" else configured
         sample = evaluation_search_mode(self.project_id, requested)
         if sample is not None and (
             configured == "hybrid"
@@ -1199,6 +1243,8 @@ def current_project(
     conversation: Any = None,
 ) -> ProjectContext:
     """Load the resolved project's values and metadata."""
+    from .migration_category_state import category_states, managed_categories
+
     resolved = resolve_project_id(
         project_id, request=request, token=token, conversation=conversation
     )
@@ -1207,7 +1253,10 @@ def current_project(
         if project is None:
             raise ProjectNotFound(resolved)
         values = _read_settings(db, resolved)
-    generation = bound_generation(resolved)
+        values["_migration_exclusive"] = bool(
+            managed_categories(category_states(db, resolved))
+        )
+    generation = read_generation(resolved, values.get(GENERATION_KEY))
     if generation is not None:
         values[GENERATION_KEY] = generation
     values = normalize_values(values)

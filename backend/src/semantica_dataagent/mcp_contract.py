@@ -213,7 +213,16 @@ def classify_error(exc):
             exc.next_action or "Retry the call, reusing conversation_id when present",
             **exc.details,
         )
+    from .migration_category_state import NO_READABLE_GENERATION, NoReadableGeneration
     from .project_context import RetrievalForbidden
+
+    if isinstance(exc, NoReadableGeneration):
+        return error(
+            NO_READABLE_GENERATION,
+            "No readable generation",
+            True,
+            "Restore a readable project generation and retry",
+        )
 
     if isinstance(exc, RetrievalForbidden):
         return error(

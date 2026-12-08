@@ -623,6 +623,45 @@
         "title": "AdminUserView",
         "type": "object"
       },
+      "AdoptCategory": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "minLength": 1,
+            "title": "Category",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category"
+        ],
+        "title": "AdoptCategory",
+        "type": "object"
+      },
+      "AdoptedCategory": {
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "state": {
+            "const": "adopted",
+            "default": "adopted",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "generation"
+        ],
+        "title": "AdoptedCategory",
+        "type": "object"
+      },
       "AgentModelPair": {
         "properties": {
           "model": {
@@ -9258,7 +9297,7 @@
             "title": "Parent Snapshot"
           },
           "read_decision": {
-            "$ref": "#/components/schemas/ReadDecisionPlaceholder"
+            "$ref": "#/components/schemas/ReadDecisionView"
           },
           "run_id": {
             "title": "Run Id",
@@ -12202,33 +12241,69 @@
         "title": "QueryProvenance",
         "type": "object"
       },
-      "ReadDecisionPlaceholder": {
+      "ReadDecisionView": {
         "properties": {
           "category_state": {
-            "title": "Category State",
-            "type": "null"
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "adopted",
+                  "degraded"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category State"
           },
           "generation": {
-            "title": "Generation",
-            "type": "string"
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
           },
           "mode": {
-            "title": "Mode",
-            "type": "null"
+            "anyOf": [
+              {
+                "enum": [
+                  "docs",
+                  "hybrid",
+                  "structured"
+                ],
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "type": "string"
+              }
+            ],
+            "title": "Mode"
           },
           "reason": {
             "title": "Reason",
-            "type": "null"
+            "type": "string"
           },
           "source_doc_readable": {
             "title": "Source Doc Readable",
-            "type": "null"
+            "type": "boolean"
           }
         },
         "required": [
-          "generation"
+          "generation",
+          "mode",
+          "source_doc_readable",
+          "reason",
+          "category_state"
         ],
-        "title": "ReadDecisionPlaceholder",
+        "title": "ReadDecisionView",
         "type": "object"
       },
       "RecoveryResult": {
@@ -20756,6 +20831,60 @@
         "summary": "Reopen Adjudication"
       }
     },
+    "/api/v1/migrations/{snapshot_id}/adopt": {
+      "post": {
+        "operationId": "adopt_category_api_v1_migrations__snapshot_id__adopt_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdoptCategory"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdoptedCategory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Adopt Category"
+      }
+    },
     "/api/v1/migrations/{snapshot_id}/obligations": {
       "get": {
         "operationId": "list_obligations_api_v1_migrations__snapshot_id__obligations_get",
@@ -20930,6 +21059,22 @@
             "schema": {
               "title": "Snapshot Id",
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
             }
           }
         ],
