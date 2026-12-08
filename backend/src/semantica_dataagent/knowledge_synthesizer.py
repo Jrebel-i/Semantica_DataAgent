@@ -1621,9 +1621,16 @@ def _build_single_candidate(
         else None
     )
     category = str((document or {}).get("category") or "")
-    if not category and new_doc_path:
+    new_document_target = new_doc_path or (
+        raw_target if raw_target.startswith("document:") and document is None else ""
+    )
+    if explicit_generated or (
+        explicit_target and not explicit_target.startswith("document:")
+    ):
+        new_document_target = ""
+    if not category and new_document_target:
         try:
-            rel_path = _normalize_new_doc_target(new_doc_path, md_root)
+            rel_path = _normalize_new_doc_target(new_document_target, md_root)
         except ValueError:
             pass
         else:
@@ -1631,34 +1638,31 @@ def _build_single_candidate(
     structured_for_document = False
     if (
         source_type in {"manual", "evolution"}
-        and (document or new_doc_path)
+        and (document or new_document_target)
         and category
         and category.lower() not in {"faq", "faqs"}
+        and isinstance(raw_structured, Mapping)
+        and _migration_category_state(project_id, category) in {"adopted", "degraded"}
     ):
-        if _migration_category_state(project_id, category) in {"adopted", "degraded"}:
-            if isinstance(raw_structured, Mapping):
-                try:
-                    normalized = normalize_structured_patch(dict(raw_structured))
-                except ValueError:
-                    pass
-                else:
-                    structured_for_document = bool(
-                        any(
-                            normalized[key]
-                            for key in ("relationships", "metrics", "concepts")
-                        )
-                        and not any(normalized[key] for key in ("tables", "fields"))
-                    )
-                    if structured_for_document:
-                        structured_target = _derive_override_target(normalized) or ""
-                        structured_for_document = run_l1_gate(
-                            target=structured_target,
-                            patch=dump_overrides_yaml(normalized),
-                            reason=reason,
-                            structured_patch=normalized,
-                            target_kind="override",
-                            project_id=project_id,
-                        ).passed
+        try:
+            normalized = normalize_structured_patch(dict(raw_structured))
+        except ValueError:
+            pass
+        else:
+            structured_for_document = bool(
+                any(normalized[key] for key in ("relationships", "metrics", "concepts"))
+                and not any(normalized[key] for key in ("tables", "fields"))
+            )
+            if structured_for_document:
+                structured_target = _derive_override_target(normalized) or ""
+                structured_for_document = run_l1_gate(
+                    target=structured_target,
+                    patch=dump_overrides_yaml(normalized),
+                    reason=reason,
+                    structured_patch=normalized,
+                    target_kind="override",
+                    project_id=project_id,
+                ).passed
 
     if structured_for_document and proj_type != "document":
         route = "override"
@@ -1667,6 +1671,9 @@ def _build_single_candidate(
     elif document and not explicit_generated and source_type in {"manual", "evolution"}:
         route = "existing_document"
         raw_target = str(document["ref"])
+    elif new_document_target and source_type in {"manual", "evolution"}:
+        route = "new_document"
+        raw_target = new_document_target
     elif explicit_target and explicit_generated:
         route = "override"
         raw_target = explicit_target

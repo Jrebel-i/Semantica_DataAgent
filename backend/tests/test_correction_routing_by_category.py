@@ -144,3 +144,38 @@ def test_routed_candidate_is_submitted_and_approved(client, tmp_path, monkeypatc
     assert approved.json()["status"] == "approved"
     overrides, _ = load_overrides_file(root)
     assert overrides["concepts"]["gmv"]["description"] == "金额合计"
+
+
+@pytest.mark.parametrize(
+    "state,expected", [("pending", "document"), ("adopted", "override")]
+)
+def test_new_document_target_uses_its_path_category(
+    tmp_path, monkeypatch, state, expected
+):
+    from semantica_dataagent import knowledge_synthesizer as synth
+    from semantica_dataagent.db import ProjectSetting, sessions
+
+    _setup_env(tmp_path, monkeypatch)
+    _seed_project("routing", source_dir=tmp_path / "source")
+    _mock_warehouse_graph(monkeypatch, [], [])
+    with sessions().begin() as db:
+        db.add(
+            ProjectSetting(
+                project_id="routing",
+                key="migration_category_state",
+                value=json.dumps({"metrics": {"state": state}}),
+            )
+        )
+    candidate = synth.synthesize_knowledge(
+        project_id="routing",
+        source_type="manual",
+        description="新口径",
+        target="document:knowledge/metrics/gmv.md",
+        llm_fn=lambda _: {
+            "route": "override",
+            "patch": "# GMV\n金额合计\n",
+            "reason": "新增口径",
+            "structured_patch": {"version": 1, "concepts": {"gmv": {"name": "GMV"}}},
+        },
+    )
+    assert candidate.target_kind == expected
