@@ -523,6 +523,20 @@ def test_storage_constructors_wrap_unreachable_services(unavailable_port):
     assert milvus_failure.value.__cause__ is not None
 
 
+@pytest.fixture
+def readable_describe(monkeypatch):
+    from semantica_dataagent import migration_category_state as lifecycle
+
+    monkeypatch.setattr(
+        lifecycle,
+        "read_policy",
+        lambda project, category: lifecycle.ReadDecision(
+            project.generation, "hybrid", True, "non_exclusive", None
+        ),
+    )
+
+
+@pytest.mark.usefixtures("readable_describe")
 def test_neo4j_connect_failure_is_unavailable_through_registered_tool(
     unavailable_port, monkeypatch
 ):
@@ -542,6 +556,7 @@ def test_neo4j_connect_failure_is_unavailable_through_registered_tool(
     assert "private" not in json.dumps(result.model_dump())
 
 
+@pytest.mark.usefixtures("readable_describe")
 def test_neo4j_query_disconnect_is_unavailable_through_registered_tool(monkeypatch):
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp
@@ -572,6 +587,7 @@ def test_neo4j_query_disconnect_is_unavailable_through_registered_tool(monkeypat
     assert caught.value.__cause__ is not None
 
 
+@pytest.mark.usefixtures("readable_describe")
 def test_neo4j_query_error_with_live_connection_is_internal_error(monkeypatch):
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp

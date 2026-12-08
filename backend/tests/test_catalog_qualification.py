@@ -220,6 +220,7 @@ def test_knowledge_summary_preserves_catalog(monkeypatch):
     )
     monkeypatch.setattr(knowledge, "read_graph", lambda values: object())
     monkeypatch.setattr(knowledge, "execute", lambda store, query, parameters: [row])
+    _readable_describe_policy(monkeypatch)
 
     summary = knowledge.describe(summary=True)
 
@@ -382,6 +383,18 @@ class _DescribeCalls(list):
     project_ids: list
 
 
+def _readable_describe_policy(monkeypatch):
+    from semantica_dataagent import migration_category_state as lifecycle
+
+    monkeypatch.setattr(
+        lifecycle,
+        "read_policy",
+        lambda project, category: lifecycle.ReadDecision(
+            project.generation, "hybrid", True, "non_exclusive", None
+        ),
+    )
+
+
 def _describe_graph(monkeypatch, tables):
     """Fake the graph query shape, filtering by the parameters it receives."""
     from semantica_dataagent import knowledge
@@ -437,6 +450,7 @@ def _describe_graph(monkeypatch, tables):
     monkeypatch.setattr(knowledge, "_project_settings", project_settings)
     monkeypatch.setattr(knowledge, "read_graph", lambda values: object())
     monkeypatch.setattr(knowledge, "execute", execute)
+    _readable_describe_policy(monkeypatch)
     return calls
 
 
