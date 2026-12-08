@@ -8,6 +8,11 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from semantica_dataagent.relationship_identity import relationship_ref
+
+ORDERS_USER_REF = relationship_ref(
+    (None, "shop", "orders"), (None, "shop", "users"), [("user_id", "id")]
+)
 
 
 def _configure(tmp_path: Path, monkeypatch) -> str:
@@ -229,8 +234,8 @@ def test_correction_draft_routing_preview_and_guardrails(tmp_path: Path, monkeyp
         },
     }
     relates_edges = {
-        "relationship:shop.orders:shop.users:fk_orders_user": {
-            "ref": "relationship:shop.orders:shop.users:fk_orders_user",
+        ORDERS_USER_REF: {
+            "ref": ORDERS_USER_REF,
             "name": "fk_orders_user",
             "from_database": "shop",
             "from_table": "orders",
@@ -299,7 +304,7 @@ def test_correction_draft_routing_preview_and_guardrails(tmp_path: Path, monkeyp
             }
         return {
             "route": "override",
-            "target": "relationship:shop.orders:shop.users:fk_orders_user",
+            "target": ORDERS_USER_REF,
             "reason": "补充外键关联过滤说明",
             "structured_patch": {
                 "version": 1,
@@ -451,14 +456,14 @@ def test_correction_draft_routing_preview_and_guardrails(tmp_path: Path, monkeyp
             headers=member_headers,
             json={
                 "project": project.id,
-                "target": "relationship:shop.orders:shop.users:fk_orders_user",
+                "target": ORDERS_USER_REF,
                 "category": "relationship",
                 "description": "补充说明：关联时仅使用未注销用户。",
             },
         )
         assert rel_draft.status_code == 200, rel_draft.text
         r_body = rel_draft.json()
-        assert r_body["target"] == "relationship:shop.orders:shop.users:fk_orders_user"
+        assert r_body["target"] == ORDERS_USER_REF
         assert r_body["target_kind"] == "override"
         assert r_body["resolved_path"] == "model/overrides"
         assert "relationships" in r_body["structured_patch"]

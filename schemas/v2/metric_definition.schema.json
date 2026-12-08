@@ -160,8 +160,9 @@
           "type": "array",
           "items": {
             "type": "string",
-            "description": "A relationship ref, including long refs bounded by the graph index limit.",
+            "description": "Warehouse JOIN reference. Historical revisions may contain pre-identity references.",
             "anyOf": [
+              { "pattern": "^relationship:[0-9a-f]{64}$" },
               { "pattern": "^relationship:[^:\\s]+:[^:\\s]+:[^:\\s]+$" },
               {
                 "minLength": 2048,

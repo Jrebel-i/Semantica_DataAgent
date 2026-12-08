@@ -6,6 +6,7 @@ from contextlib import closing
 
 import pytest
 from semantica_dataagent.fk_probing import FkCandidate, build_inclusion_probe_sql
+from semantica_dataagent.relationship_identity import relationship_ref
 from test_plan_gate import ITEMS, ORDERS_TABLE, _plan
 from test_plan_gate import client as query_client
 from test_plan_gate import published as published_query
@@ -14,7 +15,9 @@ client = query_client
 published = published_query
 
 PATH = "/api/v1/relationships/cardinality"
-REF = "relationship:shop.orders:shop.items:line_items"
+REF = relationship_ref(
+    (None, "shop", "orders"), (None, "shop", "items"), [("id", "order_id")]
+)
 JOIN = "SELECT SUM(o.total) FROM shop.orders o JOIN shop.items i ON o.id = i.order_id"
 
 

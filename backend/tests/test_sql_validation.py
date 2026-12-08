@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
-
+from semantica_dataagent.relationship_identity import relationship_ref
 from semantica_dataagent.sql_validation import Snapshot, check_sql, join_path
 
 
@@ -329,6 +329,16 @@ def test_key_frequency_threshold_in_small_and_large_generations():
         assert generic["joins"][0]["status"] == "unsupported"
 
 
+ORDERS_CUSTOMER_REF = relationship_ref(
+    ("hive", "shop", "orders"), ("hive", "shop", "customers"), [("customer_id", "id")]
+)
+ITEMS_ORDER_REF = relationship_ref(
+    ("hive", "shop", "order_items"),
+    ("hive", "shop", "orders"),
+    [("tenant_id", "tenant_id"), ("order_id", "id")],
+)
+
+
 def _catalog_relationship_snapshot():
     tables = [
         {
@@ -368,7 +378,7 @@ def _catalog_relationship_snapshot():
     relationships = [
         {
             "name": "orders_customer",
-            "ref": "relationship:hive.shop.orders:hive.shop.customers:orders_customer",
+            "ref": ORDERS_CUSTOMER_REF,
             "from_table": "hive.shop.orders",
             "to_table": "hive.shop.customers",
             "from_columns": ["customer_id"],
@@ -376,7 +386,7 @@ def _catalog_relationship_snapshot():
         },
         {
             "name": "items_order",
-            "ref": "relationship:hive.shop.order_items:hive.shop.orders:items_order",
+            "ref": ITEMS_ORDER_REF,
             "from_table": "hive.shop.order_items",
             "to_table": "hive.shop.orders",
             "from_columns": ["tenant_id", "order_id"],
@@ -403,7 +413,7 @@ def test_find_join_path_uses_relationships_as_strong_evidence_with_column_pairs(
             "type": "relationship",
             "strength": "strong",
             "name": "orders_customer",
-            "ref": "relationship:hive.shop.orders:hive.shop.customers:orders_customer",
+            "ref": ORDERS_CUSTOMER_REF,
             "from_columns": ["customer_id"],
             "to_columns": ["id"],
         }
@@ -479,7 +489,7 @@ def test_load_snapshot_reads_relates_to_edges(monkeypatch):
                 {
                     "relationship": {
                         "name": "orders_customer",
-                        "ref": "relationship:hive.shop.orders:hive.shop.customers:orders_customer",
+                        "ref": ORDERS_CUSTOMER_REF,
                         "from_table": "hive.shop.orders",
                         "to_table": "hive.shop.customers",
                         "from_columns": ["customer_id"],
@@ -518,7 +528,7 @@ def test_check_sql_supports_single_and_composite_relationships_with_catalog():
             "type": "relationship",
             "strength": "strong",
             "name": "orders_customer",
-            "ref": "relationship:hive.shop.orders:hive.shop.customers:orders_customer",
+            "ref": ORDERS_CUSTOMER_REF,
             "from_columns": ["customer_id"],
             "to_columns": ["id"],
         }
@@ -553,7 +563,7 @@ def test_check_sql_supports_single_and_composite_relationships_with_catalog():
         "type": "relationship",
         "strength": "strong",
         "name": "items_order",
-        "ref": "relationship:hive.shop.order_items:hive.shop.orders:items_order",
+        "ref": ITEMS_ORDER_REF,
         "from_columns": ["tenant_id", "order_id"],
         "to_columns": ["tenant_id", "id"],
     } in composite_ok["joins"][0]["evidence"]
@@ -624,7 +634,11 @@ def test_check_sql_distinguishes_multiple_relationships_between_same_tables():
     rels = [
         {
             "name": "billing",
-            "ref": "relationship:shop.orders:shop.addresses:billing",
+            "ref": relationship_ref(
+                (None, "shop", "orders"),
+                (None, "shop", "addresses"),
+                [("billing_id", "id")],
+            ),
             "from_table": "shop.orders",
             "to_table": "shop.addresses",
             "from_columns": ["billing_id"],
@@ -632,7 +646,11 @@ def test_check_sql_distinguishes_multiple_relationships_between_same_tables():
         },
         {
             "name": "shipping",
-            "ref": "relationship:shop.orders:shop.addresses:shipping",
+            "ref": relationship_ref(
+                (None, "shop", "orders"),
+                (None, "shop", "addresses"),
+                [("shipping_id", "id")],
+            ),
             "from_table": "shop.orders",
             "to_table": "shop.addresses",
             "from_columns": ["shipping_id"],

@@ -3,8 +3,6 @@
 import json
 
 import pytest
-from test_concept_stage import GENERATION, RecordingStorage
-
 from semantica_dataagent import knowledge, ossie_export, project_context
 from semantica_dataagent.canonical import Record
 from semantica_dataagent.concept_api import _metric_grain
@@ -14,14 +12,18 @@ from semantica_dataagent.ossie_source import (
     SEMANTICA_VENDOR_NAME,
     OssieAdapter,
 )
+from semantica_dataagent.relationship_identity import relationship_ref
 from semantica_dataagent.semantic_overrides import metric_definition_version
+from test_concept_stage import GENERATION, RecordingStorage
 
 SHOP = "field:dw.orders.shop_id"
 AMOUNT = "field:dw.orders.amount"
 STATUS = "field:dw.orders.status"
 PAID = "field:dw.orders.paid_at"
 TABLE = "table:dw.orders"
-REL = "relationship:dw.orders:dw.shop:shop"
+REL = relationship_ref(
+    (None, "dw", "orders"), (None, "dw", "shop"), [("shop_id", "id")]
+)
 GRAIN = {
     "entity_keys": [SHOP, STATUS],
     "time": {"field_ref": PAID, "unit": "day", "timezone": "Asia/Shanghai"},

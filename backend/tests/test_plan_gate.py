@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from threading import Barrier
 
 import pytest
+from semantica_dataagent.relationship_identity import relationship_ref
 from semantica_dataagent.app import app  # noqa: F401
 from semantica_dataagent import knowledge, plan_gate, query_api
 from semantica_dataagent.db import (
@@ -313,7 +314,9 @@ def test_grain_entity_and_time_dimensions(client, published):
 )
 def test_relationship_cardinality_and_pre_dedup(client, published, cardinality, code):
     metrics, relationships, _ = published
-    ref = "relationship:shop.orders:shop.items:line_items"
+    ref = relationship_ref(
+        (None, "shop", "orders"), (None, "shop", "items"), [("id", "order_id")]
+    )
     metrics[0]["dependencies_json"] = json.dumps(
         {"table_refs": [ORDERS_TABLE["ref"]], "relationship_refs": [ref]}
     )
@@ -447,13 +450,21 @@ def test_inference_requires_the_same_aggregate_formula(client, published):
 
 def test_alternate_join_key_cannot_bypass_declared_cardinality(client, published):
     metrics, edges, _ = published
-    declared = "relationship:shop.orders:shop.items:declared_join"
+    declared = relationship_ref(
+        (None, "shop", "orders"), (None, "shop", "items"), [("id", "order_id")]
+    )
     metrics[0]["dependencies_json"] = json.dumps(
         {"table_refs": [ORDERS_TABLE["ref"]], "relationship_refs": [declared]}
     )
     for ref, cardinality, column in [
         (declared, "unknown", "order_id"),
-        ("relationship:shop.orders:shop.items:alternate_join", "one_to_one", "price"),
+        (
+            relationship_ref(
+                (None, "shop", "orders"), (None, "shop", "items"), [("id", "price")]
+            ),
+            "one_to_one",
+            "price",
+        ),
     ]:
         edges.append(
             {
@@ -483,7 +494,9 @@ def test_declared_relationship_missing_from_published_joins_has_recovery_guidanc
     client, published
 ):
     metrics, _, _ = published
-    declared = "relationship:shop.orders:shop.items:missing_join"
+    declared = relationship_ref(
+        (None, "shop", "orders"), (None, "shop", "items"), [("id", "missing")]
+    )
     metrics[0]["dependencies_json"] = json.dumps(
         {"table_refs": [ORDERS_TABLE["ref"]], "relationship_refs": [declared]}
     )
@@ -531,7 +544,11 @@ def test_physical_many_to_one_does_not_imply_derived_join_key_uniqueness(
                     "left_ref": left["ref"],
                     "right_ref": right["ref"],
                     "relationship": {
-                        "ref": f"relationship:shop.{left['name']}:shop.{right['name']}:test",
+                        "ref": relationship_ref(
+                            (None, "shop", left["name"]),
+                            (None, "shop", right["name"]),
+                            [(left_column, right_column)],
+                        ),
                         "cardinality": cardinality,
                         "from_columns": [left_column],
                         "to_columns": [right_column],

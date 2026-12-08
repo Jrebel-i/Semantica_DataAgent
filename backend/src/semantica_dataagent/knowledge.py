@@ -844,16 +844,7 @@ def validate_records(records):
                 raise ValueError(
                     f"Relationship {data['name']} has mismatched column counts"
                 )
-            key = (
-                "relationship",
-                data.get("from_catalog") or "",
-                data["from_database"],
-                data["from_table"],
-                data.get("to_catalog") or "",
-                data["to_database"],
-                data["to_table"],
-                data["name"],
-            )
+            key = (record.kind, reference(record.kind, data))
         elif record.kind in fields:
             prefix = (
                 (data.get("catalog") or "",)
@@ -874,6 +865,17 @@ def validate_records(records):
                 f"{_record_provenance_label(prev)} vs {_record_provenance_label(record)}"
             )
         seen[key] = record
+
+    for record in seen.values():
+        if record.kind != "metric_definition":
+            continue
+        dependencies = record.data.get("dependencies", {})
+        for ref in dependencies.get("relationship_refs", ()):
+            if ("relationship", ref) not in seen:
+                raise ValueError(
+                    f"{_record_provenance_label(record)}: "
+                    f"metric {record.data['ref']} has dangling relationship {ref!r}"
+                )
 
 
 def settings(project_id=None):
