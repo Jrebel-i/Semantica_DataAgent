@@ -235,8 +235,12 @@ def latest_observations(units, watermarks):
 
 
 def observation_is_expressed(observation):
-    return observation["disposition"] == "expressed" and (
-        observation.get("review", {}).get("conclusion") not in ("rejected", "withdrawn")
+    review = observation["evidence"].get("migration_review", {})
+    return observation["disposition"] == "expressed" and review.get(
+        "conclusion"
+    ) not in (
+        "rejected",
+        "withdrawn",
     )
 
 

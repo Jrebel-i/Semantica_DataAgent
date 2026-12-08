@@ -582,7 +582,16 @@ def test_empty_manifest_scans_without_model_call(scan_api):
 
 
 def test_review_uses_only_published_noop_and_keeps_ruling_on_rescan(scan_api, tmp_path):
-    from semantica_dataagent.db import Build, GenerationPointer, ProjectSetting
+    import json
+
+    from semantica_dataagent.db import (
+        Build,
+        GenerationPointer,
+        KnowledgeGeneration,
+        MigrationUnit,
+        ProjectAudit,
+        ProjectSetting,
+    )
     from test_category_freeze import _freeze as freeze_category
     from test_category_freeze import _head, _upload
 
@@ -637,6 +646,15 @@ def test_review_uses_only_published_noop_and_keeps_ruling_on_rescan(scan_api, tm
     run_id = response.json()["run_id"]
     assert status()["effective"] == {"total": 2, "expressed": 1, "unexpressed": 1}
     assert review(pending, "confirmed").status_code == 409
+    with sessions().begin() as db:
+        generation = db.get(KnowledgeGeneration, "scan_generation")
+        build_id = generation.build_id
+        generation.build_id = 0
+    response = review(verified, "rejected")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Review requires a published target generation"
+    with sessions().begin() as db:
+        db.get(KnowledgeGeneration, "scan_generation").build_id = build_id
     assert review(verified, "rejected", resolved_by=None).status_code == 422
     assert status()["effective"]["expressed"] == 1
     response = review(verified, "rejected")
@@ -653,6 +671,34 @@ def test_review_uses_only_published_noop_and_keeps_ruling_on_rescan(scan_api, tm
     }
     assert by_key[verified]["can_confirm"] is True
     assert by_key[pending]["can_confirm"] is False
+    with sessions()() as db:
+        unit = db.scalar(
+            select(MigrationUnit).filter_by(
+                snapshot_id=snapshot, unit_ref="chunk:verified"
+            )
+        )
+        (observation,) = unit.observations
+        assert observation["disposition"] == "expressed"
+        assert observation["evidence"]["unit_fingerprint"] == unit.fingerprint
+        assert observation["evidence"]["migration_review"] == by_key[verified]["review"]
+    assert review(pending, "rejected").status_code == 200
+    with sessions()() as db:
+        audit = [
+            json.loads(detail)
+            for detail in db.scalars(
+                select(ProjectAudit.detail).filter_by(
+                    action="migration_obligation_review", project_id="default"
+                )
+            )
+        ]
+    assert {
+        "snapshot_id": snapshot,
+        "generation": "scan_generation",
+        "doc_ref": DOC,
+        "obligation_key": pending,
+        "conclusion": "rejected",
+        "evidence": "对照已发布口径",
+    } in audit
 
     assert review(verified, "confirmed").status_code == 200
     assert status()["effective"]["expressed"] == 1

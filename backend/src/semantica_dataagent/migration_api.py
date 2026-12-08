@@ -380,7 +380,7 @@ def _obligation_view(row, observed):
         can_confirm=binding is None
         and observation is not None
         and observation["disposition"] == "expressed",
-        review=observation.get("review") if observation else None,
+        review=observation["evidence"].get("migration_review") if observation else None,
     )
 
 
@@ -469,7 +469,10 @@ def review_obligation(
             review = {"conclusion": body.conclusion, "evidence": body.evidence}
             if observed is not None:
                 unit, previous = observed
-                observation = {**previous, "review": review}
+                observation = {
+                    **previous,
+                    "evidence": {**previous["evidence"], "migration_review": review},
+                }
                 unit.observations = [
                     observation if item is previous else item
                     for item in unit.observations
