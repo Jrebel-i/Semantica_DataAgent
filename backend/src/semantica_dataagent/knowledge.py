@@ -1046,11 +1046,13 @@ class _EmptyGraph:
         return {"success": True, "records": []}
 
 
-def read_graph(values):
+def read_graph(values, *, require_readable: bool = False):
     project = project_context.from_values(values)
     if not project_context.generation_is_readable(
         project.project_id, project.generation
     ):
+        if require_readable:
+            raise StorageUnavailable("Knowledge generation is not readable")
         return _EmptyGraph()
     return _read_graph(values)
 

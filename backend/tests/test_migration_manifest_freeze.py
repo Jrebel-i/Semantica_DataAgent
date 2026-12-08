@@ -1,6 +1,13 @@
 """Migration snapshot storage contracts."""
 
 from sqlalchemy import create_engine, inspect
+from test_category_freeze import (
+    _freeze,
+    _head,
+    _matrix,
+    _upload,
+    unbuilt_freeze_env,  # noqa: F401
+)
 
 from semantica_dataagent.db import Base
 
@@ -133,10 +140,31 @@ def test_snapshot_status_returns_category_skeleton(tmp_path, monkeypatch):
             db, "default", "default", ["sales"], [], [], "u"
         ).snapshot_id
     with TestClient(app) as client:
-        response = client.get(
-            f"/api/v1/migrations/{snapshot_id}/status",
-            headers={"Authorization": f"Bearer {token}"},
+        path = f"/api/v1/migrations/{snapshot_id}/status"
+        admin_headers = {"Authorization": f"Bearer {token}"}
+        response = client.get(path, headers=admin_headers)
+        assert client.get(path).status_code == 401
+        outsider = client.post(
+            "/api/v1/tokens",
+            headers=admin_headers,
+            json={"name": "outsider", "role": "user", "projects": []},
         )
+        assert outsider.status_code == 201, outsider.text
+        outsider_headers = {"Authorization": f"Bearer {outsider.json()['token']}"}
+        hidden = client.get(path, headers=outsider_headers)
+        missing = client.get(
+            "/api/v1/migrations/missing/status", headers=outsider_headers
+        )
+        assert hidden.status_code == missing.status_code == 404
+        assert hidden.json() == missing.json()
+        member = client.post(
+            "/api/v1/tokens",
+            headers=admin_headers,
+            json={"name": "member", "role": "user"},
+        )
+        assert member.status_code == 201, member.text
+        member_headers = {"Authorization": f"Bearer {member.json()['token']}"}
+        assert client.get(path, headers=member_headers).status_code == 403
     assert response.status_code == 200
     body = response.json()
     assert body["snapshot_id"] == snapshot_id
@@ -179,43 +207,89 @@ def test_terminal_adjudication_requires_obligation_key(tmp_path):
 
 
 def test_freeze_endpoint_creates_first_manifest_without_history(
-    freeze_env, monkeypatch  # noqa: F811
+    unbuilt_freeze_env,  # noqa: F811
+    monkeypatch,
 ):
+    from hashlib import sha256
+
     from sqlalchemy import select
-    from test_category_freeze import _freeze, _head, _upload
 
-    from semantica_dataagent import migration_snapshots
-    from semantica_dataagent.db import MigrationManifest, MigrationUnit, sessions
-
-    client, headers, root = freeze_env
-    monkeypatch.setattr(
-        migration_snapshots,
-        "read_generation_units",
-        lambda *_: [
-            {
-                "category": "sales",
-                "doc_ref": "document:sales/example.md",
-                "unit_ref": "chunk:1",
-                "kind": "chunk",
-                "fingerprint": "abc",
-                "observed_at_ns": None,
-            }
-        ],
+    from semantica_dataagent import knowledge
+    from semantica_dataagent.db import (
+        Build,
+        GenerationPointer,
+        KnowledgeGeneration,
+        MigrationManifest,
+        MigrationUnit,
+        sessions,
     )
-    response = _upload(client, headers, "knowledge/sales", {"example.md": "# Sales\n"})
+
+    client, headers, root = unbuilt_freeze_env
+    content = "# Sales\n"
+    generation = "default_built"
+    response = _upload(client, headers, "knowledge/sales", {"example.md": content})
     assert response.status_code == 200
-    response = _freeze(client, headers, "sales", _head(root))
-    assert response.status_code == 200
+    head = _head(root)
+    with sessions().begin() as db:
+        build = Build(
+            status="succeeded",
+            started_at="2026-01-01T00:00:00Z",
+            counts="{}",
+            source_commit=head,
+            generation=generation,
+        )
+        db.add(build)
+        db.flush()
+        db.add(KnowledgeGeneration(name=generation, build_id=build.id))
+        db.add(GenerationPointer(generation=generation))
+
+    class InventoryGraph:
+        def execute_query(self, query, parameters):
+            assert parameters["generation"] == generation
+            return {
+                "success": True,
+                "records": [
+                    {
+                        "category": "sales",
+                        "doc_ref": "document:sales/example.md",
+                        "unit_ref": "chunk:1",
+                        "chunk_content": content,
+                        "section_input": False,
+                    }
+                ],
+            }
+
+    monkeypatch.setattr(knowledge, "_read_graph", lambda _: InventoryGraph())
+    response = _freeze(client, headers, "sales", head)
+    assert response.status_code == 200, response.text
     with sessions()() as db:
         snapshot = db.scalar(select(MigrationManifest))
         assert snapshot is not None
+        assert snapshot.generation == generation
+        assert snapshot.parent_snapshot is None
         assert snapshot.categories == ["sales"]
         unit = db.scalar(select(MigrationUnit))
         assert unit.doc_ref == "document:sales/example.md"
+        assert unit.fingerprint == sha256(content.encode()).hexdigest()
         assert unit.scan_state == "pending"
 
 
-from test_category_freeze import freeze_env  # noqa: F401
+def test_freeze_endpoint_rejects_project_without_build(unbuilt_freeze_env):  # noqa: F811
+    from sqlalchemy import select
+
+    from semantica_dataagent.db import MigrationManifest, sessions
+
+    client, headers, root = unbuilt_freeze_env
+    uploaded = _upload(client, headers, "knowledge/sales", {"example.md": "# Sales\n"})
+    assert uploaded.status_code == 200, uploaded.text
+
+    response = _freeze(client, headers, "sales", _head(root))
+
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"] == "Migration inventory unavailable"
+    with sessions()() as db:
+        assert db.scalar(select(MigrationManifest)) is None
+    assert _matrix(client, headers)["frozen_categories"] == []
 
 
 def test_failed_refreeze_rolls_back_and_can_retry(tmp_path, monkeypatch):
@@ -255,3 +329,21 @@ def test_unreadable_generation_is_not_an_empty_inventory(monkeypatch):
     monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: False)
     with pytest.raises(StorageUnavailable):
         migration_snapshots.read_generation_units("p", "missing")
+
+
+def test_generation_becoming_unreadable_is_not_an_empty_inventory(
+    unbuilt_freeze_env,  # noqa: F811
+    monkeypatch,
+):
+    import pytest
+
+    from semantica_dataagent import migration_snapshots, project_context
+    from semantica_dataagent.storage_errors import StorageUnavailable
+
+    readable = iter((True, False))
+    monkeypatch.setattr(
+        project_context, "generation_is_readable", lambda *_: next(readable)
+    )
+
+    with pytest.raises(StorageUnavailable):
+        migration_snapshots.read_generation_units("default", "default")

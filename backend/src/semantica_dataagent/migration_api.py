@@ -49,9 +49,14 @@ def migration_status(
         snapshot = db.get(MigrationManifest, snapshot_id)
         if snapshot is None:
             raise HTTPException(404, "Migration snapshot not found")
-        scope = _resolve_project_context(
-            snapshot.project_id, requester, allow_frozen=True
-        )
+        try:
+            scope = _resolve_project_context(
+                snapshot.project_id, requester, allow_frozen=True
+            )
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            raise HTTPException(404, "Migration snapshot not found") from None
         require_project_permission(
             scope, requester, "discovery.manage", allow_frozen=True
         )

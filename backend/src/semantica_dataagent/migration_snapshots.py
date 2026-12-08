@@ -92,7 +92,8 @@ def read_generation_units(project_id, generation):
     }
     rows = knowledge.execute(
         knowledge.read_graph(
-            project_context.with_generation(project.values, generation)
+            project_context.with_generation(project.values, generation),
+            require_readable=True,
         ),
         coverage.DOCUMENT_UNITS
         + """
