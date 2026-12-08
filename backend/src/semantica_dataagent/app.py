@@ -53,6 +53,11 @@ from .db import (
     generation_pointer,
     sessions,
 )
+from .document_coexistence import (
+    MarkdownWriteLock,
+    markdown_write_lock,
+    reject_structured_markdown_write,
+)
 from .embedding_client import validate_settings
 from .permissions import (
     DOCUMENT_EXTRACTION_RECOVER_PERMISSION,
@@ -2244,6 +2249,7 @@ class SourcePreview(BaseModel):
     deleted: list[str]
     counts: dict[str, int]
     truncated: bool
+    write_lock: MarkdownWriteLock | None = None
 
 
 class SourceContent(BaseModel):
@@ -2428,6 +2434,7 @@ def upload_sources(
                             existing.read_bytes()
                         )
             files = kept_files
+        paths = [target / source.relative(name) for name in files]
         if files:
             # The primitive guard below remains the enforcement point.  This
             # precheck only avoids writing an extraction journal for a write
@@ -2435,11 +2442,13 @@ def upload_sources(
             # are skipped so an all-generated upload stays a successful no-op.
             from .source_freeze import guard_source_paths
 
-            guard_source_paths(
-                root,
-                [target / source.relative(name) for name in files],
-                operation="source_upload",
-            )
+            guard_source_paths(root, paths, operation="source_upload")
+        reject_structured_markdown_write(
+            root,
+            source.relative(category_root),
+            paths,
+            replacing=(delete_root or target) if body.replace else None,
+        )
         journal_prepared = False
         if documents:
             category_base = source.relative(category_root)
@@ -2561,11 +2570,23 @@ def preview_sources(
                 delete_root.as_posix() if delete_root else None,
                 append_only=body.append_only,
             )
+            paths = [target / source.relative(name) for name in files]
+            if body.replace:
+                paths.append(delete_root or target)
+            write_lock = markdown_write_lock(root, paths, scope.project_id)
+            if write_lock is None:
+                reject_structured_markdown_write(
+                    root,
+                    source.relative(category_root),
+                    paths,
+                    replacing=(delete_root or target) if body.replace else None,
+                )
     except (ValueError, OSError) as exc:
         raise HTTPException(422, str(exc)) from exc
     return SourcePreview(
         category=body.category if body.category is not None else target.name,
         target=target.as_posix(),
+        write_lock=write_lock,
         **result,
     )
 

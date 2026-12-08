@@ -617,6 +617,15 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                             <Button
                               size="small"
                               aria-label={`${messages.proposeCorrection} ${safeDecodePath(linkedDocument.path)}`}
+                              disabled={
+                                Boolean(linkedDocument.coexistence) ||
+                                linkedDocument.state?.lifecycle === "retired"
+                              }
+                              title={
+                                linkedDocument.coexistence
+                                  ? messages.structuredDocumentReadOnly
+                                  : undefined
+                              }
                               onClick={() => {
                                 const isGen = Boolean(
                                   linkedDocument.generated ||
@@ -645,6 +654,17 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                             </Button>
                           )}
                         </div>
+                        {linkedDocument.coexistence?.divergent === true && (
+                          <Alert
+                            type="warning"
+                            title={messages.documentDivergence}
+                          />
+                        )}
+                        {!readOnly && linkedDocument.coexistence && (
+                          <p className="muted">
+                            {messages.structuredDocumentReadOnly}
+                          </p>
+                        )}
                         <Markdown
                           text={linkedDocument.content}
                           messages={messages}
@@ -694,6 +714,15 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                   </Button>
                   {!readOnly && (
                     <Button
+                      disabled={
+                        Boolean(readingDoc.coexistence) ||
+                        readingDoc.state?.lifecycle === "retired"
+                      }
+                      title={
+                        readingDoc.coexistence
+                          ? messages.structuredDocumentReadOnly
+                          : undefined
+                      }
                       onClick={() =>
                         setCorrectionTarget({
                           target:
@@ -718,6 +747,12 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                   type={proposalStatus === messages.error ? "error" : "success"}
                   title={proposalStatus}
                 />
+              )}
+              {readingDoc.coexistence?.divergent === true && (
+                <Alert type="warning" title={messages.documentDivergence} />
+              )}
+              {!readOnly && readingDoc.coexistence && (
+                <p className="muted">{messages.structuredDocumentReadOnly}</p>
               )}
               <div className="doc-content">
                 {showRawDoc ? (

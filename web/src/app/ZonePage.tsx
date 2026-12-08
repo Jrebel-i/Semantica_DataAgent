@@ -18,6 +18,7 @@ import {
   type TableSummary,
 } from "../tableDetail";
 import type { Messages } from "../i18n";
+import { markdownWriteLockMessage } from "../httpErrors";
 import type { components } from "../api";
 import type { Category, Document } from "../knowledge/types";
 import { ListState, type ListStateKind } from "./ListState";
@@ -916,9 +917,12 @@ export function ZonePage({
                     );
                     return freeze?.write_locked ? (
                       <p className="zone-frozen-reason">
-                        {t.frozenReason.replace(
-                          "{commit}",
-                          freeze.source_commit ?? "—",
+                        {markdownWriteLockMessage(
+                          {
+                            code: `category_${freeze.state}`,
+                            source_commit: freeze.source_commit,
+                          },
+                          t,
                         )}
                       </p>
                     ) : null;
@@ -996,9 +1000,12 @@ export function ZonePage({
                       return freeze?.write_locked ? (
                         <>
                           <p className="zone-frozen-reason">
-                            {t.frozenReason.replace(
-                              "{commit}",
-                              freeze.source_commit ?? "—",
+                            {markdownWriteLockMessage(
+                              {
+                                code: `category_${freeze.state}`,
+                                source_commit: freeze.source_commit,
+                              },
+                              t,
                             )}
                           </p>
                           <Button disabled title={t.frozenEntryDisabled}>

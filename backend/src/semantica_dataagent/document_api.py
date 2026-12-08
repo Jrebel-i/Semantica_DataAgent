@@ -263,7 +263,7 @@ def read_document(
             result["knowledge_ref"] = match["ref"]
             if match.get("state"):
                 result["state"] = match["state"]
-    if not structured and section is None and section_ref is None:
+    if not structured:
         coexistence = compare_document(
             doc, published_projections(project.source_directory_value)
         )

@@ -412,6 +412,10 @@ def test_frozen_write_rejection_has_complete_detail_and_reads_stay_open(freeze_e
         },
     )
     assert preview.status_code == 200, preview.text
+    assert preview.json()["write_lock"] == {
+        "code": "category_frozen",
+        "source_commit": commit,
+    }
 
     assert _unfreeze(client, headers, "sales").status_code == 200
     assert (
@@ -488,6 +492,8 @@ def test_historical_ticket_post_patch_delete_are_guarded(freeze_env, monkeypatch
     listed = client.get("/api/v1/historical-tickets", headers=headers)
     assert listed.status_code == 200
     assert [item["slug"] for item in listed.json()["items"]] == [slug]
+    assert listed.json().get("write_lock", {}).get("code") == "category_frozen"
+    assert listed.json()["write_lock"]["source_commit"] == commit
 
     assert _unfreeze(client, headers, "historical-tickets").status_code == 200
     created_after_unfreeze = client.post(
@@ -903,3 +909,45 @@ def test_category_write_lock_routes_automatic_correction_to_review(
         "action": "needs_review",
         "reason": "category_write_locked",
     }
+
+
+def test_manual_upload_cannot_change_or_replace_a_mapped_markdown(freeze_env):
+    from semantica_dataagent import revisions, source_directory
+
+    client, headers, root = freeze_env
+    seeded = _upload(
+        client, headers, "knowledge/model", {"orders/policy.md": "# 原始口径\n"}
+    )
+    assert seeded.status_code == 200, seeded.text
+    with source_directory.repository(root) as locked:
+        revisions.append_locked(
+            locked,
+            Path("model/knowledge/business/orders.yaml"),
+            {
+                "id": "orders",
+                "rules": [{"id": "policy", "kind": "rule", "content": "结构化口径"}],
+            },
+            expected_rev=None,
+            owner="approval",
+        )
+
+    for route in ("/api/v1/source/upload/preview", "/api/v1/source/upload"):
+        for path, replace in (("orders/policy.md", False), ("other.md", True)):
+            response = client.post(
+                route,
+                headers=headers,
+                json={
+                    "category": "model",
+                    "files": [{"path": path, "content_base64": _payload("# 新口径\n")}],
+                    "replace": replace,
+                },
+            )
+            assert response.status_code == 409, response.text
+            assert response.json()["detail"] == "已结构化，修改走条目/纠错"
+    assert (root / "knowledge/model/orders/policy.md").read_text() == "# 原始口径\n"
+    assert (
+        _upload(
+            client, headers, "knowledge/model", {"other.md": "# 旧入口\n"}
+        ).status_code
+        == 200
+    )

@@ -11,6 +11,7 @@ from .canonical import validate_model_entry
 from .knowledge_refs import entries_for_model, entries_from_data, metrics_document_ref
 from .markdown import doc_ref
 from .semantic_overrides import _render_metrics_markdown
+from .source_freeze import FreezeWriteBlocked, guard_source_paths
 
 
 class DocumentCoexistence(BaseModel):
@@ -118,3 +119,20 @@ def reject_structured_markdown_write(
     refs.discard(None)
     if refs and refs.intersection(structured_projections(root)):
         raise HTTPException(409, "已结构化，修改走条目/纠错")
+
+
+class MarkdownWriteLock(BaseModel):
+    code: str
+    source_commit: str | None = None
+
+
+def markdown_write_lock(
+    root: Path, paths: list[PurePosixPath], project_id: str
+) -> MarkdownWriteLock | None:
+    try:
+        guard_source_paths(
+            root, paths, operation="source_upload", project_id=project_id
+        )
+    except FreezeWriteBlocked as exc:
+        return MarkdownWriteLock.model_validate(exc.detail)
+    return None

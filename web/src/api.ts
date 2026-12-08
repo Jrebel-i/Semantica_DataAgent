@@ -5402,6 +5402,7 @@ export interface components {
              * @default 0
              */
             total_tables: number;
+            write_lock?: components["schemas"]["MarkdownWriteLock"] | null;
         };
         /** HistoricalTicketPatch */
         HistoricalTicketPatch: {
@@ -5541,6 +5542,13 @@ export interface components {
             configured: boolean;
             /** Masked Preview */
             masked_preview?: string | null;
+        };
+        /** MarkdownWriteLock */
+        MarkdownWriteLock: {
+            /** Code */
+            code: string;
+            /** Source Commit */
+            source_commit?: string | null;
         };
         /** McpServiceAccountCreate */
         McpServiceAccountCreate: {
@@ -7026,6 +7034,7 @@ export interface components {
             truncated: boolean;
             /** Unchanged */
             unchanged: string[];
+            write_lock?: components["schemas"]["MarkdownWriteLock"] | null;
         };
         /** SourceUpload */
         SourceUpload: {

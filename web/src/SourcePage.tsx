@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Checkbox, Modal, Switch, Tag, Upload } from "antd";
 import type { components } from "./api";
 import { DiffViewer } from "./DiffViewer";
+import { markdownWriteLockMessage, readErrorDetail } from "./httpErrors";
 import type { Messages } from "./i18n";
 import { Markdown } from "./Markdown";
 import { safeDecodePath } from "./paths";
@@ -28,6 +29,7 @@ type Preview = {
     deleted: number;
   };
   truncated: boolean;
+  write_lock?: components["schemas"]["MarkdownWriteLock"] | null;
 };
 
 const statusColors: Record<SourceStatus["state"], string> = {
@@ -373,6 +375,7 @@ function ProjectSourcePage({
     previewVersion.current++;
     approvedPreview.current = null;
     setPreview(null);
+    setError("");
   };
   const request = useCallback(
     async (url: string, init?: RequestInit) => {
@@ -388,17 +391,25 @@ function ProjectSourcePage({
         },
       );
       if (!response.ok) {
-        if (appendOnly && [401, 403, 404, 409].includes(response.status)) {
+        const message =
+          response.status === 409
+            ? await readErrorDetail(response, t.sourceError, t)
+            : t.sourceError;
+        if (
+          appendOnly &&
+          ([401, 403, 404].includes(response.status) ||
+            (response.status === 409 && message === t.sourceError))
+        ) {
           unavailable.current = true;
           previewVersion.current++;
           approvedPreview.current = null;
           setProjectUnavailable(true);
         }
-        throw new Error();
+        throw new Error(message);
       }
       return response.json();
     },
-    [project, token, appendOnly],
+    [project, token, appendOnly, t],
   );
   const refresh = useCallback(async () => {
     setPaths((await request("/api/v1/source/files")) as string[]);
@@ -520,8 +531,9 @@ function ProjectSourcePage({
       approvedPreview.current = { version, project, body: requestBody };
       setPreview(result);
       setError("");
-    } catch {
-      setError(t.sourceError);
+    } catch (failure) {
+      if (version === previewVersion.current && !unavailable.current)
+        setError(failure instanceof Error ? failure.message : t.sourceError);
     } finally {
       setBusy(false);
     }
@@ -549,6 +561,7 @@ function ProjectSourcePage({
       const approved = approvedPreview.current;
       if (
         !preview ||
+        preview.write_lock ||
         !approved ||
         unavailable.current ||
         approved.version !== previewVersion.current ||
@@ -580,8 +593,13 @@ function ProjectSourcePage({
       setUploadOpen(false);
       await refresh();
       setStatusRefresh((value) => value + 1);
-    } catch {
-      setError(t.sourceError);
+    } catch (failure) {
+      invalidatePreview();
+      setError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : t.sourceError,
+      );
     } finally {
       setBusy(false);
     }
@@ -719,7 +737,7 @@ function ProjectSourcePage({
       {projectUnavailable && (
         <Alert type="error" title={t.gapSourceUnavailable} />
       )}
-      {error && <Alert type="error" title={error} />}
+      {error && !uploadOpen && <Alert type="error" title={error} />}
       {buildNotice && <Alert type="success" title={buildNotice} />}
       {uploadResult?.message && (
         <Alert type="info" title={uploadResult.message} />
@@ -888,6 +906,7 @@ function ProjectSourcePage({
           className="stack admin-page form-card"
           style={{ border: 0, padding: 0, margin: 0, boxShadow: "none" }}
         >
+          {error && <Alert type="error" title={error} />}
           <div className="filter-pills">
             <Button
               size="small"
@@ -1029,6 +1048,12 @@ function ProjectSourcePage({
           <p className="field-hint">{t.sourceIndexHint}</p>
           {preview && (
             <div className="upload-preview">
+              {preview.write_lock && (
+                <Alert
+                  type="warning"
+                  title={markdownWriteLockMessage(preview.write_lock, t)}
+                />
+              )}
               <p className="preview-counts">
                 <span className="preview-added">
                   {t.sourcePreviewAdded.replace(
@@ -1095,7 +1120,12 @@ function ProjectSourcePage({
             <button
               type="button"
               className={replace && preview ? "danger" : undefined}
-              disabled={busy || projectUnavailable || !preview}
+              disabled={
+                busy ||
+                projectUnavailable ||
+                !preview ||
+                Boolean(preview.write_lock)
+              }
               onClick={() => void send()}
             >
               {replace && preview

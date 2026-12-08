@@ -8015,6 +8015,16 @@
             "default": 0,
             "title": "Total Tables",
             "type": "integer"
+          },
+          "write_lock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarkdownWriteLock"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "HistoricalTicketListView",
@@ -8415,6 +8425,30 @@
           "configured"
         ],
         "title": "LlmKeyStatus",
+        "type": "object"
+      },
+      "MarkdownWriteLock": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "source_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Commit"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "MarkdownWriteLock",
         "type": "object"
       },
       "McpServiceAccountCreate": {
@@ -12784,6 +12818,16 @@
             },
             "title": "Unchanged",
             "type": "array"
+          },
+          "write_lock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarkdownWriteLock"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
