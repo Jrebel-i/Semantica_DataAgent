@@ -539,6 +539,8 @@ def test_proposal_submit_reject_and_retry_stay_open_while_frozen(
 
     created = _submit_document(client, headers, patch="frozen draft\n")
     assert created.status_code == 201, created.text
+    assert created.json()["status"] == "pending"
+    assert created.json()["approval_tier"] == "manual"
     rejected = client.post(
         f"/api/v1/corrections/{created.json()['id']}/reject", headers=headers
     )

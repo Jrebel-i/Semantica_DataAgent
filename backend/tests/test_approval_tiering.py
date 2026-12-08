@@ -885,6 +885,11 @@ def test_review_window_begins_at_cutover(approval, monkeypatch):
         git(root, "add", "--", str(path.relative_to(root)))
         git(root, "commit", "-m", "Add refunds table", author="tester")
     created = propose(requester, entry={"description": "按退款到账判定"})
+    assert created["status"] == "auto_applied"
+    [submitted_revision] = created["gate_report"]["revisions"]
+    assert submitted_revision["section"] == "concepts"
+    assert submitted_revision["key"] == "completed_refund"
+    assert submitted_revision["generation"] is None
     assert "auto_review" not in created["gate_report"]
     auto_build.process_due_pending_builds(datetime.now(UTC) + timedelta(minutes=2))
     with sessions().begin() as db:
@@ -904,7 +909,7 @@ def test_review_window_begins_at_cutover(approval, monkeypatch):
         proposal = db.get(CorrectionProposal, created["id"])
         report = corrections.ProposalView.model_validate(proposal).gate_report
         assert report["auto_review_generation"] == generation
-        assert report["revisions"][0]["generation"] == generation
+        assert report["revisions"] == [{**submitted_revision, "generation": generation}]
         review = report["auto_review"]
         assert review["status"] == "pending_review"
         assert review["write_locked"] is True
