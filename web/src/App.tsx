@@ -1,40 +1,13 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import {
-  Alert,
-  Button,
-  ConfigProvider,
-  Space,
-  Table,
-  Tag,
-  Typography,
-  theme as antdTheme,
-} from "antd";
-import { CorrectionsPage, type DestinationFilter } from "./CorrectionsPage";
-import { DiscoveryPage } from "./DiscoveryPage";
-import { EvaluationsPage } from "./EvaluationsPage";
-import { EvolutionPage } from "./EvolutionPage";
-import { HistoricalTicketsPage } from "./HistoricalTicketsPage";
-import { BuildPage } from "./BuildPage";
+import { useCallback, useEffect, useState } from "react";
+import { Alert, Button, Space, Typography } from "antd";
+import type { DestinationFilter } from "./CorrectionsPage";
 import { getMessages, type Language, type Messages } from "./i18n";
 import { ChatPage } from "./ChatPage";
-import { KnowledgePage } from "./KnowledgePage";
-import { isKnowledgeDetailRef } from "./paths";
-import { SearchPage } from "./SearchPage";
 import { LanguageSwitcher } from "./LanguageSwitcher";
-import { PluginsPage } from "./PluginsPage";
-import { SourcePage } from "./SourcePage";
 import { Login } from "./Login";
-import { StatusPage, type Health } from "./StatusPage";
-import { UsersPage } from "./UsersPage";
-import { ProjectsPage } from "./ProjectsPage";
-import { PersonalSettingsPage } from "./PersonalSettingsPage";
-import { McpAccessPage } from "./McpAccessPage";
-import { AgentProfilesPage } from "./AgentSettings";
-import { AgentRunnersPage } from "./AgentRunnersPage";
-import { ProviderSettingsPage } from "./chat/ProviderSettings";
+import type { Health } from "./StatusPage";
 import { SharedConversationPage } from "./chat/SharedConversationPage";
-import { PlatformSettings } from "./PlatformSettings";
-import { SkillsPage } from "./SkillsPage";
+import { isKnowledgeDetailRef } from "./paths";
 import {
   PROJECT_CHANGE_EVENT,
   ProjectSelector,
@@ -44,91 +17,30 @@ import {
 } from "./ProjectSelector";
 import type { components } from "./api";
 import type { ConceptQuestionDraft } from "./chat/types";
+import { AppContent } from "./app/AppContent";
+import {
+  conversationIdFromPath,
+  formatGenerationTime,
+  shareIdFromPath,
+  useMediaMatches,
+} from "./app/helpers";
+import { SideNavigation } from "./app/SideNavigation";
+import type {
+  PrimaryGroupId,
+  RailItem,
+  SubNavItem,
+  SubNavGroup,
+  ThemeMode,
+} from "./app/types";
 import {
   CommentOutlined,
   DatabaseOutlined,
   FolderOpenOutlined,
-  LogoutOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
   SettingOutlined,
   SyncOutlined,
-  UserOutlined,
 } from "@ant-design/icons";
-
-type PrimaryGroupId = "chat" | "knowledge" | "data" | "projects" | "settings";
-type ThemeMode = "system" | "light" | "dark";
-
-interface SubNavItem {
-  path: string;
-  label: string;
-  matchPaths?: string[];
-}
-
-interface SubNavGroup {
-  title?: string;
-  items: SubNavItem[];
-}
-
-function formatGenerationTime(value: string | null | undefined) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`;
-}
-
-function conversationIdFromPath(pathname: string) {
-  if (!pathname.startsWith("/chat/")) return "";
-  const encoded = pathname.slice("/chat/".length).replace(/\/+$/, "");
-  if (!encoded) return "";
-  try {
-    return decodeURIComponent(encoded);
-  } catch {
-    return encoded;
-  }
-}
-
-function shareIdFromPath(pathname: string) {
-  if (!pathname.startsWith("/share/")) return "";
-  const raw = pathname.slice("/share/".length).replace(/\/+$/, "");
-  if (!raw || raw.includes("/")) return "";
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
-function matchMediaQuery(query: string): MediaQueryList | null {
-  try {
-    return window.matchMedia(query);
-  } catch {
-    return null;
-  }
-}
-
-function useMediaMatches(queryText: string) {
-  const [matches, setMatches] = useState(
-    () => matchMediaQuery(queryText)?.matches ?? false,
-  );
-  useEffect(() => {
-    const query = matchMediaQuery(queryText);
-    if (!query) return;
-    const onChange = (event: MediaQueryListEvent) => setMatches(event.matches);
-    setMatches(query.matches);
-    if (query.addEventListener) query.addEventListener("change", onChange);
-    else query.addListener(onChange);
-    return () => {
-      if (query.removeEventListener)
-        query.removeEventListener("change", onChange);
-      else query.removeListener(onChange);
-    };
-  }, [queryText]);
-  return matches;
-}
 
 export function App() {
   const [lang, setLang] = useState<Language>(() =>
@@ -592,12 +504,7 @@ export function App() {
     return "settings";
   })();
 
-  const topRailItems: {
-    id: PrimaryGroupId;
-    path: string;
-    label: string;
-    icon: ReactNode;
-  }[] = [
+  const topRailItems: RailItem[] = [
     {
       id: "chat",
       path: "/chat",
@@ -791,249 +698,46 @@ export function App() {
   const conversationId = conversationIdFromPath(path);
   const isFill = path === "/knowledge";
 
-  const content =
-    path === "/knowledge-gaps" ? (
-      <CorrectionsPage token={token} gaps messages={t} />
-    ) : path === "/historical-tickets" ? (
-      canViewProjects ? (
-        <HistoricalTicketsPage
-          token={token}
-          messages={t}
-          onNavigateCorrections={
-            canManageProject
-              ? () => navigate("/corrections?destination=historical_ticket")
-              : undefined
-          }
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/corrections" ? (
-      canReviewCorrections ? (
-        <CorrectionsPage
-          token={token}
-          messages={t}
-          initialProposalId={correctionProposalId}
-          initialDestinationFilter={correctionDestination}
-          onNavigateGaps={() => navigate("/knowledge-gaps")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/evaluations" ? (
-      canEditKnowledge || canReviewCorrections ? (
-        <EvaluationsPage
-          token={token}
-          messages={t}
-          onNavigateDiscovery={() => navigate("/discovery")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/evolution" ? (
-      canManageEvolution ? (
-        <EvolutionPage
-          token={token}
-          messages={t}
-          isSystemAdmin={canManagePlatform}
-          onNavigateCorrections={(proposalId) =>
-            navigate(
-              proposalId
-                ? `/corrections?proposal_id=${encodeURIComponent(proposalId)}`
-                : "/corrections",
-            )
-          }
-          onNavigatePersonalSettings={() => navigate("/personal-settings")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/discovery" ? (
-      canManageDiscovery ? (
-        <DiscoveryPage
-          token={token}
-          messages={t}
-          onNavigateCorrections={(proposalId) =>
-            navigate(
-              proposalId
-                ? `/corrections?proposal_id=${encodeURIComponent(proposalId)}`
-                : "/corrections",
-            )
-          }
-          onNavigateEvaluations={() => navigate("/historical-tickets")}
-          onNavigatePersonalSettings={() => navigate("/personal-settings")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : isChat ? null : path === "/builds" ? (
-      canBuild ? (
-        <BuildPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/source" ? (
-      canEditKnowledge ? (
-        <SourcePage
-          token={token}
-          messages={t}
-          onNavigateBuilds={() => navigate("/builds")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/config" ||
-      path === "/agent-settings" ||
-      path === "/agents" ? (
-      canManagePlatform ? (
-        <AgentProfilesPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/providers" ? (
-      canManagePlatform ? (
-        <ProviderSettingsPage token={token} role={role} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/agent-runners" ? (
-      canManagePlatform ? (
-        <AgentRunnersPage
-          token={token}
-          messages={t}
-          onNavigateAgentConfig={() => navigate("/agents")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/platform" ? (
-      canManagePlatform ? (
-        <PlatformSettings token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/plugins" ? (
-      canManagePlatform ? (
-        <PluginsPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/skills" ? (
-      canManagePlatform ? (
-        <SkillsPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/users" ? (
-      canManageUsers ? (
-        <UsersPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/projects" ? (
-      canViewProjects ? (
-        <ProjectsPage
-          token={token}
-          messages={t}
-          canCreate={canCreateProject}
-          canLifecycle={canProjectLifecycle}
-          includeMemberProjects={!projectAdmin}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/personal-settings" ? (
-      <PersonalSettingsPage
-        token={token}
-        messages={t}
-        language={lang}
-        onChangeLanguage={changeLanguage}
-        onChanged={setDtbConfigured}
-      />
-    ) : path === "/search" ? (
-      <SearchPage
-        token={token}
-        messages={t}
-        onNavigateKnowledge={navigateToKnowledge}
-        onAskConcept={(draft) => {
-          setPendingConceptQuestion(draft);
-          navigateChat();
-        }}
-      />
-    ) : path === "/mcp-access" ? (
-      <McpAccessPage token={token} messages={t} authMethod={authMethod} />
-    ) : path === "/knowledge" ? (
-      <KnowledgePage
-        key={JSON.stringify([knowledgeProject, knowledgeRef])}
-        token={token}
-        messages={t}
-        initialProject={knowledgeProject}
-        initialRef={
-          isKnowledgeDetailRef(knowledgeRef) ? knowledgeRef : undefined
-        }
-        originHref={originHref}
-        onReturnToOrigin={() => {
-          if (originHref && originConversation && originTurn) {
-            navigateChat(originConversation, false, `#turn-${originTurn}`);
-          }
-        }}
-      />
-    ) : (
-      <StatusPage
-        messages={t}
-        health={health}
-        onRefresh={() => void refresh()}
-      />
-    );
-
-  const antThemeConfig = isDark
-    ? {
-        algorithm: antdTheme.darkAlgorithm,
-        token: {
-          colorPrimary: "#A9BCFF",
-          colorInfo: "#A9BCFF",
-          colorLink: "#A9BCFF",
-          colorText: "#EDF1F8",
-          colorTextSecondary: "#A9B5C6",
-          colorBorder: "#394557",
-          colorBgLayout: "#151B24",
-          colorBgContainer: "#202733",
-          borderRadius: 10,
-          controlHeight: 38,
-          fontFamily: "var(--font-sans)",
-          fontSize: 14,
-        },
-        components: {
-          Table: { cellPaddingBlock: 8, headerBg: "#262F3C" },
-          Button: { primaryShadow: "none" },
-          Tabs: { itemSelectedColor: "#A9BCFF", inkBarColor: "#A9BCFF" },
-        },
-      }
-    : {
-        algorithm: antdTheme.defaultAlgorithm,
-        token: {
-          colorPrimary: "#315AC7",
-          colorInfo: "#315AC7",
-          colorLink: "#315AC7",
-          colorText: "#202733",
-          colorTextSecondary: "#627083",
-          colorBorder: "#DCE2EA",
-          colorBgLayout: "#EEF1F5",
-          colorBgContainer: "#FFFFFF",
-          borderRadius: 10,
-          controlHeight: 38,
-          fontFamily: "var(--font-sans)",
-          fontSize: 14,
-        },
-        components: {
-          Table: { cellPaddingBlock: 8, headerBg: "#F7F8FA" },
-          Button: { primaryShadow: "none" },
-          Tabs: { itemSelectedColor: "#315AC7", inkBarColor: "#315AC7" },
-        },
-      };
+  const content = (
+    <AppContent
+      path={path}
+      token={token}
+      messages={t}
+      lang={lang}
+      role={role}
+      health={health}
+      refresh={refresh}
+      correctionProposalId={correctionProposalId}
+      correctionDestination={correctionDestination}
+      navigate={navigate}
+      navigateToKnowledge={navigateToKnowledge}
+      navigateChat={navigateChat}
+      knowledgeProject={knowledgeProject}
+      knowledgeRef={knowledgeRef}
+      originHref={originHref}
+      originConversation={originConversation}
+      originTurn={originTurn}
+      setPendingConceptQuestion={setPendingConceptQuestion}
+      changeLanguage={changeLanguage}
+      setDtbConfigured={setDtbConfigured}
+      authMethod={authMethod}
+      canViewProjects={canViewProjects}
+      canManageProject={canManageProject}
+      canReviewCorrections={canReviewCorrections}
+      canEditKnowledge={canEditKnowledge}
+      canManageEvolution={canManageEvolution}
+      canManageDiscovery={canManageDiscovery}
+      canManagePlatform={canManagePlatform}
+      canBuild={canBuild}
+      canManageUsers={canManageUsers}
+      canCreateProject={canCreateProject}
+      canProjectLifecycle={canProjectLifecycle}
+      projectAdmin={projectAdmin}
+    />
+  );
 
   return (
-    <ConfigProvider theme={antThemeConfig}>
+    <>
       <main className="app-shell">
         {!shareId && error && (
           <Alert
@@ -1092,208 +796,37 @@ export function App() {
                 onClick={() => setDrawerOpen(false)}
               />
             )}
-            <div
-              className={`side-nav ${navigationExpanded ? "expanded" : ""}${
-                narrow
-                  ? ` side-nav--drawer${drawerOpen ? " side-nav--drawer-open" : ""}`
-                  : ""
-              }`}
-              aria-hidden={narrow && !drawerOpen ? true : undefined}
-            >
-              <aside className="primary-rail" aria-label={t.primaryNavigation}>
-                <div className="rail-logo" title="Semantica">
-                  S
-                </div>
-                <div className="rail-items">
-                  {topRailItems.map((item) => (
-                    <a
-                      key={item.id}
-                      className="nav-item rail-item"
-                      href={item.path}
-                      aria-current={
-                        activeGroup === item.id ? "page" : undefined
-                      }
-                      title={item.label}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        navigate(item.path);
-                      }}
-                    >
-                      <span className="rail-icon" aria-hidden="true">
-                        {item.icon}
-                      </span>
-                      <span className="rail-label">{item.label}</span>
-                    </a>
-                  ))}
-                </div>
-                <div className="rail-bottom">
-                  <a
-                    className="nav-item rail-item"
-                    href={settingsItem.path}
-                    aria-current={
-                      activeGroup === "settings" ? "page" : undefined
-                    }
-                    title={settingsItem.label}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      navigate(settingsItem.path);
-                    }}
-                  >
-                    <span className="rail-icon" aria-hidden="true">
-                      {settingsItem.icon}
-                    </span>
-                    <span className="rail-label">{settingsItem.label}</span>
-                  </a>
-                  <div className="personal-menu">
-                    {personalOpen && (
-                      <div className="account-popover">
-                        <div className="account-popover-head">
-                          <span className="account-name">
-                            {userName}
-                            <small>{role}</small>
-                          </span>
-                        </div>
-                        <a
-                          className="nav-item"
-                          href="/personal-settings"
-                          aria-current={
-                            path === "/personal-settings" ? "page" : undefined
-                          }
-                          title={t.personalSettings}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            navigate("/personal-settings");
-                          }}
-                        >
-                          <span aria-hidden="true">
-                            <UserOutlined />
-                          </span>
-                          <span>{t.personalSettings}</span>
-                        </a>
-                        <Button
-                          type="text"
-                          className="nav-item"
-                          onClick={toggleTheme}
-                        >
-                          {isDark ? t.themeSwitchLight : t.themeSwitchDark}
-                        </Button>
-                        <Button
-                          type="text"
-                          className="nav-item"
-                          onClick={changeLanguage}
-                        >
-                          {lang === "zh" ? "English" : "中文"}
-                        </Button>
-                        <Button
-                          type="text"
-                          className="nav-item"
-                          onClick={() => {
-                            void refresh();
-                            setRefreshKey((value) => value + 1);
-                          }}
-                        >
-                          {t.refresh}
-                        </Button>
-                        <Button
-                          type="text"
-                          className="nav-item"
-                          aria-label={t.logout}
-                          title={t.logout}
-                          icon={<LogoutOutlined />}
-                          onClick={logout}
-                        >
-                          {t.logout}
-                        </Button>
-                      </div>
-                    )}
-                    <Button
-                      type="text"
-                      className="nav-item account-toggle"
-                      icon={<UserOutlined />}
-                      title={t.accountMenu}
-                      aria-label={t.accountMenu}
-                      aria-expanded={personalOpen}
-                      onClick={() => setPersonalOpen((value) => !value)}
-                    />
-                  </div>
-                </div>
-              </aside>
-
-              <aside
-                className={`context-pane${
-                  !narrow && !middleExpanded ? " context-pane--collapsed" : ""
-                }`}
-                aria-label={t.contextNavigation}
-              >
-                <div className="context-pane-head">
-                  <div className="context-pane-heading">
-                    <h2 className="context-pane-title">{activeGroupLabel}</h2>
-                    <span className="context-pane-subtitle">
-                      {t.workspaceSubtitle}
-                    </span>
-                  </div>
-                  {narrow && (
-                    <Button
-                      type="text"
-                      size="small"
-                      className="nav-toggle"
-                      aria-label={t.collapseNavigation}
-                      title={t.collapseNavigation}
-                      onClick={() => setDrawerOpen(false)}
-                    >
-                      <MenuFoldOutlined />
-                    </Button>
-                  )}
-                </div>
-                <div className="context-pane-body">
-                  <div
-                    ref={setNewTarget}
-                    className="context-new-chat"
-                    hidden={!isChat}
-                  />
-                  <div
-                    ref={setSessionTarget}
-                    className="sidebar-sessions"
-                    hidden={!isChat}
-                  />
-                  {!isChat && (
-                    <nav className="context-subnav" aria-label={t.navigation}>
-                      {middleGroups.map((group, groupIndex) => (
-                        <div
-                          key={group.title ?? groupIndex}
-                          className="context-nav-group"
-                        >
-                          {group.title && (
-                            <div className="context-group-label">
-                              {group.title}
-                            </div>
-                          )}
-                          {group.items.map((item) => {
-                            const active =
-                              path === item.path ||
-                              Boolean(item.matchPaths?.includes(path));
-                            return (
-                              <a
-                                key={item.path}
-                                href={item.path}
-                                className="context-nav-link"
-                                aria-current={active ? "page" : undefined}
-                                onClick={(event) => {
-                                  event.preventDefault();
-                                  navigate(item.path);
-                                }}
-                              >
-                                {item.label}
-                              </a>
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </nav>
-                  )}
-                </div>
-              </aside>
-            </div>
+            <SideNavigation
+              messages={t}
+              narrow={narrow}
+              drawerOpen={drawerOpen}
+              navigationExpanded={navigationExpanded}
+              middleExpanded={middleExpanded}
+              activeGroup={activeGroup}
+              activeGroupLabel={activeGroupLabel}
+              railItems={topRailItems}
+              settingsItem={settingsItem}
+              isChat={isChat}
+              setNewTarget={setNewTarget}
+              setSessionTarget={setSessionTarget}
+              path={path}
+              middleGroups={middleGroups}
+              onNavigate={navigate}
+              onCloseDrawer={() => setDrawerOpen(false)}
+              personalOpen={personalOpen}
+              setPersonalOpen={setPersonalOpen}
+              userName={userName}
+              role={role}
+              isDark={isDark}
+              language={lang}
+              onToggleTheme={toggleTheme}
+              onChangeLanguage={changeLanguage}
+              onRefresh={() => {
+                void refresh();
+                setRefreshKey((value) => value + 1);
+              }}
+              onLogout={logout}
+            />
 
             <div className="workspace-content">
               <header className="workbench-topbar">
@@ -1434,6 +967,6 @@ export function App() {
           </div>
         )}
       </main>
-    </ConfigProvider>
+    </>
   );
 }

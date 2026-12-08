@@ -1,28 +1,10 @@
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-import { Alert, Button, Input, Table, Tag, Tree, Typography } from "antd";
-import type { TreeDataNode } from "antd";
-import type { paths } from "./api";
-import { CorrectionDraftDrawer } from "./chat/CorrectionDraftDrawer";
-import { TaskLineage, type TableLineage } from "./TaskLineage";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { TableLineage } from "./TaskLineage";
 import type { Messages } from "./i18n";
-import { ColumnLineage } from "./ColumnLineage";
-import {
-  conceptSourceText,
-  KnowledgeConceptDetail,
-  useKnowledgeConcepts,
-} from "./KnowledgeConcepts";
-import { DimensionStatus } from "./DimensionStatus";
-import { Markdown } from "./Markdown";
+import { useKnowledgeConcepts } from "./KnowledgeConcepts";
 import { downloadOssieModel, exportErrorMessage } from "./ossieExport";
 import { safeDecodePath } from "./paths";
-import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
+import { storedProject, useProjects } from "./ProjectSelector";
 import {
   loadTableDetail,
   AmbiguousTableError,
@@ -32,54 +14,22 @@ import {
   type TableCandidate,
   type TableSummary,
 } from "./tableDetail";
+import { buildKnowledgeTree } from "./knowledge/buildTree";
+import { KnowledgePageView } from "./knowledge/KnowledgePageView";
+import type {
+  Category,
+  Document,
+  LayerId,
+  ProjectBound,
+  Proposal,
+} from "./knowledge/types";
+import {
+  TABLE_PAGE_SIZE,
+  WAREHOUSE_LAYERS,
+  warehouseLayer,
+} from "./knowledge/warehouse";
 
-type Category =
-  paths["/api/v1/categories"]["get"]["responses"][200]["content"]["application/json"][number];
-type Document =
-  paths["/api/v1/document"]["get"]["responses"][200]["content"]["application/json"];
-
-type Proposal =
-  paths["/api/v1/corrections"]["get"]["responses"][200]["content"]["application/json"][number];
-
-type LayerId =
-  | "raw"
-  | "detail"
-  | "summary"
-  | "mart"
-  | "application"
-  | "dimension"
-  | "temporary"
-  | "other";
-
-const TABLE_PAGE_SIZE = 100;
-
-type ProjectBound<T> = { project: string; value: T };
-
-export const WAREHOUSE_LAYERS: {
-  id: LayerId;
-  pattern: RegExp | null;
-  label: keyof Messages;
-}[] = [
-  { id: "raw", pattern: /^ods(?:_|$)/i, label: "layerRaw" },
-  { id: "detail", pattern: /^dwd(?:_|$)/i, label: "layerDetail" },
-  { id: "summary", pattern: /^(?:dws|dwt)(?:_|$)/i, label: "layerSummary" },
-  { id: "mart", pattern: /^dm(?:_|$)/i, label: "layerMart" },
-  { id: "application", pattern: /^app(?:_|$)/i, label: "layerApplication" },
-  {
-    id: "dimension",
-    pattern: /^dimensions(?:_|$)/i,
-    label: "layerDimension",
-  },
-  { id: "temporary", pattern: /^tmp(?:_|$)/i, label: "layerTemporary" },
-  { id: "other", pattern: null, label: "otherLayer" },
-];
-
-export function warehouseLayer(database: string): LayerId {
-  return (
-    WAREHOUSE_LAYERS.find((layer) => layer.pattern?.test(database))?.id ??
-    "other"
-  );
-}
+export { WAREHOUSE_LAYERS, warehouseLayer };
 
 export function KnowledgePage({
   token,
@@ -808,724 +758,116 @@ export function KnowledgePage({
     return () => observer.disconnect();
   }, []);
 
-  const treeData = useMemo(() => {
-    const tableChildren = tableLayers.map((layer) => ({
-      key: `layer:${layer.id}`,
-      title: `${layer.label} (${layer.count})`,
-      children: layer.databases.map(([databaseName, rows]) => {
-        const limit = tableLimits[databaseName] ?? TABLE_PAGE_SIZE;
-        const shown = rows.slice(0, limit);
-        const remaining = rows.length - shown.length;
-        return {
-          key: `database:${databaseName}`,
-          title: `${databaseName} (${rows.length})`,
-          children: [
-            ...shown.map((row) => ({
-              key: row.ref,
-              title: (
-                <button
-                  type="button"
-                  className="tree-table-link"
-                  aria-label={row.name}
-                  onClick={() => setSelected(row)}
-                >
-                  <span className="tree-table-name" title={row.name}>
-                    {row.name}
-                  </span>
-                  {row.comment && (
-                    <span
-                      className="category-tree-description"
-                      title={row.comment}
-                    >
-                      {row.comment}
-                    </span>
-                  )}
-                </button>
-              ),
-              isLeaf: true,
-            })),
-            ...(remaining > 0
-              ? [
-                  {
-                    key: `more:${databaseName}`,
-                    isLeaf: true,
-                    title: (
-                      <button
-                        type="button"
-                        className="tree-doc-link"
-                        onClick={() =>
-                          setTableLimits((current) => ({
-                            ...current,
-                            [databaseName]:
-                              (current[databaseName] ?? TABLE_PAGE_SIZE) +
-                              TABLE_PAGE_SIZE,
-                          }))
-                        }
-                      >
-                        {messages.showMore} ({remaining})
-                      </button>
-                    ),
-                  },
-                ]
-              : []),
-          ],
-        };
+  const treeData = useMemo(
+    () =>
+      buildKnowledgeTree({
+        messages,
+        visibleTables,
+        visibleCategories,
+        tableLayers,
+        tableLimits,
+        setTableLimits,
+        setSelected,
+        openDocument: (ref) => void openDocument(ref),
+        showConcepts,
+        conceptItems,
+        conceptTotal,
+        conceptRemaining,
+        conceptsLoading,
+        conceptFirstPageFailed,
+        conceptMoreFailed,
+        showMoreConcepts,
+        pendingConcepts,
+        project,
+        selectConcept,
+        warehouse,
       }),
-    }));
-    const docChildren = visibleCategories.map((category) => ({
-      key: category.ref,
-      title: category.name,
-      children: category.documents.map((document) => ({
-        key: document.ref,
-        isLeaf: true,
-        title: (
-          <button
-            type="button"
-            className="tree-doc-link"
-            aria-label={safeDecodePath(document.path)}
-            onClick={() => void openDocument(document.ref)}
-          >
-            {safeDecodePath(document.path)}
-          </button>
-        ),
-      })),
-    }));
-    const groups: TreeDataNode[] = [
-      {
-        key: "group:docs",
-        title: `${messages.knowledgeDocuments} (${visibleCategories.reduce(
-          (sum, category) => sum + category.documents.length,
-          0,
-        )})`,
-        children: docChildren,
-      },
-    ];
-    if (warehouse) {
-      groups.push({
-        key: "group:tables",
-        title: `${messages.dataTables} (${visibleTables.length})`,
-        children: tableChildren,
-      });
-    }
-    if (showConcepts) {
-      const pending =
-        pendingConcepts?.project === project ? pendingConcepts.value : null;
-      const pendingBadge = (count = 0) =>
-        count > 0 ? (
-          <Tag
-            color="blue"
-            aria-label={`${messages.statusPending} ${count}`}
-            title={messages.statusPending}
-          >
-            {count}
-          </Tag>
-        ) : null;
-      const children: TreeDataNode[] = (conceptItems ?? []).map((item) => ({
-        key: item.ref,
-        isLeaf: true,
-        title: (
-          <button
-            type="button"
-            className="tree-table-link tree-concept-link"
-            onClick={() => selectConcept(item.ref)}
-          >
-            <span className="tree-table-name" title={item.name}>
-              {item.name}
-            </span>
-            <Tag>{conceptSourceText(item.source, messages)}</Tag>
-            {pendingBadge(pending?.counts.get(item.ref))}
-          </button>
-        ),
-      }));
-      if (conceptRemaining > 0) {
-        children.push({
-          key: "more:concepts",
-          isLeaf: true,
-          title: (
-            <button
-              type="button"
-              className="tree-doc-link"
-              disabled={conceptsLoading}
-              onClick={showMoreConcepts}
-            >
-              {conceptMoreFailed
-                ? messages.conceptMoreUnavailable
-                : messages.showMore}{" "}
-              ({conceptRemaining})
-            </button>
-          ),
-        });
-      }
-      groups.push({
-        key: "group:concepts",
-        isLeaf: false,
-        title: (
-          <>
-            <span>
-              {conceptFirstPageFailed
-                ? messages.knowledgeBusinessTerms
-                : `${messages.knowledgeBusinessTerms} (${conceptTotal})`}
-            </span>
-            {pendingBadge(pending?.total)}
-          </>
-        ),
-        children,
-      });
-    }
-    return groups;
-  }, [
-    conceptItems,
-    conceptTotal,
-    conceptRemaining,
-    conceptsLoading,
-    conceptFirstPageFailed,
-    conceptMoreFailed,
-    showMoreConcepts,
-    pendingConcepts,
-    project,
-    messages,
-    showConcepts,
-    tableLayers,
-    tableLimits,
-    visibleCategories,
-    visibleTables.length,
-    warehouse,
-  ]);
-
-  const catalogPicker = tableCandidates && (
-    <div role="alert">
-      <p>{messages.selectCatalog}</p>
-      {tableCandidates.candidates.map((candidate) => (
-        <Button
-          key={JSON.stringify(candidate)}
-          onClick={() => void chooseTableCandidate(candidate)}
-        >
-          {[candidate.catalog, candidate.database, candidate.name]
-            .filter(Boolean)
-            .join(".")}
-        </Button>
-      ))}
-    </div>
+    [
+      conceptItems,
+      conceptTotal,
+      conceptRemaining,
+      conceptsLoading,
+      conceptFirstPageFailed,
+      conceptMoreFailed,
+      showMoreConcepts,
+      pendingConcepts,
+      project,
+      messages,
+      showConcepts,
+      tableLayers,
+      tableLimits,
+      visibleCategories,
+      visibleTables,
+      warehouse,
+    ],
   );
 
+  const exportOssie = () => {
+    setExportError("");
+    setExportingOssie(true);
+    void downloadOssieModel(token, project, "yaml")
+      .catch((err: unknown) => {
+        setExportError(exportErrorMessage(err, messages.exportOssieFailed));
+      })
+      .finally(() => setExportingOssie(false));
+  };
+
   return (
-    <>
-      {error && <Alert type="error" title={messages.error} />}
-      {exportError && <Alert type="error" title={exportError} />}
-      <div className="knowledge-layout admin-page">
-        <aside className="knowledge-tree-panel">
-          <div className="knowledge-tree-head">
-            {originHref && project === initialProject && (
-              <a
-                href={originHref}
-                onClick={(event) => {
-                  if (
-                    !onReturnToOrigin ||
-                    event.ctrlKey ||
-                    event.metaKey ||
-                    event.shiftKey ||
-                    event.altKey
-                  )
-                    return;
-                  event.preventDefault();
-                  onReturnToOrigin();
-                }}
-              >
-                {messages.returnToSourceTurn}
-              </a>
-            )}
-            <ProjectSelector
-              token={token}
-              value={project}
-              onChange={changeProject}
-              messages={messages}
-              includeMemberProjects
-            />
-            <Input
-              allowClear
-              aria-label={messages.searchKnowledge}
-              placeholder={messages.searchKnowledge}
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-            />
-            {warehouse && (hasAnyTables || tables.length > 0) && (
-              <Button
-                size="small"
-                loading={exportingOssie}
-                onClick={() => {
-                  setExportError("");
-                  setExportingOssie(true);
-                  void downloadOssieModel(token, project, "yaml")
-                    .catch((err: unknown) => {
-                      setExportError(
-                        exportErrorMessage(err, messages.exportOssieFailed),
-                      );
-                    })
-                    .finally(() => setExportingOssie(false));
-                }}
-              >
-                {messages.exportOssie}
-              </Button>
-            )}
-            {showConcepts && conceptFirstPageFailed && (
-              <Alert
-                type="error"
-                title={messages.conceptListUnavailable}
-                action={
-                  <Button size="small" onClick={retryConcepts}>
-                    {messages.retry}
-                  </Button>
-                }
-              />
-            )}
-          </div>
-          <div className="knowledge-tree-scroll" ref={treeScrollRef}>
-            <Tree
-              blockNode
-              expandAction="click"
-              expandedKeys={expandedKeys}
-              onExpand={(keys) => setExpandedKeys(keys.map(String))}
-              height={treeHeight || undefined}
-              selectedKeys={treeSelection ? [treeSelection] : []}
-              treeData={treeData}
-            />
-          </div>
-        </aside>
-        <main className="knowledge-detail">
-          {conceptRef ? (
-            <>
-              {proposalStatus && (
-                <Alert type="success" title={proposalStatus} />
-              )}
-              <KnowledgeConceptDetail
-                key={JSON.stringify([project, conceptRef])}
-                conceptRef={conceptRef}
-                token={token}
-                project={project}
-                tables={
-                  unfilteredTables?.project === project
-                    ? unfilteredTables.value
-                    : tables
-                }
-                onSelectTable={(table, field) =>
-                  setSelected({ ...table, catalog: table.catalog ?? "" }, field)
-                }
-                onOpenDocument={(ref) => void openDocument(ref)}
-                onProposeCorrection={(target, label) =>
-                  setCorrectionTarget({ target, label, category: "caliber" })
-                }
-                messages={messages}
-              />
-            </>
-          ) : selected ? (
-            <>
-              <div className="detail-header">
-                <div>
-                  <h1 className="detail-title">
-                    {selected.catalog ? `${selected.catalog}.` : ""}
-                    {selected.database}.{selected.name}
-                  </h1>
-                  <p className="detail-subtitle">
-                    {selected.comment || messages.noDescription}
-                  </p>
-                </div>
-                <Button
-                  onClick={() =>
-                    setCorrectionTarget({
-                      target: selected.ref,
-                      label: `${selected.database}.${selected.name}`,
-                      category: "metadata",
-                    })
-                  }
-                >
-                  {messages.proposeCorrection}
-                </Button>
-              </div>
-              {proposalStatus && (
-                <Alert
-                  type={proposalStatus === messages.error ? "error" : "success"}
-                  title={proposalStatus}
-                />
-              )}
-              {detailError && (
-                <Alert
-                  type="error"
-                  title={messages.tableDetailError}
-                  action={
-                    <Button
-                      size="small"
-                      onClick={() => setDetailRetry((value) => value + 1)}
-                    >
-                      {messages.retry}
-                    </Button>
-                  }
-                />
-              )}
-              {catalogPicker}
-              {detailLoading && !detail && (
-                <p className="muted">{messages.loadingTable}</p>
-              )}
-              {detail && (
-                <>
-                  <section className="detail-section">
-                    <h2 className="detail-section-title">
-                      {messages.fields}
-                      <span className="count">{detail.fields.length}</span>
-                    </h2>
-                    <div
-                      className="knowledge-table-scroll"
-                      tabIndex={0}
-                      role="region"
-                      aria-label={messages.fields}
-                    >
-                      <table className="data-table">
-                        <thead>
-                          <tr>
-                            <th className="field-name">{messages.field}</th>
-                            <th className="field-type">{messages.dataType}</th>
-                            <th className="field-comment">
-                              {messages.comment}
-                            </th>
-                            <th className="field-dimension">
-                              {messages.dimStatus}
-                            </th>
-                            <th className="field-partition">
-                              {messages.partition}
-                            </th>
-                            <th className="field-actions">
-                              {messages.actions}
-                            </th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {detail.fields.map((field) => (
-                            <Fragment key={field.name}>
-                              <tr>
-                                <td className="field-name">
-                                  <button
-                                    type="button"
-                                    aria-expanded={
-                                      expandedColumn ===
-                                      `${selected.database}.${selected.name}.${field.name}`
-                                    }
-                                    onClick={() => {
-                                      const key = `${selected.database}.${selected.name}.${field.name}`;
-                                      setExpandedColumn(
-                                        expandedColumn === key ? "" : key,
-                                      );
-                                    }}
-                                  >
-                                    {field.name}
-                                  </button>
-                                </td>
-                                <td className="field-type">{field.type}</td>
-                                <td className="field-comment">
-                                  {field.comment}
-                                </td>
-                                <td className="field-dimension">
-                                  <DimensionStatus
-                                    count={field.dimension_count}
-                                    tooMany={field.dimension_too_many}
-                                    messages={messages}
-                                  />
-                                  {field.dimension_samples?.length ? (
-                                    <span className="subtle">
-                                      {" "}
-                                      {field.dimension_samples.join(", ")}
-                                    </span>
-                                  ) : null}
-                                </td>
-                                <td className="field-partition">
-                                  {field.partition ? messages.yes : messages.no}
-                                </td>
-                                <td className="field-actions">
-                                  <Button
-                                    size="small"
-                                    aria-label={`${messages.proposeCorrection} ${field.name}`}
-                                    onClick={() =>
-                                      setCorrectionTarget({
-                                        target: `field:${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}.${field.name}`,
-                                        label: `${selected.database}.${selected.name}.${field.name}`,
-                                        category: "metadata",
-                                      })
-                                    }
-                                  >
-                                    {messages.proposeCorrectionShort}
-                                  </Button>
-                                </td>
-                              </tr>
-                              {expandedColumn ===
-                                `${selected.database}.${selected.name}.${field.name}` && (
-                                <tr>
-                                  <td colSpan={6}>
-                                    <ColumnLineage
-                                      table={`${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}`}
-                                      column={field.name}
-                                      token={token}
-                                      project={project}
-                                    />
-                                  </td>
-                                </tr>
-                              )}
-                            </Fragment>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  </section>
-                  {(detail.relationships ?? []).length > 0 && (
-                    <section className="detail-section">
-                      <h2 className="detail-section-title">
-                        {messages.foreignKeys}
-                        <span className="count">
-                          {(detail.relationships ?? []).length}
-                        </span>
-                      </h2>
-                      <ul className="fk-relationship-list">
-                        {(detail.relationships ?? []).map((rel) => {
-                          const twoPart = `${selected.database}.${selected.name}`;
-                          const fullName = selected.catalog
-                            ? `${selected.catalog}.${twoPart}`
-                            : twoPart;
-                          const isOutgoing = rel.from_table === fullName;
-                          const peer = isOutgoing
-                            ? rel.to_table
-                            : rel.from_table;
-                          return (
-                            <li key={rel.ref}>
-                              <code>{rel.name}</code>:{" "}
-                              <span>
-                                {rel.from_table} ({rel.from_columns.join(", ")})
-                                {" → "}
-                                {rel.to_table} ({rel.to_columns.join(", ")})
-                              </span>{" "}
-                              <Button
-                                type="link"
-                                size="small"
-                                onClick={() => void selectTableByName(peer)}
-                              >
-                                {peer}
-                              </Button>{" "}
-                              <Button
-                                size="small"
-                                aria-label={`${messages.proposeCorrection} ${rel.name}`}
-                                onClick={() =>
-                                  setCorrectionTarget({
-                                    target: rel.ref,
-                                    label: rel.name,
-                                    category: "relationship",
-                                  })
-                                }
-                              >
-                                {messages.proposeCorrectionShort}
-                              </Button>
-                            </li>
-                          );
-                        })}
-                      </ul>
-                    </section>
-                  )}
-                  <section className="detail-section">
-                    <h2 className="detail-section-title">
-                      {messages.contextLineage}
-                    </h2>
-                    <TaskLineage
-                      table={`${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}`}
-                      token={token}
-                      project={project}
-                      messages={messages}
-                      showTasks={false}
-                      onData={setLineage}
-                      onSelect={(name) => void selectTableByName(name)}
-                    />
-                  </section>
-                  <section className="detail-section">
-                    <h2 className="detail-section-title">
-                      {messages.linkedDocuments}
-                      <span className="count">
-                        {(detail.documents ?? []).length}
-                      </span>
-                    </h2>
-                    {(detail.documents ?? []).length === 0 ? (
-                      <p className="muted">{messages.noLinkedDocuments}</p>
-                    ) : (
-                      <div className="doc-link-list">
-                        {(detail.documents ?? []).map((doc) => (
-                          <Button
-                            type="link"
-                            key={"ref" in doc ? doc.ref : doc.section_ref}
-                            onClick={() => void openLinkedDocument(doc)}
-                          >
-                            {safeDecodePath(
-                              "path" in doc ? doc.path : doc.doc_ref,
-                            )}
-                          </Button>
-                        ))}
-                      </div>
-                    )}
-                    {linkedDocument && (
-                      <div className="doc-content">
-                        <div className="context-ref">
-                          <span>{safeDecodePath(linkedDocument.path)}</span>
-                          {(linkedDocument.generated ||
-                            (detail.documents ?? []).find(
-                              (
-                                item,
-                              ): item is Extract<
-                                TableDetail["documents"][number],
-                                { ref: string }
-                              > =>
-                                "ref" in item &&
-                                item.ref === linkedDocument.ref,
-                            )?.generated) && (
-                            <Tag>{messages.generatedReadOnly}</Tag>
-                          )}
-                          <Button
-                            size="small"
-                            aria-label={`${messages.proposeCorrection} ${safeDecodePath(linkedDocument.path)}`}
-                            onClick={() => {
-                              const isGen = Boolean(
-                                linkedDocument.generated ||
-                                (detail.documents ?? []).find(
-                                  (
-                                    item,
-                                  ): item is Extract<
-                                    TableDetail["documents"][number],
-                                    { ref: string }
-                                  > =>
-                                    "ref" in item &&
-                                    item.ref === linkedDocument.ref,
-                                )?.generated,
-                              );
-                              setCorrectionTarget({
-                                target:
-                                  linkedDocument.ref ||
-                                  `document:${linkedDocument.path}`,
-                                label: safeDecodePath(linkedDocument.path),
-                                sourceGenerated: isGen,
-                                category: isGen ? "metadata" : "caliber",
-                              });
-                            }}
-                          >
-                            {messages.proposeCorrectionShort}
-                          </Button>
-                        </div>
-                        <Markdown
-                          text={linkedDocument.content}
-                          messages={messages}
-                        />
-                      </div>
-                    )}
-                  </section>
-                  {lineage && lineage.tasks.length > 0 && (
-                    <section className="detail-section">
-                      <h2 className="detail-section-title">
-                        {messages.producingTasks}
-                        <span className="count">{lineage.tasks.length}</span>
-                      </h2>
-                      <ul>
-                        {lineage.tasks.map((task) => (
-                          <li key={task.ref}>{task.name}</li>
-                        ))}
-                      </ul>
-                    </section>
-                  )}
-                </>
-              )}
-            </>
-          ) : readingDoc ? (
-            <>
-              <div className="detail-header">
-                <div>
-                  <h1 className="detail-title">
-                    {safeDecodePath(readingDoc.path)}
-                  </h1>
-                  <p className="detail-subtitle">
-                    {readingDoc.category}
-                    {readingDoc.generated && (
-                      <>
-                        {" "}
-                        <Tag>{messages.generatedReadOnly}</Tag>
-                      </>
-                    )}
-                  </p>
-                </div>
-                <div className="page-actions">
-                  <Button
-                    size="small"
-                    onClick={() => setShowRawDoc((value) => !value)}
-                  >
-                    {showRawDoc ? messages.readingView : messages.rawLineView}
-                  </Button>
-                  <Button
-                    onClick={() =>
-                      setCorrectionTarget({
-                        target: readingDoc.ref || `document:${readingDoc.path}`,
-                        label: safeDecodePath(readingDoc.path),
-                        sourceGenerated: Boolean(readingDoc.generated),
-                        category: readingDoc.generated ? "metadata" : "caliber",
-                      })
-                    }
-                  >
-                    {readingDoc.generated
-                      ? messages.proposeOverrideCorrection
-                      : messages.proposeCorrection}
-                  </Button>
-                </div>
-              </div>
-              {proposalStatus && (
-                <Alert
-                  type={proposalStatus === messages.error ? "error" : "success"}
-                  title={proposalStatus}
-                />
-              )}
-              <div className="doc-content">
-                {showRawDoc ? (
-                  <pre>
-                    {readingDoc.content
-                      .split("\n")
-                      .map(
-                        (line, index) =>
-                          `${String(readingDoc.start_line + index).padStart(
-                            4,
-                            " ",
-                          )}  ${line}`,
-                      )
-                      .join("\n")}
-                  </pre>
-                ) : (
-                  <Markdown text={readingDoc.content} messages={messages} />
-                )}
-              </div>
-            </>
-          ) : (
-            (catalogPicker ?? (
-              <div className="empty-state">{messages.noSelection}</div>
-            ))
-          )}
-        </main>
-      </div>
-      <CorrectionDraftDrawer
-        open={correctionTarget !== null}
-        token={token}
-        project={project}
-        messages={messages}
-        target={correctionTarget?.target}
-        targetLabel={correctionTarget?.label}
-        sourceGenerated={Boolean(correctionTarget?.sourceGenerated)}
-        defaultCategory={correctionTarget?.category || "caliber"}
-        allowDirectEdit={
-          !correctionTarget?.sourceGenerated &&
-          !correctionTarget?.target.startsWith("relationship:") &&
-          !correctionTarget?.target.startsWith("concept:")
-        }
-        onClose={() => setCorrectionTarget(null)}
-        onSubmitted={() => {
-          setProposalStatus(messages.correctionSubmitted);
-          if (correctionTarget?.target.startsWith("concept:"))
-            setProposalRefresh((value) => value + 1);
-        }}
-      />
-    </>
+    <KnowledgePageView
+      token={token}
+      messages={messages}
+      initialProject={initialProject}
+      originHref={originHref}
+      onReturnToOrigin={onReturnToOrigin}
+      project={project}
+      changeProject={changeProject}
+      search={search}
+      setSearch={setSearch}
+      warehouse={warehouse}
+      hasAnyTables={hasAnyTables}
+      tables={tables}
+      exportOssie={exportOssie}
+      exportingOssie={exportingOssie}
+      showConcepts={showConcepts}
+      conceptFirstPageFailed={conceptFirstPageFailed}
+      retryConcepts={retryConcepts}
+      treeScrollRef={treeScrollRef}
+      expandedKeys={expandedKeys}
+      setExpandedKeys={setExpandedKeys}
+      treeHeight={treeHeight}
+      treeSelection={treeSelection}
+      treeData={treeData}
+      conceptRef={conceptRef}
+      proposalStatus={proposalStatus}
+      unfilteredTables={unfilteredTables}
+      selected={selected}
+      setSelected={setSelected}
+      detail={detail}
+      detailLoading={detailLoading}
+      detailError={detailError}
+      detailRetry={detailRetry}
+      setDetailRetry={setDetailRetry}
+      tableCandidates={tableCandidates}
+      chooseTableCandidate={chooseTableCandidate}
+      expandedColumn={expandedColumn}
+      setExpandedColumn={setExpandedColumn}
+      setCorrectionTarget={setCorrectionTarget}
+      setLineage={setLineage}
+      lineage={lineage}
+      linkedDocument={linkedDocument}
+      openLinkedDocument={openLinkedDocument}
+      selectTableByName={selectTableByName}
+      readingDoc={readingDoc}
+      showRawDoc={showRawDoc}
+      setShowRawDoc={setShowRawDoc}
+      error={error}
+      exportError={exportError}
+      setExportError={setExportError}
+      setExportingOssie={setExportingOssie}
+      openDocument={openDocument}
+      correctionTarget={correctionTarget}
+      setProposalStatus={setProposalStatus}
+      setProposalRefresh={setProposalRefresh}
+    />
   );
 }
