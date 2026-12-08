@@ -1448,6 +1448,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/migrations/{snapshot_id}/obligations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Obligations */
+        get: operations["list_obligations_api_v1_migrations__snapshot_id__obligations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/migrations/{snapshot_id}/reviews": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Review Obligation */
+        post: operations["review_obligation_api_v1_migrations__snapshot_id__reviews_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/migrations/{snapshot_id}/scan": {
         parameters: {
             query?: never;
@@ -1915,6 +1949,23 @@ export interface paths {
         post?: never;
         /** Delete Project Member */
         delete: operations["delete_project_member_api_v1_projects__project_id__members__token_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/migration-snapshot": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Active Snapshot */
+        get: operations["active_snapshot_api_v1_projects__project_id__migration_snapshot_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2786,6 +2837,11 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** ActiveSnapshot */
+        ActiveSnapshot: {
+            /** Snapshot Id */
+            snapshot_id: string | null;
+        };
         /** Adjudication */
         Adjudication: {
             /** Attribute */
@@ -5890,6 +5946,8 @@ export interface components {
             snapshot_hash: string;
             /** Snapshot Id */
             snapshot_id: string;
+            /** Snapshot Rescan Required */
+            snapshot_rescan_required: boolean;
         };
         /** ModelCapability */
         ModelCapability: {
@@ -5905,6 +5963,29 @@ export interface components {
              * @default false
              */
             vision: boolean;
+        };
+        /** ObligationView */
+        ObligationView: {
+            /** Can Confirm */
+            can_confirm: boolean;
+            /** Category */
+            category: string | null;
+            /** Doc Ref */
+            doc_ref: string;
+            /** Obligation Key */
+            obligation_key: string;
+            /** Resolved By */
+            resolved_by: string | null;
+            review: components["schemas"]["ReviewEvidence"] | null;
+            /** Statement */
+            statement: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unsettled" | "expressed" | "adjudicated";
+            /** Unit Ref */
+            unit_ref: string | null;
         };
         /** PendingItem */
         PendingItem: {
@@ -6939,6 +7020,30 @@ export interface components {
             };
             /** Verified */
             verified: boolean;
+        };
+        /** ReviewEvidence */
+        ReviewEvidence: {
+            /**
+             * Conclusion
+             * @enum {string}
+             */
+            conclusion: "confirmed" | "rejected" | "withdrawn";
+            /** Evidence */
+            evidence: string;
+        };
+        /** ReviewRequest */
+        ReviewRequest: {
+            /**
+             * Conclusion
+             * @enum {string}
+             */
+            conclusion: "confirmed" | "rejected" | "withdrawn";
+            /** Doc Ref */
+            doc_ref: string;
+            /** Evidence */
+            evidence: string;
+            /** Obligation Key */
+            obligation_key: string;
         };
         /** RoleCatalog */
         RoleCatalog: {
@@ -11209,6 +11314,72 @@ export interface operations {
             };
         };
     };
+    list_obligations_api_v1_migrations__snapshot_id__obligations_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    review_obligation_api_v1_migrations__snapshot_id__reviews_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ObligationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     execute_scan_page_api_v1_migrations__snapshot_id__scan_post: {
         parameters: {
             query?: never;
@@ -12432,6 +12603,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    active_snapshot_api_v1_projects__project_id__migration_snapshot_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActiveSnapshot"];
+                };
             };
             /** @description Validation Error */
             422: {

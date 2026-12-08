@@ -474,6 +474,7 @@ def test_legacy_coverage_and_snapshot_require_rescan(scan_api):  # noqa: F811
             select(MigrationUnit).filter_by(snapshot_id=snapshot)
         ).scan_state = "done"
     status, legacy_status = _status(client, headers, snapshot)
+    assert status["snapshot_rescan_required"] is True
     assert status["next_page"] == 0
     assert "snapshot_rescan_required" in legacy_status["blockers"]
     assert (

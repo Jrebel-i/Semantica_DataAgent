@@ -13,10 +13,20 @@ from sqlalchemy.exc import OperationalError
 
 from . import migration_scan, project_context, retrieval_gate, source_freeze
 from .auth import Requester, bearer, current_requester
-from .db import MigrationAdjudication, MigrationManifest, MigrationObligation, sessions
+from .db import (
+    MigrationAdjudication,
+    MigrationGenerationState,
+    MigrationManifest,
+    MigrationObligation,
+    MigrationUnit,
+    generation_pointer,
+    sessions,
+)
 from .migration_obligations import (
     active_terminal_adjudications,
     adjudication_effective,
+    latest_observations,
+    observation_is_expressed,
     snapshot_adjudication_effective,
 )
 from .project_api import _resolve_project_context, require_project_permission
@@ -122,6 +132,7 @@ class MigrationStatus(BaseModel):
     parent_snapshot: str | None
     run_id: str
     next_page: int | None
+    snapshot_rescan_required: bool
     overall: Literal[
         "frozen", "scanning", "scanned", "admitted", "abandoned", "superseded"
     ]
@@ -143,6 +154,33 @@ def _authorize(snapshot, requester, *, allow_frozen):
     require_project_permission(
         scope, requester, "discovery.manage", allow_frozen=allow_frozen
     )
+
+
+class ActiveSnapshot(BaseModel):
+    snapshot_id: str | None
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/migration-snapshot", response_model=ActiveSnapshot
+)
+def active_snapshot(
+    project_id: str, requester: Annotated[Requester, Depends(current_requester)]
+):
+    scope = _resolve_project_context(project_id, requester, allow_frozen=True)
+    require_project_permission(scope, requester, "discovery.manage", allow_frozen=True)
+    with sessions()() as db, db.begin():
+        db.execute(text("BEGIN"))
+        pointer = generation_pointer(db, scope.project_id)
+        generation = (
+            pointer.generation if pointer else project_context.DEFAULT_PROJECT_ID
+        )
+        return ActiveSnapshot(
+            snapshot_id=db.scalar(
+                select(MigrationManifest.snapshot_id)
+                .filter_by(project_id=scope.project_id, generation=generation)
+                .where(MigrationManifest.state.not_in(("superseded", "abandoned")))
+            )
+        )
 
 
 @router.get("/api/v1/migrations/{snapshot_id}/status", response_model=MigrationStatus)
@@ -169,6 +207,7 @@ def migration_status(
             parent_snapshot=snapshot.parent_snapshot,
             run_id=progress.run_id,
             next_page=progress.next_page,
+            snapshot_rescan_required=snapshot.observation_watermarks is None,
             overall=overall,
             categories=[
                 _category_status(category, detail)
@@ -295,6 +334,163 @@ def _write_requester(
 ) -> Requester:
     try:
         return current_requester(credentials)
+    except OperationalError as exc:
+        _busy(exc)
+
+
+class ReviewEvidence(BaseModel):
+    conclusion: Literal["confirmed", "rejected", "withdrawn"]
+    evidence: str = Field(min_length=1, max_length=4000)
+
+
+class ReviewRequest(ReviewEvidence):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    doc_ref: str = Field(min_length=1)
+    obligation_key: str = Field(min_length=1)
+
+
+class ObligationView(BaseModel):
+    category: str | None
+    doc_ref: str
+    obligation_key: str
+    status: Literal["unsettled", "expressed", "adjudicated"]
+    resolved_by: str | None
+    statement: str | None
+    unit_ref: str | None
+    can_confirm: bool
+    review: ReviewEvidence | None
+
+
+def _obligation_view(row, observed):
+    unit, observation = observed if observed else (None, None)
+    binding = adjudication_effective(row)
+    status = "unsettled"
+    if binding is not None:
+        status = "adjudicated"
+    elif observation and observation_is_expressed(observation):
+        status = "expressed"
+    return ObligationView(
+        category=row.category,
+        doc_ref=row.doc_ref,
+        obligation_key=row.obligation_key,
+        status=status,
+        resolved_by=binding,
+        statement=observation["evidence"]["statement"] if observation else None,
+        unit_ref=unit.unit_ref if unit is not None else None,
+        can_confirm=binding is None
+        and observation is not None
+        and observation["disposition"] == "expressed",
+        review=observation.get("review") if observation else None,
+    )
+
+
+@router.get(
+    "/api/v1/migrations/{snapshot_id}/obligations", response_model=list[ObligationView]
+)
+def list_obligations(
+    snapshot_id: str, requester: Annotated[Requester, Depends(current_requester)]
+):
+    with sessions()() as db, db.begin():
+        db.execute(text("BEGIN"))
+        snapshot = db.get(MigrationManifest, snapshot_id)
+        _authorize(snapshot, requester, allow_frozen=True)
+        scope = {"project_id": snapshot.project_id, "snapshot_id": snapshot_id}
+        observations = latest_observations(
+            db.scalars(select(MigrationUnit).filter_by(**scope)),
+            snapshot.observation_watermarks or {},
+        )
+        return [
+            _obligation_view(
+                row, observations.get((row.category, row.doc_ref, row.obligation_key))
+            )
+            for row in db.scalars(
+                select(MigrationObligation)
+                .filter_by(**scope)
+                .order_by(
+                    MigrationObligation.doc_ref, MigrationObligation.obligation_key
+                )
+            )
+        ]
+
+
+@router.post("/api/v1/migrations/{snapshot_id}/reviews", response_model=ObligationView)
+def review_obligation(
+    snapshot_id: str,
+    body: ReviewRequest,
+    requester: Annotated[Requester, Depends(_write_requester)],
+):
+    try:
+        with sessions().begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            snapshot = db.get(MigrationManifest, snapshot_id)
+            _authorize(snapshot, requester, allow_frozen=False)
+            generation_state = db.get(
+                MigrationGenerationState, (snapshot.project_id, snapshot.generation)
+            )
+            if (
+                snapshot.state in ("superseded", "abandoned")
+                or (generation_state is not None and generation_state.abandoned_at)
+                or not project_context._generation_is_readable(
+                    db, snapshot.project_id, snapshot.generation, allow_candidate=False
+                )
+            ):
+                raise HTTPException(
+                    409, "Review requires a published target generation"
+                )
+            if snapshot.observation_watermarks is None:
+                raise HTTPException(409, "Migration snapshot requires a rescan")
+            row = db.get(
+                MigrationObligation,
+                (snapshot.project_id, snapshot_id, body.doc_ref, body.obligation_key),
+            )
+            if row is None:
+                raise HTTPException(404, "Migration obligation not found")
+            if adjudication_effective(row) is not None:
+                raise HTTPException(409, "Obligation is settled by adjudication")
+
+            observed = latest_observations(
+                db.scalars(
+                    select(MigrationUnit).filter_by(
+                        project_id=snapshot.project_id,
+                        snapshot_id=snapshot_id,
+                        category=row.category,
+                        doc_ref=row.doc_ref,
+                    )
+                ),
+                snapshot.observation_watermarks,
+            ).get((row.category, row.doc_ref, row.obligation_key))
+            if body.conclusion == "confirmed" and (
+                observed is None or observed[1]["disposition"] != "expressed"
+            ):
+                raise HTTPException(
+                    409, "Confirmation requires a valid target-generation noop"
+                )
+
+            review = {"conclusion": body.conclusion, "evidence": body.evidence}
+            if observed is not None:
+                unit, previous = observed
+                observation = {**previous, "review": review}
+                unit.observations = [
+                    observation if item is previous else item
+                    for item in unit.observations
+                ]
+                observed = (unit, observation)
+            view = _obligation_view(row, observed)
+            row.status = view.status
+            _audit(
+                db,
+                snapshot,
+                requester,
+                "migration_obligation_review",
+                {
+                    "snapshot_id": snapshot_id,
+                    "generation": snapshot.generation,
+                    "doc_ref": row.doc_ref,
+                    "obligation_key": row.obligation_key,
+                    **review,
+                },
+            )
+            return view.model_copy(update={"review": ReviewEvidence(**review)})
     except OperationalError as exc:
         _busy(exc)
 
