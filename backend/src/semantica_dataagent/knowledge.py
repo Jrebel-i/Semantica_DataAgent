@@ -2704,7 +2704,10 @@ def run_build(build_id, *, verify_projection=None):
             verify_projection(values, generation)
         _record_log(build_id, logs, "build", "Build succeeded")
         if new_values is not None:
-            from .corrections import auto_review_revisions
+            from .corrections import (
+                auto_review_revisions,
+                record_candidate_revision_locks,
+            )
             from .migration_category_state import category_states, managed_categories
 
             with sessions().begin() as db:
@@ -2740,7 +2743,9 @@ def run_build(build_id, *, verify_projection=None):
                 build.stale_overrides = json.dumps(stale_overrides, ensure_ascii=False)
                 build.finished_at = switched_at.isoformat()
                 build.pending_auto_reviews = auto_review_revisions(records)
-                if not exclusive:
+                if exclusive:
+                    record_candidate_revision_locks(db, build)
+                else:
                     go_live(db, project.project_id, build, switched_at=switched_at)
                 _register_build_extraction(db, build, manifest_changes)
             published = True
@@ -2784,6 +2789,8 @@ def run_build(build_id, *, verify_projection=None):
 
 
 def prune_generations(values):
+    from .corrections import discard_candidate_locks
+
     project = project_context.from_values(values)
     retention = project.generation_retention
     with sessions()() as db:
@@ -2818,6 +2825,11 @@ def prune_generations(values):
                 )
                 .values(deleting=True)
             ).rowcount
+            if claimed:
+                row = db.get(KnowledgeGeneration, name)
+                build = project_context.successful_generation_build(db, row)
+                if build is not None and not build.go_live_settled:
+                    discard_candidate_locks(db, build, "system")
         if not claimed:
             continue
         delete_generation_data(project_context.with_generation(values, name))
