@@ -12,7 +12,10 @@ import { InspectorPanel } from "./InspectorPanel";
 
 const messages = getMessages("zh");
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("InspectorPanel", () => {
   test("shows an explicit empty state before a selection exists", () => {
@@ -46,9 +49,9 @@ describe("InspectorPanel", () => {
     expect(screen.getByText("concept:retail-orders")).toBeTruthy();
     expect(screen.getByText("r1")).toBeTruthy();
     expect(screen.getByText("gen-9")).toBeTruthy();
-    expect(screen.getAllByText(messages.inspectorUnwired)).toHaveLength(2);
+    expect(screen.getAllByText(messages.inspectorUnwired)).toHaveLength(1);
     expect(screen.getAllByText(messages.inspectorUnwiredReason)).toHaveLength(
-      2,
+      1,
     );
   });
 
@@ -116,4 +119,40 @@ describe("InspectorPanel", () => {
       "/datasource/tables/dw/orders?project=p",
     );
   });
+});
+
+test("links an attributed answer using the canonical knowledge entry scope", async () => {
+  const request = vi.fn(async () =>
+    Response.json([
+      {
+        conversation_id: "conversation-1",
+        turn_id: 7,
+        sequence: 1,
+        cited_at: "2026-12-01T00:00:00Z",
+      },
+    ]),
+  );
+  vi.stubGlobal("fetch", request);
+  render(
+    <InspectorPanel
+      project="p"
+      token="token"
+      messages={messages}
+      onNavigate={() => {}}
+      selection={{
+        ref: "document:policy/a.md",
+        knowledgeRef: "knowledge:policy/a@rev7",
+        label: "a",
+        generation: "p_7",
+      }}
+    />,
+  );
+  const link = await screen.findByRole("link", {
+    name: messages.citedAnswer.replace("{turn}", "7"),
+  });
+  expect(link.getAttribute("href")).toBe("/chat/conversation-1#turn-7");
+  expect(request).toHaveBeenCalledWith(
+    "/api/v1/knowledge-citations?project=p&entry_id=policy%2Fa&generation=p_7&rev=rev7",
+    expect.anything(),
+  );
 });

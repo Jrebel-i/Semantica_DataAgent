@@ -388,9 +388,101 @@ test("document retry reuses the selected deep link and project", async () => {
     await screen.findByRole("button", { name: messages.listRetry }),
   );
   expect(requests).toEqual([
-    "?doc_id=document%3Apolicy%2Fa.md&project=linked",
-    "?doc_id=document%3Apolicy%2Fa.md&project=linked",
+    "?doc_id=document%3Apolicy%2Fa.md&project=linked&rev=3",
+    "?doc_id=document%3Apolicy%2Fa.md&project=linked&rev=3",
   ]);
   expect(await screen.findByText("重试成功")).toBeTruthy();
-  expect(screen.getByText(messages.documentRevisionUnwired)).toBeTruthy();
+  expect(screen.getByText("3", { selector: "code" })).toBeTruthy();
 });
+
+test("model override renders the resolved entry and its declared attribute provenance", async () => {
+  const ref = "knowledge:override-abc@0123456789abcdef0123456789abcdef";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/concepts")
+        return Response.json({ items: [], total: 0 });
+      if (
+        url.pathname === "/api/v1/document" &&
+        url.searchParams.get("doc_id") === "knowledge:override-abc" &&
+        url.searchParams.get("rev") === "0123456789abcdef0123456789abcdef"
+      ) {
+        return Response.json({
+          knowledge_ref: ref,
+          state: {
+            lifecycle: "retired",
+            credibility: "verified",
+            review: { status: "none" },
+          },
+          content: JSON.stringify({
+            section: "metrics",
+            key: "orders",
+            value: {
+              description: "Verified orders",
+              provenance: {
+                attributes: {
+                  description: { layer: "L1", origin: "human", verified: true },
+                },
+              },
+            },
+          }),
+        });
+      }
+      return Response.json([]);
+    }),
+  );
+  renderZone("model", "model-provenance", {
+    initialRef: "override:override-abc@0123456789abcdef0123456789abcdef",
+  });
+  expect(await screen.findByText("Verified orders")).toBeTruthy();
+  expect(screen.getByText("retired")).toBeTruthy();
+  expect(screen.getByText("L1", { selector: "td" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "L1 · human" })).toBeTruthy();
+  expect(screen.getByText(messages.objectConfirmed)).toBeTruthy();
+});
+
+test.each([
+  [
+    "metric:orders",
+    "concept:sales",
+    "/api/v1/concepts/concept%3Asales",
+    { metrics: [{ ref: "metric:orders", expression: "count(order_id)" }] },
+    "count(order_id)",
+  ],
+  [
+    "relationship:join",
+    "table:hive.dw.orders",
+    "/api/v1/tables/dw/orders",
+    {
+      relationships: [
+        { ref: "relationship:join", description: "Order-to-store join" },
+      ],
+    },
+    "Order-to-store join",
+  ],
+] as const)(
+  "loads %s through its source object",
+  async (ref, from, path, payload, value) => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/concepts")
+        return Response.json({ items: [], total: 0 });
+      if (url.pathname === path) return Response.json(payload);
+      return Response.json([], { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderZone("model", `model-${ref}`, { initialRef: ref, initialFrom: from });
+    expect(await screen.findByText(value)).toBeTruthy();
+    if (from.startsWith("table:")) {
+      expect(fetcher).toHaveBeenCalledWith(
+        "/api/v1/tables/dw/orders?catalog=hive&project=default",
+        expect.anything(),
+      );
+    }
+  },
+);

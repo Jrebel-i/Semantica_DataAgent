@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ModelObjectDetail } from "./ModelObjectDetail";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Tag } from "antd";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
 import {
@@ -101,6 +102,7 @@ export function ZonePage({
   onProjectChange,
   initialRef,
   initialField,
+  initialFrom,
   instanceId,
   initialCategory,
   canTriggerPull,
@@ -114,6 +116,7 @@ export function ZonePage({
   onProjectChange: (project: string) => void;
   initialRef?: string;
   initialField?: string;
+  initialFrom?: string;
   instanceId?: string;
   initialCategory?: string;
   canTriggerPull?: boolean;
@@ -134,6 +137,16 @@ export function ZonePage({
         ))
     | null
   >(null);
+  const setKnowledgeRef = useCallback(
+    (modelRef: string, knowledgeRef: string) => {
+      setSelection((previous) =>
+        previous?.kind === "concept" && previous.ref === modelRef
+          ? { ...previous, knowledgeRef }
+          : previous,
+      );
+    },
+    [],
+  );
   const selectedTable = selection?.kind === "table" ? selection.table : null;
   const conceptRef = selection?.kind === "concept" ? selection.ref : null;
   const selectedCategory =
@@ -272,6 +285,7 @@ export function ZonePage({
       setSelection({
         kind: "concept",
         ref: initialRef,
+        contextRef: initialFrom,
         label: parsed.id,
         rev: parsed.rev,
         generation,
@@ -287,7 +301,7 @@ export function ZonePage({
     }
     // The initial ref is consumed once per project/route.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [documentProject, initialRef, loaded, project, zone]);
+  }, [documentProject, initialFrom, initialRef, loaded, project, zone]);
 
   useEffect(() => {
     if (deepLinkedField.current) {
@@ -308,6 +322,7 @@ export function ZonePage({
         doc_id: `document:${path}`,
         project,
       });
+      if (rev) params.set("rev", rev);
       const response = await fetch(`/api/v1/document?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -323,6 +338,7 @@ export function ZonePage({
         label: row.path,
         kind: "document",
         document: row,
+        knowledgeRef: row.knowledge_ref ?? undefined,
         rev,
         generation,
         status: row.generated ? "inferred" : "verified",
@@ -468,6 +484,7 @@ export function ZonePage({
         />
         <Alert type="warning" title={t.zoneDocumentProjectUnavailable} />
         <InspectorPanel
+          token={token}
           messages={t}
           selection={null}
           project={project}
@@ -612,7 +629,15 @@ export function ZonePage({
               )}
               {conceptRef &&
                 parseRef(conceptRef)?.kind.toLowerCase() !== "concept" && (
-                  <Alert type="info" title={t.zoneObjectUnavailable} />
+                  <ModelObjectDetail
+                    key={JSON.stringify([conceptRef, initialFrom])}
+                    from={initialFrom}
+                    token={token}
+                    project={project}
+                    modelRef={conceptRef}
+                    messages={t}
+                    onKnowledgeRef={setKnowledgeRef}
+                  />
                 )}
               {conceptRef &&
                 parseRef(conceptRef)?.kind.toLowerCase() === "concept" && (
@@ -628,6 +653,13 @@ export function ZonePage({
                       tables={[]}
                       onSelectTable={(table) => {
                         const href = hrefFor(table.ref, { project });
+                        if (href) navigate(href);
+                      }}
+                      onOpenMetric={(ref) => {
+                        const href = hrefFor(ref, {
+                          project,
+                          from: conceptRef,
+                        });
                         if (href) navigate(href);
                       }}
                       onOpenDocument={(ref) => {
@@ -753,6 +785,24 @@ export function ZonePage({
                     {selectedTable.catalog ? `${selectedTable.catalog}.` : ""}
                     {selectedTable.database}.{selectedTable.name}
                   </h2>
+                  {!!tableDetail?.relationships?.length && (
+                    <ul aria-label={t.foreignKeys}>
+                      {tableDetail.relationships.map((relation) => (
+                        <li key={relation.ref}>
+                          <a
+                            href={
+                              hrefFor(relation.ref, {
+                                project,
+                                from: tableDetail.ref,
+                              }) ?? undefined
+                            }
+                          >
+                            {relation.name || relation.ref}
+                          </a>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
                   {(tableDetail?.fields ?? []).length > 0 && (
                     <div className="zone-table-scroll">
                       <table className="zone-field-table">
@@ -893,56 +943,96 @@ export function ZonePage({
                     <h2>{document.path}</h2>
                     {document.generated && <Tag>{t.generatedReadOnly}</Tag>}
                   </header>
-                  {(() => {
-                    const category = categories.find(
-                      (row) =>
-                        row.name === document.category ||
-                        categoryKey(row) === document.category,
-                    );
-                    const categoryId = parseRef(document.ref)?.id.split("/")[0];
-                    const freeze = category
-                      ? freezesForCategory(freezes ?? [], category)
-                      : freezes?.find(
-                          (row) =>
-                            row.category === document.category ||
-                            row.category === categoryId,
-                        );
-                    return freeze?.write_locked ? (
-                      <>
-                        <p className="zone-frozen-reason">
-                          {t.frozenReason.replace(
-                            "{commit}",
-                            freeze.source_commit ?? "—",
+                  {!selection?.rev &&
+                    (() => {
+                      const category = categories.find(
+                        (row) =>
+                          row.name === document.category ||
+                          categoryKey(row) === document.category,
+                      );
+                      const categoryId = parseRef(document.ref)?.id.split(
+                        "/",
+                      )[0];
+                      const freeze = category
+                        ? freezesForCategory(freezes ?? [], category)
+                        : freezes?.find(
+                            (row) =>
+                              row.category === document.category ||
+                              row.category === categoryId,
+                          );
+                      return freeze?.write_locked ? (
+                        <>
+                          <p className="zone-frozen-reason">
+                            {t.frozenReason.replace(
+                              "{commit}",
+                              freeze.source_commit ?? "—",
+                            )}
+                          </p>
+                          <Button disabled title={t.frozenEntryDisabled}>
+                            {t.proposeCorrection}
+                          </Button>
+                        </>
+                      ) : (
+                        <>
+                          {freezes === null && (
+                            <p className="muted">{t.freezeStatusUnavailable}</p>
                           )}
-                        </p>
-                        <Button disabled title={t.frozenEntryDisabled}>
-                          {t.proposeCorrection}
-                        </Button>
-                      </>
-                    ) : (
-                      <>
-                        {freezes === null && (
-                          <p className="muted">{t.freezeStatusUnavailable}</p>
-                        )}
-                        <Button
-                          disabled={freezes === null}
-                          onClick={() =>
-                            setCorrectionTarget({
-                              target:
-                                document.ref || `document:${document.path}`,
-                              label: document.path,
-                              sourceGenerated: document.generated,
-                              category: "caliber",
-                            })
-                          }
-                        >
-                          {t.proposeCorrection}
-                        </Button>
-                      </>
-                    );
-                  })()}
+                          <Button
+                            disabled={freezes === null}
+                            onClick={() =>
+                              setCorrectionTarget({
+                                target:
+                                  document.ref || `document:${document.path}`,
+                                label: document.path,
+                                sourceGenerated: document.generated,
+                                category: "caliber",
+                              })
+                            }
+                          >
+                            {t.proposeCorrection}
+                          </Button>
+                        </>
+                      );
+                    })()}
                   {selection?.rev && (
-                    <Alert type="info" title={t.documentRevisionUnwired} />
+                    <Button
+                      onClick={() => {
+                        const target = documentTarget.current;
+                        if (target) {
+                          const current = hrefFor(`document:${target.path}`, {
+                            project,
+                          });
+                          if (current) navigate(current);
+                        }
+                      }}
+                    >
+                      {t.documentCurrentRevision}
+                    </Button>
+                  )}
+                  {!selection?.rev &&
+                    parseRef(document.knowledge_ref ?? "")?.rev && (
+                      <Button
+                        onClick={() => {
+                          const revision = parseRef(
+                            document.knowledge_ref ?? "",
+                          )?.rev;
+                          const target = documentTarget.current;
+                          if (target && revision) {
+                            const href = hrefFor(`document:${target.path}`, {
+                              project,
+                              rev: revision,
+                            });
+                            if (href) navigate(href);
+                          }
+                        }}
+                      >
+                        {t.documentRestoreRevision}
+                      </Button>
+                    )}
+                  {document.content_sha256 && (
+                    <p className="muted">
+                      <code>{document.content_sha256}</code>
+                    </p>
                   )}
                   <div className="doc-content">
                     <Markdown text={document.content} messages={t} />
@@ -953,6 +1043,7 @@ export function ZonePage({
           )}
         </div>
         <InspectorPanel
+          token={token}
           messages={t}
           selection={selection}
           project={project}

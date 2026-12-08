@@ -195,6 +195,7 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
         }
       : readingDoc
         ? {
+            knowledgeRef: readingDoc.knowledge_ref ?? undefined,
             ref: readingDoc.ref || `document:${readingDoc.path}`,
             label: safeDecodePath(readingDoc.path),
             kind: "document",
@@ -744,6 +745,7 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
           )}
         </main>
         <InspectorPanel
+          token={token}
           messages={messages}
           selection={inspectorSelection}
           project={project}

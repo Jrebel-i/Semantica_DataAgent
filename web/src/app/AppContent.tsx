@@ -46,6 +46,7 @@ export function AppContent({
   knowledgeProject,
   knowledgeRef,
   knowledgeField,
+  knowledgeFrom,
   originHref,
   originConversation,
   originTurn,
@@ -94,6 +95,7 @@ export function AppContent({
   knowledgeProject?: string;
   knowledgeRef: string;
   knowledgeField?: string;
+  knowledgeFrom?: string;
   originHref?: string;
   originConversation?: string | null;
   originTurn?: string | null;
@@ -180,6 +182,7 @@ export function AppContent({
           onProjectChange={onProjectChange}
           initialRef={initialRef}
           initialField={knowledgeField}
+          initialFrom={knowledgeFrom}
           initialCategory={
             path.match(/^\/documents\/([^/]+)$/)?.[1]
               ? safeDecodePath(path.slice("/documents/".length))

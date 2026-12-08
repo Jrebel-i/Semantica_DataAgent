@@ -1,3 +1,4 @@
+import { KnowledgeCitations } from "./KnowledgeCitations";
 import { useEffect, useState } from "react";
 import { Button } from "antd";
 import { copyText } from "../chat/sse";
@@ -12,6 +13,8 @@ import {
 
 export interface InspectorSelection {
   ref: string;
+  knowledgeRef?: string;
+  contextRef?: string;
   label: string;
   kind?: string;
   rev?: string;
@@ -31,11 +34,13 @@ function defaultProvenance(kind: string): ProvenanceTuple {
 export function InspectorPanel({
   messages,
   selection,
+  token,
   project,
   onNavigate,
 }: {
   messages: Messages;
   selection: InspectorSelection | null;
+  token?: string;
   project: string;
   onNavigate: (path: string) => void;
 }) {
@@ -53,10 +58,15 @@ export function InspectorPanel({
     return () => window.removeEventListener("keydown", onEscape);
   }, []);
   const parsed = selection ? parseRef(selection.ref) : null;
+  const entry = parseRef(selection?.knowledgeRef ?? selection?.ref ?? "");
   const kind = selection?.kind ?? parsed?.kind.toLowerCase() ?? "";
   const zone = kind ? zoneOf(kind) : null;
   const href = selection
-    ? hrefFor(selection.ref, { project, rev: selection.rev })
+    ? hrefFor(selection.ref, {
+        project,
+        rev: selection.rev,
+        from: selection.contextRef,
+      })
     : null;
   const effectiveHref = selection
     ? `/effective?${new URLSearchParams({
@@ -126,7 +136,7 @@ export function InspectorPanel({
               </dd>
               <dt>{messages.inspectorVersion}</dt>
               <dd>
-                <code>{selection.rev ?? parsed?.rev ?? "—"}</code>
+                <code>{selection.rev ?? parsed?.rev ?? entry?.rev ?? "—"}</code>
               </dd>
               <dt>{messages.inspectorGeneration}</dt>
               <dd>
@@ -145,8 +155,25 @@ export function InspectorPanel({
               aria-label={messages.inspectorReverseRefs}
             >
               <h3>{messages.inspectorReverseRefs}</h3>
-              <span className="zone-unwired">{messages.inspectorUnwired}</span>
-              <p className="muted">{messages.inspectorUnwiredReason}</p>
+              {token && entry?.kind === "knowledge" ? (
+                <KnowledgeCitations
+                  key={JSON.stringify([
+                    token,
+                    project,
+                    entry.id,
+                    entry.rev ?? selection.rev,
+                    selection.generation,
+                  ])}
+                  token={token}
+                  project={project}
+                  entry={decodeURIComponent(entry.id)}
+                  generation={selection.generation}
+                  rev={entry.rev ?? selection.rev}
+                  messages={messages}
+                />
+              ) : (
+                <p className="muted">{messages.citationsNoEntry}</p>
+              )}
             </section>
             <section
               className="zone-inspector-local"

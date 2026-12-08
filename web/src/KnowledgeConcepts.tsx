@@ -247,6 +247,7 @@ export function KnowledgeConceptDetail({
   tables,
   onSelectTable,
   onOpenDocument,
+  onOpenMetric,
   onProposeCorrection,
   messages: t,
   readOnly = false,
@@ -257,6 +258,7 @@ export function KnowledgeConceptDetail({
   tables: TableSummary[];
   onSelectTable: (table: TableSummary, field?: string) => void;
   onOpenDocument: (ref: string) => void;
+  onOpenMetric?: (ref: string) => void;
   onProposeCorrection: (ref: string, name: string) => void;
   messages: Messages;
   readOnly?: boolean;
@@ -387,7 +389,17 @@ export function KnowledgeConceptDetail({
           <ul className="concept-items">
             {detail.metrics.map((metric) => (
               <li key={metric.ref}>
-                <strong>{metric.name}</strong>
+                {onOpenMetric ? (
+                  <button
+                    className="concept-mapping-link"
+                    type="button"
+                    onClick={() => onOpenMetric(metric.ref)}
+                  >
+                    {metric.name}
+                  </button>
+                ) : (
+                  <strong>{metric.name}</strong>
+                )}
                 <dl className="concept-metric-details">
                   <dt>{t.conceptExpression}</dt>
                   <dd>

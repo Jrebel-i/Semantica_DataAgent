@@ -78,3 +78,16 @@ test("deep-link routes reconstruct refs without trusting malformed IDs", () => {
   });
   expect(refFromRoute("/model/concept/%ZZ", "")).toBeNull();
 });
+
+test.each([
+  ["metrics", "metric"],
+  ["relationships", "relationship"],
+  ["knowledge", "knowledge"],
+  ["overrides", "override"],
+])("parses %s model links as %s refs", (segment, kind) => {
+  expect(refFromRoute(`/model/${segment}/item`, "?project=p")).toEqual({
+    kind,
+    id: `${kind}:item`,
+    project: "p",
+  });
+});

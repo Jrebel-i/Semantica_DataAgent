@@ -415,6 +415,7 @@ export function App() {
     for (const key of ["project", "ref", "rev", "catalog", "field"]) {
       params.delete(key);
     }
+    if (zone === "model") params.delete("from");
     const query = params.toString();
     const destination = query ? `${nextPath}?${query}` : nextPath;
     history.replaceState(null, "", destination);
@@ -859,6 +860,7 @@ export function App() {
       knowledgeProject={knowledgeProject}
       knowledgeRef={knowledgeRef}
       knowledgeField={routeRef?.field}
+      knowledgeFrom={knowledgeParams.get("from") ?? undefined}
       originHref={originHref}
       originConversation={originConversation}
       originTurn={originTurn}

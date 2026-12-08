@@ -220,7 +220,14 @@ export function refFromRoute(
     const kind = decode(parts[0]);
     const id = decode(parts.slice(1).join("/"));
     if (!kind || !id) return null;
-    return parsedHref(withRev(`${kind}:${id}`));
+    const aliases: Record<string, string> = {
+      concepts: "concept",
+      datasets: "dataset",
+      metrics: "metric",
+      relationships: "relationship",
+      overrides: "override",
+    };
+    return parsedHref(withRev(`${aliases[kind] ?? kind}:${id}`));
   }
 
   if (path.startsWith("/documents/")) {
