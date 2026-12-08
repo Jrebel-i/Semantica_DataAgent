@@ -381,6 +381,12 @@ class Build(Base):
     dimension_tables: Mapped[str | None]
     generated_files: Mapped[str | None]
     source_manifest: Mapped[str | None]
+    pending_auto_reviews: Mapped[dict[str, str] | None] = mapped_column(
+        JSON(none_as_null=True)
+    )
+    go_live_settled: Mapped[bool] = mapped_column(
+        default=True, server_default=text("1")
+    )
     generated_origin_manifest: Mapped[str | None]
     document_changes: Mapped[str | None]
     stale_overrides: Mapped[str] = mapped_column(default="[]", server_default="[]")
