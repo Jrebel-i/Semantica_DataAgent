@@ -1,19 +1,46 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Alert, Button, Skeleton, Table, Tag } from "antd";
 import type { components } from "../api";
 import type { Messages } from "../i18n";
 import { ProjectSelector } from "../ProjectSelector";
 
-type CoverageReport = components["schemas"]["CoverageReport"];
-type CategoryCoverage = components["schemas"]["CategoryCoverage"];
-type FreezeMatrix = components["schemas"]["CategoryFreezeMatrix"];
-type FreezeView = components["schemas"]["CategoryFreezeView"];
+import { MigrationActions } from "./MigrationActions";
+import {
+  mergeMigrationRows,
+  migrationError,
+  migrationLabel,
+  type CoverageReport,
+  type FreezeMatrix,
+  type MigrationStatus,
+  type MigrationRow as Row,
+  type Obligation,
+  type Adjudication,
+} from "./migrationStatus";
 
-interface Row {
-  category: string;
-  coverage?: CategoryCoverage;
-  freeze?: FreezeView;
-  sourceCommit: string | null;
+type Schema = components["schemas"];
+interface Snapshot {
+  status: MigrationStatus;
+  obligations: Obligation[];
+  adjudications: Adjudication[];
+}
+
+interface PageData {
+  coverage: CoverageReport | null;
+  matrix: FreezeMatrix | null;
+  snapshot: Snapshot | null;
+}
+
+interface MigrationPageProps {
+  token: string;
+  messages: Messages;
+  project: string;
+  onProjectChange: (project: string) => void;
+  canManageDiscovery: boolean;
+  onNavigateInbox: () => void;
+}
+
+function snapshotPath(id: string) {
+  return "/api/v1/migrations/" + encodeURIComponent(id);
 }
 
 function ratio(value: number | null | undefined, denominator: number) {
@@ -21,165 +48,166 @@ function ratio(value: number | null | undefined, denominator: number) {
   return `${Math.round(value * 100)}%`;
 }
 
-export function MigrationPage({
+export function MigrationPage(props: MigrationPageProps) {
+  return (
+    <ProjectMigrationPage
+      key={JSON.stringify([props.project, props.token])}
+      {...props}
+    />
+  );
+}
+
+function ProjectMigrationPage({
   token,
   messages: t,
   project,
   onProjectChange,
   canManageDiscovery,
   onNavigateInbox,
-}: {
-  token: string;
-  messages: Messages;
-  project: string;
-  onProjectChange: (project: string) => void;
-  canManageDiscovery: boolean;
-  onNavigateInbox: () => void;
-}) {
-  const [coverage, setCoverage] = useState<CoverageReport | null>(null);
-  const [matrix, setMatrix] = useState<FreezeMatrix | null>(null);
+}: MigrationPageProps) {
+  const [data, setData] = useState<PageData | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
-  const [forbidden, setForbidden] = useState(false);
-  const [stale, setStale] = useState(false);
   const [actionError, setActionError] = useState("");
   const [busy, setBusy] = useState("");
-  const [retry, setRetry] = useState(0);
-
-  const load = useCallback(
-    (signal: AbortSignal) => {
-      setLoading(true);
-      setFailed(false);
-      return Promise.all([
-        fetch(`/api/v1/coverage?${new URLSearchParams({ project })}`, {
-          headers: { Authorization: `Bearer ${token}` },
-          signal,
-        })
-          .then(async (response) => {
-            if (response.status === 403) {
-              setForbidden(true);
-              return null;
-            }
-            if (!response.ok) throw new Error(`coverage: ${response.status}`);
-            setForbidden(false);
-            return (await response.json()) as CoverageReport;
-          })
-          .catch((error: unknown) => {
-            if (!signal.aborted) throw error;
-            return null;
-          }),
-        fetch(
-          `/api/v1/projects/${encodeURIComponent(project)}/category-freezes`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-            signal,
-          },
-        )
-          .then(async (response) => {
-            if (!response.ok) return null;
-            return (await response.json()) as FreezeMatrix;
-          })
-          .catch(() => null),
-      ]).then(([report, nextMatrix]) => {
-        if (signal.aborted) return;
-        if (report) setCoverage(report);
-        if (nextMatrix) setMatrix(nextMatrix);
-        if (!report) setStale(Boolean(coverage));
-        setLoading(false);
-      });
-    },
-    [coverage, project, token],
-  );
+  const [revision, setRevision] = useState(0);
+  const projectPath = "/api/v1/projects/" + encodeURIComponent(project);
+  const { coverage, matrix, snapshot } = data ?? {
+    coverage: null,
+    matrix: null,
+    snapshot: null,
+  };
+  const status = snapshot?.status ?? null;
 
   useEffect(() => {
     const controller = new AbortController();
-    setMatrix(null);
-    setCoverage(null);
-    setForbidden(false);
-    setActionError("");
+    const { signal } = controller;
+    const headers = { Authorization: "Bearer " + token };
+    setLoading(true);
     setFailed(false);
-    setStale(false);
-    void load(controller.signal).catch(() => {
-      if (!controller.signal.aborted) {
-        setFailed(true);
-        setStale(Boolean(coverage));
-        setLoading(false);
+
+    async function read<T>(path: string, optionalStatuses: number[] = []) {
+      const response = await fetch(path, { headers, signal });
+      if (optionalStatuses.includes(response.status)) return null;
+      if (!response.ok) throw new Error(String(response.status));
+      return (await response.json()) as T;
+    }
+
+    async function readSnapshot() {
+      const active = await read<Schema["ActiveSnapshot"]>(
+        projectPath + "/migration-snapshot",
+        [403],
+      );
+      if (!active?.snapshot_id || signal.aborted) return null;
+      const path = snapshotPath(active.snapshot_id);
+      const [status, obligations, adjudications] = await Promise.all([
+        read<MigrationStatus>(path + "/status"),
+        read<Obligation[]>(path + "/obligations"),
+        read<Adjudication[]>(path + "/adjudications"),
+      ]);
+      if (!status || !obligations || !adjudications) {
+        throw new Error("Incomplete migration snapshot");
       }
-    });
-    return () => controller.abort();
-    // coverage is intentionally read for stale-state detection only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project, retry, token]);
+      return { status, obligations, adjudications };
+    }
 
-  const rows = useMemo<Row[]>(() => {
-    const categories = new Set<string>([
-      ...Object.keys(coverage?.categories ?? {}),
-      ...(matrix?.categories ?? []).map((row) => row.category),
-    ]);
-    const byCategory = new Map(
-      (matrix?.categories ?? []).map((row) => [row.category, row]),
-    );
-    return Array.from(categories)
-      .sort((left, right) => left.localeCompare(right))
-      .map((category) => {
-        const freeze = byCategory.get(category);
-        return {
-          category,
-          coverage: coverage?.categories[category],
-          freeze,
-          sourceCommit:
-            freeze?.source_commit ??
-            matrix?.source_head ??
-            matrix?.build.effective_source_commit ??
-            null,
-        };
+    void Promise.all([
+      read<CoverageReport>(
+        "/api/v1/coverage?" + new URLSearchParams({ project }),
+        [403],
+      ),
+      read<FreezeMatrix>(projectPath + "/category-freezes", [403]),
+      readSnapshot(),
+    ])
+      .then(([coverage, matrix, snapshot]) => {
+        if (!signal.aborted) setData({ coverage, matrix, snapshot });
+      })
+      .catch(() => {
+        if (!signal.aborted) setFailed(true);
+      })
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
       });
-  }, [coverage, matrix]);
+    return () => controller.abort();
+  }, [project, projectPath, revision, token]);
 
-  async function mutate(row: Row, action: "freeze" | "unfreeze") {
-    if (busy) return;
-    const category = encodeURIComponent(row.category);
-    setBusy(`${row.category}:${action}`);
+  const rows = useMemo(
+    () => mergeMigrationRows(coverage, matrix, status),
+    [coverage, matrix, status],
+  );
+  const writesDisabled =
+    !canManageDiscovery || loading || failed || Boolean(busy);
+  const snapshotDisabled =
+    writesDisabled ||
+    status?.overall === "abandoned" ||
+    status?.overall === "superseded";
+
+  function refresh() {
+    setLoading(true);
+    setRevision((value) => value + 1);
+  }
+
+  async function post(path: string, body: object | undefined, action: string) {
+    if (writesDisabled) return t.migrationConflict;
+    setBusy(action);
     setActionError("");
     try {
-      const response = await fetch(
-        `/api/v1/projects/${encodeURIComponent(project)}/category-freezes/${category}/${action}`,
-        {
-          method: "POST",
-          headers: {
-            Authorization: `Bearer ${token}`,
-            "Content-Type": "application/json",
-          },
-          body:
-            action === "freeze"
-              ? JSON.stringify({ source_commit: row.sourceCommit })
-              : undefined,
+      const response = await fetch(path, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer " + token,
+          "Content-Type": "application/json",
         },
-      );
-      if (!response.ok) throw new Error(String(response.status));
-      setRetry((value) => value + 1);
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      if (!response.ok) {
+        const payload: unknown = await response.json().catch(() => null);
+        return migrationError(response.status, payload, t);
+      }
+      return null;
     } catch {
-      setActionError(t.operationFailed);
+      return t.operationFailed;
     } finally {
       setBusy("");
     }
   }
 
-  if (forbidden && !coverage) {
-    return (
-      <div className="migration-page">
-        <h1>{t.migrationTitle}</h1>
-        <Alert
-          type="warning"
-          title={t.migrationFreezeUnavailable}
-          action={
-            <Button size="small" onClick={onNavigateInbox}>
-              {t.governanceInbox}
-            </Button>
-          }
-        />
-      </div>
+  async function submitSnapshot(suffix: string, body: object) {
+    if (!status || snapshotDisabled) return t.migrationConflict;
+    const failure = await post(
+      snapshotPath(status.snapshot_id) + suffix,
+      body,
+      suffix,
     );
+    if (!failure) refresh();
+    return failure;
+  }
+
+  async function scan(restart: boolean) {
+    if (!status || snapshotDisabled || (!restart && status.next_page === null))
+      return;
+    const failure = await post(
+      snapshotPath(status.snapshot_id) + "/scan",
+      { run_id: status.run_id, page: restart ? 0 : status.next_page, restart },
+      "/scan",
+    );
+    if (failure) setActionError(failure);
+    // A failed page can rotate the run ID and leave a new retry cursor.
+    refresh();
+  }
+
+  async function mutate(row: Row, action: "freeze" | "unfreeze") {
+    const failure = await post(
+      projectPath +
+        "/category-freezes/" +
+        encodeURIComponent(row.category) +
+        "/" +
+        action,
+      action === "freeze" ? { source_commit: row.sourceCommit } : undefined,
+      row.category + ":" + action,
+    );
+    if (failure) setActionError(failure);
+    else refresh();
   }
 
   const columns = [
@@ -216,14 +244,19 @@ export function MigrationPage({
     {
       title: t.migrationAdmission,
       key: "admission",
-      render: (_: unknown, row: Row) =>
-        row.coverage?.admission_blockers?.length ? (
-          <span className="zone-blockers">
-            {row.coverage.admission_blockers.join("；")}
-          </span>
+      render: (_: unknown, row: Row) => {
+        const blockers = row.status
+          ? row.status.blockers.map((code) =>
+              migrationLabel(t.migrationBlockers, code),
+            )
+          : row.coverage?.admission_blockers;
+        if (!blockers) return "—";
+        return blockers.length ? (
+          <span className="zone-blockers">{blockers.join(" · ")}</span>
         ) : (
           <span className="muted">{t.migrationNoBlockers}</span>
-        ),
+        );
+      },
     },
     {
       title: t.migrationSourceCommit,
@@ -253,8 +286,7 @@ export function MigrationPage({
           row.freeze?.state === "frozen" || row.freeze?.write_locked;
         const blockers = row.coverage?.admission_blockers ?? [];
         const disabled =
-          !canManageDiscovery ||
-          busy === `${row.category}:${frozen ? "unfreeze" : "freeze"}` ||
+          writesDisabled ||
           (!frozen && (!row.sourceCommit || blockers.length > 0));
         const reason = !canManageDiscovery
           ? t.listNoPermission
@@ -273,7 +305,9 @@ export function MigrationPage({
             size="small"
             disabled={disabled}
             title={reason}
-            loading={disabled && busy.startsWith(row.category)}
+            loading={
+              busy === row.category + ":" + (frozen ? "unfreeze" : "freeze")
+            }
             danger={frozen}
             onClick={() => void mutate(row, frozen ? "unfreeze" : "freeze")}
           >
@@ -299,8 +333,18 @@ export function MigrationPage({
           includeMemberProjects
         />
       </header>
-      {stale && <Alert type="warning" title={t.listMoreFailed} />}
       {actionError && <Alert type="error" title={actionError} />}
+      {data && !coverage && !snapshot && (
+        <Alert
+          type="warning"
+          title={t.migrationFreezeUnavailable}
+          action={
+            <Button size="small" onClick={onNavigateInbox}>
+              {t.governanceInbox}
+            </Button>
+          }
+        />
+      )}
       {coverage && (
         <div className="migration-manifest">
           <span>
@@ -319,34 +363,207 @@ export function MigrationPage({
           </span>
         </div>
       )}
-      {loading && !coverage && (
+      {loading && !data && (
         <div role="status" aria-label={t.listLoading}>
           <Skeleton active paragraph={{ rows: 8 }} />
         </div>
       )}
-      {failed && !coverage && (
+      {failed && (
         <Alert
-          type="error"
-          title={t.listFirstPageFailed}
+          type={data ? "warning" : "error"}
+          title={data ? t.listMoreFailed : t.listFirstPageFailed}
           action={
-            <Button size="small" onClick={() => setRetry((value) => value + 1)}>
+            <Button size="small" onClick={refresh}>
               {t.listRetry}
             </Button>
           }
         />
       )}
-      {!loading && !failed && rows.length === 0 && (
-        <Alert type="info" title={t.listEmpty} />
+      {!loading && !failed && coverage && !status && (
+        <Alert
+          type="info"
+          title={rows.length ? t.migrationNoSnapshot : t.listEmpty}
+        />
+      )}
+      {status && (
+        <>
+          <div className="migration-manifest">
+            <span>
+              {t.migrationSnapshot}{" "}
+              <code title={status.snapshot_id}>
+                {status.snapshot_id.slice(0, 12)}
+              </code>
+            </span>
+            <span>
+              {t.migrationTargetGeneration} <code>{status.generation}</code>
+            </span>
+            <Tag>{t.migrationStatuses[status.overall]}</Tag>
+            {!status.snapshot_rescan_required && status.next_page !== null && (
+              <Button
+                size="small"
+                loading={busy === "/scan"}
+                disabled={snapshotDisabled}
+                onClick={() => void scan(false)}
+              >
+                {t.migrationScanPage.replace(
+                  "{page}",
+                  String(status.next_page),
+                )}
+              </Button>
+            )}
+            <Button
+              size="small"
+              loading={busy === "/scan"}
+              disabled={snapshotDisabled}
+              onClick={() => void scan(true)}
+            >
+              {t.migrationRestart}
+            </Button>
+          </div>
+          {status.snapshot_rescan_required && (
+            <Alert type="warning" title={t.migrationRescanRequired} />
+          )}
+        </>
       )}
       {rows.length > 0 && (
         <Table<Row>
           rowKey="category"
           dataSource={rows}
-          columns={columns}
+          columns={
+            status
+              ? [
+                  ...columns.slice(0, 2),
+                  ...snapshotColumns(t),
+                  ...columns.slice(2),
+                ]
+              : columns
+          }
           pagination={false}
           size="small"
+          scroll={status ? { x: 1120 } : undefined}
+        />
+      )}
+      {snapshot && (
+        <MigrationActions
+          key={snapshot.status.snapshot_id}
+          status={snapshot.status}
+          obligations={snapshot.obligations}
+          adjudications={snapshot.adjudications}
+          disabled={snapshotDisabled}
+          submit={submitSnapshot}
+          messages={t}
         />
       )}
     </div>
   );
+}
+
+function snapshotColumns(t: Messages) {
+  return [
+    {
+      title: t.migrationInput,
+      key: "input",
+      render: (_: unknown, row: Row) => {
+        const input = row.status?.input;
+        if (!input) return "—";
+        return (
+          <div>
+            {t.migrationTotal.replace("{count}", String(input.total))}
+            {[input.by_kind, input.by_scan_state].map((counts, index) => (
+              <div className="muted" key={index}>
+                {Object.entries(counts)
+                  .map(
+                    ([code, count]) =>
+                      migrationLabel(t.migrationUnitLabels, code) + " " + count,
+                  )
+                  .join(" · ")}
+              </div>
+            ))}
+            {input.missing_units.length > 0 && (
+              <div>
+                {t.migrationMissingUnits} {input.missing_units.length}
+              </div>
+            )}
+            {input.unscanned_reasons.length > 0 && (
+              <div>
+                {t.migrationInputReasons}{" "}
+                {input.unscanned_reasons
+                  .map((code) => migrationLabel(t.migrationUnitLabels, code))
+                  .join(" · ")}
+              </div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      title: t.migrationObligations,
+      key: "obligations",
+      render: (_: unknown, row: Row) => {
+        if (!row.status) return "—";
+        const { obligations: counts, adjudications } = row.status;
+        return (
+          <div>
+            {t.migrationTotal.replace("{count}", String(counts.total))}
+            <div>
+              {t.migrationSettled} {counts.settled} · {t.migrationUnsettled}{" "}
+              {counts.unsettled}
+            </div>
+            <div className="muted">
+              {t.migrationAdjudicated} {adjudications.terminal}
+              {adjudications.hash_semantic > 0 && (
+                <>
+                  {" "}
+                  · {t.migrationUnitLabels.hash_semantic}{" "}
+                  {adjudications.hash_semantic}
+                </>
+              )}
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      title: t.migrationEffective,
+      key: "effective",
+      render: (_: unknown, row: Row) => {
+        const counts = row.status?.effective;
+        if (!counts) return "—";
+        return (
+          <div>
+            {t.migrationTotal.replace("{count}", String(counts.total))}
+            <div>
+              {t.migrationExpressed} {counts.expressed} ·{" "}
+              {t.migrationUnexpressed} {counts.unexpressed}
+            </div>
+          </div>
+        );
+      },
+    },
+    {
+      title: t.migrationSnapshot,
+      key: "completion",
+      render: (_: unknown, row: Row) => {
+        const criteria = row.status?.status;
+        if (!criteria) return "—";
+        return (
+          <>
+            <div>
+              {criteria.scan_complete
+                ? t.migrationScanComplete
+                : t.migrationScanIncomplete}
+            </div>
+            {criteria.empty_category && (
+              <div>{t.migrationKinds.empty_category}</div>
+            )}
+            {criteria.all_expressed && <div>{t.migrationAllExpressed}</div>}
+            {criteria.all_settled && <div>{t.migrationAllSettled}</div>}
+            <Tag color={criteria.admitted ? "green" : undefined}>
+              {criteria.admitted ? t.migrationAdmitted : t.migrationNotAdmitted}
+            </Tag>
+          </>
+        );
+      },
+    },
+  ];
 }

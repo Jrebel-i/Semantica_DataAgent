@@ -194,7 +194,13 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
         "/api/v1/projects/{project_id}/discovery-config/check",
     ): "project:discovery.manage",
     ("GET", "/api/v1/coverage"): "project:discovery.manage",
+    (
+        "GET",
+        "/api/v1/projects/{project_id}/migration-snapshot",
+    ): "project:discovery.manage",
     ("GET", "/api/v1/migrations/{snapshot_id}/status"): "project:discovery.manage",
+    ("GET", "/api/v1/migrations/{snapshot_id}/obligations"): "project:discovery.manage",
+    ("POST", "/api/v1/migrations/{snapshot_id}/reviews"): "project:discovery.manage",
     ("POST", "/api/v1/migrations/{snapshot_id}/scan"): "project:discovery.manage",
     (
         "GET",

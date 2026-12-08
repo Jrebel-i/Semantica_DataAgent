@@ -1,6 +1,26 @@
 {
   "components": {
     "schemas": {
+      "ActiveSnapshot": {
+        "properties": {
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          }
+        },
+        "required": [
+          "snapshot_id"
+        ],
+        "title": "ActiveSnapshot",
+        "type": "object"
+      },
       "Adjudication": {
         "properties": {
           "attribute": {
@@ -9251,6 +9271,10 @@
           "snapshot_id": {
             "title": "Snapshot Id",
             "type": "string"
+          },
+          "snapshot_rescan_required": {
+            "title": "Snapshot Rescan Required",
+            "type": "boolean"
           }
         },
         "required": [
@@ -9260,6 +9284,7 @@
           "parent_snapshot",
           "run_id",
           "next_page",
+          "snapshot_rescan_required",
           "overall",
           "categories",
           "read_decision"
@@ -9296,6 +9321,98 @@
           }
         },
         "title": "ModelCapability",
+        "type": "object"
+      },
+      "ObligationView": {
+        "properties": {
+          "can_confirm": {
+            "title": "Can Confirm",
+            "type": "boolean"
+          },
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "doc_ref": {
+            "title": "Doc Ref",
+            "type": "string"
+          },
+          "obligation_key": {
+            "title": "Obligation Key",
+            "type": "string"
+          },
+          "resolved_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Resolved By"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ReviewEvidence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "statement": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Statement"
+          },
+          "status": {
+            "enum": [
+              "unsettled",
+              "expressed",
+              "adjudicated"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "unit_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Ref"
+          }
+        },
+        "required": [
+          "category",
+          "doc_ref",
+          "obligation_key",
+          "status",
+          "resolved_by",
+          "statement",
+          "unit_ref",
+          "can_confirm",
+          "review"
+        ],
+        "title": "ObligationView",
         "type": "object"
       },
       "PendingItem": {
@@ -12348,6 +12465,69 @@
           "previous_settings"
         ],
         "title": "RetrievalVersion",
+        "type": "object"
+      },
+      "ReviewEvidence": {
+        "properties": {
+          "conclusion": {
+            "enum": [
+              "confirmed",
+              "rejected",
+              "withdrawn"
+            ],
+            "title": "Conclusion",
+            "type": "string"
+          },
+          "evidence": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Evidence",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conclusion",
+          "evidence"
+        ],
+        "title": "ReviewEvidence",
+        "type": "object"
+      },
+      "ReviewRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "conclusion": {
+            "enum": [
+              "confirmed",
+              "rejected",
+              "withdrawn"
+            ],
+            "title": "Conclusion",
+            "type": "string"
+          },
+          "doc_ref": {
+            "minLength": 1,
+            "title": "Doc Ref",
+            "type": "string"
+          },
+          "evidence": {
+            "maxLength": 4000,
+            "minLength": 1,
+            "title": "Evidence",
+            "type": "string"
+          },
+          "obligation_key": {
+            "minLength": 1,
+            "title": "Obligation Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "conclusion",
+          "evidence",
+          "doc_ref",
+          "obligation_key"
+        ],
+        "title": "ReviewRequest",
         "type": "object"
       },
       "RoleCatalog": {
@@ -20576,6 +20756,108 @@
         "summary": "Reopen Adjudication"
       }
     },
+    "/api/v1/migrations/{snapshot_id}/obligations": {
+      "get": {
+        "operationId": "list_obligations_api_v1_migrations__snapshot_id__obligations_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/ObligationView"
+                  },
+                  "title": "Response List Obligations Api V1 Migrations  Snapshot Id  Obligations Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Obligations"
+      }
+    },
+    "/api/v1/migrations/{snapshot_id}/reviews": {
+      "post": {
+        "operationId": "review_obligation_api_v1_migrations__snapshot_id__reviews_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObligationView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Review Obligation"
+      }
+    },
     "/api/v1/migrations/{snapshot_id}/scan": {
       "post": {
         "description": "Execute the requested zero-based page in the current scan run.",
@@ -22463,6 +22745,50 @@
           }
         ],
         "summary": "Put Project Member"
+      }
+    },
+    "/api/v1/projects/{project_id}/migration-snapshot": {
+      "get": {
+        "operationId": "active_snapshot_api_v1_projects__project_id__migration_snapshot_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActiveSnapshot"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Active Snapshot"
       }
     },
     "/api/v1/projects/{project_id}/pull-instances": {

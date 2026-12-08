@@ -579,3 +579,151 @@ def test_empty_manifest_scans_without_model_call(scan_api):
     assert response.json() == {"run_id": run_id, "next_page": None}
     assert client.get(f"{path}/status", headers=headers).json()["overall"] == "scanned"
     assert model_calls == []
+
+
+def test_review_uses_only_published_noop_and_keeps_ruling_on_rescan(scan_api, tmp_path):
+    import json
+
+    from semantica_dataagent.db import (
+        Build,
+        GenerationPointer,
+        KnowledgeGeneration,
+        MigrationUnit,
+        ProjectAudit,
+        ProjectSetting,
+    )
+    from test_category_freeze import _freeze as freeze_category
+    from test_category_freeze import _head, _upload
+
+    client, headers, chunks, _, omit = scan_api
+    _add_chunk(chunks, "chunk:verified", STATEMENT)
+    _add_chunk(chunks, "chunk:pending", OTHER)
+    with sessions().begin() as db:
+        db.merge(ProjectSetting(project_id="default", key="auto_build", value="false"))
+        db.merge(GenerationPointer(generation="scan_generation"))
+    response = _upload(client, headers, "knowledge/sales", {"example.md": STATEMENT})
+    assert response.status_code == 200, response.text
+    head = _head(tmp_path / "source")
+    with sessions().begin() as db:
+        db.scalar(
+            select(Build).filter_by(generation="scan_generation")
+        ).source_commit = head
+    lookup = "/api/v1/projects/default/migration-snapshot"
+    assert client.get(lookup, headers=headers).json() == {"snapshot_id": None}
+    response = freeze_category(client, headers, "sales", head)
+    assert response.status_code == 200, response.text
+    snapshot = client.get(lookup, headers=headers).json()["snapshot_id"]
+    path = f"/api/v1/migrations/{snapshot}"
+    run_id = client.get(f"{path}/status", headers=headers).json()["run_id"]
+    verified = obligation_key(DOC, STATEMENT)
+    pending = obligation_key(DOC, OTHER)
+
+    def review(key, conclusion, **extra):
+        return client.post(
+            f"{path}/reviews",
+            headers=headers,
+            json={
+                "doc_ref": DOC,
+                "obligation_key": key,
+                "conclusion": conclusion,
+                "evidence": "对照已发布口径",
+                **extra,
+            },
+        )
+
+    def status():
+        response = client.get(f"{path}/status", headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()["categories"][0]
+
+    response = client.post(f"{path}/scan", headers=headers, json={"run_id": run_id})
+    assert response.status_code == 200, response.text
+    omit.add(OTHER)
+    response = client.post(
+        f"{path}/scan", headers=headers, json={"run_id": run_id, "restart": True}
+    )
+    assert response.status_code == 200, response.text
+    run_id = response.json()["run_id"]
+    assert status()["effective"] == {"total": 2, "expressed": 1, "unexpressed": 1}
+    assert review(pending, "confirmed").status_code == 409
+    with sessions().begin() as db:
+        generation = db.get(KnowledgeGeneration, "scan_generation")
+        build_id = generation.build_id
+        generation.build_id = 0
+    response = review(verified, "rejected")
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Review requires a published target generation"
+    with sessions().begin() as db:
+        db.get(KnowledgeGeneration, "scan_generation").build_id = build_id
+    assert review(verified, "rejected", resolved_by=None).status_code == 422
+    assert status()["effective"]["expressed"] == 1
+    response = review(verified, "rejected")
+    assert response.status_code == 200, response.text
+    assert status()["obligations"]["unsettled"] == 2
+    assert not status()["status"]["all_expressed"]
+    assert _obligations(snapshot)[verified][:2] == ("unsettled", None)
+    response = client.get(f"{path}/obligations", headers=headers)
+    assert response.status_code == 200, response.text
+    by_key = {row["obligation_key"]: row for row in response.json()}
+    assert by_key[verified]["review"] == {
+        "conclusion": "rejected",
+        "evidence": "对照已发布口径",
+    }
+    assert by_key[verified]["can_confirm"] is True
+    assert by_key[pending]["can_confirm"] is False
+    with sessions()() as db:
+        unit = db.scalar(
+            select(MigrationUnit).filter_by(
+                snapshot_id=snapshot, unit_ref="chunk:verified"
+            )
+        )
+        (observation,) = unit.observations
+        assert observation["disposition"] == "expressed"
+        assert observation["evidence"]["unit_fingerprint"] == unit.fingerprint
+        assert observation["evidence"]["migration_review"] == by_key[verified]["review"]
+    assert review(pending, "rejected").status_code == 200
+    with sessions()() as db:
+        audit = [
+            json.loads(detail)
+            for detail in db.scalars(
+                select(ProjectAudit.detail).filter_by(
+                    action="migration_obligation_review", project_id="default"
+                )
+            )
+        ]
+    assert {
+        "snapshot_id": snapshot,
+        "generation": "scan_generation",
+        "doc_ref": DOC,
+        "obligation_key": pending,
+        "conclusion": "rejected",
+        "evidence": "对照已发布口径",
+    } in audit
+
+    assert review(verified, "confirmed").status_code == 200
+    assert status()["effective"]["expressed"] == 1
+    assert _obligations(snapshot)[verified][:2] == ("expressed", None)
+    assert review(verified, "withdrawn").status_code == 200
+    assert status()["effective"]["expressed"] == 0
+
+    ruling = client.post(
+        f"{path}/adjudications",
+        headers=headers,
+        json={
+            "kind": "merged",
+            "category": "sales",
+            "doc_ref": DOC,
+            "obligation_key": verified,
+            "reason": "已合并",
+        },
+    )
+    assert ruling.status_code == 201, ruling.text
+    binding = ruling.json()["id"]
+    assert review(verified, "confirmed").status_code == 409
+    assert review(verified, "withdrawn").status_code == 409
+    response = client.post(
+        f"{path}/scan", headers=headers, json={"run_id": run_id, "restart": True}
+    )
+    assert response.status_code == 200, response.text
+    assert status()["adjudications"]["terminal"] == 1
+    assert _obligations(snapshot)[verified][:2] == ("adjudicated", binding)

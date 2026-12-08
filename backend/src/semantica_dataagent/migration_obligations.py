@@ -203,8 +203,8 @@ def snapshot_adjudication_effective(adjudication, snapshot) -> bool:
     )
 
 
-def expressed_obligations(units, watermarks):
-    """Resolve text anchors from the snapshot's own bounded unit observations."""
+def latest_observations(units, watermarks):
+    """Match text anchors to the latest evidence inside the frozen snapshot."""
     latest = {}
     for unit in units:
         observed_at_ns = unit.observed_at_ns
@@ -224,11 +224,32 @@ def expressed_obligations(units, watermarks):
                 unit.doc_ref,
                 obligation_key(unit.doc_ref, evidence["statement"]),
             )
-            rank = (observed_at_ns, coverage._DISPOSITION_PRIORITY[disposition])
+            rank = (
+                observed_at_ns,
+                coverage._DISPOSITION_PRIORITY[disposition],
+                unit.id,
+            )
             if key not in latest or rank > latest[key][0]:
-                latest[key] = (rank, disposition)
+                latest[key] = (rank, unit, observation)
+    return {key: (unit, observation) for key, (_, unit, observation) in latest.items()}
+
+
+def observation_is_expressed(observation):
+    review = observation["evidence"].get("migration_review", {})
+    return observation["disposition"] == "expressed" and review.get(
+        "conclusion"
+    ) not in (
+        "rejected",
+        "withdrawn",
+    )
+
+
+def expressed_obligations(units, watermarks):
+    """Resolve text anchors from the snapshot's own bounded unit observations."""
     return {
-        key for key, (_, disposition) in latest.items() if disposition == "expressed"
+        key
+        for key, (_, observation) in latest_observations(units, watermarks).items()
+        if observation_is_expressed(observation)
     }
 
 
