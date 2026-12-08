@@ -175,3 +175,29 @@ def snapshot_adjudication_effective(adjudication, snapshot) -> bool:
             )
         )
     )
+
+
+def completion_criteria(units, obligations, waived_units, expressed, empty_ruling):
+    """Evaluate D3 for one category using snapshot-scoped evidence and bindings."""
+    required = (
+        unit
+        for unit in units
+        if unit.kind in ("chunk", "section", "forced_include")
+        and (unit.doc_ref, unit.unit_ref) not in waived_units
+    )
+    scan_complete = all(unit.scan_state == "done" for unit in required)
+    effective = [row for row in obligations if adjudication_effective(row) is None]
+    all_expressed = bool(effective) and all(
+        (row.doc_ref, row.obligation_key) in expressed for row in effective
+    )
+    return {
+        "scan_complete": scan_complete,
+        "all_expressed": all_expressed,
+        "empty_category": scan_complete and not effective and bool(empty_ruling),
+        "all_settled": scan_complete
+        and all(
+            adjudication_effective(row) is not None
+            or (row.doc_ref, row.obligation_key) in expressed
+            for row in obligations
+        ),
+    }
