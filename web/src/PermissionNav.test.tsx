@@ -1,6 +1,13 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { App } from "./App";
 import { PROJECT_CHANGE_EVENT, PROJECT_STORAGE_KEY } from "./ProjectSelector";
 
@@ -99,6 +106,7 @@ test("multi-project user sees management nav in managed project A and loses it w
   );
 
   render(<App />);
+  fireEvent.click(await screen.findByRole("link", { name: "治理队列" }));
   // In Sales (build.run granted), Data Ops nav is visible
   await waitFor(
     () => expect(document.querySelector('a[href="/builds"]')).toBeTruthy(),
@@ -182,8 +190,11 @@ test("knowledge maintainer sees project creation but is forbidden from /users", 
   // Direct visit to /users is blocked for non-admin
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect(document.querySelector('a[href="/users"]')).toBeNull();
+  fireEvent.click(await screen.findByRole("link", { name: "治理队列" }));
   // Data Ops rail IS visible because KM has build.run / knowledge.edit
-  expect(document.querySelector('a[href="/builds"]')).toBeTruthy();
+  await waitFor(() =>
+    expect(document.querySelector('a[href="/builds"]')).toBeTruthy(),
+  );
 });
 
 test("two browser sessions with the same token share identical conversation history and server rejects bypassed member admin calls", async () => {

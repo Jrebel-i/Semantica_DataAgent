@@ -30,6 +30,10 @@ export function buildKnowledgeTree({
   conceptFirstPageFailed,
   conceptMoreFailed,
   showMoreConcepts,
+  tableRemaining,
+  tableMoreLoading,
+  tableMoreFailed,
+  loadMoreTables,
   pendingConcepts,
   project,
   selectConcept,
@@ -58,6 +62,10 @@ export function buildKnowledgeTree({
   conceptFirstPageFailed: boolean;
   conceptMoreFailed: boolean;
   showMoreConcepts: () => void;
+  tableRemaining: number;
+  tableMoreLoading: boolean;
+  tableMoreFailed: boolean;
+  loadMoreTables: () => void;
   pendingConcepts: ProjectBound<{
     counts: Map<string, number>;
     total: number;
@@ -147,6 +155,28 @@ export function buildKnowledgeTree({
       ),
     })),
   }));
+  const tableMore =
+    tableRemaining > 0
+      ? [
+          {
+            key: "more:tables",
+            isLeaf: true,
+            title: (
+              <button
+                type="button"
+                className="tree-doc-link"
+                disabled={tableMoreLoading}
+                onClick={loadMoreTables}
+              >
+                {tableMoreFailed
+                  ? messages.conceptMoreUnavailable
+                  : messages.loadMore}{" "}
+                ({tableRemaining})
+              </button>
+            ),
+          },
+        ]
+      : [];
   const groups: TreeDataNode[] = [
     {
       key: "group:docs",
@@ -160,8 +190,8 @@ export function buildKnowledgeTree({
   if (warehouse) {
     groups.push({
       key: "group:tables",
-      title: `${messages.dataTables} (${visibleTables.length})`,
-      children: tableChildren,
+      title: `${messages.dataTables} (${visibleTables.length + tableRemaining})`,
+      children: [...tableChildren, ...tableMore],
     });
   }
   if (showConcepts) {

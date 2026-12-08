@@ -31,6 +31,13 @@ import {
 
 export { WAREHOUSE_LAYERS, warehouseLayer };
 
+const TABLE_FETCH_PAGE_SIZE = 200;
+
+type KnowledgeSelection =
+  | { kind: "table"; project: string; value: TableSummary }
+  | { kind: "document"; project: string; value: Document }
+  | { kind: "concept"; project: string; value: string };
+
 export function KnowledgePage({
   token,
   messages,
@@ -38,6 +45,9 @@ export function KnowledgePage({
   initialRef,
   originHref,
   onReturnToOrigin,
+  readOnly = false,
+  generation,
+  onNavigate,
 }: {
   token: string;
   messages: Messages;
@@ -45,6 +55,9 @@ export function KnowledgePage({
   initialRef?: string;
   originHref?: string;
   onReturnToOrigin?: () => void;
+  readOnly?: boolean;
+  generation?: string;
+  onNavigate?: (path: string) => void;
 }) {
   const [project, setProject] = useState(
     () => initialProject ?? storedProject(),
@@ -76,24 +89,31 @@ export function KnowledgePage({
     showMore: showMoreConcepts,
   } = useKnowledgeConcepts(token, project, needle, showConcepts);
   const [tables, setTables] = useState<TableSummary[]>([]);
+  const [tableTotal, setTableTotal] = useState(0);
+  const [tableNextCursor, setTableNextCursor] = useState<string | null>(null);
+  const [tableFirstPageFailed, setTableFirstPageFailed] = useState(false);
+  const [tableMoreFailed, setTableMoreFailed] = useState(false);
+  const [tableLoadingMore, setTableLoadingMore] = useState(false);
+  const [tableRetry, setTableRetry] = useState(0);
   const [hasAnyTables, setHasAnyTables] = useState(false);
   const [unfilteredTables, setUnfilteredTables] = useState<ProjectBound<
     TableSummary[]
   > | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
-  const [selection, setSelection] = useState<ProjectBound<TableSummary> | null>(
-    null,
-  );
-  const [readingDocState, setReadingDocState] =
-    useState<ProjectBound<Document> | null>(null);
-  const selected = selection?.project === project ? selection.value : null;
+  const [selection, setSelection] = useState<KnowledgeSelection | null>(null);
+  const selected =
+    selection?.project === project && selection.kind === "table"
+      ? selection.value
+      : null;
   const readingDoc =
-    readingDocState?.project === project ? readingDocState.value : null;
-  const [conceptSelection, setConceptSelection] =
-    useState<ProjectBound<string> | null>(null);
+    selection?.project === project && selection.kind === "document"
+      ? selection.value
+      : null;
   const conceptRef =
-    showConcepts && conceptSelection?.project === project
-      ? conceptSelection.value
+    showConcepts &&
+    selection?.project === project &&
+    selection.kind === "concept"
+      ? selection.value
       : null;
   const treeSelection = selected?.ref ?? readingDoc?.ref ?? conceptRef;
   const navigation = useRef(0);
@@ -102,26 +122,25 @@ export function KnowledgePage({
     if (table) {
       navigation.current += 1;
       autoSelect.current = false;
-      setConceptSelection(null);
-      setReadingDocState(null);
       if (field) setExpandedColumn(`${table.database}.${table.name}.${field}`);
     }
-    setSelection(table ? { project, value: table } : null);
+    setSelection(table ? { kind: "table", project, value: table } : null);
   }
 
   function selectConcept(ref: string) {
     navigation.current += 1;
     autoSelect.current = false;
     setSelected(null);
-    setReadingDocState(null);
-    setConceptSelection({ project, value: ref });
+    setSelection({ kind: "concept", project, value: ref });
     setTableCandidates(null);
     setProposalStatus("");
     setExpandedColumn("");
     setCorrectionTarget(null);
   }
   const setReadingDoc = (document: Document | null) =>
-    setReadingDocState(document ? { project, value: document } : null);
+    setSelection(
+      document ? { kind: "document", project, value: document } : null,
+    );
   const [detail, setDetail] = useState<TableDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState(false);
@@ -169,13 +188,17 @@ export function KnowledgePage({
     previousSearch.current = "";
     autoSelect.current = false;
     setTables([]);
+    setTableTotal(0);
+    setTableNextCursor(null);
+    setTableFirstPageFailed(false);
+    setTableMoreFailed(false);
+    setTableLoadingMore(false);
     setUnfilteredTables(null);
     setHasAnyTables(false);
     setCategories([]);
     setTableCandidates(null);
     setSelected(null);
     setReadingDoc(null);
-    setConceptSelection(null);
     setDetail(null);
     setLinkedDocument(null);
     setLineage(null);
@@ -230,6 +253,9 @@ export function KnowledgePage({
     if (!projectsLoaded) return;
     if (!warehouse) {
       setTables([]);
+      setTableTotal(0);
+      setTableNextCursor(null);
+      setTableFirstPageFailed(false);
       setHasAnyTables(false);
       setError(false);
       return;
@@ -241,24 +267,45 @@ export function KnowledgePage({
     if (search) params.set("search", search);
     params.set("view", "summary");
     params.set("project", project);
+    params.set("page_size", String(TABLE_FETCH_PAGE_SIZE));
+    setTableFirstPageFailed(false);
+    setTableMoreFailed(false);
+    setTableLoadingMore(false);
+    setTableNextCursor(null);
     fetch(`/api/v1/tables?${params}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
     })
       .then((response) => {
         if (!response.ok) throw new Error();
-        return response.json() as Promise<TableSummary[]>;
+        return response.json() as Promise<
+          | TableSummary[]
+          | {
+              items: TableSummary[];
+              total: number;
+              next_cursor?: string | null;
+            }
+        >;
       })
-      .then((data) => {
+      .then((payload) => {
         if (
           controller.signal.aborted ||
           generation !== projectGeneration.current
         )
           return;
+        const data = Array.isArray(payload) ? payload : payload.items;
+        const total = Array.isArray(payload) ? payload.length : payload.total;
+        const nextCursor = Array.isArray(payload)
+          ? null
+          : (payload.next_cursor ?? null);
         setTables(data);
+        setTableTotal(total);
+        setTableNextCursor(nextCursor);
+        setTableFirstPageFailed(false);
+        setTableMoreFailed(false);
         if (!search.trim() && !database) {
           setUnfilteredTables({ project, value: data });
-          setHasAnyTables(data.length > 0);
+          setHasAnyTables(total > 0);
         } else if (data.length > 0) {
           setHasAnyTables(true);
         }
@@ -271,13 +318,69 @@ export function KnowledgePage({
         if (
           !controller.signal.aborted &&
           generation === projectGeneration.current
-        )
+        ) {
+          setTableFirstPageFailed(true);
+          setTableNextCursor(null);
           setError(true);
+        }
       });
     return () => controller.abort();
     // The selection is intentionally read once when a result set arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, project, database, search, projectsLoaded, warehouse]);
+  }, [token, project, database, search, projectsLoaded, warehouse, tableRetry]);
+
+  async function loadMoreTables() {
+    if (!tableNextCursor || tableLoadingMore) return;
+    const generation = projectGeneration.current;
+    const cursor = tableNextCursor;
+    const params = new URLSearchParams({
+      project,
+      view: "summary",
+      page_size: String(TABLE_FETCH_PAGE_SIZE),
+      cursor,
+    });
+    if (database) params.set("database", database);
+    if (search) params.set("search", search);
+    setTableLoadingMore(true);
+    setTableMoreFailed(false);
+    try {
+      const response = await fetch(`/api/v1/tables?${params}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!response.ok) throw new Error();
+      const payload = (await response.json()) as
+        | TableSummary[]
+        | {
+            items: TableSummary[];
+            total: number;
+            next_cursor?: string | null;
+          };
+      if (generation !== projectGeneration.current) return;
+      const data = Array.isArray(payload) ? payload : payload.items;
+      const total = Array.isArray(payload) ? payload.length : payload.total;
+      const nextCursor = Array.isArray(payload)
+        ? null
+        : (payload.next_cursor ?? null);
+      setTables((current) => {
+        const known = new Set(current.map((row) => row.ref));
+        const merged = [
+          ...current,
+          ...data.filter((row) => !known.has(row.ref)),
+        ];
+        if (!search.trim() && !database) {
+          setUnfilteredTables({ project, value: merged });
+        }
+        return merged;
+      });
+      setTableTotal(total);
+      setTableNextCursor(nextCursor);
+      setTableMoreFailed(false);
+    } catch {
+      if (generation === projectGeneration.current) setTableMoreFailed(true);
+    } finally {
+      if (generation === projectGeneration.current) setTableLoadingMore(false);
+    }
+  }
 
   useEffect(() => {
     if (!selected) {
@@ -396,12 +499,10 @@ export function KnowledgePage({
         selection !== navigation.current
       )
         return;
-      setConceptSelection(null);
       setTableCandidates(null);
       setShowRawDoc(false);
       setProposalStatus("");
       setReadingDoc(document);
-      setSelected(null);
       setError(false);
     } catch {
       if (
@@ -777,6 +878,10 @@ export function KnowledgePage({
         conceptFirstPageFailed,
         conceptMoreFailed,
         showMoreConcepts,
+        tableRemaining: Math.max(0, tableTotal - tables.length),
+        tableMoreLoading: tableLoadingMore,
+        tableMoreFailed,
+        loadMoreTables: () => void loadMoreTables(),
         pendingConcepts,
         project,
         selectConcept,
@@ -790,6 +895,11 @@ export function KnowledgePage({
       conceptFirstPageFailed,
       conceptMoreFailed,
       showMoreConcepts,
+      tableTotal,
+      tables.length,
+      tableLoadingMore,
+      tableMoreFailed,
+      loadMoreTables,
       pendingConcepts,
       project,
       messages,
@@ -819,6 +929,9 @@ export function KnowledgePage({
       initialProject={initialProject}
       originHref={originHref}
       onReturnToOrigin={onReturnToOrigin}
+      readOnly={readOnly}
+      generation={generation}
+      onNavigate={onNavigate}
       project={project}
       changeProject={changeProject}
       search={search}
@@ -831,6 +944,10 @@ export function KnowledgePage({
       showConcepts={showConcepts}
       conceptFirstPageFailed={conceptFirstPageFailed}
       retryConcepts={retryConcepts}
+      tableFirstPageFailed={tableFirstPageFailed}
+      retryTables={() => setTableRetry((value) => value + 1)}
+      tableMoreFailed={tableMoreFailed}
+      retryMoreTables={() => void loadMoreTables()}
       treeScrollRef={treeScrollRef}
       expandedKeys={expandedKeys}
       setExpandedKeys={setExpandedKeys}

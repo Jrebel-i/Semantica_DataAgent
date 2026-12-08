@@ -7,7 +7,6 @@ import { DiscoveryPage } from "../DiscoveryPage";
 import { EvaluationsPage } from "../EvaluationsPage";
 import { EvolutionPage } from "../EvolutionPage";
 import { HistoricalTicketsPage } from "../HistoricalTicketsPage";
-import { KnowledgePage } from "../KnowledgePage";
 import { McpAccessPage } from "../McpAccessPage";
 import { PersonalSettingsPage } from "../PersonalSettingsPage";
 import { PlatformSettings } from "../PlatformSettings";
@@ -22,6 +21,10 @@ import { ProviderSettingsPage } from "../chat/ProviderSettings";
 import type { ConceptQuestionDraft } from "../chat/types";
 import type { Language, Messages } from "../i18n";
 import { isKnowledgeDetailRef } from "../paths";
+import { EffectivePage } from "./EffectivePage";
+import { MigrationPage } from "./MigrationPage";
+import { routeForPath } from "./routes";
+import { ZonePage } from "./ZonePage";
 
 export function AppContent({
   path,
@@ -36,6 +39,10 @@ export function AppContent({
   navigate,
   navigateToKnowledge,
   navigateChat,
+  project,
+  onProjectChange,
+  generation,
+  projectType,
   knowledgeProject,
   knowledgeRef,
   originHref,
@@ -78,6 +85,10 @@ export function AppContent({
     replace?: boolean,
     hash?: string,
   ) => void;
+  project: string;
+  onProjectChange: (project: string) => void;
+  generation: string;
+  projectType?: string;
   knowledgeProject?: string;
   knowledgeRef: string;
   originHref?: string;
@@ -100,189 +111,262 @@ export function AppContent({
   canProjectLifecycle: boolean;
   projectAdmin: boolean;
 }) {
-  return path === "/knowledge-gaps" ? (
-    <CorrectionsPage token={token} gaps messages={t} />
-  ) : path === "/historical-tickets" ? (
-    canViewProjects ? (
-      <HistoricalTicketsPage
-        token={token}
-        messages={t}
-        onNavigateCorrections={
-          canManageProject
-            ? () => navigate("/corrections?destination=historical_ticket")
-            : undefined
-        }
-      />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/corrections" || path === "/inbox" ? (
-    canReviewCorrections ? (
-      <CorrectionsPage
-        token={token}
-        messages={t}
-        initialProposalId={correctionProposalId}
-        initialDestinationFilter={correctionDestination}
-        onNavigateGaps={() => navigate("/knowledge-gaps")}
-      />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/evaluations" ? (
-    canEditKnowledge || canReviewCorrections ? (
-      <EvaluationsPage
-        token={token}
-        messages={t}
-        onNavigateDiscovery={() => navigate("/discovery")}
-      />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/evolution" ? (
-    canManageEvolution ? (
-      <EvolutionPage
-        token={token}
-        messages={t}
-        isSystemAdmin={canManagePlatform}
-        onNavigateCorrections={(proposalId) =>
-          navigate(
-            proposalId
-              ? `/corrections?proposal_id=${encodeURIComponent(proposalId)}`
-              : "/corrections",
-          )
-        }
-        onNavigatePersonalSettings={() => navigate("/personal-settings")}
-      />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/discovery" ? (
-    canManageDiscovery ? (
-      <DiscoveryPage
-        token={token}
-        messages={t}
-        onNavigateCorrections={(proposalId) =>
-          navigate(
-            proposalId
-              ? `/corrections?proposal_id=${encodeURIComponent(proposalId)}`
-              : "/corrections",
-          )
-        }
-        onNavigateEvaluations={() => navigate("/historical-tickets")}
-        onNavigatePersonalSettings={() => navigate("/personal-settings")}
-      />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/builds" ? (
-    canBuild ? (
-      <BuildPage token={token} messages={t} />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/source" ? (
-    canEditKnowledge ? (
-      <SourcePage
-        token={token}
-        messages={t}
-        onNavigateBuilds={() => navigate("/builds")}
-      />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/config" || path === "/agent-settings" || path === "/agents" ? (
-    canManagePlatform ? (
-      <AgentProfilesPage token={token} messages={t} />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/providers" ? (
-    canManagePlatform ? (
-      <ProviderSettingsPage token={token} role={role} messages={t} />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/agent-runners" ? (
-    canManagePlatform ? (
-      <AgentRunnersPage
-        token={token}
-        messages={t}
-        onNavigateAgentConfig={() => navigate("/agents")}
-      />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/platform" ? (
-    canManagePlatform ? (
-      <PlatformSettings token={token} messages={t} />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/plugins" ? (
-    canManagePlatform ? (
-      <PluginsPage token={token} messages={t} />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/skills" ? (
-    canManagePlatform ? (
-      <SkillsPage token={token} messages={t} />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/users" ? (
-    canManageUsers ? (
-      <UsersPage token={token} messages={t} />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/projects" ? (
-    canViewProjects ? (
-      <ProjectsPage
-        token={token}
-        messages={t}
-        canCreate={canCreateProject}
-        canLifecycle={canProjectLifecycle}
-        includeMemberProjects={!projectAdmin}
-      />
-    ) : (
-      <Alert title={t.forbidden} type="warning" />
-    )
-  ) : path === "/personal-settings" ? (
-    <PersonalSettingsPage
-      token={token}
-      messages={t}
-      language={lang}
-      onChangeLanguage={changeLanguage}
-      onChanged={setDtbConfigured}
-    />
-  ) : path === "/search" ? (
-    <SearchPage
-      token={token}
-      messages={t}
-      onNavigateKnowledge={navigateToKnowledge}
-      onAskConcept={(draft) => {
-        setPendingConceptQuestion(draft);
-        navigateChat();
-      }}
-    />
-  ) : path === "/mcp-access" ? (
-    <McpAccessPage token={token} messages={t} authMethod={authMethod} />
-  ) : path === "/knowledge" || path === "/effective" ? (
-    <KnowledgePage
-      key={JSON.stringify([knowledgeProject, knowledgeRef])}
-      token={token}
-      messages={t}
-      initialProject={knowledgeProject}
-      initialRef={isKnowledgeDetailRef(knowledgeRef) ? knowledgeRef : undefined}
-      originHref={originHref}
-      onReturnToOrigin={() => {
-        if (originHref && originConversation && originTurn) {
-          navigateChat(originConversation, false, `#turn-${originTurn}`);
-        }
-      }}
-    />
-  ) : (
-    <StatusPage messages={t} health={health} onRefresh={() => void refresh()} />
-  );
+  const route = routeForPath(path);
+  const initialRef = isKnowledgeDetailRef(knowledgeRef)
+    ? knowledgeRef
+    : undefined;
+
+  switch (route.id) {
+    case "effective":
+      return (
+        <EffectivePage
+          token={token}
+          messages={t}
+          project={knowledgeProject ?? project}
+          initialRef={initialRef}
+          generation={generation}
+          originHref={originHref}
+          onNavigate={navigate}
+          onReturnToOrigin={() => {
+            if (originHref && originConversation && originTurn) {
+              navigateChat(originConversation, false, `#turn-${originTurn}`);
+            }
+          }}
+        />
+      );
+    case "model":
+    case "documents":
+    case "datasource":
+      if (route.id === "datasource" && path === "/source") {
+        return canEditKnowledge && projectType !== "document" ? (
+          <SourcePage
+            token={token}
+            messages={t}
+            onNavigateBuilds={() => navigate("/builds")}
+          />
+        ) : (
+          <Alert
+            type="warning"
+            title={
+              projectType === "document"
+                ? t.zoneDocumentProjectUnavailable
+                : t.forbidden
+            }
+          />
+        );
+      }
+      return (
+        <ZonePage
+          key={`${route.id}:${project}`}
+          zone={route.id}
+          token={token}
+          messages={t}
+          project={project}
+          onProjectChange={onProjectChange}
+          initialRef={initialRef}
+          generation={generation}
+          navigate={navigate}
+        />
+      );
+    case "migration":
+      return (
+        <MigrationPage
+          token={token}
+          messages={t}
+          project={project}
+          onProjectChange={onProjectChange}
+          canManageDiscovery={canManageDiscovery}
+          onNavigateInbox={() => navigate("/inbox")}
+        />
+      );
+    case "inbox":
+      if (path === "/knowledge-gaps") {
+        return <CorrectionsPage token={token} messages={t} gaps />;
+      }
+      if (canReviewCorrections) {
+        return (
+          <CorrectionsPage
+            token={token}
+            messages={t}
+            initialProposalId={correctionProposalId}
+            initialDestinationFilter={correctionDestination}
+            onNavigateGaps={() => navigate("/knowledge-gaps")}
+          />
+        );
+      }
+      return path === "/corrections" ? (
+        <Alert type="warning" title={t.forbidden} />
+      ) : (
+        <CorrectionsPage token={token} messages={t} gaps />
+      );
+    case "historical-tickets":
+      return canViewProjects ? (
+        <HistoricalTicketsPage
+          token={token}
+          messages={t}
+          onNavigateCorrections={
+            canManageProject
+              ? () => navigate("/inbox?destination=historical_ticket")
+              : undefined
+          }
+        />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "evaluations":
+      return canEditKnowledge || canReviewCorrections ? (
+        <EvaluationsPage
+          token={token}
+          messages={t}
+          onNavigateDiscovery={() => navigate("/discovery")}
+        />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "evolution":
+      return canManageEvolution ? (
+        <EvolutionPage
+          token={token}
+          messages={t}
+          isSystemAdmin={canManagePlatform}
+          onNavigateCorrections={(proposalId) =>
+            navigate(
+              proposalId
+                ? `/inbox?proposal_id=${encodeURIComponent(proposalId)}`
+                : "/inbox",
+            )
+          }
+          onNavigatePersonalSettings={() => navigate("/personal-settings")}
+        />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "discovery":
+      return canManageDiscovery ? (
+        <DiscoveryPage
+          token={token}
+          messages={t}
+          onNavigateCorrections={(proposalId) =>
+            navigate(
+              proposalId
+                ? `/inbox?proposal_id=${encodeURIComponent(proposalId)}`
+                : "/inbox",
+            )
+          }
+          onNavigateEvaluations={() => navigate("/historical-tickets")}
+          onNavigatePersonalSettings={() => navigate("/personal-settings")}
+        />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "builds":
+      return canBuild ? (
+        <BuildPage token={token} messages={t} />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "agents":
+      return canManagePlatform ? (
+        <AgentProfilesPage token={token} messages={t} />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "providers":
+      return canManagePlatform ? (
+        <ProviderSettingsPage token={token} role={role} messages={t} />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "agent-runners":
+      return canManagePlatform ? (
+        <AgentRunnersPage
+          token={token}
+          messages={t}
+          onNavigateAgentConfig={() => navigate("/agents")}
+        />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "platform":
+      return canManagePlatform ? (
+        <PlatformSettings token={token} messages={t} />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "plugins":
+      return canManagePlatform ? (
+        <PluginsPage token={token} messages={t} />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "skills":
+      return canManagePlatform ? (
+        <SkillsPage token={token} messages={t} />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "users":
+      return canManageUsers ? (
+        <UsersPage token={token} messages={t} />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "projects":
+      return canViewProjects ? (
+        <ProjectsPage
+          token={token}
+          messages={t}
+          canCreate={canCreateProject}
+          canLifecycle={canProjectLifecycle}
+          includeMemberProjects={!projectAdmin}
+        />
+      ) : (
+        <Alert type="warning" title={t.forbidden} />
+      );
+    case "personal-settings":
+      return (
+        <PersonalSettingsPage
+          token={token}
+          messages={t}
+          language={lang}
+          onChangeLanguage={changeLanguage}
+          onChanged={setDtbConfigured}
+        />
+      );
+    case "search":
+      return (
+        <SearchPage
+          token={token}
+          messages={t}
+          onNavigateKnowledge={navigateToKnowledge}
+          onAskConcept={(draft) => {
+            setPendingConceptQuestion(draft);
+            navigateChat();
+          }}
+        />
+      );
+    case "mcp-access":
+      return (
+        <McpAccessPage token={token} messages={t} authMethod={authMethod} />
+      );
+    case "status":
+      return (
+        <StatusPage
+          messages={t}
+          health={health}
+          onRefresh={() => void refresh()}
+        />
+      );
+    case "chat":
+    default:
+      if (path === "/knowledge-gaps")
+        return <CorrectionsPage token={token} gaps messages={t} />;
+      return (
+        <StatusPage
+          messages={t}
+          health={health}
+          onRefresh={() => void refresh()}
+        />
+      );
+  }
 }

@@ -237,6 +237,7 @@ export function KnowledgeConceptDetail({
   onOpenDocument,
   onProposeCorrection,
   messages: t,
+  readOnly = false,
 }: {
   conceptRef: string;
   token: string;
@@ -246,6 +247,7 @@ export function KnowledgeConceptDetail({
   onOpenDocument: (ref: string) => void;
   onProposeCorrection: (ref: string, name: string) => void;
   messages: Messages;
+  readOnly?: boolean;
 }) {
   const [detail, setDetail] = useState<ConceptDetail | null | undefined>();
   const [allSynonyms, setAllSynonyms] = useState(false);
@@ -290,9 +292,13 @@ export function KnowledgeConceptDetail({
         </div>
         <div>
           <Tag>{conceptSourceText(detail.source, t)}</Tag>
-          <Button onClick={() => onProposeCorrection(detail.ref, detail.name)}>
-            {t.proposeCorrection}
-          </Button>
+          {!readOnly && (
+            <Button
+              onClick={() => onProposeCorrection(detail.ref, detail.name)}
+            >
+              {t.proposeCorrection}
+            </Button>
+          )}
         </div>
       </header>
       {synonyms.length > 0 && (

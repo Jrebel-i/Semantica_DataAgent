@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
 
+export function pathMatches(path: string, prefix: string) {
+  return path === prefix || path.startsWith(`${prefix}/`);
+}
+
 export function formatGenerationTime(value: string | null | undefined) {
   if (!value) return "";
   const date = new Date(value);

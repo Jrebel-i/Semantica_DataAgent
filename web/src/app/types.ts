@@ -2,8 +2,11 @@ import type { ReactNode } from "react";
 
 export type PrimaryGroupId =
   | "chat"
-  | "knowledge"
-  | "data"
+  | "effective"
+  | "model"
+  | "documents"
+  | "datasource"
+  | "inbox"
   | "projects"
   | "settings";
 
@@ -25,4 +28,6 @@ export interface RailItem {
   path: string;
   label: string;
   icon: ReactNode;
+  disabledReason?: string;
+  tone?: "layer" | "merged" | "utility";
 }

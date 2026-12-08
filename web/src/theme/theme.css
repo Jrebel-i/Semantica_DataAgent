@@ -274,3 +274,31 @@
     animation-iteration-count: 1 !important;
   }
 }
+
+:root[data-theme="dark"] {
+  --sda-color-paper: #262f3c;
+  --sda-color-surface: #202733;
+  --sda-color-ink: #edf1f8;
+  --sda-color-ink-muted: #a9b5c6;
+  --sda-color-line: #394557;
+  --sda-color-primary: #88d8b1;
+  --sda-color-verified: #88d8b1;
+  --sda-color-inferred: #f1c980;
+  --sda-color-stale: #d6b29d;
+  --sda-color-conflicted: #f1a6a9;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --sda-color-paper: #262f3c;
+    --sda-color-surface: #202733;
+    --sda-color-ink: #edf1f8;
+    --sda-color-ink-muted: #a9b5c6;
+    --sda-color-line: #394557;
+    --sda-color-primary: #88d8b1;
+    --sda-color-verified: #88d8b1;
+    --sda-color-inferred: #f1c980;
+    --sda-color-stale: #d6b29d;
+    --sda-color-conflicted: #f1a6a9;
+  }
+}

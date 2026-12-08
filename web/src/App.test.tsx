@@ -230,7 +230,7 @@ test("browse tables and view field details", async () => {
     }),
   );
   render(<App />);
-  fireEvent.click(await screen.findByRole("link", { name: "知识库" }));
+  fireEvent.click(await screen.findByRole("link", { name: "合并视图" }));
   fireEvent.click(await screen.findByText("orders"));
   expect(await screen.findByText("日期分区")).toBeTruthy();
   expect(screen.getByText("string")).toBeTruthy();
@@ -258,9 +258,9 @@ test("search debug is accessible from navigation", async () => {
     }),
   );
   const { container } = render(<App />);
-  fireEvent.click(await screen.findByRole("link", { name: "知识库" }));
+  fireEvent.click(await screen.findByRole("link", { name: "治理队列" }));
   expect(container.querySelector(".sub-nav")).toBeNull();
-  expect(screen.getByRole("link", { name: "知识浏览" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "迁移与冻结" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "检索调试" })).toBeTruthy();
 
   fireEvent.click(screen.getByRole("link", { name: "检索调试" }));
@@ -750,8 +750,8 @@ test("ordinary members see authorized projects and knowledge gaps, not builds or
   render(<App />);
   expect(await screen.findByRole("link", { name: "项目" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "构建与数据" })).toBeNull();
-  fireEvent.click(screen.getByRole("link", { name: "知识库" }));
-  expect(await screen.findByRole("link", { name: "知识缺口" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "治理队列" }));
+  expect(await screen.findByRole("link", { name: "检索调试" })).toBeTruthy();
   fireEvent.click(screen.getByRole("link", { name: "设置" }));
   expect(screen.queryByRole("link", { name: "Agent 配置" })).toBeNull();
   expect(screen.getByRole("link", { name: "个人设置" })).toBeTruthy();
@@ -1138,8 +1138,10 @@ test("知识治理拆分为独立子导航入口并校验权限", async () => {
   );
   const { container } = render(<App />);
 
-  expect(await screen.findByRole("link", { name: "知识缺口" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "纠错审批" })).toBeTruthy();
+  expect(
+    (await screen.findAllByRole("link", { name: "治理队列" })).length,
+  ).toBeGreaterThan(0);
+  expect(screen.getByRole("link", { name: "迁移与冻结" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "评测题集" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "自主演化" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "冷启动发现" })).toBeTruthy();
@@ -1149,7 +1151,7 @@ test("知识治理拆分为独立子导航入口并校验权限", async () => {
     await screen.findByRole("heading", { level: 1, name: "评测题集" }),
   ).toBeTruthy();
   expect(container.querySelector(".workbench-crumb")?.textContent).toContain(
-    "知识治理 / 评测题集",
+    "治理队列 / 评测题集",
   );
 
   fireEvent.click(screen.getByRole("link", { name: "冷启动发现" }));
@@ -1157,7 +1159,7 @@ test("知识治理拆分为独立子导航入口并校验权限", async () => {
     await screen.findByRole("heading", { level: 1, name: "冷启动发现" }),
   ).toBeTruthy();
   expect(container.querySelector(".workbench-crumb")?.textContent).toContain(
-    "知识治理 / 冷启动发现",
+    "治理队列 / 冷启动发现",
   );
   await waitFor(() =>
     expect(
@@ -1551,7 +1553,7 @@ async function openSelectedCarrierMapping(completeConversation = false) {
   vi.stubGlobal("fetch", fetcher);
   render(<App />);
   expect(await screen.findByText("旧项目问题")).toBeTruthy();
-  fireEvent.click(screen.getByRole("link", { name: "知识库" }));
+  fireEvent.click(screen.getByRole("link", { name: "治理队列" }));
   fireEvent.click(await screen.findByRole("link", { name: "检索调试" }));
   fireEvent.mouseDown(screen.getByRole("combobox", { name: "项目" }));
   fireEvent.click(await screen.findByTitle("零售数据"));
@@ -1683,8 +1685,8 @@ test("C2 离开对话再返回时保留会话和新草稿，已消费的搜索�
 
   const draft = "把发运量按月汇总";
   fireEvent.change(screen.getByLabelText("问题"), { target: { value: draft } });
-  fireEvent.click(screen.getByRole("link", { name: "知识库" }));
-  expect(await screen.findByRole("link", { name: "知识浏览" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "合并视图" }));
+  expect(await screen.findByRole("link", { name: "有效模型" })).toBeTruthy();
   expect(location.pathname).not.toMatch(/^\/chat/);
   act(() => window.history.back());
 
@@ -1807,141 +1809,208 @@ test("知识库网址的非法 ref 安全回退到普通知识页", async () => 
 });
 
 test.each([
-  ["concept:retail-orders", "零售订单", "提出纠错", "concept:retail-orders"],
-  [
-    "field:hive.dw.orders.id",
-    "hive.dw.orders",
-    "提出纠错 id",
-    "field:hive.dw.orders.id",
-  ],
-  [
-    "document:metrics/sales.md#营收",
-    "metrics/sales.md",
-    "提出纠错",
-    "document:metrics/sales.md",
-  ],
-])(
-  "从答案引用 %s 打开原项目知识详情并预填纠错目标",
-  async (ref, title, action, target) => {
-    const conversation = conversationFixture(
-      "conv-reference",
-      "引用知识",
-      "营收如何定义？",
-    );
-    const detail = {
-      ...conversation.detail,
-      project_id: "retail",
-      turns: [
-        {
-          ...conversation.detail.turns[0],
-          question: "上一轮问题",
-          citations: [{ ref, type: ref.split(":")[0] }],
-        },
-        {
-          ...conversation.detail.turns[0],
-          id: 17,
-          sequence: 2,
-          citations: [{ ref, type: ref.split(":")[0] }],
-        },
-      ],
-    };
-    const table = {
-      ref: "table:hive.dw.orders",
-      catalog: "hive",
-      database: "dw",
-      name: "orders",
-      fields: [
-        { name: "id", type: "bigint", comment: "订单编号", partition: false },
-      ],
-      documents: [],
-    };
-    history.replaceState(null, "", "/chat/conv-reference");
-    localStorage.setItem("token", "token");
-    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
-      const url = new URL(String(input), window.location.origin);
-      switch (url.pathname) {
-        case "/api/v1/me":
-          return Response.json({ role: "user" });
-        case "/api/v1/projects":
-          return Response.json(
-            ["default", "retail"].map((id) => ({
-              id,
-              name: id,
-              type: "warehouse",
-              status: "active",
-              my_role: "member",
-            })),
-          );
-        case "/api/v1/conversations":
-          return Response.json([{ ...conversation.row, project_id: "retail" }]);
-        case "/api/v1/conversations/conv-reference":
-          return Response.json(detail);
-        case "/api/v1/concepts":
-          return Response.json({ items: [], total: 0 });
-        case "/api/v1/concepts/concept%3Aretail-orders":
-          return Response.json(knowledgeRouteTerm);
-        case "/api/v1/tables/dw/orders":
-          return Response.json(table);
-        case "/api/v1/document":
-          if (url.searchParams.get("doc_id") !== "document:metrics/sales.md")
-            return new Response(null, { status: 404 });
-          return Response.json({
-            ref: "document:metrics/sales.md",
-            path: "metrics/sales.md",
-            content: "营收定义",
-            category: "metrics",
-            start_line: 1,
-            generated: false,
-          });
-        case "/api/v1/table-lineage":
-        case "/api/v1/column-lineage":
-          return Response.json({ upstream: [], downstream: [], tasks: [] });
-        default:
-          return Response.json([]);
-      }
-    });
-    vi.stubGlobal("fetch", fetcher);
-    try {
-      const view = render(<App />);
-      const originalQuestion = await screen.findByText("营收如何定义？");
-      const answerTurn = originalQuestion.closest("article")!;
-      fireEvent.click(within(answerTurn).getByRole("button", { name: ref }));
-      fireEvent.click(
-        await screen.findByRole("button", { name: "打开知识详情" }),
-      );
-      expect(window.location.pathname).toBe("/knowledge");
-      expect(new URLSearchParams(window.location.search).get("ref")).toBe(ref);
-      expect(new URLSearchParams(window.location.search).get("project")).toBe(
-        "retail",
-      );
-      expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
-      view.unmount();
-      render(<App />);
-      fireEvent.click(await screen.findByRole("link", { name: "返回原问答" }));
-      expect(window.location.pathname).toBe("/chat/conv-reference");
-      expect(window.location.hash).toBe("#turn-17");
-      const restoredQuestion = await screen.findByText("营收如何定义？");
-      const originalTurn = restoredQuestion.closest("article")!;
-      await waitFor(() => expect(document.activeElement).toBe(originalTurn));
-      fireEvent.click(within(originalTurn).getByRole("button", { name: ref }));
-      fireEvent.click(
-        await screen.findByRole("button", { name: "打开知识详情" }),
-      );
-      expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
-      if (ref.startsWith("field:"))
-        expect(
-          screen
-            .getByRole("button", { name: "id" })
-            .getAttribute("aria-expanded"),
-        ).toBe("true");
-      fireEvent.click(screen.getByRole("button", { name: action }));
-      const drawer = await screen.findByRole("dialog");
-      expect(
-        (within(drawer).getByLabelText("目标引用（可选）") as HTMLInputElement)
-          .value,
-      ).toBe(target);
-    } finally {
-      history.replaceState(null, "", "/");
+  ["concept:retail-orders", "零售订单", "提出纠错"],
+  ["field:hive.dw.orders.id", "hive.dw.orders", "提出纠错 id"],
+  ["document:metrics/sales.md#营收", "metrics/sales.md", "提出纠错"],
+])("从答案引用 %s 打开原项目只读合并视图", async (ref, title, action) => {
+  const conversation = conversationFixture(
+    "conv-reference",
+    "引用知识",
+    "营收如何定义？",
+  );
+  const detail = {
+    ...conversation.detail,
+    project_id: "retail",
+    turns: [
+      {
+        ...conversation.detail.turns[0],
+        question: "上一轮问题",
+        citations: [{ ref, type: ref.split(":")[0] }],
+      },
+      {
+        ...conversation.detail.turns[0],
+        id: 17,
+        sequence: 2,
+        citations: [{ ref, type: ref.split(":")[0] }],
+      },
+    ],
+  };
+  const table = {
+    ref: "table:hive.dw.orders",
+    catalog: "hive",
+    database: "dw",
+    name: "orders",
+    fields: [
+      { name: "id", type: "bigint", comment: "订单编号", partition: false },
+    ],
+    documents: [],
+  };
+  history.replaceState(null, "", "/chat/conv-reference");
+  localStorage.setItem("token", "token");
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), window.location.origin);
+    switch (url.pathname) {
+      case "/api/v1/me":
+        return Response.json({ role: "user" });
+      case "/api/v1/projects":
+        return Response.json(
+          ["default", "retail"].map((id) => ({
+            id,
+            name: id,
+            type: "warehouse",
+            status: "active",
+            my_role: "member",
+          })),
+        );
+      case "/api/v1/conversations":
+        return Response.json([{ ...conversation.row, project_id: "retail" }]);
+      case "/api/v1/conversations/conv-reference":
+        return Response.json(detail);
+      case "/api/v1/concepts":
+        return Response.json({ items: [], total: 0 });
+      case "/api/v1/concepts/concept%3Aretail-orders":
+        return Response.json(knowledgeRouteTerm);
+      case "/api/v1/tables/dw/orders":
+        return Response.json(table);
+      case "/api/v1/document":
+        if (url.searchParams.get("doc_id") !== "document:metrics/sales.md")
+          return new Response(null, { status: 404 });
+        return Response.json({
+          ref: "document:metrics/sales.md",
+          path: "metrics/sales.md",
+          content: "营收定义",
+          category: "metrics",
+          start_line: 1,
+          generated: false,
+        });
+      case "/api/v1/table-lineage":
+      case "/api/v1/column-lineage":
+        return Response.json({ upstream: [], downstream: [], tasks: [] });
+      default:
+        return Response.json([]);
     }
-  },
-);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  try {
+    const view = render(<App />);
+    const originalQuestion = await screen.findByText("营收如何定义？");
+    const answerTurn = originalQuestion.closest("article")!;
+    fireEvent.click(within(answerTurn).getByRole("button", { name: ref }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "打开知识详情" }),
+    );
+    expect(window.location.pathname).toBe("/effective");
+    expect(new URLSearchParams(window.location.search).get("ref")).toBe(ref);
+    expect(new URLSearchParams(window.location.search).get("project")).toBe(
+      "retail",
+    );
+    expect(await screen.findByText("三层叠加结果 · 不可编辑")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: action })).toBeNull();
+    view.unmount();
+    render(<App />);
+    fireEvent.click(await screen.findByRole("link", { name: "返回原问答" }));
+    expect(window.location.pathname).toBe("/chat/conv-reference");
+    expect(window.location.hash).toBe("#turn-17");
+    const restoredQuestion = await screen.findByText("营收如何定义？");
+    const originalTurn = restoredQuestion.closest("article")!;
+    await waitFor(() => expect(document.activeElement).toBe(originalTurn));
+    fireEvent.click(within(originalTurn).getByRole("button", { name: ref }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "打开知识详情" }),
+    );
+    expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
+    if (ref.startsWith("field:"))
+      expect(
+        screen
+          .getByRole("button", { name: "id" })
+          .getAttribute("aria-expanded"),
+      ).toBe("true");
+    expect(screen.queryByRole("button", { name: action })).toBeNull();
+  } finally {
+    history.replaceState(null, "", "/");
+  }
+});
+
+function zoneFetcher(projects: unknown[]) {
+  return vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/v1/me") return Response.json({ role: "user" });
+    if (url === "/api/v1/projects") return Response.json(projects);
+    if (url === "/healthz") return Response.json({});
+    if (url.startsWith("/api/v1/categories")) return Response.json([]);
+    if (url.startsWith("/api/v1/tables"))
+      return Response.json({ items: [], total: 0, next_cursor: null });
+    return Response.json([]);
+  });
+}
+
+test("layer spine shows the three zones and the merged read-only view", async () => {
+  history.replaceState(null, "", "/chat");
+  localStorage.setItem("token", "zone-token");
+  vi.stubGlobal(
+    "fetch",
+    zoneFetcher([
+      {
+        id: "default",
+        name: "业务数据",
+        type: "warehouse",
+        status: "active",
+        my_role: "member",
+      },
+    ]),
+  );
+  render(<App />);
+  expect(await screen.findByRole("link", { name: "本体语义层" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "知识文档" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "数据源" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "合并视图" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
+});
+
+test("document projects disable ontology and datasource with a stated reason", async () => {
+  history.replaceState(null, "", "/documents");
+  localStorage.setItem("token", "document-zone-token");
+  vi.stubGlobal(
+    "fetch",
+    zoneFetcher([
+      {
+        id: "default",
+        name: "文档项目",
+        type: "document",
+        status: "active",
+        my_role: "member",
+      },
+    ]),
+  );
+  render(<App />);
+  const ontology = await screen.findByRole("link", { name: "本体语义层" });
+  await waitFor(() =>
+    expect(ontology.getAttribute("aria-disabled")).toBe("true"),
+  );
+  expect(ontology.getAttribute("title")).toBe(
+    "当前是 document 型项目：数据源与本体语义层不可用。请切换到数仓型项目，或留在知识文档区。",
+  );
+  expect(
+    screen.getByRole("link", { name: "数据源" }).getAttribute("aria-disabled"),
+  ).toBe("true");
+  expect(
+    screen
+      .getByRole("link", { name: "知识文档" })
+      .getAttribute("aria-disabled"),
+  ).toBeNull();
+});
+
+test("g chords switch zones and slash focuses the zone search", async () => {
+  history.replaceState(null, "", "/chat");
+  localStorage.setItem("token", "chord-token");
+  vi.stubGlobal("fetch", zoneFetcher([]));
+  render(<App />);
+  fireEvent.keyDown(window, { key: "g" });
+  fireEvent.keyDown(window, { key: "2" });
+  await waitFor(() => expect(window.location.pathname).toBe("/documents"));
+  const search = await screen.findByLabelText("搜索知识");
+  expect(document.activeElement).not.toBe(search);
+  fireEvent.keyDown(window, { key: "/" });
+  expect(document.activeElement).toBe(search);
+});

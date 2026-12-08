@@ -218,7 +218,8 @@ test("project members can open knowledge gaps from navigation", async () => {
     }),
   );
   render(<App />);
-  fireEvent.click(await screen.findByText("知识缺口"));
+  const governance = await screen.findAllByRole("link", { name: "治理队列" });
+  fireEvent.click(governance[0]);
   expect(await screen.findByRole("heading", { name: "知识缺口" })).toBeTruthy();
   history.pushState(null, "", "/");
 });

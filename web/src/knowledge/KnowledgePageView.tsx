@@ -19,6 +19,7 @@ import { safeDecodePath } from "../paths";
 import { TaskLineage, type TableLineage } from "../TaskLineage";
 import type { TableCandidate, TableDetail, TableSummary } from "../tableDetail";
 import type { Category, Document, LayerId, ProjectBound } from "./types";
+import { InspectorPanel } from "../app/InspectorPanel";
 
 export interface TableCorrectionTarget {
   target: string;
@@ -33,6 +34,9 @@ export interface KnowledgePageViewProps {
   initialProject?: string;
   originHref?: string;
   onReturnToOrigin?: () => void;
+  readOnly?: boolean;
+  generation?: string;
+  onNavigate?: (path: string) => void;
   project: string;
   changeProject: (project: string) => void;
   search: string;
@@ -45,6 +49,10 @@ export interface KnowledgePageViewProps {
   showConcepts: boolean;
   conceptFirstPageFailed: boolean;
   retryConcepts: () => void;
+  tableFirstPageFailed: boolean;
+  retryTables: () => void;
+  tableMoreFailed: boolean;
+  retryMoreTables: () => void;
   treeScrollRef: RefObject<HTMLDivElement | null>;
   expandedKeys: string[];
   setExpandedKeys: (keys: string[]) => void;
@@ -96,6 +104,9 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
     initialProject,
     originHref,
     onReturnToOrigin,
+    readOnly = false,
+    generation,
+    onNavigate,
     project,
     changeProject,
     search,
@@ -108,6 +119,10 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
     showConcepts,
     conceptFirstPageFailed,
     retryConcepts,
+    tableFirstPageFailed,
+    retryTables,
+    tableMoreFailed,
+    retryMoreTables,
     treeScrollRef,
     expandedKeys,
     setExpandedKeys,
@@ -161,10 +176,66 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
       ))}
     </div>
   );
+  const inspectorSelection = conceptRef
+    ? {
+        ref: conceptRef,
+        label: conceptRef,
+        kind: "concept",
+        rev: conceptRef.includes("@")
+          ? conceptRef.split("@").at(-1)
+          : undefined,
+        generation,
+      }
+    : selected
+      ? {
+          ref: selected.ref,
+          label: `${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}`,
+          kind: "table",
+          generation,
+        }
+      : readingDoc
+        ? {
+            ref: readingDoc.ref || `document:${readingDoc.path}`,
+            label: safeDecodePath(readingDoc.path),
+            kind: "document",
+            generation,
+            status: readingDoc.generated
+              ? ("inferred" as const)
+              : ("verified" as const),
+          }
+        : null;
+  const navigate =
+    onNavigate ??
+    ((target: string) => {
+      window.history.pushState(null, "", target);
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
   return (
     <>
       {error && <Alert type="error" title={messages.error} />}
       {exportError && <Alert type="error" title={exportError} />}
+      {tableFirstPageFailed && (
+        <Alert
+          type="error"
+          title={messages.listFirstPageFailed}
+          action={
+            <Button size="small" onClick={retryTables}>
+              {messages.listRetry}
+            </Button>
+          }
+        />
+      )}
+      {tableMoreFailed && (
+        <Alert
+          type="warning"
+          title={messages.listMoreFailed}
+          action={
+            <Button size="small" onClick={retryMoreTables}>
+              {messages.listRetry}
+            </Button>
+          }
+        />
+      )}
       <div className="knowledge-layout admin-page">
         <aside className="knowledge-tree-panel">
           <div className="knowledge-tree-head">
@@ -197,11 +268,12 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
             <Input
               allowClear
               aria-label={messages.searchKnowledge}
+              data-zone-search="true"
               placeholder={messages.searchKnowledge}
               value={search}
               onChange={(event) => setSearch(event.target.value)}
             />
-            {warehouse && (hasAnyTables || tables.length > 0) && (
+            {!readOnly && warehouse && (hasAnyTables || tables.length > 0) && (
               <Button
                 size="small"
                 loading={exportingOssie}
@@ -268,6 +340,7 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                   setCorrectionTarget({ target, label, category: "caliber" })
                 }
                 messages={messages}
+                readOnly={readOnly}
               />
             </>
           ) : selected ? (
@@ -282,17 +355,19 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                     {selected.comment || messages.noDescription}
                   </p>
                 </div>
-                <Button
-                  onClick={() =>
-                    setCorrectionTarget({
-                      target: selected.ref,
-                      label: `${selected.database}.${selected.name}`,
-                      category: "metadata",
-                    })
-                  }
-                >
-                  {messages.proposeCorrection}
-                </Button>
+                {!readOnly && (
+                  <Button
+                    onClick={() =>
+                      setCorrectionTarget({
+                        target: selected.ref,
+                        label: `${selected.database}.${selected.name}`,
+                        category: "metadata",
+                      })
+                    }
+                  >
+                    {messages.proposeCorrection}
+                  </Button>
+                )}
               </div>
               {proposalStatus && (
                 <Alert
@@ -392,19 +467,21 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                                   {field.partition ? messages.yes : messages.no}
                                 </td>
                                 <td className="field-actions">
-                                  <Button
-                                    size="small"
-                                    aria-label={`${messages.proposeCorrection} ${field.name}`}
-                                    onClick={() =>
-                                      setCorrectionTarget({
-                                        target: `field:${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}.${field.name}`,
-                                        label: `${selected.database}.${selected.name}.${field.name}`,
-                                        category: "metadata",
-                                      })
-                                    }
-                                  >
-                                    {messages.proposeCorrectionShort}
-                                  </Button>
+                                  {!readOnly && (
+                                    <Button
+                                      size="small"
+                                      aria-label={`${messages.proposeCorrection} ${field.name}`}
+                                      onClick={() =>
+                                        setCorrectionTarget({
+                                          target: `field:${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}.${field.name}`,
+                                          label: `${selected.database}.${selected.name}.${field.name}`,
+                                          category: "metadata",
+                                        })
+                                      }
+                                    >
+                                      {messages.proposeCorrectionShort}
+                                    </Button>
+                                  )}
                                 </td>
                               </tr>
                               {expandedColumn ===
@@ -459,19 +536,21 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                               >
                                 {peer}
                               </Button>{" "}
-                              <Button
-                                size="small"
-                                aria-label={`${messages.proposeCorrection} ${rel.name}`}
-                                onClick={() =>
-                                  setCorrectionTarget({
-                                    target: rel.ref,
-                                    label: rel.name,
-                                    category: "relationship",
-                                  })
-                                }
-                              >
-                                {messages.proposeCorrectionShort}
-                              </Button>
+                              {!readOnly && (
+                                <Button
+                                  size="small"
+                                  aria-label={`${messages.proposeCorrection} ${rel.name}`}
+                                  onClick={() =>
+                                    setCorrectionTarget({
+                                      target: rel.ref,
+                                      label: rel.name,
+                                      category: "relationship",
+                                    })
+                                  }
+                                >
+                                  {messages.proposeCorrectionShort}
+                                </Button>
+                              )}
                             </li>
                           );
                         })}
@@ -533,35 +612,37 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                             )?.generated) && (
                             <Tag>{messages.generatedReadOnly}</Tag>
                           )}
-                          <Button
-                            size="small"
-                            aria-label={`${messages.proposeCorrection} ${safeDecodePath(linkedDocument.path)}`}
-                            onClick={() => {
-                              const isGen = Boolean(
-                                linkedDocument.generated ||
-                                (detail.documents ?? []).find(
-                                  (
-                                    item,
-                                  ): item is Extract<
-                                    TableDetail["documents"][number],
-                                    { ref: string }
-                                  > =>
-                                    "ref" in item &&
-                                    item.ref === linkedDocument.ref,
-                                )?.generated,
-                              );
-                              setCorrectionTarget({
-                                target:
-                                  linkedDocument.ref ||
-                                  `document:${linkedDocument.path}`,
-                                label: safeDecodePath(linkedDocument.path),
-                                sourceGenerated: isGen,
-                                category: isGen ? "metadata" : "caliber",
-                              });
-                            }}
-                          >
-                            {messages.proposeCorrectionShort}
-                          </Button>
+                          {!readOnly && (
+                            <Button
+                              size="small"
+                              aria-label={`${messages.proposeCorrection} ${safeDecodePath(linkedDocument.path)}`}
+                              onClick={() => {
+                                const isGen = Boolean(
+                                  linkedDocument.generated ||
+                                  (detail.documents ?? []).find(
+                                    (
+                                      item,
+                                    ): item is Extract<
+                                      TableDetail["documents"][number],
+                                      { ref: string }
+                                    > =>
+                                      "ref" in item &&
+                                      item.ref === linkedDocument.ref,
+                                  )?.generated,
+                                );
+                                setCorrectionTarget({
+                                  target:
+                                    linkedDocument.ref ||
+                                    `document:${linkedDocument.path}`,
+                                  label: safeDecodePath(linkedDocument.path),
+                                  sourceGenerated: isGen,
+                                  category: isGen ? "metadata" : "caliber",
+                                });
+                              }}
+                            >
+                              {messages.proposeCorrectionShort}
+                            </Button>
+                          )}
                         </div>
                         <Markdown
                           text={linkedDocument.content}
@@ -610,20 +691,25 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                   >
                     {showRawDoc ? messages.readingView : messages.rawLineView}
                   </Button>
-                  <Button
-                    onClick={() =>
-                      setCorrectionTarget({
-                        target: readingDoc.ref || `document:${readingDoc.path}`,
-                        label: safeDecodePath(readingDoc.path),
-                        sourceGenerated: Boolean(readingDoc.generated),
-                        category: readingDoc.generated ? "metadata" : "caliber",
-                      })
-                    }
-                  >
-                    {readingDoc.generated
-                      ? messages.proposeOverrideCorrection
-                      : messages.proposeCorrection}
-                  </Button>
+                  {!readOnly && (
+                    <Button
+                      onClick={() =>
+                        setCorrectionTarget({
+                          target:
+                            readingDoc.ref || `document:${readingDoc.path}`,
+                          label: safeDecodePath(readingDoc.path),
+                          sourceGenerated: Boolean(readingDoc.generated),
+                          category: readingDoc.generated
+                            ? "metadata"
+                            : "caliber",
+                        })
+                      }
+                    >
+                      {readingDoc.generated
+                        ? messages.proposeOverrideCorrection
+                        : messages.proposeCorrection}
+                    </Button>
+                  )}
                 </div>
               </div>
               {proposalStatus && (
@@ -657,28 +743,36 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
             ))
           )}
         </main>
+        <InspectorPanel
+          messages={messages}
+          selection={inspectorSelection}
+          project={project}
+          onNavigate={navigate}
+        />
       </div>
-      <CorrectionDraftDrawer
-        open={correctionTarget !== null}
-        token={token}
-        project={project}
-        messages={messages}
-        target={correctionTarget?.target}
-        targetLabel={correctionTarget?.label}
-        sourceGenerated={Boolean(correctionTarget?.sourceGenerated)}
-        defaultCategory={correctionTarget?.category || "caliber"}
-        allowDirectEdit={
-          !correctionTarget?.sourceGenerated &&
-          !correctionTarget?.target.startsWith("relationship:") &&
-          !correctionTarget?.target.startsWith("concept:")
-        }
-        onClose={() => setCorrectionTarget(null)}
-        onSubmitted={() => {
-          setProposalStatus(messages.correctionSubmitted);
-          if (correctionTarget?.target.startsWith("concept:"))
-            setProposalRefresh((value) => value + 1);
-        }}
-      />
+      {!readOnly && (
+        <CorrectionDraftDrawer
+          open={correctionTarget !== null}
+          token={token}
+          project={project}
+          messages={messages}
+          target={correctionTarget?.target}
+          targetLabel={correctionTarget?.label}
+          sourceGenerated={Boolean(correctionTarget?.sourceGenerated)}
+          defaultCategory={correctionTarget?.category || "caliber"}
+          allowDirectEdit={
+            !correctionTarget?.sourceGenerated &&
+            !correctionTarget?.target.startsWith("relationship:") &&
+            !correctionTarget?.target.startsWith("concept:")
+          }
+          onClose={() => setCorrectionTarget(null)}
+          onSubmitted={() => {
+            setProposalStatus(messages.correctionSubmitted);
+            if (correctionTarget?.target.startsWith("concept:"))
+              setProposalRefresh((value) => value + 1);
+          }}
+        />
+      )}
     </>
   );
 }

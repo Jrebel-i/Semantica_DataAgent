@@ -1,0 +1,152 @@
+import { useState } from "react";
+import { Button } from "antd";
+import { copyText } from "../chat/sse";
+import type { Messages } from "../i18n";
+import { hrefFor, parseRef, zoneOf } from "../refs";
+import {
+  ProvenanceTicks,
+  Stamp,
+  type ProvenanceStatus,
+  type ProvenanceTuple,
+} from "../theme";
+
+export interface InspectorSelection {
+  ref: string;
+  label: string;
+  kind?: string;
+  rev?: string;
+  generation?: string;
+  sourceCommit?: string | null;
+  status?: ProvenanceStatus;
+  provenance?: ProvenanceTuple;
+}
+
+function defaultProvenance(kind: string): ProvenanceTuple {
+  if (kind === "table" || kind === "field" || kind === "dataset")
+    return [true, false, false];
+  if (kind === "document") return [true, false, false];
+  return [true, true, false];
+}
+
+export function InspectorPanel({
+  messages,
+  selection,
+  project,
+  onNavigate,
+}: {
+  messages: Messages;
+  selection: InspectorSelection | null;
+  project: string;
+  onNavigate: (path: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const parsed = selection ? parseRef(selection.ref) : null;
+  const kind = selection?.kind ?? parsed?.kind.toLowerCase() ?? "";
+  const zone = kind ? zoneOf(kind) : null;
+  const href = selection
+    ? hrefFor(selection.ref, { project, rev: selection.rev })
+    : null;
+  const effectiveHref = selection
+    ? `/effective?${new URLSearchParams({
+        ref: selection.ref,
+        project,
+        ...(selection.rev ? { rev: selection.rev } : {}),
+      })}`
+    : null;
+  const status = selection?.status ?? "verified";
+  const provenance = selection?.provenance ?? defaultProvenance(kind);
+
+  const open = (target: string | null) => {
+    if (!target) return;
+    onNavigate(target);
+  };
+
+  return (
+    <aside className="zone-inspector" aria-label={messages.inspector}>
+      <div className="zone-inspector-head">
+        <h2>{messages.inspector}</h2>
+        {selection && <Stamp status={status} />}
+      </div>
+      {!selection ? (
+        <p className="muted">{messages.inspectorNoSelection}</p>
+      ) : (
+        <>
+          <div className="zone-inspector-title">
+            <strong>{selection.label}</strong>
+            <code>{selection.ref}</code>
+          </div>
+          <dl className="zone-inspector-meta">
+            <dt>{messages.inspectorSource}</dt>
+            <dd>
+              <ProvenanceTicks ticks={provenance} status={status} />
+            </dd>
+            <dt>{messages.inspectorVersion}</dt>
+            <dd>
+              <code>{selection.rev ?? parsed?.rev ?? "—"}</code>
+            </dd>
+            <dt>{messages.inspectorGeneration}</dt>
+            <dd>
+              <code>{selection.generation ?? "—"}</code>
+            </dd>
+            <dt>{messages.inspectorStatus}</dt>
+            <dd>{status}</dd>
+          </dl>
+          {selection.sourceCommit && (
+            <p className="zone-inspector-source-commit">
+              <code>{selection.sourceCommit}</code>
+            </p>
+          )}
+          <section
+            className="zone-inspector-local"
+            aria-label={messages.inspectorReverseRefs}
+          >
+            <h3>{messages.inspectorReverseRefs}</h3>
+            <span className="zone-unwired">{messages.inspectorUnwired}</span>
+            <p className="muted">{messages.inspectorUnwiredReason}</p>
+          </section>
+          <section
+            className="zone-inspector-local"
+            aria-label={messages.inspectorImpact}
+          >
+            <h3>{messages.inspectorImpact}</h3>
+            <span className="zone-unwired">{messages.inspectorUnwired}</span>
+            <p className="muted">{messages.inspectorUnwiredReason}</p>
+          </section>
+          <div className="zone-inspector-actions">
+            {effectiveHref && (
+              <Button size="small" onClick={() => open(effectiveHref)}>
+                {messages.inspectorOpenEffective}
+              </Button>
+            )}
+            {zone === "model" && href && (
+              <Button size="small" onClick={() => open(href)}>
+                {messages.inspectorOpenModel}
+              </Button>
+            )}
+            {zone === "datasource" && href && (
+              <Button size="small" onClick={() => open(href)}>
+                {messages.inspectorOpenDatasource}
+              </Button>
+            )}
+            <Button
+              size="small"
+              onClick={() => {
+                const target = selection.ref;
+                void copyText(target)
+                  .then(() => {
+                    setCopied(true);
+                    window.setTimeout(() => setCopied(false), 1200);
+                  })
+                  .catch(() => setCopied(false));
+              }}
+            >
+              {copied
+                ? messages.inspectorLinkCopied
+                : messages.inspectorCopyLink}
+            </Button>
+          </div>
+        </>
+      )}
+    </aside>
+  );
+}

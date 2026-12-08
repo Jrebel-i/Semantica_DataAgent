@@ -1,0 +1,80 @@
+import { describe, expect, test } from "vitest";
+import { isFillRoute, refFromRoute, routeForPath, zoneForPath } from "./routes";
+
+describe("routeForPath", () => {
+  test.each([
+    ["/", "chat"],
+    ["/chat", "chat"],
+    ["/chat/conversation-1", "chat"],
+    ["/effective", "effective"],
+    ["/knowledge", "effective"],
+    ["/model", "model"],
+    ["/model/concept/retail-orders", "model"],
+    ["/documents", "documents"],
+    ["/documents/metrics/definitions/sales.md", "documents"],
+    ["/datasource", "datasource"],
+    ["/datasource/tables/shop/orders", "datasource"],
+    ["/source", "datasource"],
+    ["/inbox", "inbox"],
+    ["/corrections", "inbox"],
+    ["/knowledge-gaps", "inbox"],
+    ["/migration", "migration"],
+    ["/builds", "builds"],
+    ["/projects", "projects"],
+    ["/status", "status"],
+  ] as const)("%s resolves to %s", (path, route) => {
+    expect(routeForPath(path).id).toBe(route);
+  });
+
+  test("unknown paths fall back to status instead of matching a nested ternary", () => {
+    expect(routeForPath("/not-a-route").id).toBe("status");
+  });
+});
+
+test.each([
+  ["/effective", "effective"],
+  ["/model/metric/revenue", "model"],
+  ["/documents/metrics/sales.md", "documents"],
+  ["/datasource/tables/shop/orders", "datasource"],
+  ["/inbox", "governance"],
+  ["/projects", null],
+] as const)("zoneForPath(%s) is %s", (path, zone) => {
+  expect(zoneForPath(path)).toBe(zone);
+});
+
+test("three-zone pages use the fill layout", () => {
+  expect(isFillRoute(routeForPath("/effective"))).toBe(true);
+  expect(isFillRoute(routeForPath("/model"))).toBe(true);
+  expect(isFillRoute(routeForPath("/documents/foo/a.md"))).toBe(true);
+  expect(isFillRoute(routeForPath("/datasource"))).toBe(true);
+  expect(isFillRoute(routeForPath("/builds"))).toBe(false);
+});
+
+test("deep-link routes reconstruct refs without trusting malformed IDs", () => {
+  expect(
+    refFromRoute(
+      "/model/concept/retail-orders",
+      "?project=p&rev=0123456789abcdef0123456789abcdef",
+    ),
+  ).toEqual({
+    kind: "concept",
+    id: "concept:retail-orders@0123456789abcdef0123456789abcdef",
+    project: "p",
+  });
+  expect(
+    refFromRoute("/documents/metrics/definitions/sales.md", "?project=p&rev=3"),
+  ).toEqual({
+    kind: "document",
+    id: "document:metrics/definitions/sales.md@3",
+    project: "p",
+  });
+  expect(
+    refFromRoute("/datasource/tables/shop/orders", "?project=p&field=amount"),
+  ).toEqual({
+    kind: "table",
+    id: "table:shop.orders",
+    project: "p",
+    field: "amount",
+  });
+  expect(refFromRoute("/model/concept/%ZZ", "")).toBeNull();
+});

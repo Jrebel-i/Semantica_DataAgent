@@ -8,6 +8,7 @@ import { Login } from "./Login";
 import type { Health } from "./StatusPage";
 import { SharedConversationPage } from "./chat/SharedConversationPage";
 import { isKnowledgeDetailRef } from "./paths";
+import { ThemeProvider } from "./theme";
 import {
   PROJECT_CHANGE_EVENT,
   ProjectSelector,
@@ -21,9 +22,11 @@ import { AppContent } from "./app/AppContent";
 import {
   conversationIdFromPath,
   formatGenerationTime,
+  pathMatches,
   shareIdFromPath,
   useMediaMatches,
 } from "./app/helpers";
+import { isFillRoute, refFromRoute, routeForPath } from "./app/routes";
 import { SideNavigation } from "./app/SideNavigation";
 import type {
   PrimaryGroupId,
@@ -33,13 +36,16 @@ import type {
   ThemeMode,
 } from "./app/types";
 import {
+  ApartmentOutlined,
   CommentOutlined,
   DatabaseOutlined,
+  FileTextOutlined,
   FolderOpenOutlined,
+  InboxOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  MergeCellsOutlined,
   SettingOutlined,
-  SyncOutlined,
 } from "@ant-design/icons";
 
 export function App() {
@@ -122,9 +128,7 @@ export function App() {
   const [personalOpen, setPersonalOpen] = useState(false);
   const [path, setPath] = useState(window.location.pathname);
   const [chatHash, setChatHash] = useState(window.location.hash);
-  const [knowledgeQuery, setKnowledgeQuery] = useState(() =>
-    path === "/knowledge" ? window.location.search : "",
-  );
+  const [routeQuery, setRouteQuery] = useState(() => window.location.search);
   const shareId = shareIdFromPath(path);
   const [pendingConceptQuestion, setPendingConceptQuestion] =
     useState<ConceptQuestionDraft | null>(null);
@@ -271,11 +275,17 @@ export function App() {
       const { pathname, search, hash } = window.location;
       setPath(pathname);
       setChatHash(hash);
-      setKnowledgeQuery(pathname === "/knowledge" ? search : "");
+      setRouteQuery(search);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+
+  useEffect(() => {
+    const linkedProject = new URLSearchParams(routeQuery).get("project");
+    if (linkedProject && linkedProject !== globalProject)
+      setGlobalProject(linkedProject);
+  }, [globalProject, routeQuery]);
 
   const refresh = useCallback(async () => {
     try {
@@ -373,10 +383,66 @@ export function App() {
     history.pushState(null, "", next);
     setPath(nextPath || "/");
     setChatHash("");
-    setKnowledgeQuery(nextPath === "/knowledge" ? (nextQuery ?? "") : "");
+    setRouteQuery(nextQuery ?? "");
     setDrawerOpen(false);
     setPersonalOpen(false);
   };
+
+  const changeGlobalProject = (next: string) => {
+    setGlobalProject(next);
+    const params = new URLSearchParams(routeQuery);
+    if (params.has("project") || params.has("ref") || params.has("rev")) {
+      params.delete("project");
+      params.delete("ref");
+      params.delete("rev");
+      const query = params.toString();
+      const destination = query ? `${path}?${query}` : path;
+      history.replaceState(null, "", destination);
+      setRouteQuery(query ? `?${query}` : "");
+    }
+  };
+
+  useEffect(() => {
+    let chordAt = 0;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.isContentEditable
+      )
+        return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "/") {
+        const search =
+          document.querySelector<HTMLInputElement>("[data-zone-search]");
+        if (search) {
+          event.preventDefault();
+          search.focus();
+        }
+        return;
+      }
+      if (event.key.toLowerCase() === "g") {
+        chordAt = Date.now();
+        return;
+      }
+      if (Date.now() - chordAt > 900) return;
+      const isDocumentProject =
+        projects.find((row) => row.id === globalProject)?.type === "document";
+      const zones: Record<string, [string, boolean]> = {
+        "1": ["/model", isDocumentProject],
+        "2": ["/documents", false],
+        "3": ["/datasource", isDocumentProject],
+      };
+      const destination = zones[event.key];
+      if (!destination || destination[1]) return;
+      event.preventDefault();
+      chordAt = 0;
+      navigate(destination[0]);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [globalProject, path, projects]);
 
   const navigateToKnowledge = (
     ref?: string,
@@ -390,11 +456,16 @@ export function App() {
       params.set("conversation_id", origin.conversationId);
       params.set("turn_id", String(origin.turnId));
     }
-    navigate(params.size ? `/knowledge?${params}` : "/knowledge");
+    navigate(params.size ? `/effective?${params}` : "/effective");
   };
-  const knowledgeParams = new URLSearchParams(knowledgeQuery);
-  const knowledgeRef = knowledgeParams.get("ref") ?? "";
-  const knowledgeProject = knowledgeParams.get("project") ?? undefined;
+  const knowledgeParams = new URLSearchParams(routeQuery);
+  const routeRef = refFromRoute(path, routeQuery);
+  const knowledgeRef = routeRef?.id ?? knowledgeParams.get("ref") ?? "";
+  const knowledgeProject =
+    routeRef?.project ??
+    knowledgeParams.get("project") ??
+    globalProject ??
+    undefined;
 
   const originConversation = knowledgeParams.get("conversation_id");
   const originTurn = knowledgeParams.get("turn_id");
@@ -475,32 +546,33 @@ export function App() {
     projects.length > 0 ||
     canCreateProject;
 
-  const isChat = path === "/" || path === "/chat" || path.startsWith("/chat/");
+  const route = routeForPath(path);
+  const isChat = route.id === "chat";
+  const documentProject = currentProject?.type === "document";
+  const unavailableReason = documentProject
+    ? t.zoneDocumentProjectUnavailable
+    : undefined;
   const activeGroup: PrimaryGroupId = (() => {
-    if (isChat) return "chat";
-    if (
-      path === "/knowledge" ||
-      path === "/search" ||
-      ((path === "/knowledge-gaps" || path === "/historical-tickets") &&
-        !canManageProject)
-    ) {
-      return "knowledge";
-    }
+    if (route.id === "chat") return "chat";
+    if (route.id === "effective") return "effective";
+    if (route.id === "model") return "model";
+    if (route.id === "documents") return "documents";
+    if (route.id === "datasource") return "datasource";
+    if (route.id === "projects") return "projects";
     if (
       [
-        "/builds",
-        "/source",
-        "/corrections",
-        "/historical-tickets",
-        "/evaluations",
-        "/knowledge-gaps",
-        "/evolution",
-        "/discovery",
-      ].includes(path)
+        "inbox",
+        "migration",
+        "builds",
+        "evaluations",
+        "historical-tickets",
+        "evolution",
+        "discovery",
+        "search",
+      ].includes(route.id)
     ) {
-      return "data";
+      return "inbox";
     }
-    if (path === "/projects") return "projects";
     return "settings";
   })();
 
@@ -510,37 +582,42 @@ export function App() {
       path: "/chat",
       label: t.sidebarChat,
       icon: <CommentOutlined />,
+      tone: "utility",
     },
     {
-      id: "knowledge",
-      path: "/knowledge",
-      label: t.sidebarKnowledge,
-      icon: <DatabaseOutlined />,
+      id: "model",
+      path: "/model",
+      label: t.zoneModel,
+      icon: <ApartmentOutlined />,
+      disabledReason: unavailableReason,
+      tone: "layer",
     },
-    ...(canManageProject
-      ? [
-          {
-            id: "data" as const,
-            path: "/builds",
-            label: t.sidebarDataOps,
-            icon: <SyncOutlined />,
-          },
-        ]
-      : []),
-    ...(canViewProjects
-      ? [
-          {
-            id: "projects" as const,
-            path: "/projects",
-            label: t.sidebarProjectsNav,
-            icon: <FolderOpenOutlined />,
-          },
-        ]
-      : []),
+    {
+      id: "documents",
+      path: "/documents",
+      label: t.zoneDocuments,
+      icon: <FileTextOutlined />,
+      tone: "layer",
+    },
+    {
+      id: "datasource",
+      path: "/datasource",
+      label: t.zoneDatasource,
+      icon: <DatabaseOutlined />,
+      disabledReason: unavailableReason,
+      tone: "layer",
+    },
+    {
+      id: "effective",
+      path: "/effective",
+      label: t.zoneEffective,
+      icon: <MergeCellsOutlined />,
+      tone: "merged",
+    },
   ];
 
-  const settingsItem = {
-    id: "settings" as const,
+  const settingsItem: RailItem = {
+    id: "settings",
     path: canManagePlatform
       ? "/agents"
       : canManageUsers
@@ -548,47 +625,82 @@ export function App() {
         : "/personal-settings",
     label: t.sidebarSettings,
     icon: <SettingOutlined />,
+    tone: "utility",
   };
+  const bottomRailItems: RailItem[] = [
+    {
+      id: "inbox",
+      path: "/inbox",
+      label: t.governanceInbox,
+      icon: <InboxOutlined />,
+      tone: "utility",
+    },
+    ...(canViewProjects
+      ? [
+          {
+            id: "projects" as const,
+            path: "/projects",
+            label: t.sidebarProjectsNav,
+            icon: <FolderOpenOutlined />,
+            tone: "utility" as const,
+          },
+        ]
+      : []),
+    settingsItem,
+  ];
 
   const middleGroups: SubNavGroup[] = (() => {
-    if (activeGroup === "knowledge") {
+    if (activeGroup === "effective") {
       return [
         {
-          title: t.sidebarKnowledge,
+          title: t.zoneEffective,
           items: [
-            { path: "/knowledge", label: t.knowledge },
-            { path: "/search", label: t.searchDebug },
-            ...(!canManageProject && projectMember
-              ? [
-                  {
-                    path: "/historical-tickets",
-                    label: t.historicalTicketsTab,
-                  },
-                  { path: "/knowledge-gaps", label: t.gapTitle },
-                ]
-              : []),
+            {
+              path: "/effective",
+              label: t.navigationEffective,
+              matchPaths: ["/knowledge"],
+            },
           ],
         },
       ];
     }
-    if (activeGroup === "data") {
-      if (!canManageProject) {
-        return [
-          {
-            title: t.sidebarGovernance,
-            items: [{ path: "/knowledge-gaps", label: t.gapTitle }],
-          },
-        ];
-      }
-      const dataOpsItems: SubNavItem[] = [
-        ...(canBuild ? [{ path: "/builds", label: t.builds }] : []),
-        ...(canEditKnowledge ? [{ path: "/source", label: t.source }] : []),
+    if (activeGroup === "model") {
+      return [
+        {
+          title: t.zoneModel,
+          items: [{ path: "/model", label: t.navigationModel }],
+        },
       ];
+    }
+    if (activeGroup === "documents") {
+      return [
+        {
+          title: t.zoneDocuments,
+          items: [{ path: "/documents", label: t.navigationDocuments }],
+        },
+      ];
+    }
+    if (activeGroup === "datasource") {
+      return [
+        {
+          title: t.zoneDatasource,
+          items: [
+            { path: "/datasource", label: t.navigationDatasource },
+            ...(canEditKnowledge ? [{ path: "/source", label: t.source }] : []),
+          ],
+        },
+      ];
+    }
+    if (activeGroup === "inbox") {
       const governanceItems: SubNavItem[] = [
-        { path: "/knowledge-gaps", label: t.gapTitle },
-        ...(canReviewCorrections
-          ? [{ path: "/corrections", label: t.correctionTitle }]
-          : []),
+        {
+          path: "/inbox",
+          label: t.governanceInbox,
+          matchPaths: ["/corrections", "/knowledge-gaps"],
+        },
+        { path: "/migration", label: t.navigationMigration },
+        ...(canBuild ? [{ path: "/builds", label: t.builds }] : []),
+        { path: "/search", label: t.searchDebug },
         { path: "/historical-tickets", label: t.historicalTicketsTab },
         ...(canEditKnowledge || canReviewCorrections
           ? [{ path: "/evaluations", label: t.evalQuestionsTab }]
@@ -601,10 +713,10 @@ export function App() {
           : []),
       ];
       return [
-        ...(dataOpsItems.length > 0
-          ? [{ title: t.sidebarDataOps, items: dataOpsItems }]
-          : []),
-        { title: t.sidebarGovernance, items: governanceItems },
+        {
+          title: t.sidebarGovernance,
+          items: governanceItems,
+        },
       ];
     }
     if (activeGroup === "projects") {
@@ -663,26 +775,24 @@ export function App() {
     return [];
   })();
 
-  const matchedMiddleGroup = middleGroups.find((group) =>
-    group.items.some(
-      (item) => item.path === path || Boolean(item.matchPaths?.includes(path)),
-    ),
-  );
   const activeGroupLabel =
-    (activeGroup === "data" ? matchedMiddleGroup?.title : undefined) ??
-    topRailItems.find((item) => item.id === activeGroup)?.label ??
-    settingsItem.label;
+    [...topRailItems, ...bottomRailItems].find(
+      (item) => item.id === activeGroup,
+    )?.label ?? settingsItem.label;
   const activePageLabel = (() => {
     if (isChat) return t.chat;
     for (const group of middleGroups) {
       for (const item of group.items) {
-        if (item.path === path || item.matchPaths?.includes(path)) {
+        if (pathMatches(path, item.path) || item.matchPaths?.includes(path)) {
           return item.label;
         }
       }
     }
-    if (path === "/status") return t.statusPage;
-    return t.statusPage;
+    return (
+      [...topRailItems, ...bottomRailItems].find(
+        (item) => item.id === activeGroup,
+      )?.label ?? t.statusPage
+    );
   })();
 
   const generationName = generation?.name ?? "";
@@ -696,7 +806,15 @@ export function App() {
     ? `${shortGeneration} · ${generationTime}`
     : shortGeneration;
   const conversationId = conversationIdFromPath(path);
-  const isFill = path === "/knowledge";
+  const isFill = isFillRoute(route);
+
+  /*
+   * Keep the remaining derived values below in sync with the route table.
+   * The old nested activeGroup/middleGroups branches were intentionally
+   * replaced here so new deep links cannot silently fall through to status.
+   */
+  void projectMember;
+  void canManageProject;
 
   const content = (
     <AppContent
@@ -712,6 +830,10 @@ export function App() {
       navigate={navigate}
       navigateToKnowledge={navigateToKnowledge}
       navigateChat={navigateChat}
+      project={globalProject}
+      onProjectChange={changeGlobalProject}
+      generation={generationName}
+      projectType={currentProject?.type}
       knowledgeProject={knowledgeProject}
       knowledgeRef={knowledgeRef}
       originHref={originHref}
@@ -737,7 +859,7 @@ export function App() {
   );
 
   return (
-    <>
+    <ThemeProvider dark={isDark}>
       <main className="app-shell">
         {!shareId && error && (
           <Alert
@@ -805,7 +927,7 @@ export function App() {
               activeGroup={activeGroup}
               activeGroupLabel={activeGroupLabel}
               railItems={topRailItems}
-              settingsItem={settingsItem}
+              bottomRailItems={bottomRailItems}
               isChat={isChat}
               setNewTarget={setNewTarget}
               setSessionTarget={setSessionTarget}
@@ -967,6 +1089,6 @@ export function App() {
           </div>
         )}
       </main>
-    </>
+    </ThemeProvider>
   );
 }

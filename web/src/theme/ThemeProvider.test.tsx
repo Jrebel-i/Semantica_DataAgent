@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { cleanup, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { antThemeConfig, palette } from "./tokens";
+import { antThemeConfig, darkAntThemeConfig, palette } from "./tokens";
 
 const { themeProps } = vi.hoisted(() => ({
   themeProps: [] as unknown[],
@@ -42,5 +42,18 @@ describe("ThemeProvider", () => {
     expect(themeProps[0]).toMatchObject({
       token: { colorPrimary: palette.primary, fontFamily: expect.any(String) },
     });
+  });
+
+  test("uses the dark token ThemeConfig without changing the light default", () => {
+    render(
+      <ThemeProvider dark>
+        <span>暗色内容</span>
+      </ThemeProvider>,
+    );
+
+    expect(screen.getByText("暗色内容")).toBeTruthy();
+    expect(themeProps).toEqual([darkAntThemeConfig]);
+    expect(darkAntThemeConfig.token?.colorBgLayout).toBe("#151B24");
+    expect(darkAntThemeConfig.token?.colorText).toBe("#EDF1F8");
   });
 });

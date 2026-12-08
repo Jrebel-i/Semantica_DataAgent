@@ -1,0 +1,249 @@
+import { parseRef, zoneOf } from "../refs";
+
+export type AppZone = "effective" | "model" | "documents" | "datasource";
+
+export type RouteId =
+  | "chat"
+  | "effective"
+  | "model"
+  | "documents"
+  | "datasource"
+  | "inbox"
+  | "migration"
+  | "builds"
+  | "evaluations"
+  | "historical-tickets"
+  | "evolution"
+  | "discovery"
+  | "projects"
+  | "users"
+  | "platform"
+  | "plugins"
+  | "skills"
+  | "agents"
+  | "providers"
+  | "agent-runners"
+  | "personal-settings"
+  | "mcp-access"
+  | "search"
+  | "status";
+
+export interface AppRoute {
+  id: RouteId;
+  zone: AppZone | "governance" | null;
+  fill: boolean;
+}
+
+const ROUTES: Array<AppRoute & { matches: (path: string) => boolean }> = [
+  { id: "chat", zone: null, fill: false, matches: (p) => p === "/" },
+  {
+    id: "chat",
+    zone: null,
+    fill: false,
+    matches: (p) => p === "/chat" || p.startsWith("/chat/"),
+  },
+  {
+    id: "effective",
+    zone: "effective",
+    fill: true,
+    matches: (p) => p === "/effective" || p === "/knowledge",
+  },
+  {
+    id: "model",
+    zone: "model",
+    fill: true,
+    matches: (p) => p === "/model" || p.startsWith("/model/"),
+  },
+  {
+    id: "documents",
+    zone: "documents",
+    fill: true,
+    matches: (p) => p === "/documents" || p.startsWith("/documents/"),
+  },
+  {
+    id: "datasource",
+    zone: "datasource",
+    fill: true,
+    matches: (p) => p === "/datasource" || p.startsWith("/datasource/"),
+  },
+  {
+    id: "datasource",
+    zone: "datasource",
+    fill: true,
+    matches: (p) => p === "/source",
+  },
+  {
+    id: "inbox",
+    zone: "governance",
+    fill: false,
+    matches: (p) =>
+      p === "/inbox" || p === "/corrections" || p === "/knowledge-gaps",
+  },
+  {
+    id: "migration",
+    zone: "governance",
+    fill: false,
+    matches: (p) => p === "/migration",
+  },
+  {
+    id: "builds",
+    zone: "governance",
+    fill: false,
+    matches: (p) => p === "/builds",
+  },
+  {
+    id: "evaluations",
+    zone: "governance",
+    fill: false,
+    matches: (p) => p === "/evaluations",
+  },
+  {
+    id: "historical-tickets",
+    zone: "governance",
+    fill: false,
+    matches: (p) => p === "/historical-tickets",
+  },
+  {
+    id: "evolution",
+    zone: "governance",
+    fill: false,
+    matches: (p) => p === "/evolution",
+  },
+  {
+    id: "discovery",
+    zone: "governance",
+    fill: false,
+    matches: (p) => p === "/discovery",
+  },
+  {
+    id: "projects",
+    zone: null,
+    fill: false,
+    matches: (p) => p === "/projects",
+  },
+  { id: "users", zone: null, fill: false, matches: (p) => p === "/users" },
+  {
+    id: "platform",
+    zone: null,
+    fill: false,
+    matches: (p) => p === "/platform",
+  },
+  { id: "plugins", zone: null, fill: false, matches: (p) => p === "/plugins" },
+  { id: "skills", zone: null, fill: false, matches: (p) => p === "/skills" },
+  {
+    id: "agents",
+    zone: null,
+    fill: false,
+    matches: (p) =>
+      p === "/agents" || p === "/config" || p === "/agent-settings",
+  },
+  {
+    id: "providers",
+    zone: null,
+    fill: false,
+    matches: (p) => p === "/providers",
+  },
+  {
+    id: "agent-runners",
+    zone: null,
+    fill: false,
+    matches: (p) => p === "/agent-runners",
+  },
+  {
+    id: "personal-settings",
+    zone: null,
+    fill: false,
+    matches: (p) => p === "/personal-settings",
+  },
+  {
+    id: "mcp-access",
+    zone: null,
+    fill: false,
+    matches: (p) => p === "/mcp-access",
+  },
+  {
+    id: "search",
+    zone: "governance",
+    fill: false,
+    matches: (p) => p === "/search",
+  },
+  { id: "status", zone: null, fill: false, matches: (p) => p === "/status" },
+];
+
+const STATUS_ROUTE: AppRoute = { id: "status", zone: null, fill: false };
+
+export function routeForPath(path: string): AppRoute {
+  const match = ROUTES.find((route) => route.matches(path));
+  if (!match) return STATUS_ROUTE;
+  const { id, zone, fill } = match;
+  return { id, zone, fill };
+}
+
+export function zoneForPath(path: string): AppZone | "governance" | null {
+  return routeForPath(path).zone;
+}
+
+export function isFillRoute(route: AppRoute): boolean {
+  return route.fill;
+}
+
+function decode(value: string): string | null {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return null;
+  }
+}
+
+export function refFromRoute(
+  path: string,
+  query: string,
+): { kind: string; id: string; project?: string; field?: string } | null {
+  const params = new URLSearchParams(query);
+  const project = params.get("project") ?? undefined;
+  const rev = params.get("rev") ?? undefined;
+  const withRev = (ref: string) => (rev ? `${ref}@${rev}` : ref);
+  const parsedHref = (ref: string, field?: string) => {
+    const parsed = parseRef(ref);
+    if (!parsed || zoneOf(parsed.kind) === null) return null;
+    return {
+      kind: parsed.kind.toLowerCase(),
+      id: ref,
+      ...(project ? { project } : {}),
+      ...(field ? { field } : {}),
+    };
+  };
+
+  if (path.startsWith("/model/")) {
+    const parts = path.slice("/model/".length).split("/");
+    if (parts.length < 2) return null;
+    const kind = decode(parts[0]);
+    const id = decode(parts.slice(1).join("/"));
+    if (!kind || !id) return null;
+    return parsedHref(withRev(`${kind}:${id}`));
+  }
+
+  if (path.startsWith("/documents/")) {
+    const parts = path.slice("/documents/".length).split("/");
+    const decoded = parts.map(decode);
+    if (decoded.length < 2 || decoded.some((part) => part === null))
+      return null;
+    return parsedHref(withRev(`document:${decoded.join("/")}`));
+  }
+
+  if (path === "/effective" || path === "/knowledge") {
+    const ref = params.get("ref");
+    return ref ? parsedHref(ref) : null;
+  }
+
+  const table = path.match(/^\/datasource\/tables\/([^/]+)\/([^/]+)$/);
+  if (table) {
+    const database = decode(table[1]);
+    const name = decode(table[2]);
+    if (!database || !name) return null;
+    const field = params.get("field") ?? undefined;
+    return parsedHref(withRev(`table:${database}.${name}`), field);
+  }
+
+  return null;
+}

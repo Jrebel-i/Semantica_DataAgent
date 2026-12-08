@@ -5,6 +5,7 @@ import {
   UserOutlined,
 } from "@ant-design/icons";
 import type { Messages } from "../i18n";
+import { pathMatches } from "./helpers";
 import type { PrimaryGroupId, RailItem, SubNavGroup } from "./types";
 
 export function SideNavigation({
@@ -16,7 +17,7 @@ export function SideNavigation({
   activeGroup,
   activeGroupLabel,
   railItems,
-  settingsItem,
+  bottomRailItems,
   isChat,
   setNewTarget,
   setSessionTarget,
@@ -43,7 +44,7 @@ export function SideNavigation({
   activeGroup: PrimaryGroupId;
   activeGroupLabel: string;
   railItems: RailItem[];
-  settingsItem: RailItem;
+  bottomRailItems: RailItem[];
   isChat: boolean;
   setNewTarget: (node: HTMLDivElement | null) => void;
   setSessionTarget: (node: HTMLDivElement | null) => void;
@@ -79,12 +80,16 @@ export function SideNavigation({
           {railItems.map((item) => (
             <a
               key={item.id}
-              className="nav-item rail-item"
+              className={`nav-item rail-item${
+                item.tone ? ` rail-item--${item.tone}` : ""
+              }`}
               href={item.path}
               aria-current={activeGroup === item.id ? "page" : undefined}
-              title={item.label}
+              aria-disabled={item.disabledReason ? true : undefined}
+              title={item.disabledReason ?? item.label}
               onClick={(event) => {
                 event.preventDefault();
+                if (item.disabledReason) return;
                 onNavigate(item.path);
               }}
             >
@@ -96,21 +101,28 @@ export function SideNavigation({
           ))}
         </div>
         <div className="rail-bottom">
-          <a
-            className="nav-item rail-item"
-            href={settingsItem.path}
-            aria-current={activeGroup === "settings" ? "page" : undefined}
-            title={settingsItem.label}
-            onClick={(event) => {
-              event.preventDefault();
-              onNavigate(settingsItem.path);
-            }}
-          >
-            <span className="rail-icon" aria-hidden="true">
-              {settingsItem.icon}
-            </span>
-            <span className="rail-label">{settingsItem.label}</span>
-          </a>
+          {bottomRailItems.map((item) => (
+            <a
+              key={item.id}
+              className={`nav-item rail-item${
+                item.tone ? ` rail-item--${item.tone}` : ""
+              }`}
+              href={item.path}
+              aria-current={activeGroup === item.id ? "page" : undefined}
+              aria-disabled={item.disabledReason ? true : undefined}
+              title={item.disabledReason ?? item.label}
+              onClick={(event) => {
+                event.preventDefault();
+                if (item.disabledReason) return;
+                onNavigate(item.path);
+              }}
+            >
+              <span className="rail-icon" aria-hidden="true">
+                {item.icon}
+              </span>
+              <span className="rail-label">{item.label}</span>
+            </a>
+          ))}
           <div className="personal-menu">
             {personalOpen && (
               <div className="account-popover">
@@ -226,7 +238,7 @@ export function SideNavigation({
                   )}
                   {group.items.map((item) => {
                     const active =
-                      path === item.path ||
+                      pathMatches(path, item.path) ||
                       Boolean(item.matchPaths?.includes(path));
                     return (
                       <a
