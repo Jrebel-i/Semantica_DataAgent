@@ -15,7 +15,8 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
-TIME_NAME = re.compile(r"(^|_)(at|date|time|timestamp)$")
+TIME_NAME = re.compile(r"(^|_)(at|date|time|timestamp|deadline)$")
+REVIEW_DATE_MODELS = {"AutoApplySummary", "AutoApplyReviewWindow"}
 UTC_SUFFIX = re.compile(r"Z$")
 
 
@@ -63,8 +64,13 @@ def test_openapi_declares_every_time_field_as_datetime():
                 continue
             variants = prop.get("anyOf", [prop])
             concrete = [item for item in variants if item.get("type") != "null"]
+            expected_format = (
+                "date"
+                if name == "date" and model in REVIEW_DATE_MODELS
+                else "date-time"
+            )
             if not concrete or any(
-                item.get("format") != "date-time" for item in concrete
+                item.get("format") != expected_format for item in concrete
             ):
                 failures.append(f"{model}.{name}")
     assert not failures, f"time fields without date-time schema: {failures}"
@@ -570,6 +576,9 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         "admin_user_restored": admin_user_restored.json(),
         "token_issued": issued.json(),
         "tokens": c.get("/api/v1/tokens", headers=headers).json(),
+        "auto_apply_summary": c.get(
+            "/api/v1/corrections/auto-apply/summary", headers=headers
+        ).json(),
         "corrections": c.get("/api/v1/corrections", headers=headers).json(),
         "correction": c.get(
             "/api/v1/corrections/time-proposal", headers=headers

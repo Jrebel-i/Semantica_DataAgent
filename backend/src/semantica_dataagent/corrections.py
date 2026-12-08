@@ -38,6 +38,7 @@ from .adjudications import (
 from .api_time import UtcDatetime
 from .auth import Requester
 from .auth import current_requester as rest_requester
+from .auto_apply_review import effective_limit as effective_auto_apply_limit
 from .build_queue import active_build
 from .clarification import _owned_conversation
 from .db import (
@@ -828,6 +829,7 @@ def publish_auto_reviews(
                 and "auto_review_generation" in report
                 and "rollback_generation" not in report
             ):
+                report["auto_review_closed"] = report["auto_review"]
                 report["auto_review"] = ReviewState().model_dump(mode="json")
                 report["rollback_generation"] = generation
                 row.gate_report = json.dumps(report, ensure_ascii=False)
@@ -1124,10 +1126,16 @@ def _within_ontology_quota(
     project_id: str,
     source: ProposalSource,
     evidence: Mapping[str, Any],
-    concept_count: int,
+    patch: Mapping[str, Any],
 ) -> bool:
-    limit = project_context.ontology_auto_apply_batch_limit(db)
-    if concept_count > limit:
+    limit = effective_auto_apply_limit(db, project_id)
+    # Keep ADR-0015 concept accounting independent of T19 metric rewrites.
+    counts = {
+        section: len(patch[section])
+        for section in ("concepts", "metrics")
+        if patch.get(section)
+    }
+    if any(count > limit for count in counts.values()):
         return False
     run_key = {"discovery": "discovery_run_id", "evolution": "evolution_run_id"}.get(
         source
@@ -1163,20 +1171,23 @@ def _within_ontology_quota(
                 ),
             )
         )
-    used = 0
     patches = reserved.with_entities(CorrectionProposal.structured_patch)
     for (stored_patch,) in patches:
         if stored_patch is None:
             continue  # Legacy unstructured corrections have no concept entries.
         try:
-            concepts = json.loads(stored_patch).get("concepts", {})
-        except (AttributeError, TypeError, ValueError):
+            previous = json.loads(stored_patch)
+        except (TypeError, ValueError):
             return False
-        if not isinstance(concepts, dict):
+        if not isinstance(previous, dict):
             return False
-        used += len(concepts)
-        if used + concept_count > limit:
-            return False
+        for section, consumed in counts.items():
+            entries = previous.get(section, {})
+            if not isinstance(entries, dict):
+                return False
+            counts[section] = consumed + len(entries)
+            if counts[section] > limit:
+                return False
     return True
 
 
@@ -1812,7 +1823,7 @@ def propose_in_project(
                 batch_id = None
                 if auto_allowed and not window_conflict:
                     if not _within_ontology_quota(
-                        db, project_id, source, trigger_evidence, len(part["concepts"])
+                        db, project_id, source, trigger_evidence, part
                     ):
                         decision = AutoApplyDecision(
                             decision.row, "manual", "batch_quota"

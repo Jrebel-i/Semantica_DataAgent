@@ -22,6 +22,7 @@ from pymilvus import MilvusClient
 from sqlalchemy import and_, text, update
 
 from . import (
+    auto_apply_review,
     auto_build,
     change_impact_service,
     knowledge,
@@ -155,6 +156,7 @@ async def lifespan(application):
     discovery_scheduler.start()
     extraction_stop = asyncio.Event()
     extraction_task = asyncio.create_task(upload_extraction.run_worker(extraction_stop))
+    review_task = asyncio.create_task(auto_apply_review.run_worker(extraction_stop))
     server = create_mcp()
     application.state.mcp_app = server.streamable_http_app()
     async with server.session_manager.run():
@@ -165,7 +167,7 @@ async def lifespan(application):
             cleanup_task.cancel()
             await asyncio.gather(cleanup_task, return_exceptions=True)
             extraction_stop.set()
-            await extraction_task
+            await asyncio.gather(extraction_task, review_task)
             discovery_scheduler.stop()
             discovery_dispatcher.stop()
             evolution_scheduler.stop()
@@ -263,6 +265,7 @@ KEYS = (
     | set(project_context.PROJECT_SETTING_KEYS)
     | project_context.RETRIEVAL_SETTING_KEYS
     | set(rerank_config.RERANK_SETTING_KEYS)
+    | set(auto_apply_review.SETTING_FIELDS)
 )
 SECRET = {"langfuse_secret_key", "neo4j_password"}
 
@@ -812,12 +815,19 @@ def put_settings(
     expected_rerank_snapshot = _prepare_rerank_settings_update(body.values)
     cipher = Fernet(os.environ["DATAAGENT_ENCRYPTION_KEY"].encode())
     with sessions().begin() as db:
+        review_updates = body.values.keys() & auto_apply_review.SETTING_FIELDS.keys()
         if (
             retrieval_updates
+            or review_updates
             or expected_rerank_snapshot is not None
             or project_context.GENERATION_KEY in body.values
         ):
             db.execute(text("BEGIN IMMEDIATE"))
+        if review_updates:
+            try:
+                auto_apply_review.read_policy(db, body.values)
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from None
         if project_context.GENERATION_KEY in body.values and generation_pointer(
             db, project_context.DEFAULT_PROJECT_ID
         ):
@@ -1352,6 +1362,7 @@ from .corrections import propose_correction as _propose_correction
 from .corrections import router as corrections_router
 
 app.include_router(corrections_router)
+app.include_router(auto_apply_review.router)
 from .gaps import Text as GapText
 from .gaps import report_knowledge_gap as _report_knowledge_gap
 from .gaps import router as gaps_router

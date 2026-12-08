@@ -716,6 +716,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/corrections/auto-apply/statistics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Statistics */
+        get: operations["get_statistics_api_v1_corrections_auto_apply_statistics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/corrections/auto-apply/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Summary */
+        get: operations["get_summary_api_v1_corrections_auto_apply_summary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/corrections/auto-apply/{proposal_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge Review */
+        post: operations["acknowledge_review_api_v1_corrections_auto_apply__proposal_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/corrections/draft": {
         parameters: {
             query?: never;
@@ -3109,6 +3160,138 @@ export interface components {
             admin_password_configured: boolean;
             /** Dingtalk Enabled */
             dingtalk_enabled: boolean;
+        };
+        /** AutoApplyCounts */
+        AutoApplyCounts: {
+            /**
+             * Auto Applied
+             * @default 0
+             */
+            auto_applied: number;
+            /**
+             * Expired
+             * @default 0
+             */
+            expired: number;
+            /**
+             * Pending Review
+             * @default 0
+             */
+            pending_review: number;
+            /**
+             * Reviewed
+             * @default 0
+             */
+            reviewed: number;
+            /**
+             * Total
+             * @default 0
+             */
+            total: number;
+        };
+        /** AutoApplyNotification */
+        AutoApplyNotification: {
+            /** Failed Attempts */
+            failed_attempts: number;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "retrying" | "failed" | "delivered";
+        };
+        /** AutoApplyQuota */
+        AutoApplyQuota: {
+            /** Base Limit */
+            base_limit: number;
+            /** Effective Limit */
+            effective_limit: number;
+            /**
+             * Low Rate
+             * @default 0.5
+             */
+            low_rate: number;
+            /**
+             * Low Windows
+             * @default 2
+             */
+            low_windows: number;
+            /**
+             * Recovery Rate
+             * @default 0.8
+             */
+            recovery_rate: number;
+            /**
+             * Recovery Windows
+             * @default 2
+             */
+            recovery_windows: number;
+            /** Tightened */
+            tightened: boolean;
+            /**
+             * Tightened Limit
+             * @default 10
+             */
+            tightened_limit: number;
+        };
+        /** AutoApplyReviewWindow */
+        AutoApplyReviewWindow: {
+            /** Auto Applied */
+            auto_applied: number;
+            /**
+             * Date
+             * Format: date
+             */
+            date: string;
+            /** Rate */
+            rate: number;
+            /** Reviewed */
+            reviewed: number;
+        };
+        /** AutoApplyStatistics */
+        AutoApplyStatistics: {
+            quota: components["schemas"]["AutoApplyQuota"];
+            /** Windows */
+            windows: components["schemas"]["AutoApplyReviewWindow"][];
+        };
+        /** AutoApplySummary */
+        AutoApplySummary: {
+            counts: components["schemas"]["AutoApplyCounts"];
+            /** Date */
+            date: string | null;
+            /** Items */
+            items: components["schemas"]["AutoApplySummaryItem"][];
+            notification: components["schemas"]["AutoApplyNotification"] | null;
+        };
+        /** AutoApplySummaryItem */
+        AutoApplySummaryItem: {
+            /**
+             * Applied At
+             * Format: date-time
+             */
+            applied_at: string;
+            /** Auto Applied */
+            auto_applied: boolean;
+            /** Generation */
+            generation: string | null;
+            /** Originally Auto Applied */
+            originally_auto_applied: boolean;
+            /** Proposal Id */
+            proposal_id: string;
+            /** Reason */
+            reason: string;
+            /** Review Deadline */
+            review_deadline: string | null;
+            /** Review Started At */
+            review_started_at: string | null;
+            /**
+             * Review Status
+             * @enum {string}
+             */
+            review_status: "none" | "pending_review" | "reviewed" | "expired";
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Target */
+            target: string;
         };
         /** AutoBuildUpdate */
         AutoBuildUpdate: {
@@ -8930,6 +9113,104 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_statistics_api_v1_corrections_auto_apply_statistics_get: {
+        parameters: {
+            query?: {
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoApplyStatistics"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_summary_api_v1_corrections_auto_apply_summary_get: {
+        parameters: {
+            query?: {
+                date?: string | null;
+                auto_applied?: boolean | null;
+                review_status?: ("none" | "pending_review" | "reviewed" | "expired") | null;
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoApplySummary"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    acknowledge_review_api_v1_corrections_auto_apply__proposal_id__review_post: {
+        parameters: {
+            query?: {
+                project?: string | null;
+            };
+            header?: never;
+            path: {
+                proposal_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AutoApplySummaryItem"];
                 };
             };
             /** @description Validation Error */
