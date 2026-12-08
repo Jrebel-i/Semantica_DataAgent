@@ -133,6 +133,8 @@ export function App() {
   const [pendingConceptQuestion, setPendingConceptQuestion] =
     useState<ConceptQuestionDraft | null>(null);
   const [globalProject, setGlobalProject] = useState(storedProject);
+  const activeProject =
+    new URLSearchParams(routeQuery).get("project") || globalProject;
   const [correctionProposalId, setCorrectionProposalId] = useState<
     string | null
   >(null);
@@ -141,6 +143,7 @@ export function App() {
   const [error, setError] = useState("");
   const [health, setHealth] = useState<Health | null>(null);
   const [generation, setGeneration] = useState<{
+    project: string;
     name: string;
     createdAt: string | null;
   } | null>(null);
@@ -302,7 +305,12 @@ export function App() {
     if (loggedIn && !shareId) {
       void refresh();
       const headers = { Authorization: `Bearer ${token}` };
-      void fetch("/api/v1/generations", { headers })
+      const controller = new AbortController();
+      const generationUrl =
+        activeProject === "default"
+          ? "/api/v1/generations"
+          : `/api/v1/generations?${new URLSearchParams({ project: activeProject })}`;
+      void fetch(generationUrl, { headers, signal: controller.signal })
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then(
           (data: {
@@ -312,23 +320,31 @@ export function App() {
               created_at?: string | null;
             }[];
           }) => {
+            if (controller.signal.aborted) return;
             const current = data.generations.find((row) => row.current);
             setGeneration(
               current
-                ? { name: current.name, createdAt: current.created_at ?? null }
+                ? {
+                    project: activeProject,
+                    name: current.name,
+                    createdAt: current.created_at ?? null,
+                  }
                 : null,
             );
           },
         )
-        .catch(() => setGeneration(null));
+        .catch(() => {
+          if (!controller.signal.aborted) setGeneration(null);
+        });
       void fetch("/api/v1/me/dtb-token", { headers })
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then((data: { configured: boolean }) =>
           setDtbConfigured(data.configured),
         )
         .catch(() => setDtbConfigured(null));
+      return () => controller.abort();
     }
-  }, [loggedIn, refresh, token, path, shareId]);
+  }, [activeProject, loggedIn, refresh, token, path, shareId]);
 
   const changeLanguage = () => {
     const next = lang === "zh" ? "en" : "zh";
@@ -391,15 +407,19 @@ export function App() {
   const changeGlobalProject = (next: string) => {
     setGlobalProject(next);
     const params = new URLSearchParams(routeQuery);
-    if (params.has("project") || params.has("ref") || params.has("rev")) {
-      params.delete("project");
-      params.delete("ref");
-      params.delete("rev");
-      const query = params.toString();
-      const destination = query ? `${path}?${query}` : path;
-      history.replaceState(null, "", destination);
-      setRouteQuery(query ? `?${query}` : "");
+    const zone = routeForPath(path).zone;
+    const details =
+      zone === "model" || zone === "documents" || zone === "datasource";
+    const nextPath =
+      details && path.startsWith(`/${zone}/`) ? `/${zone}` : path;
+    for (const key of ["project", "ref", "rev", "catalog", "field"]) {
+      params.delete(key);
     }
+    const query = params.toString();
+    const destination = query ? `${nextPath}?${query}` : nextPath;
+    history.replaceState(null, "", destination);
+    setPath(nextPath);
+    setRouteQuery(query ? `?${query}` : "");
   };
 
   useEffect(() => {
@@ -500,7 +520,7 @@ export function App() {
   );
 
   const currentProject =
-    projects.find((project) => project.id === globalProject) ??
+    projects.find((project) => project.id === activeProject) ??
     projects[0] ??
     null;
 
@@ -795,13 +815,15 @@ export function App() {
     );
   })();
 
-  const generationName = generation?.name ?? "";
+  const scopedGeneration =
+    generation?.project === activeProject ? generation : null;
+  const generationName = scopedGeneration?.name ?? "";
   const shortGeneration = generationName
     ? generationName.length > 8
       ? `…${generationName.slice(-8)}`
       : generationName
     : "—";
-  const generationTime = formatGenerationTime(generation?.createdAt);
+  const generationTime = formatGenerationTime(scopedGeneration?.createdAt);
   const generationLabel = generationTime
     ? `${shortGeneration} · ${generationTime}`
     : shortGeneration;
@@ -836,6 +858,7 @@ export function App() {
       projectType={currentProject?.type}
       knowledgeProject={knowledgeProject}
       knowledgeRef={knowledgeRef}
+      knowledgeField={routeRef?.field}
       originHref={originHref}
       originConversation={originConversation}
       originTurn={originTurn}
@@ -855,6 +878,10 @@ export function App() {
       canCreateProject={canCreateProject}
       canProjectLifecycle={canProjectLifecycle}
       projectAdmin={projectAdmin}
+      canManageDatasource={
+        hasProjectPerm("datasource.manage") &&
+        currentProject?.status !== "archived"
+      }
     />
   );
 

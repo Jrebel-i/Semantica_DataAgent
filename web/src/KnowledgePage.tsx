@@ -1,3 +1,4 @@
+import { parseRef } from "./refs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TableLineage } from "./TaskLineage";
 import type { Messages } from "./i18n";
@@ -46,7 +47,7 @@ export function KnowledgePage({
   originHref,
   onReturnToOrigin,
   readOnly = false,
-  generation,
+  generation: knowledgeGeneration,
   onNavigate,
 }: {
   token: string;
@@ -400,6 +401,7 @@ export function KnowledgePage({
       selected.name,
       project,
       selected.catalog ?? undefined,
+      knowledgeGeneration,
     )
       .then((row) => {
         if (!cancelled) setDetail(row);
@@ -425,6 +427,7 @@ export function KnowledgePage({
     selected?.database,
     selected?.name,
     selected?.catalog,
+    knowledgeGeneration,
     detailRetry,
   ]);
 
@@ -604,6 +607,7 @@ export function KnowledgePage({
         tableName,
         project,
         catalog,
+        knowledgeGeneration,
       );
       if (
         generation !== projectGeneration.current ||
@@ -642,6 +646,7 @@ export function KnowledgePage({
         name,
         project,
         catalog,
+        knowledgeGeneration,
       );
       if (
         generation !== projectGeneration.current ||
@@ -673,7 +678,8 @@ export function KnowledgePage({
       selectConcept(ref);
       setExpandedKeys((keys) => [...new Set([...keys, "group:concepts"])]);
     } else if (ref.startsWith("document:")) {
-      void openDocument(ref.split("#", 1)[0]);
+      const parsed = parseRef(ref);
+      if (parsed) void openDocument(`document:${parsed.id}`);
     } else if (warehouse) {
       const parts = tablePartsFromRef(ref);
       if (!parts) return;
@@ -930,7 +936,7 @@ export function KnowledgePage({
       originHref={originHref}
       onReturnToOrigin={onReturnToOrigin}
       readOnly={readOnly}
-      generation={generation}
+      generation={knowledgeGeneration}
       onNavigate={onNavigate}
       project={project}
       changeProject={changeProject}

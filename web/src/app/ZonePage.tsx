@@ -6,8 +6,9 @@ import {
   useKnowledgeConcepts,
 } from "../KnowledgeConcepts";
 import { Markdown } from "../Markdown";
+import { PullsPanel } from "../PullsPanel";
 import { ProjectSelector, useProjects } from "../ProjectSelector";
-import { parseRef } from "../refs";
+import { hrefFor, parseRef } from "../refs";
 import {
   loadTableDetail,
   summaryFromDetail,
@@ -34,10 +35,7 @@ interface CorrectionTarget {
   sourceGenerated?: boolean;
 }
 
-function focusAdjacentOption(
-  event: React.KeyboardEvent<HTMLElement>,
-  delta: number,
-) {
+function focusAdjacentOption(event: React.KeyboardEvent<HTMLElement>) {
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
     event.currentTarget.click();
@@ -102,6 +100,10 @@ export function ZonePage({
   project,
   onProjectChange,
   initialRef,
+  initialField,
+  instanceId,
+  initialCategory,
+  canTriggerPull,
   generation,
   navigate,
 }: {
@@ -111,6 +113,10 @@ export function ZonePage({
   project: string;
   onProjectChange: (project: string) => void;
   initialRef?: string;
+  initialField?: string;
+  instanceId?: string;
+  initialCategory?: string;
+  canTriggerPull?: boolean;
   generation?: string;
   navigate: (path: string) => void;
 }) {
@@ -118,37 +124,48 @@ export function ZonePage({
   const projectRow = projects.find((row) => row.id === project);
   const documentProject = projectRow?.type === "document";
   const [search, setSearch] = useState("");
-  const [selection, setSelection] = useState<InspectorSelection | null>(null);
+  const [selection, setSelection] = useState<
+    | (InspectorSelection &
+        (
+          | { kind: "table"; table: TableSummary }
+          | { kind: "concept" }
+          | { kind: "category"; category: Category }
+          | { kind: "document"; document: Document }
+        ))
+    | null
+  >(null);
+  const selectedTable = selection?.kind === "table" ? selection.table : null;
+  const conceptRef = selection?.kind === "concept" ? selection.ref : null;
+  const selectedCategory =
+    selection?.kind === "category" ? selection.category : null;
+  const document = selection?.kind === "document" ? selection.document : null;
+  const documentTarget = useRef<{ path: string; rev?: string } | null>(null);
   const [correctionTarget, setCorrectionTarget] =
     useState<CorrectionTarget | null>(null);
   const [proposalStatus, setProposalStatus] = useState("");
   const [tableDetail, setTableDetail] = useState<TableDetail | null>(null);
   const [tableDetailLoading, setTableDetailLoading] = useState(false);
   const [tableDetailError, setTableDetailError] = useState(false);
-  const [selectedTable, setSelectedTable] = useState<TableSummary | null>(null);
-  const [conceptRef, setConceptRef] = useState<string | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [categoriesFailed, setCategoriesFailed] = useState(false);
   const [categoriesForbidden, setCategoriesForbidden] = useState(false);
   const [categoriesRetry, setCategoriesRetry] = useState(0);
-  const [selectedCategory, setSelectedCategory] = useState<Category | null>(
-    null,
-  );
-  const [document, setDocument] = useState<Document | null>(null);
   const [documentLoading, setDocumentLoading] = useState(false);
   const [documentError, setDocumentError] = useState(false);
-  const [freezes, setFreezes] = useState<FreezeView[]>([]);
+  const [freezes, setFreezes] = useState<FreezeView[] | null>(null);
   const projectGeneration = useRef(0);
   const categoriesRequest = useRef(0);
   const documentRequest = useRef(0);
   const tableRequest = useRef(0);
+  const deepLinkedField = useRef<HTMLTableRowElement>(null);
+  const tableTarget = useRef<Parameters<typeof openTable> | null>(null);
 
   const tablePage = useTablePage({
     token,
     project,
     search,
-    enabled: zone === "datasource" && loaded && !documentProject,
+    enabled: zone === "datasource" && loaded && !documentProject && !instanceId,
   });
   const concepts = useKnowledgeConcepts(
     token,
@@ -164,19 +181,15 @@ export function ZonePage({
     tableRequest.current += 1;
     setSearch("");
     setSelection(null);
-    setSelectedTable(null);
-    setConceptRef(null);
-    setSelectedCategory(null);
-    setDocument(null);
     setTableDetail(null);
     setCategories([]);
     setCategoriesFailed(false);
     setCategoriesForbidden(false);
+    setFreezes(null);
   }, [project]);
 
   useEffect(() => {
-    if (zone !== "documents" || !loaded || documentProject === undefined)
-      return;
+    if (zone !== "documents" || !loaded) return;
     const controller = new AbortController();
     const scope = projectGeneration.current;
     const request = ++categoriesRequest.current;
@@ -241,7 +254,7 @@ export function ZonePage({
           scope !== projectGeneration.current
         )
           return;
-        setFreezes(matrix?.categories ?? []);
+        setFreezes(matrix ? (matrix.categories ?? []) : null);
       })
       .catch(() => {
         // Freeze data is supplemental; the category list remains readable.
@@ -250,13 +263,14 @@ export function ZonePage({
   }, [categoriesRetry, documentProject, loaded, project, token, zone]);
 
   useEffect(() => {
-    if (!initialRef) return;
+    if (!initialRef || !loaded || (documentProject && zone !== "documents"))
+      return;
     const parsed = parseRef(initialRef);
     if (!parsed) return;
     const kind = parsed.kind.toLowerCase();
-    if (zone === "model" && kind === "concept") {
-      setConceptRef(initialRef);
+    if (zone === "model") {
       setSelection({
+        kind: "concept",
         ref: initialRef,
         label: parsed.id,
         rev: parsed.rev,
@@ -273,46 +287,27 @@ export function ZonePage({
     }
     // The initial ref is consumed once per project/route.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialRef, project, zone]);
+  }, [documentProject, initialRef, loaded, project, zone]);
 
   useEffect(() => {
-    if (zone !== "datasource" || !selectedTable) {
-      setTableDetail(null);
-      setTableDetailError(false);
-      return;
+    if (deepLinkedField.current) {
+      deepLinkedField.current.scrollIntoView?.({ block: "nearest" });
+      deepLinkedField.current.focus({ preventScroll: true });
     }
-    let active = true;
-    setTableDetailLoading(true);
-    setTableDetailError(false);
-    void loadTableDetail(
-      token,
-      selectedTable.database,
-      selectedTable.name,
-      project,
-      selectedTable.catalog ?? undefined,
-    )
-      .then((row) => {
-        if (active) setTableDetail(row);
-      })
-      .catch(() => {
-        if (active) setTableDetailError(true);
-      })
-      .finally(() => {
-        if (active) setTableDetailLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [project, selectedTable, token, zone]);
+  }, [initialField, tableDetail]);
 
   async function openDocument(path: string, rev?: string) {
     const scope = projectGeneration.current;
     const request = ++documentRequest.current;
+    documentTarget.current = { path, rev };
+    setSelection(null);
     setDocumentLoading(true);
     setDocumentError(false);
     try {
-      const params = new URLSearchParams({ doc_id: path, project });
-      if (rev) params.set("rev", rev);
+      const params = new URLSearchParams({
+        doc_id: `document:${path}`,
+        project,
+      });
       const response = await fetch(`/api/v1/document?${params}`, {
         headers: { Authorization: `Bearer ${token}` },
       });
@@ -323,12 +318,11 @@ export function ZonePage({
         scope !== projectGeneration.current
       )
         return;
-      setDocument(row);
-      setSelectedCategory(null);
       setSelection({
         ref: row.ref || `document:${row.path}`,
         label: row.path,
         kind: "document",
+        document: row,
         rev,
         generation,
         status: row.generated ? "inferred" : "verified",
@@ -348,9 +342,27 @@ export function ZonePage({
     }
   }
 
-  async function openTable(database: string, name: string, catalog?: string) {
+  async function openTable(
+    database: string,
+    name: string,
+    catalog?: string,
+    summary?: TableSummary,
+  ) {
     const scope = projectGeneration.current;
     const request = ++tableRequest.current;
+    tableTarget.current = [database, name, catalog, summary];
+    setTableDetail(null);
+    setSelection(
+      summary
+        ? {
+            ref: summary.ref,
+            label: [catalog, database, name].filter(Boolean).join("."),
+            kind: "table",
+            table: summary,
+            generation,
+          }
+        : null,
+    );
     setTableDetailLoading(true);
     setTableDetailError(false);
     try {
@@ -360,18 +372,20 @@ export function ZonePage({
         name,
         project,
         catalog,
+        generation,
       );
       if (
         request !== tableRequest.current ||
         scope !== projectGeneration.current
       )
         return;
-      const summary = summaryFromDetail(row);
-      setSelectedTable(summary);
+      const resolved = summary ?? summaryFromDetail(row);
+      setTableDetail(row);
       setSelection({
-        ref: summary.ref,
-        label: `${summary.database}.${summary.name}`,
+        ref: resolved.ref,
+        label: [catalog, database, name].filter(Boolean).join("."),
         kind: "table",
+        table: resolved,
         generation,
       });
     } catch {
@@ -387,6 +401,49 @@ export function ZonePage({
       )
         setTableDetailLoading(false);
     }
+  }
+
+  useEffect(() => {
+    if (selection || initialRef || search || documentTarget.current) return;
+    if (zone === "model" && concepts.items?.[0]) {
+      const first = concepts.items[0];
+      setSelection({
+        kind: "concept",
+        ref: first.ref,
+        label: first.name,
+        generation,
+      });
+    }
+    if (zone === "documents" && categories.length) {
+      const category = initialCategory
+        ? categories.find((row) => categoryKey(row) === initialCategory)
+        : categories[0];
+      if (category) selectCategory(category);
+    }
+    // Seed the first readable object; detail navigation owns subsequent selection.
+  }, [
+    categories,
+    concepts.items,
+    generation,
+    initialCategory,
+    initialRef,
+    search,
+    selection,
+    zone,
+  ]);
+
+  function selectCategory(category: Category) {
+    documentRequest.current += 1;
+    setDocumentLoading(false);
+    setDocumentError(false);
+    setSelection({
+      ref: category.ref,
+      label: category.name,
+      kind: "category",
+      category,
+      generation,
+      sourceCommit: freezesForCategory(freezes ?? [], category)?.source_commit,
+    });
   }
 
   const filteredCategories = useMemo(() => {
@@ -426,9 +483,13 @@ export function ZonePage({
       messages={t}
       onRetry={
         zone === "datasource"
-          ? tablePage.retryFirstPage
+          ? kind === "more-error"
+            ? tablePage.loadMore
+            : tablePage.retryFirstPage
           : zone === "model"
-            ? concepts.retryFirstPage
+            ? kind === "more-error"
+              ? concepts.showMore
+              : concepts.retryFirstPage
             : () => setCategoriesRetry((value) => value + 1)
       }
       onClearSearch={search ? () => setSearch("") : undefined}
@@ -454,13 +515,16 @@ export function ZonePage({
         }
         total={
           zone === "datasource"
-            ? tablePage.firstPageFailed ||
-              tablePage.forbidden ||
-              (tablePage.loading && tablePage.items.length === 0)
+            ? instanceId
               ? undefined
-              : tablePage.total
+              : tablePage.firstPageFailed ||
+                  tablePage.forbidden ||
+                  (tablePage.loading && tablePage.items.length === 0)
+                ? undefined
+                : tablePage.total
             : zone === "model"
               ? concepts.firstPageFailed ||
+                concepts.forbidden ||
                 (concepts.loading && !concepts.items?.length)
                 ? undefined
                 : concepts.total
@@ -498,6 +562,7 @@ export function ZonePage({
         <div className="zone-main">
           {zone === "model" && (
             <>
+              {concepts.forbidden && listState("forbidden")}
               {concepts.firstPageFailed && listState("first-error")}
               {concepts.moreFailed && listState("more-error")}
               {!concepts.firstPageFailed &&
@@ -520,9 +585,8 @@ export function ZonePage({
                       role="option"
                       aria-selected={conceptRef === item.ref}
                       className="zone-option"
-                      onKeyDown={(event) => focusAdjacentOption(event, 0)}
+                      onKeyDown={(event) => focusAdjacentOption(event)}
                       onClick={() => {
-                        setConceptRef(item.ref);
                         setSelection({
                           ref: item.ref,
                           label: item.name,
@@ -546,50 +610,65 @@ export function ZonePage({
                   {t.loadMore} ({concepts.remaining})
                 </Button>
               )}
-              {conceptRef && (
-                <section className="zone-detail" aria-label={t.navigationModel}>
-                  <KnowledgeConceptDetail
-                    key={JSON.stringify([project, conceptRef])}
-                    conceptRef={conceptRef}
-                    token={token}
-                    project={project}
-                    tables={[]}
-                    onSelectTable={(table, field) => {
-                      void openTable(
-                        table.database,
-                        table.name,
-                        table.catalog ?? undefined,
-                      );
-                      setSelection({
-                        ref: table.ref,
-                        label: `${table.database}.${table.name}`,
-                        kind: "table",
-                        generation,
-                      });
-                      if (field) setSearch(field);
-                    }}
-                    onOpenDocument={(ref) => {
-                      const parsed = parseRef(ref);
-                      if (parsed) void openDocument(parsed.id, parsed.rev);
-                    }}
-                    onProposeCorrection={(target, label) =>
-                      setCorrectionTarget({
-                        target,
-                        label,
-                        category: "caliber",
-                      })
-                    }
-                    messages={t}
-                  />
-                  {proposalStatus && (
-                    <Alert type="success" title={proposalStatus} />
-                  )}
-                </section>
-              )}
+              {conceptRef &&
+                parseRef(conceptRef)?.kind.toLowerCase() !== "concept" && (
+                  <Alert type="info" title={t.zoneObjectUnavailable} />
+                )}
+              {conceptRef &&
+                parseRef(conceptRef)?.kind.toLowerCase() === "concept" && (
+                  <section
+                    className="zone-detail"
+                    aria-label={t.navigationModel}
+                  >
+                    <KnowledgeConceptDetail
+                      key={JSON.stringify([project, conceptRef])}
+                      conceptRef={conceptRef}
+                      token={token}
+                      project={project}
+                      tables={[]}
+                      onSelectTable={(table) => {
+                        const href = hrefFor(table.ref, { project });
+                        if (href) navigate(href);
+                      }}
+                      onOpenDocument={(ref) => {
+                        const href = hrefFor(ref, { project });
+                        if (href) navigate(href);
+                      }}
+                      onProposeCorrection={(target, label) =>
+                        setCorrectionTarget({
+                          target,
+                          label,
+                          category: "caliber",
+                        })
+                      }
+                      messages={t}
+                    />
+                    {proposalStatus && (
+                      <Alert type="success" title={proposalStatus} />
+                    )}
+                  </section>
+                )}
             </>
           )}
 
-          {zone === "datasource" && (
+          {zone === "datasource" && loaded && (
+            <PullsPanel
+              token={token}
+              project={project}
+              messages={t}
+              instanceId={instanceId}
+              canTriggerPull={canTriggerPull}
+              onOpenInstance={
+                instanceId
+                  ? undefined
+                  : (id) =>
+                      navigate(
+                        `/datasource/${encodeURIComponent(id)}?${new URLSearchParams({ project })}`,
+                      )
+              }
+            />
+          )}
+          {zone === "datasource" && !instanceId && (
             <>
               {(tablePage.firstPageFailed || tablePage.moreFailed) &&
                 listState(
@@ -618,16 +697,15 @@ export function ZonePage({
                       role="option"
                       aria-selected={selectedTable?.ref === row.ref}
                       className="zone-option"
-                      onKeyDown={(event) => focusAdjacentOption(event, 0)}
-                      onClick={() => {
-                        setSelectedTable(row);
-                        setSelection({
-                          ref: row.ref,
-                          label: `${row.database}.${row.name}`,
-                          kind: "table",
-                          generation,
-                        });
-                      }}
+                      onKeyDown={(event) => focusAdjacentOption(event)}
+                      onClick={() =>
+                        void openTable(
+                          row.database,
+                          row.name,
+                          row.catalog ?? undefined,
+                          row,
+                        )
+                      }
                     >
                       <span>
                         {row.catalog ? `${row.catalog}.` : ""}
@@ -647,35 +725,34 @@ export function ZonePage({
                   {t.loadMore}
                 </Button>
               )}
+              {tableDetailLoading && (
+                <p role="status" className="muted">
+                  {t.loadingTable}
+                </p>
+              )}
+              {tableDetailError && (
+                <Alert
+                  type="error"
+                  title={t.tableDetailError}
+                  action={
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        if (tableTarget.current)
+                          void openTable(...tableTarget.current);
+                      }}
+                    >
+                      {t.retry}
+                    </Button>
+                  }
+                />
+              )}
               {selectedTable && (
                 <section className="zone-detail" aria-label={t.fields}>
                   <h2>
                     {selectedTable.catalog ? `${selectedTable.catalog}.` : ""}
                     {selectedTable.database}.{selectedTable.name}
                   </h2>
-                  {tableDetailLoading && (
-                    <p className="muted">{t.loadingTable}</p>
-                  )}
-                  {tableDetailError && (
-                    <Alert
-                      type="error"
-                      title={t.tableDetailError}
-                      action={
-                        <Button
-                          size="small"
-                          onClick={() =>
-                            void openTable(
-                              selectedTable.database,
-                              selectedTable.name,
-                              selectedTable.catalog ?? undefined,
-                            )
-                          }
-                        >
-                          {t.retry}
-                        </Button>
-                      }
-                    />
-                  )}
                   {(tableDetail?.fields ?? []).length > 0 && (
                     <div className="zone-table-scroll">
                       <table className="zone-field-table">
@@ -688,7 +765,19 @@ export function ZonePage({
                         </thead>
                         <tbody>
                           {(tableDetail?.fields ?? []).map((field) => (
-                            <tr key={field.name}>
+                            <tr
+                              key={field.name}
+                              ref={
+                                field.name === initialField &&
+                                selectedTable.ref.split("@")[0] ===
+                                  initialRef?.split("@")[0]
+                                  ? deepLinkedField
+                                  : undefined
+                              }
+                              tabIndex={
+                                field.name === initialField ? -1 : undefined
+                              }
+                            >
                               <td>{field.name}</td>
                               <td>{field.type}</td>
                               <td>
@@ -722,7 +811,7 @@ export function ZonePage({
                 aria-label={t.navigationDocuments}
               >
                 {filteredCategories.map((category) => {
-                  const freeze = freezesForCategory(freezes, category);
+                  const freeze = freezesForCategory(freezes ?? [], category);
                   return (
                     <li key={category.ref}>
                       <button
@@ -730,19 +819,8 @@ export function ZonePage({
                         role="option"
                         aria-selected={selectedCategory?.ref === category.ref}
                         className="zone-option zone-category"
-                        onKeyDown={(event) => focusAdjacentOption(event, 0)}
-                        onClick={() => {
-                          setSelectedCategory(category);
-                          setDocument(null);
-                          setSelection({
-                            ref: category.ref,
-                            label: category.name,
-                            kind: "document",
-                            status: freeze?.write_locked ? "stale" : "verified",
-                            generation,
-                            sourceCommit: freeze?.source_commit,
-                          });
-                        }}
+                        onKeyDown={(event) => focusAdjacentOption(event)}
+                        onClick={() => selectCategory(category)}
                       >
                         <span>{category.name}</span>
                         <span className="muted">
@@ -777,7 +855,7 @@ export function ZonePage({
                   ))}
                   {(() => {
                     const freeze = freezesForCategory(
-                      freezes,
+                      freezes ?? [],
                       selectedCategory,
                     );
                     return freeze?.write_locked ? (
@@ -799,9 +877,10 @@ export function ZonePage({
                   action={
                     <Button
                       size="small"
-                      onClick={() =>
-                        void openDocument(document?.path ?? "", undefined)
-                      }
+                      onClick={() => {
+                        const target = documentTarget.current;
+                        if (target) void openDocument(target.path, target.rev);
+                      }}
                     >
                       {t.listRetry}
                     </Button>
@@ -820,9 +899,14 @@ export function ZonePage({
                         row.name === document.category ||
                         categoryKey(row) === document.category,
                     );
+                    const categoryId = parseRef(document.ref)?.id.split("/")[0];
                     const freeze = category
-                      ? freezesForCategory(freezes, category)
-                      : undefined;
+                      ? freezesForCategory(freezes ?? [], category)
+                      : freezes?.find(
+                          (row) =>
+                            row.category === document.category ||
+                            row.category === categoryId,
+                        );
                     return freeze?.write_locked ? (
                       <>
                         <p className="zone-frozen-reason">
@@ -836,22 +920,30 @@ export function ZonePage({
                         </Button>
                       </>
                     ) : (
-                      !document.generated && (
+                      <>
+                        {freezes === null && (
+                          <p className="muted">{t.freezeStatusUnavailable}</p>
+                        )}
                         <Button
+                          disabled={freezes === null}
                           onClick={() =>
                             setCorrectionTarget({
                               target:
                                 document.ref || `document:${document.path}`,
                               label: document.path,
+                              sourceGenerated: document.generated,
                               category: "caliber",
                             })
                           }
                         >
                           {t.proposeCorrection}
                         </Button>
-                      )
+                      </>
                     );
                   })()}
+                  {selection?.rev && (
+                    <Alert type="info" title={t.documentRevisionUnwired} />
+                  )}
                   <div className="doc-content">
                     <Markdown text={document.content} messages={t} />
                   </div>

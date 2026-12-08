@@ -20,7 +20,7 @@ import { UsersPage } from "../UsersPage";
 import { ProviderSettingsPage } from "../chat/ProviderSettings";
 import type { ConceptQuestionDraft } from "../chat/types";
 import type { Language, Messages } from "../i18n";
-import { isKnowledgeDetailRef } from "../paths";
+import { isKnowledgeDetailRef, safeDecodePath } from "../paths";
 import { EffectivePage } from "./EffectivePage";
 import { MigrationPage } from "./MigrationPage";
 import { routeForPath } from "./routes";
@@ -45,6 +45,7 @@ export function AppContent({
   projectType,
   knowledgeProject,
   knowledgeRef,
+  knowledgeField,
   originHref,
   originConversation,
   originTurn,
@@ -64,6 +65,7 @@ export function AppContent({
   canCreateProject,
   canProjectLifecycle,
   projectAdmin,
+  canManageDatasource,
 }: {
   path: string;
   token: string;
@@ -91,6 +93,7 @@ export function AppContent({
   projectType?: string;
   knowledgeProject?: string;
   knowledgeRef: string;
+  knowledgeField?: string;
   originHref?: string;
   originConversation?: string | null;
   originTurn?: string | null;
@@ -110,6 +113,7 @@ export function AppContent({
   canCreateProject: boolean;
   canProjectLifecycle: boolean;
   projectAdmin: boolean;
+  canManageDatasource: boolean;
 }) {
   const route = routeForPath(path);
   const initialRef = isKnowledgeDetailRef(knowledgeRef)
@@ -120,6 +124,11 @@ export function AppContent({
     case "effective":
       return (
         <EffectivePage
+          key={JSON.stringify([
+            knowledgeProject ?? project,
+            generation,
+            initialRef,
+          ])}
           token={token}
           messages={t}
           project={knowledgeProject ?? project}
@@ -157,13 +166,31 @@ export function AppContent({
       }
       return (
         <ZonePage
-          key={`${route.id}:${project}`}
+          key={JSON.stringify([
+            route.id,
+            knowledgeProject ?? project,
+            generation,
+            path,
+            initialRef,
+          ])}
           zone={route.id}
           token={token}
           messages={t}
-          project={project}
+          project={knowledgeProject ?? project}
           onProjectChange={onProjectChange}
           initialRef={initialRef}
+          initialField={knowledgeField}
+          initialCategory={
+            path.match(/^\/documents\/([^/]+)$/)?.[1]
+              ? safeDecodePath(path.slice("/documents/".length))
+              : undefined
+          }
+          instanceId={
+            path.match(/^\/datasource\/([^/]+)$/)?.[1]
+              ? safeDecodePath(path.slice("/datasource/".length))
+              : undefined
+          }
+          canTriggerPull={canManageDatasource}
           generation={generation}
           navigate={navigate}
         />

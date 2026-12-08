@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 
 beforeEach(() => {
+  history.replaceState(null, "", "/chat");
   vi.stubGlobal(
     "ResizeObserver",
     class {

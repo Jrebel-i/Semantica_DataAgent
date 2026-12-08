@@ -6125,6 +6125,20 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 /* Three-zone layer spine and constant inspector (#701) */
 .rail-item {
   position: relative;
+  white-space: normal;
+}
+.rail-item .rail-label {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.1;
+}
+@media (min-width: 1025px) {
+  .primary-rail {
+    width: 80px;
+  }
+  .rail-item {
+    width: 68px;
+  }
 }
 .rail-item--layer::before,
 .rail-item--merged::before {

@@ -3,7 +3,7 @@ import { isFillRoute, refFromRoute, routeForPath, zoneForPath } from "./routes";
 
 describe("routeForPath", () => {
   test.each([
-    ["/", "chat"],
+    ["/", "effective"],
     ["/chat", "chat"],
     ["/chat/conversation-1", "chat"],
     ["/effective", "effective"],

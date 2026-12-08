@@ -356,3 +356,41 @@ describe("datasource list states", () => {
     expect(await screen.findByText(/dw\.one/)).toBeTruthy();
   });
 });
+
+test("document retry reuses the selected deep link and project", async () => {
+  const requests: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects") {
+        return Response.json([project("warehouse", "linked")]);
+      }
+      if (url.pathname === "/api/v1/document") {
+        requests.push(url.search);
+        if (requests.length === 1) return new Response(null, { status: 503 });
+        return Response.json({
+          ref: "document:policy/a.md",
+          path: "a.md",
+          content: "重试成功",
+          category: "policy",
+        });
+      }
+      return Response.json([]);
+    }),
+  );
+  renderZone("documents", "retry-document", {
+    project: "linked",
+    initialRef: "document:policy/a.md@3",
+  });
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: messages.listRetry }),
+  );
+  expect(requests).toEqual([
+    "?doc_id=document%3Apolicy%2Fa.md&project=linked",
+    "?doc_id=document%3Apolicy%2Fa.md&project=linked",
+  ]);
+  expect(await screen.findByText("重试成功")).toBeTruthy();
+  expect(screen.getByText(messages.documentRevisionUnwired)).toBeTruthy();
+});

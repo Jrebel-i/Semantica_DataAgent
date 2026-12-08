@@ -35,6 +35,8 @@ export interface ProvenanceTicksProps {
   status: ProvenanceStatus;
   evidence?: ReactNode;
   statusLabel?: string;
+  ariaLabel?: string;
+  evidenceLabel?: string;
   emptyEvidenceLabel?: string;
   defaultExpanded?: boolean;
   expanded?: boolean;
@@ -47,6 +49,8 @@ export function ProvenanceTicks({
   status,
   evidence,
   statusLabel,
+  ariaLabel,
+  evidenceLabel = "证据链",
   emptyEvidenceLabel = "暂无证据链",
   defaultExpanded = false,
   expanded,
@@ -59,7 +63,7 @@ export function ProvenanceTicks({
   const controlled = expanded !== undefined;
   const open = controlled ? expanded : uncontrolledExpanded;
   const label = statusLabel ?? PROVENANCE_STATUS_META[status].label;
-  const accessibleLabel = describeProvenanceTicks(ticks, status);
+  const accessibleLabel = ariaLabel ?? describeProvenanceTicks(ticks, status);
 
   const toggle = () => {
     const next = !open;
@@ -94,7 +98,7 @@ export function ProvenanceTicks({
         <span className="sda-provenance__label">{label}</span>
       </button>
       <div
-        aria-label="证据链"
+        aria-label={evidenceLabel}
         className="sda-provenance__evidence"
         hidden={!open}
         id={panelId}

@@ -88,6 +88,7 @@ beforeEach(() => {
       disconnect() {}
     },
   );
+  history.replaceState(null, "", "/chat");
   localStorage.clear();
   Object.defineProperty(window, "matchMedia", {
     writable: true,
@@ -243,7 +244,7 @@ test("browse tables and view field details", async () => {
 });
 
 test("search debug is accessible from navigation", async () => {
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
   localStorage.setItem("token", "user");
   vi.stubGlobal(
     "fetch",
@@ -343,7 +344,7 @@ test("conversation deep links open the addressed conversation with the current t
     }),
   );
   expect(window.location.pathname).toBe("/chat/conv-deep");
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("a path-prefixed chat URL is not treated as a supported deep link", async () => {
@@ -373,7 +374,7 @@ test("a path-prefixed chat URL is not treated as a supported deep link", async (
     document.querySelector(".chat-page-host")?.hasAttribute("hidden"),
   ).toBe(true);
   expect(screen.queryByText("前缀问题")).toBeNull();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("browser back reopens a deep link after the user selected another conversation", async () => {
@@ -413,7 +414,7 @@ test("browser back reopens a deep link after the user selected another conversat
   ).toBeTruthy();
   expect(await screen.findByText("问题 A")).toBeTruthy();
   expect(screen.queryByText("问题 B")).toBeNull();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("a late conversation response cannot replace the conversation restored by browser back", async () => {
@@ -453,7 +454,7 @@ test("a late conversation response cannot replace the conversation restored by b
     screen.getByText("会话 A", { selector: ".chat-header-title strong" }),
   ).toBeTruthy();
   expect(screen.queryByText("问题 B")).toBeNull();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("a rejected stored token does not load a deep link before the login retry", async () => {
@@ -521,11 +522,11 @@ test("a rejected stored token does not load a deep link before the login retry",
   ).toBeTruthy();
   expect(await screen.findByText("登录重试问题")).toBeTruthy();
   expect(detailTokens).toEqual(["Bearer fresh-token"]);
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("MCP access page is reachable from navigation", async () => {
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
   localStorage.setItem("token", "user");
   vi.stubGlobal(
     "fetch",
@@ -541,7 +542,7 @@ test("MCP access page is reachable from navigation", async () => {
   fireEvent.click(await screen.findByRole("link", { name: "MCP 接入" }));
   expect(screen.getByRole("heading", { name: "MCP 接入" })).toBeTruthy();
   expect(screen.getByLabelText("MCP 连接地址")).toBeTruthy();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("user cannot access correction review", async () => {
@@ -562,7 +563,7 @@ test("user cannot access correction review", async () => {
 });
 
 test("status bar distinguishes knowledge generations by suffix and tooltip", async () => {
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
   const name = "default_4177a9e7c8a844aa9a889b5166999f";
   localStorage.setItem("token", "admin");
   vi.stubGlobal(
@@ -604,7 +605,7 @@ test("status bar distinguishes knowledge generations by suffix and tooltip", asy
 });
 
 test("status bar is rendered for admins", async () => {
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
   localStorage.setItem("token", "admin");
   vi.stubGlobal(
     "fetch",
@@ -621,7 +622,7 @@ test("status bar is rendered for admins", async () => {
 });
 
 test("status bar is hidden for regular users", async () => {
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
   localStorage.setItem("token", "user");
   vi.stubGlobal(
     "fetch",
@@ -672,7 +673,7 @@ test("admin opens the projects page from the management menu", async () => {
   expect(await page.findByText("Platform Docs")).toBeTruthy();
   expect(page.getByText("数仓型")).toBeTruthy();
   expect(page.getByText("文档型")).toBeTruthy();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("regular users cannot see or open the projects page", async () => {
@@ -689,11 +690,11 @@ test("regular users cannot see or open the projects page", async () => {
   render(<App />);
   expect(await screen.findByText("无权限访问")).toBeTruthy();
   expect(screen.queryByRole("link", { name: "项目" })).toBeNull();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("ordinary project admins get the project management menu entry", async () => {
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
   localStorage.setItem("token", "user");
   vi.stubGlobal(
     "fetch",
@@ -718,11 +719,11 @@ test("ordinary project admins get the project management menu entry", async () =
   const page = within(document.querySelector(".admin-page") as HTMLElement);
   expect(await page.findByText("Alpha")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "创建项目" })).toBeNull();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("ordinary members see authorized projects and knowledge gaps, not builds or system settings", async () => {
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
   localStorage.setItem("token", "user");
   vi.stubGlobal(
     "fetch",
@@ -755,7 +756,7 @@ test("ordinary members see authorized projects and knowledge gaps, not builds or
   fireEvent.click(screen.getByRole("link", { name: "设置" }));
   expect(screen.queryByRole("link", { name: "Agent 配置" })).toBeNull();
   expect(screen.getByRole("link", { name: "个人设置" })).toBeTruthy();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("settings sub-routes (/config, /agents, /agent-settings, /providers, /agent-runners, /platform) are directly reachable for admin", async () => {
@@ -858,7 +859,7 @@ test("settings sub-routes (/config, /agents, /agent-settings, /providers, /agent
     await screen.findByRole("heading", { level: 1, name: "平台设置" }),
   ).toBeTruthy();
 
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("config alias renders AgentProfilesPage and blocks non-admin on /agents, /providers, /agent-runners, /platform", async () => {
@@ -904,7 +905,7 @@ test("config alias renders AgentProfilesPage and blocks non-admin on /agents, /p
     expect(await screen.findByText("无权限访问")).toBeTruthy();
     cleanup();
   }
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("user cannot access evolution dashboard", async () => {
@@ -921,7 +922,7 @@ test("user cannot access evolution dashboard", async () => {
   render(<App />);
   expect(await screen.findByText("无权限访问")).toBeTruthy();
   expect(screen.queryByRole("button", { name: /立即演化/ })).toBeNull();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("projectAdmin can open evolution dashboard and navigate to generated proposal", async () => {
@@ -1022,7 +1023,7 @@ test("projectAdmin can open evolution dashboard and navigate to generated propos
     await screen.findByRole("button", { name: "查看产出纠错提案" }),
   );
   expect(await screen.findByText("路由跳转验证假设")).toBeTruthy();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("skills management route is admin-only", async () => {
@@ -1064,7 +1065,7 @@ test("skills management route is admin-only", async () => {
   expect(
     await screen.findByRole("heading", { level: 1, name: "Skill 管理" }),
   ).toBeTruthy();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("知识治理拆分为独立子导航入口并校验权限", async () => {
@@ -1166,7 +1167,7 @@ test("知识治理拆分为独立子导航入口并校验权限", async () => {
       (screen.getByLabelText("取数超时（秒）") as HTMLInputElement).value,
     ).toBe("125"),
   );
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("新对话提问生成会话后 replaceState 同步为 /chat/<id>，点击新对话回到 /chat", async () => {
@@ -1258,7 +1259,7 @@ test("新对话提问生成会话后 replaceState 同步为 /chat/<id>，点击�
 
   fireEvent.click(screen.getByRole("button", { name: "新对话" }));
   expect(window.location.pathname).toBe("/chat");
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("未登录访问 /share/<token> 直接渲染只读分享页，不展示登录框且不请求认证接口", async () => {
@@ -1330,7 +1331,7 @@ test("未登录访问 /share/<token> 直接渲染只读分享页，不展示登�
   expect(requests).toEqual([
     { url: "/api/v1/shared/share-token-123456", auth: null },
   ]);
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("带前缀的 /workbench/share/<token> 或多段 /share/a/b 不识别为分享页", async () => {
@@ -1354,7 +1355,7 @@ test("带前缀的 /workbench/share/<token> 或多段 /share/a/b 不识别为分
     ).toBe(false);
     cleanup();
   }
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("未登录访问已撤销或不存在的 /share/<bad> 展示失效提示而非登录框", async () => {
@@ -1380,7 +1381,7 @@ test("未登录访问已撤销或不存在的 /share/<bad> 展示失效提示而
   expect(await screen.findByText("分享链接不存在或已失效")).toBeTruthy();
   expect(screen.queryByLabelText("粘贴个人令牌")).toBeNull();
   expect(requests).toEqual(["/api/v1/shared/revoked-token-1234"]);
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 test("已登录访问 /share/<token> 显示返回工作台按钮，点击后回到 /chat", async () => {
@@ -1421,7 +1422,7 @@ test("已登录访问 /share/<token> 显示返回工作台按钮，点击后回�
   fireEvent.click(backButton);
   expect(window.location.pathname).toBe("/chat");
   expect(await screen.findByRole("button", { name: "新对话" })).toBeTruthy();
-  history.replaceState(null, "", "/");
+  history.replaceState(null, "", "/chat");
 });
 
 async function openSelectedCarrierMapping(completeConversation = false) {
@@ -1770,7 +1771,7 @@ test("从带 ref 的知识库网址直接打开术语详情", async () => {
       expect.any(Object),
     );
   } finally {
-    history.replaceState(null, "", "/");
+    history.replaceState(null, "", "/chat");
   }
 });
 
@@ -1804,7 +1805,7 @@ test("知识库网址的非法 ref 安全回退到普通知识页", async () => 
       ),
     ).toBe(false);
   } finally {
-    history.replaceState(null, "", "/");
+    history.replaceState(null, "", "/chat");
   }
 });
 
@@ -1928,7 +1929,7 @@ test.each([
       ).toBe("true");
     expect(screen.queryByRole("button", { name: action })).toBeNull();
   } finally {
-    history.replaceState(null, "", "/");
+    history.replaceState(null, "", "/chat");
   }
 });
 
@@ -2013,4 +2014,18 @@ test("g chords switch zones and slash focuses the zone search", async () => {
   expect(document.activeElement).not.toBe(search);
   fireEvent.keyDown(window, { key: "/" });
   expect(document.activeElement).toBe(search);
+});
+
+test("the workbench root opens the read-only effective view", async () => {
+  history.replaceState(null, "", "/");
+  localStorage.setItem("token", "root-test");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      if (url === "/api/v1/me") return Response.json({});
+      return Response.json([]);
+    }),
+  );
+  render(<App />);
+  expect(await screen.findByText("三层叠加结果 · 不可编辑")).toBeTruthy();
 });

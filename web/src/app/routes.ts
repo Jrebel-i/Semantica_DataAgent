@@ -35,7 +35,7 @@ export interface AppRoute {
 }
 
 const ROUTES: Array<AppRoute & { matches: (path: string) => boolean }> = [
-  { id: "chat", zone: null, fill: false, matches: (p) => p === "/" },
+  { id: "effective", zone: "effective", fill: true, matches: (p) => p === "/" },
   {
     id: "chat",
     zone: null,
@@ -228,12 +228,16 @@ export function refFromRoute(
     const decoded = parts.map(decode);
     if (decoded.length < 2 || decoded.some((part) => part === null))
       return null;
-    return parsedHref(withRev(`document:${decoded.join("/")}`));
+    return parsedHref(
+      withRev(
+        `document:${decoded.map((part) => encodeURIComponent(part!)).join("/")}`,
+      ),
+    );
   }
 
   if (path === "/effective" || path === "/knowledge") {
     const ref = params.get("ref");
-    return ref ? parsedHref(ref) : null;
+    return ref ? parsedHref(parseRef(ref)?.rev ? ref : withRev(ref)) : null;
   }
 
   const table = path.match(/^\/datasource\/tables\/([^/]+)\/([^/]+)$/);
@@ -242,7 +246,11 @@ export function refFromRoute(
     const name = decode(table[2]);
     if (!database || !name) return null;
     const field = params.get("field") ?? undefined;
-    return parsedHref(withRev(`table:${database}.${name}`), field);
+    const catalog = params.get("catalog");
+    const nameParts = (
+      catalog ? [catalog, database, name] : [database, name]
+    ).map((part) => encodeURIComponent(part).replaceAll(".", "%2E"));
+    return parsedHref(withRev(`table:${nameParts.join(".")}`), field);
   }
 
   return null;

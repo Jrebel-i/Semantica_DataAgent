@@ -66,6 +66,13 @@ export function InspectorPanel({
       })}`
     : null;
   const status = selection?.status;
+  const statusLabels = {
+    verified: messages.inspectorStatusVerified,
+    inferred: messages.inspectorStatusInferred,
+    stale: messages.inspectorStatusStale,
+    conflicted: messages.inspectorStatusConflicted,
+  };
+  const statusLabel = status ? statusLabels[status] : "—";
   const provenance = selection?.provenance ?? defaultProvenance(kind);
 
   const open = (target: string | null) => {
@@ -77,7 +84,14 @@ export function InspectorPanel({
     <aside className="zone-inspector" aria-label={messages.inspector}>
       <div className="zone-inspector-head">
         <h2>{messages.inspector}</h2>
-        {status && <Stamp status={status} />}
+        {status && (
+          <Stamp
+            status={status}
+            ariaLabel={`${messages.inspectorStatus} · ${statusLabel}`}
+          >
+            {statusLabel}
+          </Stamp>
+        )}
         {selection && (
           <Button
             type="text"
@@ -104,6 +118,10 @@ export function InspectorPanel({
                 <ProvenanceTicks
                   ticks={provenance}
                   status={status ?? "inferred"}
+                  statusLabel={statusLabel}
+                  ariaLabel={`${messages.inspectorSource} · ${["L0a", "L1", "L2"].filter((_, index) => provenance[index]).join(", ")}`}
+                  evidenceLabel={messages.inspectorEvidence}
+                  emptyEvidenceLabel={messages.inspectorNoEvidence}
                 />
               </dd>
               <dt>{messages.inspectorVersion}</dt>
@@ -115,7 +133,7 @@ export function InspectorPanel({
                 <code>{selection.generation ?? "—"}</code>
               </dd>
               <dt>{messages.inspectorStatus}</dt>
-              <dd>{status ?? "—"}</dd>
+              <dd>{statusLabel}</dd>
             </dl>
             {selection.sourceCommit && (
               <p className="zone-inspector-source-commit">
