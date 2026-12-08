@@ -76,8 +76,11 @@ def read_generation_units(project_id, generation):
     """Read the same source-document inventory used by coverage scans."""
     from . import coverage, knowledge, project_context
     from .discovery_doc_source import section_body, source_lines
+    from .storage_errors import StorageUnavailable
 
     project = project_context.current_project(project_id)
+    if not project_context.generation_is_readable(project_id, generation):
+        raise StorageUnavailable("Knowledge generation is not readable")
     params = {
         "generation": generation,
         "category": None,
@@ -88,7 +91,9 @@ def read_generation_units(project_id, generation):
         ).get("excluded_document_refs", []),
     }
     rows = knowledge.execute(
-        knowledge.read_graph(project.values),
+        knowledge.read_graph(
+            project_context.with_generation(project.values, generation)
+        ),
         coverage.DOCUMENT_UNITS
         + """
         WHERE unit IS NOT NULL AND NOT d.ref IN $excluded_document_refs

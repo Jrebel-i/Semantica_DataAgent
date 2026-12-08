@@ -210,3 +210,40 @@ def test_freeze_endpoint_creates_first_manifest_without_history(
 
 
 from test_category_freeze import freeze_env  # noqa: E402, F401
+
+
+def test_failed_refreeze_rolls_back_and_can_retry(tmp_path, monkeypatch):
+    import pytest
+    from semantica_dataagent.db import MigrationManifest, sessions
+    from semantica_dataagent.migration_snapshots import freeze_snapshot
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "retry.db"))
+    Base.metadata.create_all(sessions().kw["bind"])
+    with sessions().begin() as db:
+        first_id = freeze_snapshot(db, "p", "g", ["sales"], [], [], "u").snapshot_id
+    bad_unit = {
+        "category": "sales",
+        "doc_ref": "d",
+        "unit_ref": "u",
+        "kind": "chunk",
+        "fingerprint": "h",
+        "unknown": "bad",
+    }
+    with pytest.raises(TypeError), sessions().begin() as db:
+        freeze_snapshot(db, "p", "g", ["sales"], [], [bad_unit], "u")
+    with sessions()() as db:
+        assert db.get(MigrationManifest, first_id).state == "frozen"
+    with sessions().begin() as db:
+        new = freeze_snapshot(db, "p", "g", ["sales"], [], [], "u")
+        assert new.parent_snapshot == first_id
+
+
+def test_unreadable_generation_is_not_an_empty_inventory(monkeypatch):
+    import pytest
+    from semantica_dataagent import migration_snapshots, project_context
+    from semantica_dataagent.storage_errors import StorageUnavailable
+
+    monkeypatch.setattr(project_context, "current_project", lambda *_: None)
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: False)
+    with pytest.raises(StorageUnavailable):
+        migration_snapshots.read_generation_units("p", "missing")
