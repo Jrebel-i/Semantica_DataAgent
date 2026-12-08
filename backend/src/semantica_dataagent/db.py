@@ -1209,3 +1209,96 @@ class DocumentExtractionWatermark(Base):
     chunk_sha256: Mapped[str]
     content_version: Mapped[str]
     disposition: Mapped[list[dict]] = mapped_column(JSON)
+
+
+class MigrationManifest(Base):
+    __tablename__ = "migration_manifests"
+    __table_args__ = (
+        Index(
+            "uq_migration_active_generation",
+            "project_id",
+            "generation",
+            unique=True,
+            sqlite_where=text("state NOT IN ('superseded', 'abandoned')"),
+        ),
+    )
+
+    snapshot_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    generation: Mapped[str]
+    snapshot_hash: Mapped[str]
+    parent_snapshot: Mapped[str | None]
+    snapshot_at_ns: Mapped[int]
+    categories: Mapped[list] = mapped_column(JSON)
+    exclusions: Mapped[list] = mapped_column(JSON)
+    run_id: Mapped[str]
+    created_by: Mapped[str]
+    state: Mapped[str]
+    admitted_at: Mapped[datetime | None]
+    superseded_at: Mapped[datetime | None]
+
+
+class MigrationUnit(Base):
+    __tablename__ = "migration_units"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    snapshot_id: Mapped[str] = mapped_column(
+        ForeignKey("migration_manifests.snapshot_id", ondelete="CASCADE")
+    )
+    category: Mapped[str]
+    doc_ref: Mapped[str]
+    unit_ref: Mapped[str | None]
+    kind: Mapped[str]
+    fingerprint: Mapped[str]
+    scan_state: Mapped[str]
+    observed_at_ns: Mapped[int | None]
+
+
+class MigrationObligation(Base):
+    __tablename__ = "migration_obligations"
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    snapshot_id: Mapped[str] = mapped_column(primary_key=True)
+    doc_ref: Mapped[str] = mapped_column(primary_key=True)
+    obligation_key: Mapped[str] = mapped_column(primary_key=True)
+    origin_snapshot: Mapped[str]
+    status: Mapped[str]
+    resolved_by: Mapped[str | None]
+
+
+class MigrationAdjudication(Base):
+    __tablename__ = "migration_adjudications"
+    __table_args__ = (
+        Index(
+            "uq_migration_active_adjudication",
+            "project_id",
+            "doc_ref",
+            "obligation_key",
+            unique=True,
+            sqlite_where=text(
+                "active = 1 AND scope = 'project' AND kind IN ('revoked', 'merged', 'non_semantic')"
+            ),
+        ),
+    )
+    id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    snapshot_id: Mapped[str | None]
+    category: Mapped[str]
+    kind: Mapped[str]
+    doc_ref: Mapped[str]
+    obligation_key: Mapped[str | None]
+    unit_ref: Mapped[str | None]
+    reviewer_id: Mapped[str]
+    reason: Mapped[str]
+    created_at: Mapped[datetime]
+    scope: Mapped[str]
+    active: Mapped[bool]
+
+
+class MigrationGenerationState(Base):
+    __tablename__ = "migration_generation_state"
+    project_id: Mapped[str] = mapped_column(primary_key=True)
+    generation: Mapped[str] = mapped_column(primary_key=True)
+    abandoned_at: Mapped[datetime | None]
+    abandoned_by: Mapped[str | None]
+    abandon_reason: Mapped[str | None]
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
