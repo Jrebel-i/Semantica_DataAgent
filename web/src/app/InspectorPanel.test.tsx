@@ -81,7 +81,7 @@ describe("InspectorPanel", () => {
     );
   });
 
-  test("uses the datasource deep link for a table and copies its ref", async () => {
+  test("uses the datasource deep link for a table and copies its project-scoped link", async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
@@ -112,6 +112,8 @@ describe("InspectorPanel", () => {
     await waitFor(() =>
       expect(screen.getByText(messages.inspectorLinkCopied)).toBeTruthy(),
     );
-    expect(writeText).toHaveBeenCalledWith("table:dw.orders");
+    expect(writeText).toHaveBeenCalledWith(
+      "/datasource/tables/dw/orders?project=p",
+    );
   });
 });

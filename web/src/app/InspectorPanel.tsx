@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "antd";
 import { copyText } from "../chat/sse";
 import type { Messages } from "../i18n";
@@ -40,6 +40,18 @@ export function InspectorPanel({
   onNavigate: (path: string) => void;
 }) {
   const [copied, setCopied] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const ref = selection?.ref;
+  useEffect(() => setCollapsed(false), [ref]);
+  useEffect(() => {
+    function onEscape(event: KeyboardEvent) {
+      if (event.key === "Escape" && !event.defaultPrevented) {
+        setCollapsed(true);
+      }
+    }
+    window.addEventListener("keydown", onEscape);
+    return () => window.removeEventListener("keydown", onEscape);
+  }, []);
   const parsed = selection ? parseRef(selection.ref) : null;
   const kind = selection?.kind ?? parsed?.kind.toLowerCase() ?? "";
   const zone = kind ? zoneOf(kind) : null;
@@ -53,7 +65,7 @@ export function InspectorPanel({
         ...(selection.rev ? { rev: selection.rev } : {}),
       })}`
     : null;
-  const status = selection?.status ?? "verified";
+  const status = selection?.status;
   const provenance = selection?.provenance ?? defaultProvenance(kind);
 
   const open = (target: string | null) => {
@@ -65,87 +77,108 @@ export function InspectorPanel({
     <aside className="zone-inspector" aria-label={messages.inspector}>
       <div className="zone-inspector-head">
         <h2>{messages.inspector}</h2>
-        {selection && <Stamp status={status} />}
+        {status && <Stamp status={status} />}
+        {selection && (
+          <Button
+            type="text"
+            size="small"
+            aria-expanded={!collapsed}
+            onClick={() => setCollapsed(!collapsed)}
+          >
+            {collapsed ? messages.expandMessage : messages.close}
+          </Button>
+        )}
       </div>
       {!selection ? (
         <p className="muted">{messages.inspectorNoSelection}</p>
       ) : (
-        <>
-          <div className="zone-inspector-title">
-            <strong>{selection.label}</strong>
-            <code>{selection.ref}</code>
-          </div>
-          <dl className="zone-inspector-meta">
-            <dt>{messages.inspectorSource}</dt>
-            <dd>
-              <ProvenanceTicks ticks={provenance} status={status} />
-            </dd>
-            <dt>{messages.inspectorVersion}</dt>
-            <dd>
-              <code>{selection.rev ?? parsed?.rev ?? "—"}</code>
-            </dd>
-            <dt>{messages.inspectorGeneration}</dt>
-            <dd>
-              <code>{selection.generation ?? "—"}</code>
-            </dd>
-            <dt>{messages.inspectorStatus}</dt>
-            <dd>{status}</dd>
-          </dl>
-          {selection.sourceCommit && (
-            <p className="zone-inspector-source-commit">
-              <code>{selection.sourceCommit}</code>
-            </p>
-          )}
-          <section
-            className="zone-inspector-local"
-            aria-label={messages.inspectorReverseRefs}
-          >
-            <h3>{messages.inspectorReverseRefs}</h3>
-            <span className="zone-unwired">{messages.inspectorUnwired}</span>
-            <p className="muted">{messages.inspectorUnwiredReason}</p>
-          </section>
-          <section
-            className="zone-inspector-local"
-            aria-label={messages.inspectorImpact}
-          >
-            <h3>{messages.inspectorImpact}</h3>
-            <span className="zone-unwired">{messages.inspectorUnwired}</span>
-            <p className="muted">{messages.inspectorUnwiredReason}</p>
-          </section>
-          <div className="zone-inspector-actions">
-            {effectiveHref && (
-              <Button size="small" onClick={() => open(effectiveHref)}>
-                {messages.inspectorOpenEffective}
-              </Button>
+        !collapsed && (
+          <>
+            <div className="zone-inspector-title">
+              <strong>{selection.label}</strong>
+              <code>{selection.ref}</code>
+            </div>
+            <dl className="zone-inspector-meta">
+              <dt>{messages.inspectorSource}</dt>
+              <dd>
+                <ProvenanceTicks
+                  ticks={provenance}
+                  status={status ?? "inferred"}
+                />
+              </dd>
+              <dt>{messages.inspectorVersion}</dt>
+              <dd>
+                <code>{selection.rev ?? parsed?.rev ?? "—"}</code>
+              </dd>
+              <dt>{messages.inspectorGeneration}</dt>
+              <dd>
+                <code>{selection.generation ?? "—"}</code>
+              </dd>
+              <dt>{messages.inspectorStatus}</dt>
+              <dd>{status ?? "—"}</dd>
+            </dl>
+            {selection.sourceCommit && (
+              <p className="zone-inspector-source-commit">
+                <code>{selection.sourceCommit}</code>
+              </p>
             )}
-            {zone === "model" && href && (
-              <Button size="small" onClick={() => open(href)}>
-                {messages.inspectorOpenModel}
-              </Button>
-            )}
-            {zone === "datasource" && href && (
-              <Button size="small" onClick={() => open(href)}>
-                {messages.inspectorOpenDatasource}
-              </Button>
-            )}
-            <Button
-              size="small"
-              onClick={() => {
-                const target = selection.ref;
-                void copyText(target)
-                  .then(() => {
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1200);
-                  })
-                  .catch(() => setCopied(false));
-              }}
+            <section
+              className="zone-inspector-local"
+              aria-label={messages.inspectorReverseRefs}
             >
-              {copied
-                ? messages.inspectorLinkCopied
-                : messages.inspectorCopyLink}
-            </Button>
-          </div>
-        </>
+              <h3>{messages.inspectorReverseRefs}</h3>
+              <span className="zone-unwired">{messages.inspectorUnwired}</span>
+              <p className="muted">{messages.inspectorUnwiredReason}</p>
+            </section>
+            <section
+              className="zone-inspector-local"
+              aria-label={messages.inspectorImpact}
+            >
+              <h3>{messages.inspectorImpact}</h3>
+              <span className="zone-unwired">{messages.inspectorUnwired}</span>
+              <p className="muted">{messages.inspectorUnwiredReason}</p>
+            </section>
+            <div className="zone-inspector-actions">
+              {effectiveHref && (
+                <Button size="small" onClick={() => open(effectiveHref)}>
+                  {messages.inspectorOpenEffective}
+                </Button>
+              )}
+              {zone === "model" && href && (
+                <Button size="small" onClick={() => open(href)}>
+                  {messages.inspectorOpenModel}
+                </Button>
+              )}
+              {zone === "documents" && href && (
+                <Button size="small" onClick={() => open(href)}>
+                  {messages.zoneDocuments}
+                </Button>
+              )}
+              {zone === "datasource" && href && (
+                <Button size="small" onClick={() => open(href)}>
+                  {messages.inspectorOpenDatasource}
+                </Button>
+              )}
+              <Button
+                size="small"
+                onClick={() => {
+                  const target = href ?? effectiveHref;
+                  if (!target) return;
+                  void copyText(target)
+                    .then(() => {
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1200);
+                    })
+                    .catch(() => setCopied(false));
+                }}
+              >
+                {copied
+                  ? messages.inspectorLinkCopied
+                  : messages.inspectorCopyLink}
+              </Button>
+            </div>
+          </>
+        )
       )}
     </aside>
   );
