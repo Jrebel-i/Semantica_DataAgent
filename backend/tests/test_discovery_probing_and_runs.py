@@ -6502,7 +6502,7 @@ def test_document_discovery_schema_cache_isolates_project_generation_and_run(
     }
     reads = []
 
-    def describe(*, summary, project_id):
+    def describe(*, summary, project_id, generation=...):
         assert summary is False
         key = (project_id, project_context.current_project(project_id).generation)
         reads.append(key)

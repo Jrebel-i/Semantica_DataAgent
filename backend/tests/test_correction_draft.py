@@ -147,7 +147,9 @@ def _mock_graph(
             ]
         return []
 
-    def fake_describe(summary: bool = False, project_id: str | None = None):
+    def fake_describe(
+        summary: bool = False, project_id: str | None = None, *, generation=...
+    ):
         return [
             {
                 "catalog": n.get("catalog"),

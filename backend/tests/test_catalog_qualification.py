@@ -31,6 +31,15 @@ def _metadata(catalog=None, database="shop", name="orders"):
     return item
 
 
+@pytest.fixture
+def sample_generation(monkeypatch):
+    from semantica_dataagent import project_context
+
+    monkeypatch.setattr(
+        project_context, "read_generation", lambda *_: "test_generation"
+    )
+
+
 def _configure(client, monkeypatch, tables):
     from semantica_dataagent import knowledge, query_api
 
@@ -178,6 +187,7 @@ def test_validate_sql_reports_and_keeps_catalog_qualification(monkeypatch):
     assert result["tables"][0]["name"] == "hive.shop.orders"
 
 
+@pytest.mark.usefixtures("sample_generation")
 def test_sample_sql_keeps_requested_catalog(monkeypatch):
     from semantica_dataagent import knowledge, sample_api
 
@@ -369,6 +379,7 @@ def test_validate_sql_requires_catalog_only_when_knowledge_records_it(monkeypatc
     assert "hive.shop.orders" in table_issues[0]["suggestion"]
 
 
+@pytest.mark.usefixtures("sample_generation")
 def test_sample_metadata_resolves_single_catalog_for_reading(monkeypatch):
     from semantica_dataagent import knowledge
     from semantica_dataagent.sample_api import _table_metadata
@@ -389,7 +400,7 @@ def _readable_describe_policy(monkeypatch):
     monkeypatch.setattr(
         lifecycle,
         "read_policy",
-        lambda project, category: lifecycle.ReadDecision(
+        lambda project, category, **_: lifecycle.ReadDecision(
             project.generation, "hybrid", True, "non_exclusive", None
         ),
     )
@@ -485,6 +496,7 @@ def test_describe_tables_does_not_fall_back_to_another_catalog(monkeypatch, summ
 
 
 @pytest.mark.parametrize("catalog", ["internal", "hive", "AwsDataCatalog"])
+@pytest.mark.usefixtures("sample_generation")
 def test_sample_api_resolves_explicit_catalog_against_legacy_knowledge(
     monkeypatch, catalog
 ):
@@ -504,6 +516,7 @@ def test_sample_api_resolves_explicit_catalog_against_legacy_knowledge(
     assert calls[-1][1]["names"] == ["shop.orders"]
 
 
+@pytest.mark.usefixtures("sample_generation")
 def test_sample_api_resolves_exact_catalog_and_rejects_another_catalog(monkeypatch):
     from semantica_dataagent import sample_api
     from semantica_dataagent.mcp_contract import ToolInvalidInput
@@ -522,6 +535,7 @@ def test_sample_api_resolves_exact_catalog_and_rejects_another_catalog(monkeypat
     assert "目录" in message
 
 
+@pytest.mark.usefixtures("sample_generation")
 def test_sample_api_rejects_unqualified_name_with_multiple_catalogs(monkeypatch):
     from semantica_dataagent import sample_api
     from semantica_dataagent.mcp_contract import ToolInvalidInput
@@ -537,6 +551,7 @@ def test_sample_api_rejects_unqualified_name_with_multiple_catalogs(monkeypatch)
     assert "不唯一" in message
 
 
+@pytest.mark.usefixtures("sample_generation")
 def test_sample_api_forwards_project_to_knowledge(monkeypatch):
     from semantica_dataagent import sample_api
 
@@ -651,6 +666,7 @@ def test_validate_records_and_table_stage_distinguish_tables_by_catalog():
         table_stage.write([records[0], missing_catalog_field], "test", Storage())
 
 
+@pytest.mark.usefixtures("sample_generation")
 def test_sample_execution_does_not_promote_unqualified_catalog(monkeypatch):
     import asyncio
 

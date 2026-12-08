@@ -2481,7 +2481,7 @@ def test_interrupted_structured_override_approval_recovers(
     monkeypatch.setattr(
         knowledge,
         "describe",
-        lambda summary=False, project_id=None: [
+        lambda summary=False, project_id=None, *, generation=...: [
             {
                 "database": "shop",
                 "name": "orders",

@@ -508,6 +508,7 @@ def test_sample_metadata_uses_default_or_lists_catalog_candidates(monkeypatch):
         {"catalog": "hive", "database": "shop", "name": "orders"},
     ]
     monkeypatch.setattr(knowledge, "describe", lambda **kwargs: rows)
+    monkeypatch.setattr(sample_api.project_context, "read_generation", lambda *_: "test")
     assert sample_api._table_metadata("shop.orders") == rows[0]
     rows[0]["catalog"] = "lake"
     with pytest.raises(ToolInvalidInput) as exc:
@@ -526,6 +527,7 @@ def test_sample_metadata_matches_catalog_case_exactly(monkeypatch):
         for catalog in ("Hive", "hive")
     ]
     monkeypatch.setattr(knowledge, "describe", lambda **kwargs: rows)
+    monkeypatch.setattr(sample_api.project_context, "read_generation", lambda *_: "test")
     assert sample_api._table_metadata("Hive.shop.orders") == rows[0]
     assert sample_api._table_metadata("hive.shop.orders") == rows[1]
     with pytest.raises(ToolInvalidInput):

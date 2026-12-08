@@ -106,7 +106,7 @@ def test_evolution_gate_validates_l1_and_anti_duplication_without_candidate_gene
     monkeypatch.setattr(
         knowledge,
         "describe",
-        lambda summary=False, project_id=None: [
+        lambda summary=False, project_id=None, *, generation=...: [
             {
                 "database": "shop",
                 "name": "orders",

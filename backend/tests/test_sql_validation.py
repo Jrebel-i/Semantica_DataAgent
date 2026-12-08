@@ -437,13 +437,18 @@ def test_find_join_path_uses_relationships_as_strong_evidence_with_column_pairs(
     assert join_path(["shop.orders", "shop.customers"], data)["status"] == "no_path"
 
 
-def test_load_snapshot_reads_relates_to_edges(monkeypatch):
+def test_load_snapshot_reads_relates_to_edges(monkeypatch, tmp_path):
     from semantica_dataagent import knowledge, sql_validation
+    from semantica_dataagent.migration_category_state import ReadDecision
 
-    sql_validation._snapshot_cache = None
-    monkeypatch.setenv("DATAAGENT_DB_PATH", "/tmp/nonexistent-ignored-by-mock.db")
+    monkeypatch.setattr(sql_validation, "_snapshot_cache", None)
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "mock.db"))
     monkeypatch.setattr(
-        knowledge.project_context, "generation_is_readable", lambda *_: True
+        sql_validation,
+        "read_policy",
+        lambda project, category: ReadDecision(
+            project.generation, "hybrid", True, "non_exclusive", None
+        ),
     )
     monkeypatch.setattr(
         sql_validation, "_build_version", lambda pid: (1, (1, "succeeded"))
