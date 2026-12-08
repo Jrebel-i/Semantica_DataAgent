@@ -6224,6 +6224,7 @@ export interface components {
              * @default document
              */
             target_kind: string;
+            write_lock?: components["schemas"]["MarkdownWriteLock"] | null;
         };
         /** Provenance */
         Provenance: {
@@ -7063,6 +7064,13 @@ export interface components {
             subfolder?: string | null;
             /** Target */
             target?: string | null;
+        };
+        /** SourceUploadConflict */
+        SourceUploadConflict: {
+            /** Detail */
+            detail: string | {
+                [key: string]: unknown;
+            };
         };
         /** StaleOverrideWarning */
         StaleOverrideWarning: {
@@ -13638,6 +13646,15 @@ export interface operations {
                     "application/json": components["schemas"]["SourceCommit"];
                 };
             };
+            /** @description Source write conflicts with current authority or content */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceUploadConflict"];
+                };
+            };
             /** @description Validation Error */
             422: {
                 headers: {
@@ -13671,6 +13688,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SourcePreview"];
+                };
+            };
+            /** @description Markdown write entry has retired */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SourceUploadConflict"];
                 };
             };
             /** @description Validation Error */

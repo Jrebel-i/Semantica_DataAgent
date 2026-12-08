@@ -563,3 +563,92 @@ def test_mapped_markdown_has_consistent_list_and_detail_status(
     assert detail["coexistence"]["entries"][0].startswith("knowledge:orders/policy@")
     assert not rows[legacy["ref"]].get("coexistence")
     assert not document_api.read_document(legacy["ref"]).get("coexistence")
+
+
+@pytest.mark.parametrize("amount", ["amount", "net_amount"])
+def test_metric_comparison_ignores_order_and_unpublished_entries(
+    tmp_path, monkeypatch, amount
+):
+    from override_fixtures import seed_override_entries_locked
+
+    from semantica_dataagent import document_api
+    from semantica_dataagent.knowledge_refs import metrics_document_ref
+    from semantica_dataagent.semantic_overrides import _render_metrics_markdown
+
+    metrics = {
+        name: {
+            "name": name,
+            "expression": "SUM(orders.amount)",
+            "tables": ["shop.orders"],
+        }
+        for name in ("GMV", "Revenue", "Unpublished")
+    }
+    seed_override_entries_locked(tmp_path, {"version": 1, "metrics": metrics})
+    ref = metrics_document_ref()
+    doc = {
+        "ref": ref,
+        "category": "语义覆盖指标",
+        "path": "overrides/semantic_overrides/metrics.md",
+        "generated": True,
+        "content": _render_metrics_markdown(
+            {
+                "Revenue": metrics["Revenue"],
+                "GMV": {**metrics["GMV"], "expression": f"SUM(orders.{amount})"},
+            }
+        ),
+    }
+    values = {"knowledge_generation": "test", "source_directory": str(tmp_path)}
+    monkeypatch.setattr(document_api.knowledge, "settings", lambda: values)
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
+    monkeypatch.setattr(
+        document_api.knowledge, "execute", lambda *_: [{"doc": doc, "sections": []}]
+    )
+    assert document_api.read_document(ref)["coexistence"]["divergent"] is (
+        amount != "amount"
+    )
+
+
+def test_removed_rule_keeps_legacy_anchor_read_only_and_history_accessible(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import document_api, revisions
+    from semantica_dataagent.knowledge_refs import resolve_knowledge_ref
+
+    root, _ = _seed_retired_rule(tmp_path)
+    current = resolve_knowledge_ref(root, "knowledge:orders/policy")
+    revisions.append(
+        root,
+        Path("model/knowledge/business/orders.yaml"),
+        {
+            "id": "orders",
+            "rules": [{"id": "replacement", "kind": "rule", "content": "替代规则"}],
+        },
+        expected_rev=current.rev,
+        owner="approval",
+    )
+    ref = "document:model/orders/policy.md"
+    doc = {
+        "ref": ref,
+        "category": "model",
+        "path": "orders/policy.md",
+        "content": "# 手写口径",
+    }
+    monkeypatch.setattr(
+        document_api.knowledge,
+        "settings",
+        lambda: {"knowledge_generation": "test", "source_directory": str(root)},
+    )
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
+    monkeypatch.setattr(
+        document_api.knowledge, "execute", lambda *_: [{"doc": doc, "sections": []}]
+    )
+
+    current_doc = document_api.read_document(ref)
+    assert current_doc.get("coexistence") == {
+        "entries": [current.ref],
+        "divergent": None,
+    }
+    historical = document_api.read_document(ref, rev=current.rev)
+    assert historical["state"]["lifecycle"] == "retired"
+    assert historical["content"] == "# rule: policy\n\n新版"
+    assert "coexistence" not in historical

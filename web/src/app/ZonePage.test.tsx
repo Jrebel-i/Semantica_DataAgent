@@ -539,6 +539,7 @@ test.each([
             category: "model",
             content: "历史或当前正文",
             generated: historical,
+            state: historical ? { lifecycle: "retired" } : undefined,
           });
         return Response.json([]);
       }),
@@ -559,6 +560,9 @@ test.each([
       fireEvent.click(rowButton);
     }
     expect(await screen.findByText("历史或当前正文")).toBeTruthy();
+    expect(Boolean(screen.queryByText(messages.documentRetired))).toBe(
+      historical,
+    );
     expect(screen.queryAllByText("Markdown 与结构化条目存在分歧")).toHaveLength(
       divergent ? 2 : 0,
     );

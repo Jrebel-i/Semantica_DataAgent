@@ -1735,3 +1735,56 @@ test.each([
     ).toBe(JSON.stringify(structuredPatch, null, 2));
   },
 );
+
+test.each(["pending", "approved"] as const)(
+  "frozen document proposal remains readable in %s review",
+  async (status) => {
+    const t = getMessages("zh");
+    const fetcher = vi.fn(async (url: string) => {
+      if (!url.startsWith("/api/v1/corrections?")) return Response.json([]);
+      return Response.json([
+        {
+          id: "frozen-doc",
+          project_id: "default",
+          target: "document:sales/a.md",
+          target_kind: "document",
+          reason: "需要核对的业务口径",
+          diff: "-旧版\n+新版",
+          patch: "新版",
+          status,
+          write_lock: {
+            code: "category_frozen",
+            source_commit: "a".repeat(40),
+          },
+        },
+      ]);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    render(<CorrectionsPage token="frozen-review" messages={t} />);
+    fireEvent.click(await screen.findByRole("button", { name: /a\.md/ }));
+    expect(screen.getByText("需要核对的业务口径")).toBeTruthy();
+    expect(screen.getByText(/冻结源提交/)).toBeTruthy();
+    const labels =
+      status === "pending"
+        ? [t.correctionApprove, t.correctionApproveEdited]
+        : [t.correctionRevert];
+    for (const name of labels) {
+      const button = screen.getByRole<HTMLButtonElement>("button", { name });
+      expect(button.disabled).toBe(true);
+      fireEvent.click(button);
+    }
+    if (status === "pending") {
+      expect(
+        screen.getByLabelText<HTMLTextAreaElement>(t.correctionPatch).readOnly,
+      ).toBe(true);
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", {
+          name: t.correctionReject,
+        }).disabled,
+      ).toBe(false);
+    }
+    expect(
+      fetcher.mock.calls.some(([url]) => /\/(approve|revert)\?/.test(url)),
+    ).toBe(false);
+  },
+);

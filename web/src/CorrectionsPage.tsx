@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, Select, Space, Tag } from "antd";
-import { readErrorDetail } from "./httpErrors";
+import { markdownWriteLockMessage, readErrorDetail } from "./httpErrors";
 import { DiffViewer } from "./DiffViewer";
 import type { components } from "./api";
 import type { Messages } from "./i18n";
@@ -175,6 +175,7 @@ type Proposal = {
   structured_patch?: Record<string, unknown> | null;
   gate_report?: GateReport | null;
   evidence?: UnifiedEvidence | null;
+  write_lock?: components["schemas"]["ProposalView"]["write_lock"];
 };
 
 function initialPatchForProposal(row: Proposal): string {
@@ -824,6 +825,9 @@ export function CorrectionsPage({
     return true;
   });
   const selectedMeta = selected ? statusMeta(selected.status, t) : null;
+  const writeLockReason = selected?.write_lock
+    ? markdownWriteLockMessage(selected.write_lock, t)
+    : undefined;
 
   const totalPendingProposals = rows.filter(
     (row) => row.status === "pending",
@@ -882,7 +886,15 @@ export function CorrectionsPage({
       if (gaps) {
         setMissing(Array.isArray(data) ? (data as Gap[]) : []);
         setMissingProject(project);
-      } else setRows(Array.isArray(data) ? (data as Proposal[]) : []);
+      } else {
+        const proposals = Array.isArray(data) ? (data as Proposal[]) : [];
+        setRows(proposals);
+        setSelected((current) =>
+          current
+            ? (proposals.find((item) => item.id === current.id) ?? null)
+            : null,
+        );
+      }
       setError("");
     } catch {
       if (
@@ -929,7 +941,7 @@ export function CorrectionsPage({
       }
       if (!response.ok)
         throw new Error(
-          await readErrorDetail(response, t.correctionReviewError),
+          await readErrorDetail(response, t.correctionReviewError, t),
         );
       if (projectGeneration.current === generation) await refresh();
     } catch (failure) {
@@ -941,7 +953,7 @@ export function CorrectionsPage({
   }
 
   async function review(action: "approve" | "reject", edited = false) {
-    if (!selected) return;
+    if (!selected || (action === "approve" && writeLockReason)) return;
     try {
       let bodyPayload:
         | { patch: string; structured_patch?: Record<string, unknown> }
@@ -983,7 +995,7 @@ export function CorrectionsPage({
       );
       if (!response.ok) {
         throw new Error(
-          await readErrorDetail(response, t.correctionReviewError),
+          await readErrorDetail(response, t.correctionReviewError, t),
         );
       }
       if (action === "approve") {
@@ -1006,7 +1018,7 @@ export function CorrectionsPage({
   }
 
   async function revertSelected() {
-    if (!selected) return;
+    if (!selected || writeLockReason) return;
     setReverting(true);
     try {
       const response = await fetch(
@@ -1018,7 +1030,7 @@ export function CorrectionsPage({
       );
       if (!response.ok) {
         throw new Error(
-          await readErrorDetail(response, t.correctionRevertError),
+          await readErrorDetail(response, t.correctionRevertError, t),
         );
       }
       const updated = (await response.json()) as Partial<Proposal>;
@@ -1523,12 +1535,15 @@ export function CorrectionsPage({
                     title={safeDecodePath(selected.target)}
                     defaultMode="split"
                   />
+                  {writeLockReason && (
+                    <Alert type="warning" title={writeLockReason} />
+                  )}
                   {canRevert && (
                     <div className="save-bar" style={{ marginTop: 12 }}>
                       <button
                         type="button"
                         className="danger"
-                        disabled={reverting}
+                        disabled={reverting || Boolean(writeLockReason)}
                         onClick={() => void revertSelected()}
                       >
                         {t.correctionRevert}
@@ -1543,6 +1558,7 @@ export function CorrectionsPage({
                         </label>
                         <textarea
                           id="review-patch"
+                          readOnly={Boolean(writeLockReason)}
                           aria-label={t.correctionPatch}
                           rows={6}
                           value={patch}
@@ -1554,12 +1570,14 @@ export function CorrectionsPage({
                         <button
                           type="button"
                           className="primary"
+                          disabled={Boolean(writeLockReason)}
                           onClick={() => void review("approve")}
                         >
                           {t.correctionApprove}
                         </button>
                         <button
                           type="button"
+                          disabled={Boolean(writeLockReason)}
                           onClick={() => void review("approve", true)}
                         >
                           {t.correctionApproveEdited}

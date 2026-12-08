@@ -952,6 +952,9 @@ export function ZonePage({
                   <header className="zone-document-head">
                     <h2>{document.path}</h2>
                     {document.generated && <Tag>{t.generatedReadOnly}</Tag>}
+                    {document.state?.lifecycle === "retired" && (
+                      <Tag>{t.documentRetired}</Tag>
+                    )}
                   </header>
                   {document.coexistence && (
                     <>
@@ -1014,8 +1017,17 @@ export function ZonePage({
                         </>
                       ) : document.coexistence ? (
                         <>
-                          <p>{t.structuredDocumentReadOnly}</p>
-                          <Button disabled title={t.structuredDocumentReadOnly}>
+                          {document.coexistence.entries.length > 0 && (
+                            <p>{t.structuredDocumentReadOnly}</p>
+                          )}
+                          <Button
+                            disabled
+                            title={
+                              document.coexistence.entries.length > 0
+                                ? t.structuredDocumentReadOnly
+                                : t.documentComparisonUnavailable
+                            }
+                          >
                             {t.proposeCorrection}
                           </Button>
                         </>

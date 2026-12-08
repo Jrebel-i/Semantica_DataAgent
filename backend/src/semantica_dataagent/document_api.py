@@ -12,7 +12,7 @@ from .auth import Requester, current_requester, current_user
 from .document_coexistence import (
     DocumentCoexistence,
     compare_document,
-    published_projections,
+    current_projections,
 )
 from .knowledge_refs import (
     entries_from_data,
@@ -77,7 +77,7 @@ def _discovery_project(project_id) -> ProjectContext:
     return project
 
 
-def list_categories(project_id=None) -> list[dict]:
+def list_categories(project_id=None, *, include_coexistence: bool = True) -> list[dict]:
     project = _discovery_project(project_id)
     values = project.values
     rows = knowledge.execute(
@@ -87,7 +87,14 @@ def list_categories(project_id=None) -> list[dict]:
         RETURN c.name AS name, c.ref AS ref, collect(properties(d)) AS docs ORDER BY name""",
         {"generation": project.generation},
     )
-    projections = published_projections(project.source_directory_value)
+    projections = (
+        current_projections(
+            project.source_directory_value,
+            {doc["ref"] for row in rows for doc in row["docs"] if doc},
+        )
+        if include_coexistence
+        else {}
+    )
     result = []
     for row in rows:
         docs = sorted(
@@ -112,7 +119,11 @@ def list_categories(project_id=None) -> list[dict]:
                     {
                         "ref": d["ref"],
                         "path": d["path"],
-                        "coexistence": compare_document(d, projections),
+                        **(
+                            {"coexistence": compare_document(d, projections)}
+                            if include_coexistence
+                            else {}
+                        ),
                     }
                     for d in docs
                     if d["path"] != "index.md"
@@ -131,6 +142,7 @@ def read_document(
     rev: str | None = None,
     evidence_token: str | None = None,
     subject: str | None = None,
+    include_coexistence: bool = True,
 ) -> dict:
     """Read a document by its legacy ``document:`` ref or structured ref."""
     if section is not None and section_ref is not None:
@@ -263,9 +275,9 @@ def read_document(
             result["knowledge_ref"] = match["ref"]
             if match.get("state"):
                 result["state"] = match["state"]
-    if not structured:
+    if include_coexistence and not structured:
         coexistence = compare_document(
-            doc, published_projections(project.source_directory_value)
+            doc, current_projections(project.source_directory_value, {doc["ref"]})
         )
         if coexistence is not None:
             result["coexistence"] = coexistence
@@ -400,7 +412,9 @@ def read_category_index(category: str, project_id=None) -> dict:
     from .markdown import doc_ref
 
     _discovery_project(project_id)
-    return read_document(doc_ref(category, "index.md"), project_id=project_id)
+    return read_document(
+        doc_ref(category, "index.md"), project_id=project_id, include_coexistence=False
+    )
 
 
 @router.get("/api/v1/categories", response_model=list[CategoryView])

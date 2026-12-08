@@ -77,7 +77,7 @@ class RecoveryResult(BaseModel):
 
 
 def filter_generated_upload(
-    project_id: str, documents: dict[str, bytes], requester_id: str
+    project_id: str, documents: dict[str, bytes], requester_id: str | None
 ) -> tuple[dict[str, bytes], list[str]]:
     if not documents:
         return {}, []
@@ -92,7 +92,7 @@ def filter_generated_upload(
             skipped.append(path)
         else:
             accepted[path] = data
-            if (
+            if requester_id is not None and (
                 path in source_keys
                 or path in derived_paths
                 or path.endswith(derived_suffixes)

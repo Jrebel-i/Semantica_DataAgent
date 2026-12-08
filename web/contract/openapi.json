@@ -10391,6 +10391,16 @@
             "default": "document",
             "title": "Target Kind",
             "type": "string"
+          },
+          "write_lock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarkdownWriteLock"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -12920,6 +12930,27 @@
           }
         },
         "title": "SourceUpload",
+        "type": "object"
+      },
+      "SourceUploadConflict": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "SourceUploadConflict",
         "type": "object"
       },
       "StaleOverrideWarning": {
@@ -24282,6 +24313,16 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceUploadConflict"
+                }
+              }
+            },
+            "description": "Source write conflicts with current authority or content"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -24342,6 +24383,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceUploadConflict"
+                }
+              }
+            },
+            "description": "Markdown write entry has retired"
           },
           "422": {
             "content": {

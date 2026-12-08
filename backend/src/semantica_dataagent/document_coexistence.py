@@ -1,4 +1,4 @@
-"""Compare published Markdown with the current structured entries at its T11 anchor."""
+"""Compare published Markdown with structured entries at their T11 anchors."""
 
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -7,9 +7,13 @@ from fastapi import HTTPException
 from pydantic import BaseModel
 
 from . import revisions, source_directory
-from .canonical import validate_model_entry
-from .knowledge_refs import entries_for_model, entries_from_data, metrics_document_ref
-from .markdown import doc_ref
+from .knowledge_refs import (
+    entries_for_model,
+    entries_from_data,
+    knowledge_ref,
+    metrics_document_ref,
+)
+from .markdown import doc_ref, source_lines
 from .semantic_overrides import _render_metrics_markdown
 from .source_freeze import FreezeWriteBlocked, guard_source_paths
 
@@ -20,74 +24,153 @@ class DocumentCoexistence(BaseModel):
 
 
 @dataclass
-class StructuredProjection:
-    entries: list[str]
-    content: str
+class EntryProjection:
+    ref: str
+    id: str
+    content: str | None
 
 
-def structured_projections(root: Path) -> dict[str, StructuredProjection]:
+def _eligible_refs(refs: set[str]) -> set[str]:
+    return {
+        ref
+        for ref in refs
+        if ref.startswith("document:model/") or ref == metrics_document_ref()
+    }
+
+
+def _rule_projections(root: Path, refs: set[str]) -> dict[str, list[EntryProjection]]:
     projections = {}
-    for path, revision in revisions.active_entries(root, kind="knowledge"):
-        projected = validate_model_entry("knowledge", revision.data, str(path))
-        entries = {
-            item["document_ref"]: item["ref"]
-            for item in entries_for_model("knowledge", revision.data, revision)
-            if "document_ref" in item
-        }
-        for record in projected:
-            ref = doc_ref(record.data["category"], record.data["path"])
-            projections[ref] = StructuredProjection(
-                [entries[ref]], record.data["content"]
-            )
-
-    metrics = {}
-    metric_refs = []
-    for _, revision in revisions.active_entries(root, kind="overrides"):
-        data = revision.data
-        if data.get("section") != "metrics" or data.get("deleted"):
+    for path, head in revisions.active_entries(root, kind="knowledge"):
+        prefix = doc_ref("model", f"{head.data['id']}/")
+        remaining = {ref for ref in refs if ref.startswith(prefix)}
+        if not remaining:
             continue
-        metrics[data["key"]] = data["value"]
-        metric_refs.extend(
-            item["ref"] for item in entries_for_model("overrides", data, revision)
-        )
-    if metrics:
-        projections[metrics_document_ref()] = StructuredProjection(
-            sorted(metric_refs), _render_metrics_markdown(dict(sorted(metrics.items())))
-        )
+
+        def collect(
+            revision: revisions.Revision, missing: set[str], *, current: bool
+        ) -> None:
+            rules = revision.data["rules"]
+            if not rules:
+                return
+            for rule, entry in zip(
+                rules,
+                entries_for_model("knowledge", revision.data, revision),
+                strict=True,
+            ):
+                anchor = entry["document_ref"]
+                if anchor not in missing:
+                    continue
+                active = current and entry["state"]["lifecycle"] != "retired"
+                content = (
+                    f"# {rule['kind']}: {rule['id']}\n\n{rule['content']}"
+                    if active
+                    else None
+                )
+                projections[anchor] = [
+                    EntryProjection(entry["ref"], entry["id"], content)
+                ]
+                missing.remove(anchor)
+
+        collect(head, remaining, current=True)
+        if remaining and head.supersedes_rev:
+            for historical in reversed(revisions.history(root, path)[:-1]):
+                collect(historical, remaining, current=False)
+                if not remaining:
+                    break
     return projections
 
 
-def published_projections(source: str | None) -> dict[str, StructuredProjection]:
-    if source is None:
+def structured_projections(
+    root: Path, refs: set[str]
+) -> dict[str, list[EntryProjection]]:
+    rule_refs = {ref for ref in refs if ref.startswith("document:model/")}
+    projections = _rule_projections(root, rule_refs) if rule_refs else {}
+    metrics_ref = metrics_document_ref()
+    if metrics_ref in refs:
+        metrics = []
+        for _, revision in revisions.active_entries(root, kind="overrides"):
+            data = revision.data
+            if data.get("section") != "metrics":
+                continue
+            content = (
+                None
+                if data.get("deleted")
+                else _render_metrics_markdown({data["key"]: data["value"]})
+            )
+            metrics.append(
+                EntryProjection(
+                    knowledge_ref(data["id"], revision.rev), data["id"], content
+                )
+            )
+        if metrics:
+            projections[metrics_ref] = metrics
+    return projections
+
+
+def current_projections(
+    source: str | None, refs: set[str]
+) -> dict[str, list[EntryProjection]] | None:
+    refs = _eligible_refs(refs)
+    if source is None or not refs:
         return {}
-    with source_directory.consistent_read(source) as root:
-        return structured_projections(root)
+    try:
+        with source_directory.consistent_read(source) as root:
+            return structured_projections(root, refs) if root.is_dir() else None
+    except (OSError, ValueError):
+        return None
+
+
+def _metric_sections(content: str) -> list[str]:
+    _, *sections = "\n".join(source_lines(content)).split("\n## ")
+    return [section.strip("\n") for section in sections]
+
+
+def _metrics_diverge(document: dict, projections: list[EntryProjection]) -> bool | None:
+    published = {entry.get("id") for entry in entries_from_data(document)}
+    sections = _metric_sections(document["content"])
+    compared = False
+    for projection in projections:
+        if projection.content is None:
+            if projection.id in published:
+                return True
+            continue
+        expected = (
+            "\n".join(source_lines(projection.content))
+            .partition("\n## ")[2]
+            .strip("\n")
+        )
+        heading = expected.partition("\n")[0]
+        # An unpublished metric with no corresponding Markdown heading is not
+        # a counterpart. A published identity still matches after a rename.
+        if projection.id not in published and not any(
+            section.partition("\n")[0] == heading for section in sections
+        ):
+            continue
+        compared = True
+        if expected not in sections:
+            return True
+    return False if compared else None
 
 
 def compare_document(
-    document: dict, projections: dict[str, StructuredProjection]
+    document: dict, projections: dict[str, list[EntryProjection]] | None
 ) -> dict | None:
     ref = document["ref"]
-    projection = projections.get(ref)
+    projection = (projections or {}).get(ref)
     if projection is None:
         refs = sorted({entry["ref"] for entry in entries_from_data(document)})
-        return {"entries": refs, "divergent": None} if refs else None
+        if refs or (projections is None and _eligible_refs({ref})):
+            return {"entries": refs, "divergent": None}
+        return None
 
-    def normalized(markdown: str) -> str:
-        return "\n".join(markdown.splitlines()).strip("\n")
-
-    legacy, structured = normalized(document["content"]), normalized(projection.content)
     if ref == metrics_document_ref():
-        # Metric order is display-only. Compare the rendered sections as a group.
-        def sections(markdown: str) -> tuple[str, list[str]]:
-            title, *metrics = markdown.split("\n## ")
-            return title, sorted(metrics)
-
-        divergent = sections(legacy) != sections(structured)
+        divergent = _metrics_diverge(document, projection)
+    elif (content := projection[0].content) is not None:
+        divergent = source_lines(document["content"]) != source_lines(content)
     else:
-        divergent = legacy != structured
+        divergent = None
     return DocumentCoexistence(
-        entries=projection.entries, divergent=divergent
+        entries=sorted(entry.ref for entry in projection), divergent=divergent
     ).model_dump()
 
 
@@ -115,9 +198,10 @@ def reject_structured_markdown_write(
                 PurePosixPath(path.relative_to(root))
                 for path in directory.rglob("*.md")
             )
-    refs = {path_document_ref(category_root, path) for path in candidates}
-    refs.discard(None)
-    if refs and refs.intersection(structured_projections(root)):
+    refs = _eligible_refs(
+        {ref for path in candidates if (ref := path_document_ref(category_root, path))}
+    )
+    if refs and structured_projections(root, refs):
         raise HTTPException(409, "已结构化，修改走条目/纠错")
 
 

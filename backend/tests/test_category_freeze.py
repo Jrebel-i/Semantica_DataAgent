@@ -547,6 +547,18 @@ def test_proposal_submit_reject_and_retry_stay_open_while_frozen(
     assert created.status_code == 201, created.text
     assert created.json()["status"] == "pending"
     assert created.json()["approval_tier"] == "manual"
+    proposal_id = created.json()["id"]
+    listed = client.get("/api/v1/corrections", headers=headers)
+    detail = client.get(f"/api/v1/corrections/{proposal_id}", headers=headers)
+    assert listed.status_code == detail.status_code == 200
+    assert (
+        listed.json()[0].get("write_lock")
+        == detail.json().get("write_lock")
+        == {
+            "code": "category_frozen",
+            "source_commit": commit,
+        }
+    )
     rejected = client.post(
         f"/api/v1/corrections/{created.json()['id']}/reject", headers=headers
     )
@@ -586,6 +598,18 @@ def test_frozen_category_allows_all_generated_upload_noop(freeze_env, monkeypatc
             ]
         },
     )
+    preview = client.post(
+        "/api/v1/source/upload/preview",
+        headers=headers,
+        json={
+            "target": "knowledge/sales",
+            "files": [
+                {"path": "generated.md", "content_base64": _payload(generated.decode())}
+            ],
+        },
+    )
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["write_lock"] is None
     response = _upload(
         client,
         headers,
