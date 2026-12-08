@@ -8868,6 +8868,17 @@
             "title": "Generation",
             "type": "string"
           },
+          "next_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Page"
+          },
           "overall": {
             "title": "Overall",
             "type": "string"
@@ -8886,6 +8897,10 @@
           "read_decision": {
             "$ref": "#/components/schemas/ReadDecisionPlaceholder"
           },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          },
           "snapshot_hash": {
             "title": "Snapshot Hash",
             "type": "string"
@@ -8900,6 +8915,8 @@
           "generation",
           "snapshot_hash",
           "parent_snapshot",
+          "run_id",
+          "next_page",
           "overall",
           "categories",
           "read_decision"
@@ -12184,6 +12201,60 @@
           "updated_at"
         ],
         "title": "RoleView",
+        "type": "object"
+      },
+      "ScanPageRequest": {
+        "properties": {
+          "page": {
+            "default": 0,
+            "description": "Zero-based page",
+            "maximum": 2147483647.0,
+            "minimum": 0.0,
+            "title": "Page",
+            "type": "integer"
+          },
+          "restart": {
+            "default": false,
+            "description": "Start a new scan run on page zero",
+            "title": "Restart",
+            "type": "boolean"
+          },
+          "run_id": {
+            "description": "Run ID from migration status",
+            "minLength": 1,
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id"
+        ],
+        "title": "ScanPageRequest",
+        "type": "object"
+      },
+      "ScanProgress": {
+        "properties": {
+          "next_page": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Page"
+          },
+          "run_id": {
+            "title": "Run Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "run_id",
+          "next_page"
+        ],
+        "title": "ScanProgress",
         "type": "object"
       },
       "SearchHit": {
@@ -19967,6 +20038,67 @@
           }
         ],
         "summary": "Create Or Rotate My Personal Sa"
+      }
+    },
+    "/api/v1/migrations/{snapshot_id}/scan": {
+      "post": {
+        "description": "Execute the requested zero-based page in the current scan run.",
+        "operationId": "execute_scan_page_api_v1_migrations__snapshot_id__scan_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScanPageRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanProgress"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "409": {
+            "description": "Page, run or generation conflict; reload status before retrying"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "Page extraction failed; reload status to retry this page"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Execute Scan Page"
       }
     },
     "/api/v1/migrations/{snapshot_id}/status": {

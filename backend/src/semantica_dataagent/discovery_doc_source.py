@@ -123,6 +123,7 @@ class DocumentSourceResult:
     llm_used: bool = False
     page: list[dict[str, Any]] = field(default_factory=list)
     next_cursor: str | None = None
+    observations: list[tuple[dict, list[dict] | None]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -491,6 +492,7 @@ class _Reconciliation:
     generation: str
     event_id: str
     source_type: str
+    observe_only: bool = False
 
     def definition(self, target: str) -> dict:
         rows = knowledge.execute(
@@ -601,9 +603,11 @@ class _Reconciliation:
         else:
             chunk = batch[index]
             bad_index = False
-        plan_id = discovery_plans.ensure_plan(
-            self.project_id, self.generation, self.event_id, chunk["document_ref"]
-        )
+        plan_id = None
+        if not self.observe_only:
+            plan_id = discovery_plans.ensure_plan(
+                self.project_id, self.generation, self.event_id, chunk["document_ref"]
+            )
         action = scrub_untrusted_text(str(item.get("action") or ""))
         statement = scrub_document_model_text(str(item.get("statement") or "")).strip()
         reason = scrub_document_model_text(
@@ -634,7 +638,11 @@ class _Reconciliation:
             "reconciliation": details,
             **{
                 key: chunk[key]
-                for key in ("upload_generation", "upload_content_version")
+                for key in (
+                    "unit_fingerprint",
+                    "upload_generation",
+                    "upload_content_version",
+                )
                 if key in chunk
             },
         }
@@ -792,6 +800,7 @@ class _Reconciliation:
                                     definition_attribute=attribute,
                                     definition_quote=quote,
                                 )
+                if action == "noop" or self.observe_only:
                     draft = DocumentDraft(
                         kind, target, evidence, "deduplicated", reason
                     )
@@ -816,21 +825,22 @@ class _Reconciliation:
             )
         if item.get("coverage_disposition") == "conflict":
             details["coverage_disposition"] = "conflict"
-        discovery_plans.record_decision(
-            plan_id,
-            discovery_plans.identity(evidence["chunk_ref"], item),
-            {
-                "passed": draft.decision != "rejected",
-                "decision": draft.decision,
-                "target": draft.target,
-                "reason": draft.reason or reason,
-                "errors": [draft.reason] if draft.decision == "rejected" else [],
-                "proposal_id": draft.proposal_id,
-                "routing": routing,
-                "write_gate": draft.write_gate,
-                "evidence": evidence,
-            },
-        )
+        if plan_id is not None:
+            discovery_plans.record_decision(
+                plan_id,
+                discovery_plans.identity(evidence["chunk_ref"], item),
+                {
+                    "passed": draft.decision != "rejected",
+                    "decision": draft.decision,
+                    "target": draft.target,
+                    "reason": draft.reason or reason,
+                    "errors": [draft.reason] if draft.decision == "rejected" else [],
+                    "proposal_id": draft.proposal_id,
+                    "routing": routing,
+                    "write_gate": draft.write_gate,
+                    "evidence": evidence,
+                },
+            )
         return draft
 
 
@@ -937,7 +947,9 @@ def run_document_source(
     earlier_concepts: set[str] | None = None,
     replay_batch: Callable[[list[dict[str, Any]], Callable[[], Any]], Any]
     | None = None,
+    frozen_units: Mapping[tuple[str, str, str], tuple[str, str]] | None = None,
 ) -> DocumentSourceResult:
+    observe_only = frozen_units is not None
     observed_at_ns = time.time_ns()
     result = DocumentSourceResult()
     project = project_context.current_project(project_id)
@@ -967,20 +979,24 @@ def run_document_source(
             config.get("doc_source_categories")
         ),
     }
-    if doc_path is None and not params["categories"]:
+    if not observe_only and doc_path is None and not params["categories"]:
         result.message = "文档来源已跳过（未配置有效文档类别）"
         return result
     try:
         graph = knowledge.read_graph(project.values)
-        if sweep or (
-            doc_path is not None and doc_path.rsplit("/", 1)[-1] == "index.md"
+        if (
+            observe_only
+            or sweep
+            or (doc_path is not None and doc_path.rsplit("/", 1)[-1] == "index.md")
         ):
             chunks = knowledge.execute(
                 graph,
                 coverage.DOCUMENT_UNITS
                 + """
                 WHERE unit IS NOT NULL AND ($cursor IS NULL OR unit > $cursor)
-                  AND NOT d.ref IN $excluded_document_refs
+                  AND (CASE WHEN $frozen_refs IS NULL
+                       THEN NOT d.ref IN $excluded_document_refs
+                       ELSE unit IN $frozen_refs END)
                 WITH d, c, s, unit ORDER BY unit LIMIT $limit
                 RETURN d.ref AS document_ref, d.category AS category,
                        d.source_file AS source_file, unit AS chunk_ref,
@@ -1000,11 +1016,14 @@ def run_document_source(
                     "category": None,
                     "doc_path": doc_path,
                     "cursor": after_chunk,
-                    "limit": max_chunks + 1,
+                    "limit": len(frozen_units) + 1 if observe_only else max_chunks + 1,
+                    "frozen_refs": list({key[2] for key in frozen_units})
+                    if observe_only
+                    else None,
                     "private_key_document_pattern": DOCUMENT_PRIVATE_KEY_PATTERN,
                 },
             )
-            if len(chunks) > max_chunks:
+            if not observe_only and len(chunks) > max_chunks:
                 chunks = chunks[:max_chunks]
                 result.next_cursor = chunks[-1]["chunk_ref"]
             total = len(chunks)
@@ -1084,10 +1103,28 @@ def run_document_source(
         if not chunks:
             result.message = "文档来源未找到匹配类别的 Markdown 文档块"
             return result
+        if observe_only:
+            matched = {}
+            for chunk in chunks:
+                key = (chunk["category"], chunk["document_ref"], chunk["chunk_ref"])
+                kind = "section" if chunk["section_input"] else "chunk"
+                fingerprint = hashlib.sha256(chunk["content"].encode()).hexdigest()
+                if frozen_units.get(key) in (
+                    (kind, fingerprint),
+                    ("forced_include", fingerprint),
+                ):
+                    matched[key] = chunk
+            if matched.keys() != frozen_units.keys():
+                result.errors.append("冻结单元缺失或内容指纹不匹配")
+                return result
+            chunks = list(matched.values())
         # A private key can span multiple chunks, including a continuation with no marker.
         rejected_units = [
             chunk for chunk in chunks if chunk["document_safe"] is not True
         ]
+        if observe_only and rejected_units:
+            result.errors.append("冻结单元未通过私钥检查")
+            return result
         if sweep and rejected_units:
             coverage.record_batch(
                 project_id,
@@ -1134,6 +1171,9 @@ def run_document_source(
                 "section": section,
                 "section_excerpt": section[:200],
                 "chunk_sha256": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+                "unit_fingerprint": hashlib.sha256(
+                    chunk["content"].encode("utf-8")
+                ).hexdigest(),
             }
         )
     if doc_path is not None:
@@ -1185,7 +1225,7 @@ def run_document_source(
         }
         for table in tables[:_MAX_TABLES]
     ]
-    if sweep:
+    if sweep or observe_only:
         clean_chunks = list(_sweep_inputs(clean_chunks, max_chars))
     scan_page = coverage.ScanPage(clean_chunks, observed_at_ns, round_id=run_id)
     reconciliation = _Reconciliation(
@@ -1194,6 +1234,7 @@ def run_document_source(
         project.generation,
         run_id,
         "markdown_upload" if doc_path is not None else "document_discovery",
+        observe_only=observe_only,
     )
     with (
         project_context.bind_generation(project_id, project.generation),
@@ -1302,6 +1343,15 @@ def run_document_source(
                 if doc_path is not None:
                     break
                 continue
+            if observe_only and (
+                output.get("coverage_complete") is not True
+                or any(
+                    not isinstance(item, dict) or "action" not in item
+                    for item in output["proposals"]
+                )
+            ):
+                result.errors.append("冻结单元未返回完整的对账观察")
+                break
             completed += 1
             incomplete: set[str] = set()
             batch_drafts = list(
@@ -1320,7 +1370,10 @@ def run_document_source(
             result.drafts.extend(batch_drafts)
             if output.get("coverage_complete") is True:
                 scan_page.observe(batch, output["proposals"], batch_drafts, incomplete)
-        scan_page.save(project_id, project.generation, invalidate=sweep)
+        if observe_only:
+            result.observations = scan_page.observations(invalidate=True)
+        else:
+            scan_page.save(project_id, project.generation, invalidate=sweep)
     if earlier_concepts is not None:
         earlier_concepts.update(concepts - initial_concepts)
     result.llm_used = completed > 0

@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from .db import MigrationGenerationState, MigrationManifest, MigrationUnit
+from .migration_obligations import inherit_obligations
 
 
 def freeze_snapshot(db, project_id, generation, categories, exclusions, units, actor):
@@ -57,6 +58,7 @@ def freeze_snapshot(db, project_id, generation, categories, exclusions, units, a
                 **unit,
             )
         )
+    inherit_obligations(db, snapshot, units)
     return snapshot
 
 

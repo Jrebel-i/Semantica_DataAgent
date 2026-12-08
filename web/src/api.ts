@@ -1413,6 +1413,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/migrations/{snapshot_id}/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Execute Scan Page
+         * @description Execute the requested zero-based page in the current scan run.
+         */
+        post: operations["execute_scan_page_api_v1_migrations__snapshot_id__scan_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/migrations/{snapshot_id}/status": {
         parameters: {
             query?: never;
@@ -5703,11 +5723,15 @@ export interface components {
             categories: components["schemas"]["CategoryStatus"][];
             /** Generation */
             generation: string;
+            /** Next Page */
+            next_page: number | null;
             /** Overall */
             overall: string;
             /** Parent Snapshot */
             parent_snapshot: string | null;
             read_decision: components["schemas"]["ReadDecisionPlaceholder"];
+            /** Run Id */
+            run_id: string;
             /** Snapshot Hash */
             snapshot_hash: string;
             /** Snapshot Id */
@@ -6826,6 +6850,33 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** ScanPageRequest */
+        ScanPageRequest: {
+            /**
+             * Page
+             * @description Zero-based page
+             * @default 0
+             */
+            page: number;
+            /**
+             * Restart
+             * @description Start a new scan run on page zero
+             * @default false
+             */
+            restart: boolean;
+            /**
+             * Run Id
+             * @description Run ID from migration status
+             */
+            run_id: string;
+        };
+        /** ScanProgress */
+        ScanProgress: {
+            /** Next Page */
+            next_page: number | null;
+            /** Run Id */
+            run_id: string;
         };
         /** SearchHit */
         SearchHit: {
@@ -10888,6 +10939,55 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    execute_scan_page_api_v1_migrations__snapshot_id__scan_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ScanPageRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ScanProgress"];
+                };
+            };
+            /** @description Page, run or generation conflict; reload status before retrying */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Page extraction failed; reload status to retry this page */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
