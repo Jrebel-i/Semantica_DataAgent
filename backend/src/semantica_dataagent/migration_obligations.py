@@ -208,7 +208,11 @@ def expressed_obligations(units, watermarks):
     latest = {}
     for unit in units:
         observed_at_ns = unit.observed_at_ns
-        if observed_at_ns is None or observed_at_ns > watermarks.get(unit.category, -1):
+        if (
+            unit.kind not in SCANNABLE_KINDS
+            or observed_at_ns is None
+            or observed_at_ns > watermarks.get(unit.category, -1)
+        ):
             continue
         for observation in unit.observations or ():
             evidence = observation["evidence"]

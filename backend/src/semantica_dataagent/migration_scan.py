@@ -152,9 +152,6 @@ def _insert_obligations(db, snapshot, known, observations):
         for statement in statements:
             key = (doc_ref, obligation_key(doc_ref, statement["evidence"]["statement"]))
             categories.setdefault(key, set()).add(category)
-    for key in categories.keys() & known.keys():
-        if len(categories[key]) == 1:
-            known[key].category = next(iter(categories[key]))
     new_keys = categories.keys() - known.keys()
     if not new_keys:
         return
@@ -188,7 +185,9 @@ def _insert_obligations(db, snapshot, known, observations):
 
 def _refresh_status(db, snapshot, known, doc_refs):
     units = db.scalars(
-        _required_units(snapshot).where(MigrationUnit.doc_ref.in_(doc_refs))
+        select(MigrationUnit)
+        .filter_by(project_id=snapshot.project_id, snapshot_id=snapshot.snapshot_id)
+        .where(MigrationUnit.doc_ref.in_(doc_refs))
     )
     expressed = expressed_obligations(units, snapshot.observation_watermarks or {})
     for key, obligation in known.items():

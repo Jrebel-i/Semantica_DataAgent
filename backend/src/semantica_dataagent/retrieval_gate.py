@@ -304,7 +304,7 @@ def _admission_for_category(
     ]
     expressed = {
         (doc_ref, key)
-        for _, doc_ref, key in expressed_obligations(required, watermarks or {})
+        for _, doc_ref, key in expressed_obligations(units, watermarks or {})
     }
     effective = [row for row in obligations if adjudication_effective(row) is None]
     empty_ruling = not unknown_obligations and any(
