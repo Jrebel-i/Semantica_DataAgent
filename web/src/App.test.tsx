@@ -116,22 +116,24 @@ test("sign in and render dependency states", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) =>
-      url === "/api/v1/me"
-        ? Response.json({ role: "admin" })
-        : new Response(
-            JSON.stringify({
-              neo4j: { status: "up", elapsed_ms: 1 },
-              milvus: { status: "down", elapsed_ms: 2 },
-            }),
-            { status: 200 },
-          ),
+      url === "/api/v1/auth/admin/login"
+        ? Response.json({ token: "token", role: "admin" })
+        : url === "/api/v1/me"
+          ? Response.json({ role: "admin" })
+          : new Response(
+              JSON.stringify({
+                neo4j: { status: "up", elapsed_ms: 1 },
+                milvus: { status: "down", elapsed_ms: 2 },
+              }),
+              { status: 200 },
+            ),
     ),
   );
   render(<App />);
-  fireEvent.change(screen.getByLabelText("粘贴个人令牌"), {
-    target: { value: "token" },
+  fireEvent.change(screen.getByLabelText("管理员密码"), {
+    target: { value: "AdminPass123" },
   });
-  fireEvent.click(screen.getByRole("button", { name: /登\s*录/ }));
+  fireEvent.click(screen.getByRole("button", { name: /管理员进入/ }));
   expect(
     await screen.findByText(/neo4j: 正常.*1 ms/, {}, { timeout: 5_000 }),
   ).toBeTruthy();
@@ -502,18 +504,21 @@ test("a rejected stored token does not load a deep link before the login retry",
       if (url === "/api/v1/conversations?archived=true")
         return Response.json([]);
       if (url === "/healthz") return Response.json({});
+      if (url === "/api/v1/auth/admin/login") {
+        return Response.json({ token: "fresh-token", role: "admin" });
+      }
       return Response.json({});
     }),
   );
 
   render(<App />);
-  expect(await screen.findByRole("button", { name: /登\s*录/ })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: /管理员进入/ })).toBeTruthy();
   expect(detailTokens).toEqual([]);
 
-  fireEvent.change(screen.getByLabelText("粘贴个人令牌"), {
-    target: { value: "fresh-token" },
+  fireEvent.change(screen.getByLabelText("管理员密码"), {
+    target: { value: "AdminPass123" },
   });
-  fireEvent.click(screen.getByRole("button", { name: /登\s*录/ }));
+  fireEvent.click(screen.getByRole("button", { name: /管理员进入/ }));
 
   expect(
     await screen.findByText("登录重试会话", {
@@ -1324,8 +1329,8 @@ test("未登录访问 /share/<token> 直接渲染只读分享页，不展示登�
   expect(screen.getByText("report.csv")).toBeTruthy();
   expect(screen.getByText("SELECT COUNT(*) FROM shop.orders")).toBeTruthy();
   expect(screen.getByText("只读分享")).toBeTruthy();
-  expect(screen.queryByLabelText("粘贴个人令牌")).toBeNull();
-  expect(screen.queryByRole("button", { name: /登\s*录/ })).toBeNull();
+  expect(screen.queryByLabelText("管理员密码")).toBeNull();
+  expect(screen.queryByRole("button", { name: /管理员进入/ })).toBeNull();
   expect(screen.queryByRole("button", { name: "返回工作台" })).toBeNull();
 
   expect(requests).toEqual([
@@ -1347,7 +1352,7 @@ test("带前缀的 /workbench/share/<token> 或多段 /share/a/b 不识别为分
     vi.stubGlobal("fetch", fetcher);
 
     render(<App />);
-    expect(screen.getByLabelText("粘贴个人令牌")).toBeTruthy();
+    expect(screen.getByLabelText("管理员密码")).toBeTruthy();
     expect(
       fetcher.mock.calls.some(([input]) =>
         String(input).startsWith("/api/v1/shared/"),
@@ -1379,7 +1384,7 @@ test("未登录访问已撤销或不存在的 /share/<bad> 展示失效提示而
   render(<App />);
 
   expect(await screen.findByText("分享链接不存在或已失效")).toBeTruthy();
-  expect(screen.queryByLabelText("粘贴个人令牌")).toBeNull();
+  expect(screen.queryByLabelText("管理员密码")).toBeNull();
   expect(requests).toEqual(["/api/v1/shared/revoked-token-1234"]);
   history.replaceState(null, "", "/chat");
 });

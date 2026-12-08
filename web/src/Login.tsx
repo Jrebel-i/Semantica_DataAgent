@@ -3,7 +3,6 @@ import {
   Alert,
   Button,
   Card,
-  Collapse,
   Divider,
   Input,
   Space,
@@ -23,7 +22,6 @@ export function Login({
   callbackLoading?: boolean;
   callbackError?: string;
 }) {
-  const [input, setInput] = useState("");
   const [dingtalkEnabled, setDingtalkEnabled] = useState(false);
   const [adminPasswordConfigured, setAdminPasswordConfigured] = useState<
     boolean | null
@@ -173,41 +171,6 @@ export function Login({
             </Button>
           </Space>
         </form>
-        <Collapse
-          ghost
-          size="small"
-          items={[
-            {
-              key: "token-login",
-              label: messages.advancedTokenLogin,
-              forceRender: true,
-              children: (
-                <form
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    onLogin(input);
-                  }}
-                >
-                  <Space style={{ width: "100%" }}>
-                    <Input.Password
-                      aria-label={messages.token}
-                      placeholder={messages.token}
-                      value={input}
-                      onChange={(e) => setInput(e.target.value)}
-                    />
-                    <Button
-                      htmlType="submit"
-                      type="default"
-                      disabled={callbackLoading}
-                    >
-                      {messages.login}
-                    </Button>
-                  </Space>
-                </form>
-              ),
-            },
-          ]}
-        />
       </Space>
     </Card>
   );
