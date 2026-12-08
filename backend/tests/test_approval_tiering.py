@@ -1018,9 +1018,16 @@ def test_red_line_precedes_admission_and_candidate_evidence(approval):
     }
 
 
-@pytest.mark.parametrize("matching_candidate", [True, False])
+@pytest.mark.parametrize(
+    ("matching_candidate", "quota", "expected_action", "expected_reason"),
+    [
+        (True, 50, "auto", "metric_regression"),
+        (False, 50, "manual", "metric_regression"),
+        (True, 0, "manual", "batch_quota"),
+    ],
+)
 def test_metric_rewrite_requires_report_for_exact_candidate(
-    approval, matching_candidate
+    approval, matching_candidate, quota, expected_action, expected_reason
 ):
     from semantica_dataagent.app import app
 
@@ -1090,6 +1097,7 @@ def test_metric_rewrite_requires_report_for_exact_candidate(
             "metadata": {"project": "default"},
         },
     }
+    set_limit(quota)
     with bound(requester):
         created = corrections.propose_in_project(
             "default",
@@ -1100,8 +1108,10 @@ def test_metric_rewrite_requires_report_for_exact_candidate(
         )
     assert created["gate_report"]["auto_apply_decision"] == {
         "row": 7,
-        "action": "auto" if matching_candidate else "manual",
-        "reason": "metric_regression",
+        "action": expected_action,
+        "reason": expected_reason,
     }
-    assert created["status"] == ("auto_applied" if matching_candidate else "pending")
+    assert created["status"] == (
+        "auto_applied" if expected_action == "auto" else "pending"
+    )
     assert "paired_report" not in created["gate_report"]["auto_apply_assessment"]
