@@ -288,20 +288,7 @@ def record_batch(
                 "doc_ref": chunk["document_ref"],
                 "unit_ref": chunk["chunk_ref"],
             }
-            state = {
-                "observed_at_ns": observed_at_ns,
-                "complete": statements is not None,
-            }
-            updated = db.execute(
-                insert(CoverageScan)
-                .values(**key, **state)
-                .on_conflict_do_update(
-                    index_elements=["project_id", "generation", "doc_ref", "unit_ref"],
-                    set_=state,
-                    where=CoverageScan.observed_at_ns < observed_at_ns,
-                )
-            )
-            if updated.rowcount == 0:
+            if not record_unit(db, key, chunk["category"], observed_at_ns, statements):
                 continue
             manifest_changed |= _merge_scan_round(
                 manifest,
@@ -310,20 +297,37 @@ def record_batch(
                 observed_at_ns,
                 complete=statements is not None,
             )
-            db.execute(delete(CoverageStatement).filter_by(**key))
             if statements is None:
                 continue
-            for statement in statements:
-                db.execute(
-                    insert(CoverageStatement)
-                    .values(**key, category=chunk["category"], **statement)
-                    .on_conflict_do_nothing()
-                )
             manifest_changed |= _merge_statement_manifest(
                 manifest, chunk, statements, observed_at_ns
             )
         if manifest_changed:
             _write_statement_manifest(db, project_id, manifest)
+
+
+def record_unit(db, key, category, observed_at_ns, statements) -> bool:
+    """Replace the evidence of one unit when the caller has a newer observation."""
+    state = {"observed_at_ns": observed_at_ns, "complete": statements is not None}
+    updated = db.execute(
+        insert(CoverageScan)
+        .values(**key, **state)
+        .on_conflict_do_update(
+            index_elements=["project_id", "generation", "doc_ref", "unit_ref"],
+            set_=state,
+            where=CoverageScan.observed_at_ns < observed_at_ns,
+        )
+    )
+    if updated.rowcount == 0:
+        return False
+    db.execute(delete(CoverageStatement).filter_by(**key))
+    for statement in statements or ():
+        db.execute(
+            insert(CoverageStatement)
+            .values(**key, category=category, **statement)
+            .on_conflict_do_nothing()
+        )
+    return True
 
 
 def statement_record(disposition: Disposition, draft) -> dict:
@@ -338,6 +342,11 @@ def statement_record(disposition: Disposition, draft) -> dict:
             "section_ref": evidence["section_ref"],
             "chunk_ref": evidence["chunk_ref"],
             "chunk_sha256": evidence["chunk_sha256"],
+            **(
+                {"unit_fingerprint": evidence["unit_fingerprint"]}
+                if "unit_fingerprint" in evidence
+                else {}
+            ),
             "plan_id": evidence["plan_id"],
             "statement": details["statement"],
             "target": draft.target,
@@ -578,9 +587,7 @@ class ScanPage:
                 self.statements[unit].extend(by_unit[unit])
                 self.remaining[unit] -= 1
 
-    def save(
-        self, project_id: str, generation: str, *, invalidate: bool = False
-    ) -> None:
+    def observations(self, *, invalidate: bool = False):
         complete = {
             unit: sorted(
                 statements,
@@ -589,11 +596,16 @@ class ScanPage:
             for unit, statements in self.statements.items()
             if self.remaining[unit] == 0
         }
-        observations = [
+        return [
             (chunk, complete.get(unit))
             for unit, chunk in self.chunks.items()
             if unit in complete or invalidate
         ]
+
+    def save(
+        self, project_id: str, generation: str, *, invalidate: bool = False
+    ) -> None:
+        observations = self.observations(invalidate=invalidate)
         if observations:
             record_batch(
                 project_id,

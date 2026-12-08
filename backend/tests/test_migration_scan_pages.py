@@ -4,8 +4,6 @@ from datetime import UTC, datetime
 from hashlib import sha256
 
 import pytest
-from sqlalchemy import select, text
-
 from semantica_dataagent.db import (
     Base,
     CoverageScan,
@@ -19,6 +17,7 @@ from semantica_dataagent.migration_obligations import (
     obligation_key,
 )
 from semantica_dataagent.migration_snapshots import freeze_snapshot
+from sqlalchemy import select, text
 
 DOC = "document:sales/example.md"
 STATEMENT = "订单金额以支付金额为准。"
@@ -57,20 +56,22 @@ def _obligations(snapshot):
         }
 
 
-def _observe(generation, unit, section, statement, *, fingerprint=None):
-    key = dict(
-        project_id="default",
-        generation=generation,
-        doc_ref=DOC,
-        unit_ref=unit["unit_ref"],
-    )
+def _observe(
+    generation, unit, section, statement, *, fingerprint=None, disposition="expressed"
+):
+    key = {
+        "project_id": "default",
+        "generation": generation,
+        "doc_ref": DOC,
+        "unit_ref": unit["unit_ref"],
+    }
     with sessions().begin() as db:
         db.add(CoverageScan(**key, complete=True, observed_at_ns=10))
         db.add(
             CoverageStatement(
                 **key,
-                category="sales",
-                disposition="expressed",
+                category=unit["category"],
+                disposition=disposition,
                 statement_key=f"{section}:{statement}",
                 evidence={
                     "section_ref": section,
@@ -123,6 +124,19 @@ def test_refreeze_retains_moved_deduplicated_and_missing_statements(migration_db
     )
 
 
+def test_freeze_keeps_outstanding_observations_of_removed_units_in_scope(migration_db):
+    removed = _unit("chunk:removed")
+    settled = _unit("chunk:settled", OTHER)
+    unrelated = {**_unit("chunk:finance"), "category": "finance"}
+    _observe("g", removed, "section:1", STATEMENT, disposition="deferred")
+    _observe("g", settled, "section:1", OTHER)
+    _observe("g", unrelated, "section:1", "其他范围", disposition="deferred")
+    snapshot, _ = _freeze("g")
+    assert _obligations(snapshot) == {
+        obligation_key(DOC, STATEMENT): ("unsettled", None, snapshot),
+    }
+
+
 def test_freeze_settles_active_rulings_and_reopen_only_changes_new_snapshot(
     migration_db,
 ):
@@ -169,3 +183,369 @@ def test_obligation_collection_needs_window_and_retained_successor(migration_db)
             db.delete(row)
         db.flush()
         assert not obligation_can_be_collected(db, original)
+
+
+@pytest.fixture
+def scan_api(tmp_path, monkeypatch):
+    import subprocess
+    import sys
+
+    from cryptography.fernet import Fernet
+    from fastapi.testclient import TestClient
+    from semantica_dataagent import knowledge, knowledge_synthesizer
+    from semantica_dataagent.app import app
+    from semantica_dataagent.cli import _migration_config, initialize
+    from semantica_dataagent.db import Build, KnowledgeGeneration, Setting
+
+    source = tmp_path / "source"
+    source.mkdir()
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "api.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
+    monkeypatch.setenv("DATAAGENT_AGENT_MODE", "local")
+    config = _migration_config()
+    ini = tmp_path / "alembic.ini"
+    ini.write_text(
+        "[alembic]\n"
+        f"script_location = {config.get_main_option('script_location')}\n"
+        f"sqlalchemy.url = {config.get_main_option('sqlalchemy.url')}\n"
+    )
+    subprocess.run(
+        [sys.executable, "-m", "alembic", "-c", str(ini), "upgrade", "head"],
+        check=True,
+    )
+    token = initialize()
+    with sessions().begin() as db:
+        build = Build(
+            project_id="default",
+            status="succeeded",
+            started_at="2026-01-01T00:00:00Z",
+            counts="{}",
+            generation="scan_generation",
+        )
+        db.add(build)
+        db.flush()
+        db.add(KnowledgeGeneration(name="scan_generation", build_id=build.id))
+        db.add(Setting(key="source_directory", value=str(source)))
+
+    chunks = {}
+    model_calls = []
+    omit = set()
+
+    class Graph:
+        def execute_query(self, query, parameters):
+            if "frozen_refs" in parameters:
+                assert parameters["generation"] == "scan_generation"
+                refs = parameters["frozen_refs"]
+                assert isinstance(refs, list)
+                rows = [chunks[ref] for ref in sorted(refs) if ref in chunks]
+            elif parameters.get("target") == "concept:order":
+                rows = [
+                    {
+                        "definition": {
+                            "description": STATEMENT,
+                            "definition_version": "v1",
+                        }
+                    }
+                ]
+            else:
+                rows = []
+            return {"success": True, "records": rows}
+
+    def model(_provider, _prompt, payload):
+        model_calls.append(payload["chunks"])
+        return {
+            "coverage_complete": True,
+            "proposals": [
+                {
+                    "action": "noop",
+                    "chunk_index": index,
+                    **location,
+                    "statement": content,
+                    "target": "concept:order",
+                    "definition_attribute": "description",
+                    "definition_quote": STATEMENT,
+                }
+                for index, (content, location) in enumerate(
+                    zip(payload["chunks"], payload["evidence_locations"], strict=True)
+                )
+                if content not in omit
+            ],
+        }
+
+    monkeypatch.setattr(knowledge, "_read_graph", lambda _: Graph())
+    monkeypatch.setattr(
+        knowledge_synthesizer, "resolve_llm_provider", lambda *_, **__: object()
+    )
+    monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", model)
+    with TestClient(app, raise_server_exceptions=False) as client:
+        yield client, {"Authorization": f"Bearer {token}"}, chunks, model_calls, omit
+
+
+def _add_chunk(chunks, ref, content):
+    unit = _unit(ref, content)
+    chunks[ref] = {
+        "category": unit["category"],
+        "document_ref": unit["doc_ref"],
+        "chunk_ref": ref,
+        "source_file": "knowledge/sales/example.md",
+        "section": "订单口径",
+        "section_ref": "section:" + ref.removeprefix("chunk:"),
+        "content": content,
+        "section_input": False,
+        "document_safe": True,
+    }
+    return unit
+
+
+def _scan_rows(snapshot):
+    from semantica_dataagent.db import MigrationUnit
+
+    with sessions()() as db:
+        states = db.execute(
+            select(MigrationUnit.scan_state, MigrationUnit.observed_at_ns)
+            .filter_by(snapshot_id=snapshot)
+            .order_by(MigrationUnit.id)
+        ).all()
+        counts = (
+            len(db.scalars(select(CoverageScan)).all()),
+            len(db.scalars(select(CoverageStatement)).all()),
+        )
+    return states, counts
+
+
+def test_scan_page_api_rolls_back_and_resumes_without_replaying_done_page(
+    scan_api, monkeypatch
+):
+    from semantica_dataagent import coverage
+    from semantica_dataagent.storage_errors import StorageUnavailable
+
+    client, headers, chunks, model_calls, _ = scan_api
+    units = [_add_chunk(chunks, f"chunk:{i:02d}", STATEMENT) for i in range(20)]
+    units += [
+        _add_chunk(chunks, "chunk:20", OTHER),
+        _add_chunk(chunks, "chunk:21", "2. " + OTHER),
+    ]
+    first, second = obligation_key(DOC, STATEMENT), obligation_key(DOC, OTHER)
+    snapshot, run_id = _freeze("scan_generation", *units)
+    path = f"/api/v1/migrations/{snapshot}"
+    with sessions().begin() as db:
+        db.add(_adjudication(second, "terminal"))
+    scan = lambda **body: client.post(f"{path}/scan", headers=headers, json=body)
+    assert client.post(f"{path}/scan", json={"run_id": run_id}).status_code == 401
+    for payload, expected in (
+        ({"name": "outsider", "projects": []}, 404),
+        ({"name": "member"}, 403),
+    ):
+        created = client.post(
+            "/api/v1/tokens",
+            headers=headers,
+            json={"role": "user", **payload},
+        )
+        assert created.status_code == 201, created.text
+        denied = client.post(
+            f"{path}/scan",
+            headers={"Authorization": f"Bearer {created.json()['token']}"},
+            json={"run_id": run_id},
+        )
+        assert denied.status_code == expected, denied.text
+    assert scan(run_id=run_id, page=1).status_code == 409
+    done = scan(run_id=run_id)
+    assert done.status_code == 200, done.text
+    assert done.json() == {"run_id": run_id, "next_page": 1}
+    calls = len(model_calls)
+    assert scan(run_id=run_id).json() == done.json()
+    assert len(model_calls) == calls
+    assert _obligations(snapshot) == {first: ("expressed", None, snapshot)}
+
+    record_unit = coverage.record_unit
+
+    def fail_after_write(db, key, *args):
+        accepted = record_unit(db, key, *args)
+        if key["unit_ref"] == "chunk:21":
+            raise StorageUnavailable("injected after writing both units")
+        return accepted
+
+    with monkeypatch.context() as patch:
+        patch.setattr(coverage, "record_unit", fail_after_write)
+        failed = scan(run_id=run_id, page=1)
+    assert failed.status_code == 503, failed.text
+    states, counts = _scan_rows(snapshot)
+    assert [state for state, _ in states] == ["done"] * 20 + ["failed"] * 2
+    assert [timestamp for _, timestamp in states[-2:]] == [None, None]
+    assert counts == (20, 20)
+    assert _obligations(snapshot) == {first: ("expressed", None, snapshot)}
+
+    progress = client.get(f"{path}/status", headers=headers).json()
+    assert progress["next_page"] == 1
+    assert progress["run_id"] != run_id
+    assert scan(run_id=run_id, page=1).status_code == 409
+    retried = scan(run_id=progress["run_id"], page=1)
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["next_page"] is None
+    assert _scan_rows(snapshot)[1] == (22, 22)
+    assert _obligations(snapshot) == {
+        first: ("expressed", None, snapshot),
+        second: ("adjudicated", "terminal", snapshot),
+    }
+
+
+def test_rescan_updates_evidence_and_keeps_missing_or_adjudicated_obligations(scan_api):
+    client, headers, chunks, _, omit = scan_api
+    first, second = obligation_key(DOC, STATEMENT), obligation_key(DOC, OTHER)
+    units = [
+        _add_chunk(chunks, "chunk:1", STATEMENT),
+        _add_chunk(chunks, "chunk:2", OTHER),
+    ]
+    snapshot, run_id = _freeze("scan_generation", *units)
+    path = f"/api/v1/migrations/{snapshot}/scan"
+    with sessions().begin() as db:
+        db.add(_adjudication(second, "terminal"))
+    initial = client.post(path, headers=headers, json={"run_id": run_id})
+    assert initial.status_code == 200, initial.text
+    before, _ = _scan_rows(snapshot)
+    with sessions().begin() as db:
+        db.get(MigrationAdjudication, "terminal").active = False
+    omit.add(STATEMENT)
+    retry = client.post(path, headers=headers, json={"run_id": run_id, "restart": True})
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["run_id"] != run_id
+    after, counts = _scan_rows(snapshot)
+    assert after[0][1] > before[0][1]
+    assert after[1][1] > before[1][1]
+    assert counts == (2, 1)
+    assert _obligations(snapshot) == {
+        first: ("unsettled", None, snapshot),
+        second: ("adjudicated", "terminal", snapshot),
+    }
+
+
+def test_late_worker_cannot_commit_after_refreeze(scan_api, monkeypatch):
+    from semantica_dataagent import knowledge_synthesizer
+
+    client, headers, chunks, _, _ = scan_api
+    unit = _add_chunk(chunks, "chunk:1", STATEMENT)
+    snapshot, run_id = _freeze("scan_generation", unit)
+    model = knowledge_synthesizer.invoke_llm_json
+
+    def refreeze(*args):
+        _freeze("scan_generation", unit)
+        return model(*args)
+
+    monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", refreeze)
+    response = client.post(
+        f"/api/v1/migrations/{snapshot}/scan", headers=headers, json={"run_id": run_id}
+    )
+    assert response.status_code == 409, response.text
+    assert _scan_rows(snapshot) == ([("pending", None)], (0, 0))
+    assert _obligations(snapshot) == {}
+
+
+def test_late_worker_cannot_commit_to_new_run_of_same_snapshot(scan_api, monkeypatch):
+    from semantica_dataagent import knowledge_synthesizer
+
+    client, headers, chunks, _, omit = scan_api
+    unit = _add_chunk(chunks, "chunk:1", STATEMENT)
+    snapshot, run_id = _freeze("scan_generation", unit)
+    path = f"/api/v1/migrations/{snapshot}/scan"
+    model = knowledge_synthesizer.invoke_llm_json
+
+    def restart_during_extraction(*args):
+        response = model(*args)
+        monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", model)
+        omit.add(STATEMENT)
+        restarted = client.post(
+            path, headers=headers, json={"run_id": run_id, "restart": True}
+        )
+        assert restarted.status_code == 200, restarted.text
+        return response
+
+    monkeypatch.setattr(
+        knowledge_synthesizer, "invoke_llm_json", restart_during_extraction
+    )
+    stale = client.post(path, headers=headers, json={"run_id": run_id})
+    assert stale.status_code == 409, stale.text
+    assert _scan_rows(snapshot)[1] == (1, 0)
+    assert _obligations(snapshot) == {}
+
+
+def test_fingerprint_mismatch_fails_page_before_model_call(scan_api):
+    client, headers, chunks, model_calls, _ = scan_api
+    unit = _add_chunk(chunks, "chunk:1", STATEMENT)
+    snapshot, run_id = _freeze("scan_generation", unit)
+    chunks["chunk:1"]["content"] = OTHER
+    failed = client.post(
+        f"/api/v1/migrations/{snapshot}/scan", headers=headers, json={"run_id": run_id}
+    )
+    assert failed.status_code == 503, failed.text
+    assert model_calls == []
+    assert _scan_rows(snapshot) == ([("failed", None)], (0, 0))
+
+
+def test_intervening_newer_observation_survives_stale_page(scan_api, monkeypatch):
+    import time
+
+    from semantica_dataagent import coverage, knowledge_synthesizer
+
+    client, headers, chunks, _, _ = scan_api
+    unit = _add_chunk(chunks, "chunk:1", STATEMENT)
+    snapshot, run_id = _freeze("scan_generation", unit)
+    path = f"/api/v1/migrations/{snapshot}"
+    model = knowledge_synthesizer.invoke_llm_json
+
+    def record_newer(*args):
+        coverage.record_batch(
+            "default",
+            "scan_generation",
+            time.time_ns(),
+            [
+                (
+                    chunks["chunk:1"],
+                    [
+                        {
+                            "statement_key": "newer",
+                            "disposition": "conflict",
+                            "evidence": {
+                                "statement": STATEMENT,
+                                "chunk_sha256": unit["fingerprint"],
+                            },
+                        }
+                    ],
+                )
+            ],
+        )
+        return model(*args)
+
+    monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", record_newer)
+    stale = client.post(f"{path}/scan", headers=headers, json={"run_id": run_id})
+    assert stale.status_code == 503, stale.text
+    assert _obligations(snapshot) == {}
+    assert _scan_rows(snapshot) == ([("failed", None)], (1, 1))
+    with sessions()() as db:
+        evidence = db.scalar(select(CoverageStatement))
+        assert evidence.statement_key == "newer"
+        assert evidence.disposition == "conflict"
+
+    monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", model)
+    progress = client.get(f"{path}/status", headers=headers).json()
+    retry = client.post(
+        f"{path}/scan",
+        headers=headers,
+        json={"run_id": progress["run_id"], "page": progress["next_page"]},
+    )
+    assert retry.status_code == 200, retry.text
+    assert _scan_rows(snapshot)[1] == (1, 1)
+    assert _obligations(snapshot) == {
+        obligation_key(DOC, STATEMENT): ("expressed", None, snapshot)
+    }
+
+
+def test_empty_manifest_scans_without_model_call(scan_api):
+    client, headers, _, model_calls, _ = scan_api
+    snapshot, run_id = _freeze("scan_generation")
+    path = f"/api/v1/migrations/{snapshot}"
+    response = client.post(f"{path}/scan", headers=headers, json={"run_id": run_id})
+    assert response.status_code == 200, response.text
+    assert response.json() == {"run_id": run_id, "next_page": None}
+    assert client.get(f"{path}/status", headers=headers).json()["overall"] == "scanned"
+    assert model_calls == []

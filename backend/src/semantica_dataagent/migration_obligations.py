@@ -47,10 +47,7 @@ def active_terminal_adjudications(project_id):
 
 
 def matches_fingerprint(evidence, fingerprint):
-    return (
-        evidence.get("migration_fingerprint", evidence.get("chunk_sha256"))
-        == fingerprint
-    )
+    return evidence.get("unit_fingerprint", evidence.get("chunk_sha256")) == fingerprint
 
 
 @dataclass
@@ -104,17 +101,20 @@ def inherit_obligations(db, snapshot, units):
         .where(
             CoverageStatement.project_id == project_id,
             CoverageStatement.generation == snapshot.generation,
+            CoverageStatement.category.in_(snapshot.categories),
         )
     )
-    if inventory:
-        for row in db.scalars(coverage):
-            fingerprint = inventory.get((row.category, row.doc_ref, row.unit_ref))
-            if fingerprint is None or not matches_fingerprint(
-                row.evidence, fingerprint
-            ):
+    for row in db.scalars(coverage):
+        fingerprint = inventory.get((row.category, row.doc_ref, row.unit_ref))
+        if fingerprint is None:
+            # A previously observed unit can leave the manifest before its
+            # outstanding statements have ever been frozen into an obligation.
+            if row.disposition == "expressed":
                 continue
-            key = (row.doc_ref, obligation_key(row.doc_ref, row.evidence["statement"]))
-            inherited.setdefault(key, _Inherited(snapshot.snapshot_id))
+        elif not matches_fingerprint(row.evidence, fingerprint):
+            continue
+        key = (row.doc_ref, obligation_key(row.doc_ref, row.evidence["statement"]))
+        inherited.setdefault(key, _Inherited(snapshot.snapshot_id))
 
     # The union also retains removed units' unresolved obligations. An inactive
     # binding (including a reopened one) falls back to a matching active ruling.
@@ -138,7 +138,7 @@ def obligation_can_be_collected(
 ) -> bool:
     """Require N newer project snapshots and a retained copy in a newer snapshot."""
     source = db.get(MigrationManifest, obligation.snapshot_id)
-    if source is None:
+    if source is None or source.state not in ("superseded", "abandoned"):
         return False
     newer = (
         select(MigrationManifest.snapshot_id)
