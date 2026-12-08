@@ -124,7 +124,11 @@ class CodexRunner:
             + "developer_instructions = "
             + json.dumps(
                 "Follow this retrieval skill exactly for this project's questions.\n\n"
-                + read_skill(request.project_type, request.knowledge_retrieval_mode),
+                + read_skill(
+                    request.project_type,
+                    request.knowledge_retrieval_mode,
+                    exclusive=request.migration_exclusive,
+                ),
                 ensure_ascii=False,
             )
             + '\n[model_providers.dataagent]\nname = "dataagent"\nbase_url = '

@@ -3203,11 +3203,9 @@ def _section_pointers(
         doc_ref, section_ref = row["doc_ref"], row["section_ref"]
         pointer = {"doc_ref": doc_ref, "section_ref": section_ref}
         if subject:
-            token = project_context.evidence_token(
+            pointer["evidence_token"] = project_context.evidence_token(
                 project, subject, doc_ref, section_ref
             )
-            if token is not None:
-                pointer["evidence_token"] = token
         pointers.setdefault(row["owner_ref"], []).append(pointer)
     return pointers, visible_refs
 
@@ -3516,11 +3514,15 @@ def _attach_evidence_pointers(
         for ref in refs:
             if check_direct and ref not in visible_refs:
                 continue
-            pointer = {"doc_ref": ref, "section_ref": section_ref}
-            token = project_context.evidence_token(project, subject, ref, section_ref)
-            if token is not None:
-                pointer["evidence_token"] = token
-            hit["evidence"].append(pointer)
+            hit["evidence"].append(
+                {
+                    "doc_ref": ref,
+                    "section_ref": section_ref,
+                    "evidence_token": project_context.evidence_token(
+                        project, subject, ref, section_ref
+                    ),
+                }
+            )
     return hits
 
 

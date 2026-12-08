@@ -1651,15 +1651,19 @@ def read_document(
     evidence_token: str | None = None,
 ) -> dict:
     """Read a document, knowledge entry, or an immutable historical revision."""
+    project_id = _mcp_project_arg()
     return _read_document(
         doc_id,
         section,
-        project_id=_mcp_project_arg(),
+        project_id=project_id,
         section_ref=section_ref,
         rev=rev,
         evidence_token=evidence_token,
         subject=project_context.mcp_retrieval_subject(),
         include_coexistence=False,
+        expected_purpose=project_context.read_purpose(
+            project_id or project_context.DEFAULT_PROJECT_ID
+        ),
     )
 
 

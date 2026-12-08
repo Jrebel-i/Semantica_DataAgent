@@ -82,6 +82,7 @@ class AgentTurnRequest:
     skill_secrets: dict[str, str] = field(default_factory=dict)
     mcp_eval_token: str | None = field(default=None, repr=False)
     knowledge_retrieval_mode: RetrievalMode = "hybrid"
+    migration_exclusive: bool = False
 
 
 class AgentRunner(Protocol):
