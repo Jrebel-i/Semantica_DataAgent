@@ -9,7 +9,6 @@ from sqlalchemy import select
 
 from . import coverage
 from .db import (
-    CoverageScan,
     CoverageStatement,
     MigrationAdjudication,
     MigrationManifest,
@@ -113,23 +112,8 @@ def inherit_obligations(db, snapshot, units):
         if unit.kind in SCANNABLE_KINDS
     }
     # Coverage is generation-scoped. Only use complete observations of the frozen content.
-    observations = (
-        select(CoverageStatement, CoverageScan.observed_at_ns)
-        .join(
-            CoverageScan,
-            (
-                (CoverageScan.project_id == CoverageStatement.project_id)
-                & (CoverageScan.generation == CoverageStatement.generation)
-                & (CoverageScan.doc_ref == CoverageStatement.doc_ref)
-                & (CoverageScan.unit_ref == CoverageStatement.unit_ref)
-            ),
-        )
-        .where(CoverageScan.complete.is_(True))
-        .where(
-            CoverageStatement.project_id == project_id,
-            CoverageStatement.generation == snapshot.generation,
-            CoverageStatement.category.in_(snapshot.categories),
-        )
+    observations = coverage.current_statements(project_id, snapshot.generation).where(
+        CoverageStatement.category.in_(snapshot.categories)
     )
     current_categories = {}
     for row, observed_at_ns in db.execute(observations):

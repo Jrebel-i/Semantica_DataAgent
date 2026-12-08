@@ -1,5 +1,6 @@
 """Snapshot-scoped migration status and page execution."""
 
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -10,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select, text
 from sqlalchemy.exc import OperationalError
 
-from . import migration_scan
+from . import migration_scan, project_context, retrieval_gate, source_freeze
 from .auth import Requester, bearer, current_requester
 from .db import MigrationAdjudication, MigrationManifest, MigrationObligation, sessions
 from .migration_obligations import (
@@ -25,15 +26,85 @@ from .storage_errors import StorageUnavailable
 router = APIRouter()
 
 
+class CategoryInput(BaseModel):
+    total: int
+    by_kind: dict[str, int]
+    by_scan_state: dict[str, int]
+    missing_units: list[tuple[str, str | None]]
+    unscanned_reasons: list[str]
+
+
+class CategoryObligations(BaseModel):
+    total: int
+    settled: int
+    unsettled: int
+
+
+class EffectiveObligations(BaseModel):
+    total: int
+    expressed: int
+    unexpressed: int
+
+
+class CategoryAdjudications(BaseModel):
+    terminal: int
+    empty_category: int
+    hash_semantic: int
+
+
+class CompletionStatus(BaseModel):
+    scan_complete: bool
+    all_expressed: bool
+    empty_category: bool
+    all_settled: bool
+    freeze_state: source_freeze.FreezeState | None
+    admitted: bool
+
+
 class CategoryStatus(BaseModel):
     category: str
-    scope: str | None = None
-    input: None = None
-    obligations: None = None
-    effective: None = None
-    adjudications: None = None
-    status: None = None
-    blockers: list[str] = []
+    scope: Literal["snapshot"] = "snapshot"
+    input: CategoryInput
+    obligations: CategoryObligations
+    effective: EffectiveObligations
+    adjudications: CategoryAdjudications
+    status: CompletionStatus
+    blockers: list[str]
+
+
+def _category_status(
+    category: str, detail: retrieval_gate.AdmissionDetail
+) -> CategoryStatus:
+    settled = detail.expressed + detail.adjudications["terminal"]
+    return CategoryStatus(
+        category=category,
+        input=CategoryInput(
+            total=len(detail.units),
+            by_kind=dict(Counter(unit.kind for unit in detail.units)),
+            by_scan_state=dict(Counter(unit.scan_state for unit in detail.units)),
+            missing_units=sorted(
+                detail.missing_units, key=lambda key: (key[0], key[1] or "")
+            ),
+            unscanned_reasons=sorted(detail.unscanned_reasons),
+        ),
+        obligations=CategoryObligations(
+            total=len(detail.obligations),
+            settled=settled,
+            unsettled=len(detail.obligations) - settled,
+        ),
+        effective=EffectiveObligations(
+            total=detail.denominator,
+            expressed=detail.expressed,
+            unexpressed=detail.denominator - detail.expressed,
+        ),
+        adjudications=CategoryAdjudications(**detail.adjudications),
+        status=CompletionStatus(
+            **detail.criteria,
+            freeze_state=detail.freeze_state,
+            admitted=detail.admitted,
+        ),
+        blockers=detail.blockers,
+    )
 
 
 class ReadDecisionPlaceholder(BaseModel):
@@ -51,7 +122,9 @@ class MigrationStatus(BaseModel):
     parent_snapshot: str | None
     run_id: str
     next_page: int | None
-    overall: str
+    overall: Literal[
+        "frozen", "scanning", "scanned", "admitted", "abandoned", "superseded"
+    ]
     categories: list[CategoryStatus]
     read_decision: ReadDecisionPlaceholder
 
@@ -81,6 +154,14 @@ def migration_status(
         snapshot = db.get(MigrationManifest, snapshot_id)
         _authorize(snapshot, requester, allow_frozen=True)
         progress = migration_scan.scan_progress(db, snapshot)
+        with project_context.bind_generation(snapshot.project_id, snapshot.generation):
+            project = project_context.current_project(snapshot.project_id)
+        details = retrieval_gate.admission_detail(db, snapshot, project)
+        overall = (
+            "admitted"
+            if details and all(detail.admitted for detail in details.values())
+            else snapshot.state
+        )
         return MigrationStatus(
             snapshot_id=snapshot.snapshot_id,
             generation=snapshot.generation,
@@ -88,9 +169,10 @@ def migration_status(
             parent_snapshot=snapshot.parent_snapshot,
             run_id=progress.run_id,
             next_page=progress.next_page,
-            overall=snapshot.state,
+            overall=overall,
             categories=[
-                CategoryStatus(category=category) for category in snapshot.categories
+                _category_status(category, detail)
+                for category, detail in details.items()
             ],
             read_decision=ReadDecisionPlaceholder(generation=snapshot.generation),
         )

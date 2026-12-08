@@ -685,6 +685,7 @@ class CoverageScan(Base):
     unit_ref: Mapped[str] = mapped_column(primary_key=True)
     observed_at_ns: Mapped[int] = mapped_column(default=0, server_default="0")
     complete: Mapped[bool] = mapped_column(default=True, server_default="1")
+    manifest_version: Mapped[int | None]
 
 
 class CoverageStatement(Base):

@@ -10,7 +10,12 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from . import coverage, project_context, source_freeze
-from .db import MigrationAdjudication, MigrationObligation, MigrationUnit
+from .db import (
+    MigrationAdjudication,
+    MigrationGenerationState,
+    MigrationObligation,
+    MigrationUnit,
+)
 from .migration_obligations import (
     SCANNABLE_KINDS,
     adjudication_effective,
@@ -215,10 +220,21 @@ def admission_detail(db, snapshot, project: project_context.ProjectContext):
     coverage_error = None
     categories, unscanned = {}, {}
     try:
-        if project_context.generation_is_readable(
-            snapshot.project_id, snapshot.generation
+        generation_state = db.get(
+            MigrationGenerationState, (snapshot.project_id, snapshot.generation)
+        )
+        if generation_state is not None and generation_state.abandoned_at is not None:
+            coverage_error = "generation_abandoned"
+        elif project_context._generation_is_readable(
+            db,
+            snapshot.project_id,
+            snapshot.generation,
+            allow_candidate=False,
+            allow_legacy=True,
         ):
-            report, unscanned = coverage.read_report_with_unscanned(project, None)
+            report, unscanned = coverage.read_report_with_unscanned(
+                project, None, db=db
+            )
             categories = report.categories
         else:
             coverage_error = "generation_unreadable"
@@ -232,6 +248,15 @@ def admission_detail(db, snapshot, project: project_context.ProjectContext):
         adjudication_effective(row) is None for row in obligations.get(None, ())
     )
     unattributed = categories.get(UNATTRIBUTED)
+    unattributed_health = unattributed.health if unattributed else coverage.Health()
+    has_unattributed = any(
+        (
+            unattributed_health.missing_evidence,
+            unattributed_health.stale_overrides,
+            unattributed_health.unscanned_documents,
+            unattributed_health.drifted_sections,
+        )
+    )
     return {
         name: _admission_for_category(
             name,
@@ -246,16 +271,8 @@ def admission_detail(db, snapshot, project: project_context.ProjectContext):
             categories.get(name),
             unscanned.get(name, ()),
             coverage_error,
-            unknown_obligations
-            or bool(
-                unattributed
-                and (
-                    unattributed.health.missing_evidence
-                    or unattributed.health.stale_overrides
-                    or unattributed.health.unscanned_documents
-                    or unattributed.health.drifted_sections
-                )
-            ),
+            has_unattributed,
+            unknown_obligations,
         )
         for name in snapshot.categories
     }
@@ -273,6 +290,7 @@ def _admission_for_category(
     unscanned,
     coverage_error,
     unattributed,
+    unknown_obligations,
 ):
     waived = {
         (row.doc_ref, row.unit_ref) for row in rulings if row.kind == "hash_semantic"
@@ -289,7 +307,9 @@ def _admission_for_category(
         for _, doc_ref, key in expressed_obligations(required, watermarks or {})
     }
     effective = [row for row in obligations if adjudication_effective(row) is None]
-    empty_ruling = any(row.kind == "empty_category" for row in rulings)
+    empty_ruling = not unknown_obligations and any(
+        row.kind == "empty_category" for row in rulings
+    )
     criteria = completion_criteria(units, obligations, waived, expressed, empty_ruling)
 
     missing_units = {
@@ -329,7 +349,7 @@ def _admission_for_category(
             blockers.append("unscanned_or_incomplete")
             if not unscanned:
                 unscanned_reasons.add("unknown")
-    if name == UNATTRIBUTED or unattributed:
+    if name == UNATTRIBUTED or unattributed or unknown_obligations:
         blockers.append("unattributed")
 
     return AdmissionDetail(

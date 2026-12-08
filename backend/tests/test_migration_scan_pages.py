@@ -66,7 +66,9 @@ def _observe(
         "unit_ref": unit["unit_ref"],
     }
     with sessions().begin() as db:
-        db.add(CoverageScan(**key, complete=True, observed_at_ns=10))
+        db.add(
+            CoverageScan(**key, complete=True, observed_at_ns=10, manifest_version=2)
+        )
         db.add(
             CoverageStatement(
                 **key,

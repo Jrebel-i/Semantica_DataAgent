@@ -62,6 +62,11 @@ def _required_units(snapshot):
 
 
 def scan_progress(db, snapshot) -> ScanProgress:
+    if snapshot.observation_watermarks is None and snapshot.state not in (
+        "superseded",
+        "abandoned",
+    ):
+        return ScanProgress(snapshot.run_id, 0)
     required = _required_units(snapshot).subquery()
     first_incomplete = db.scalar(
         select(func.min(required.c.id)).where(required.c.scan_state != "done")
@@ -278,11 +283,23 @@ def scan_page(snapshot_id, run_id, page, requester, *, restart=False):
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE" if restart else "BEGIN"))
         snapshot = _current_snapshot(db, snapshot_id, run_id)
+        legacy_snapshot = snapshot.observation_watermarks is None
+        if legacy_snapshot and not restart:
+            raise ScanConflict("Legacy migration snapshot requires a restart")
         if restart:
             if page != 0:
                 raise ScanConflict("A rescan must start on page zero")
             run_id = snapshot.run_id = uuid.uuid4().hex
             snapshot.state = "scanning"
+            if legacy_snapshot:
+                snapshot.observation_watermarks = dict.fromkeys(snapshot.categories, 0)
+                db.execute(
+                    update(MigrationUnit)
+                    .filter_by(
+                        project_id=snapshot.project_id, snapshot_id=snapshot.snapshot_id
+                    )
+                    .values(observed_at_ns=None, observations=None)
+                )
             db.execute(
                 update(MigrationUnit)
                 .where(

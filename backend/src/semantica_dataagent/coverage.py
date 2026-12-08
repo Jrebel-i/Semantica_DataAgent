@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections import Counter, defaultdict
 from collections.abc import Iterable
+from contextlib import nullcontext
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -31,7 +32,7 @@ NARRATIVE_RATIO_LIMIT = 0.2
 EMPTY_DENOMINATOR_BLOCKER = "必需分母为空，不得产生通过结论"
 NARRATIVE_LIMIT_BLOCKER = "保留为叙述条目占比超过 20%，不得产生通过结论"
 STATEMENT_MANIFEST_KEY = "coverage_statement_manifest"
-STATEMENT_MANIFEST_SCHEMA = 1
+STATEMENT_MANIFEST_SCHEMA = 2
 
 # Index sections are only reconciliation inputs. No chunks or vectors are created.
 DOCUMENT_UNITS = """
@@ -155,11 +156,16 @@ def _read_statement_manifest(db, project_id: str) -> dict:
         raise ValueError("invalid coverage statement manifest") from exc
     if (
         not isinstance(data, dict)
-        or data.get("schema_version") != STATEMENT_MANIFEST_SCHEMA
         or not isinstance(data.get("statements"), dict)
         or not isinstance(data.get("rounds", {}), dict)
     ):
-        raise ValueError("invalid coverage statement manifest")
+        raise TypeError("invalid coverage statement manifest")
+    version = data.get("schema_version")
+    if version == 1:
+        # Legacy evidence remains on disk until replaced by a fresh scan.
+        return _empty_manifest()
+    if version != STATEMENT_MANIFEST_SCHEMA:
+        raise ValueError("unsupported coverage statement manifest version")
     return data
 
 
@@ -308,7 +314,11 @@ def record_batch(
 
 def record_unit(db, key, category, observed_at_ns, statements) -> bool:
     """Replace the evidence of one unit when the caller has a newer observation."""
-    state = {"observed_at_ns": observed_at_ns, "complete": statements is not None}
+    state = {
+        "observed_at_ns": observed_at_ns,
+        "complete": statements is not None,
+        "manifest_version": STATEMENT_MANIFEST_SCHEMA,
+    }
     updated = db.execute(
         insert(CoverageScan)
         .values(**key, **state)
@@ -360,6 +370,27 @@ def statement_record(disposition: Disposition, draft) -> dict:
     }
 
 
+def current_statements(project_id: str, generation: str):
+    """Select statements from complete scans in the current coverage schema."""
+    scan, statement = CoverageScan, CoverageStatement
+    return (
+        select(statement, scan.observed_at_ns)
+        .join(
+            scan,
+            (scan.project_id == statement.project_id)
+            & (scan.generation == statement.generation)
+            & (scan.doc_ref == statement.doc_ref)
+            & (scan.unit_ref == statement.unit_ref),
+        )
+        .where(
+            statement.project_id == project_id,
+            statement.generation == generation,
+            scan.complete.is_(True),
+            scan.manifest_version == STATEMENT_MANIFEST_SCHEMA,
+        )
+    )
+
+
 def read_report(
     project: project_context.ProjectContext, category: str | None
 ) -> CoverageReport:
@@ -368,7 +399,7 @@ def read_report(
 
 
 def read_report_with_unscanned(
-    project: project_context.ProjectContext, category: str | None
+    project: project_context.ProjectContext, category: str | None, *, db=None
 ) -> tuple[CoverageReport, dict[str, list[tuple[str, str | None]]]]:
     params = {
         "project_id": project.project_id,
@@ -386,27 +417,30 @@ def read_report_with_unscanned(
     )
     documents = {row["doc_ref"]: (row["category"], row["units"]) for row in inventory}
     scope = {"project_id": project.project_id, "generation": project.generation}
-    with sessions()() as db:
-        db.execute(text("BEGIN"))
+    own_session = db is None
+    with sessions()() if own_session else nullcontext(db) as report_db:
+        if own_session:
+            report_db.execute(text("BEGIN"))
         scans = {
             (row.doc_ref, row.unit_ref): []
-            for row in db.scalars(
-                select(CoverageScan).filter_by(**scope, complete=True)
+            for row in report_db.scalars(
+                select(CoverageScan).filter_by(
+                    **scope, complete=True, manifest_version=STATEMENT_MANIFEST_SCHEMA
+                )
             )
         }
-        for row in db.scalars(select(CoverageStatement).filter_by(**scope)):
-            if (row.doc_ref, row.unit_ref) in scans:
-                scans[row.doc_ref, row.unit_ref].append(
-                    (row.statement_key, row.disposition)
-                )
-        warnings = db.scalar(
+        for row, _ in report_db.execute(current_statements(**scope)):
+            scans[row.doc_ref, row.unit_ref].append(
+                (row.statement_key, row.disposition)
+            )
+        warnings = report_db.scalar(
             select(Build.stale_overrides)
             .filter_by(**scope, status="succeeded")
             .order_by(Build.id.desc())
             .limit(1)
         )
-        manifest = _read_statement_manifest(db, project.project_id)
-        manifest_commit = db.scalar(
+        manifest = _read_statement_manifest(report_db, project.project_id)
+        manifest_commit = report_db.scalar(
             select(Build.source_commit)
             .filter_by(**scope, status="succeeded")
             .order_by(Build.id.desc())

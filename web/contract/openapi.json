@@ -2527,6 +2527,29 @@
         "title": "CardinalityDeclaration",
         "type": "object"
       },
+      "CategoryAdjudications": {
+        "properties": {
+          "empty_category": {
+            "title": "Empty Category",
+            "type": "integer"
+          },
+          "hash_semantic": {
+            "title": "Hash Semantic",
+            "type": "integer"
+          },
+          "terminal": {
+            "title": "Terminal",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "terminal",
+          "empty_category",
+          "hash_semantic"
+        ],
+        "title": "CategoryAdjudications",
+        "type": "object"
+      },
       "CategoryCoverage": {
         "properties": {
           "admission_blockers": {
@@ -2860,14 +2883,97 @@
         "title": "CategoryFreezeView",
         "type": "object"
       },
+      "CategoryInput": {
+        "properties": {
+          "by_kind": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Kind",
+            "type": "object"
+          },
+          "by_scan_state": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "By Scan State",
+            "type": "object"
+          },
+          "missing_units": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              ],
+              "type": "array"
+            },
+            "title": "Missing Units",
+            "type": "array"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "unscanned_reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Unscanned Reasons",
+            "type": "array"
+          }
+        },
+        "required": [
+          "total",
+          "by_kind",
+          "by_scan_state",
+          "missing_units",
+          "unscanned_reasons"
+        ],
+        "title": "CategoryInput",
+        "type": "object"
+      },
+      "CategoryObligations": {
+        "properties": {
+          "settled": {
+            "title": "Settled",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "unsettled": {
+            "title": "Unsettled",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "settled",
+          "unsettled"
+        ],
+        "title": "CategoryObligations",
+        "type": "object"
+      },
       "CategoryStatus": {
         "properties": {
           "adjudications": {
-            "title": "Adjudications",
-            "type": "null"
+            "$ref": "#/components/schemas/CategoryAdjudications"
           },
           "blockers": {
-            "default": [],
             "items": {
               "type": "string"
             },
@@ -2879,35 +2985,32 @@
             "type": "string"
           },
           "effective": {
-            "title": "Effective",
-            "type": "null"
+            "$ref": "#/components/schemas/EffectiveObligations"
           },
           "input": {
-            "title": "Input",
-            "type": "null"
+            "$ref": "#/components/schemas/CategoryInput"
           },
           "obligations": {
-            "title": "Obligations",
-            "type": "null"
+            "$ref": "#/components/schemas/CategoryObligations"
           },
           "scope": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Scope"
+            "const": "snapshot",
+            "default": "snapshot",
+            "title": "Scope",
+            "type": "string"
           },
           "status": {
-            "title": "Status",
-            "type": "null"
+            "$ref": "#/components/schemas/CompletionStatus"
           }
         },
         "required": [
-          "category"
+          "category",
+          "input",
+          "obligations",
+          "effective",
+          "adjudications",
+          "status",
+          "blockers"
         ],
         "title": "CategoryStatus",
         "type": "object"
@@ -3002,6 +3105,56 @@
           "choices"
         ],
         "title": "ClarificationAnswerRequest",
+        "type": "object"
+      },
+      "CompletionStatus": {
+        "properties": {
+          "admitted": {
+            "title": "Admitted",
+            "type": "boolean"
+          },
+          "all_expressed": {
+            "title": "All Expressed",
+            "type": "boolean"
+          },
+          "all_settled": {
+            "title": "All Settled",
+            "type": "boolean"
+          },
+          "empty_category": {
+            "title": "Empty Category",
+            "type": "boolean"
+          },
+          "freeze_state": {
+            "anyOf": [
+              {
+                "enum": [
+                  "document_authority",
+                  "frozen",
+                  "structured_authority"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Freeze State"
+          },
+          "scan_complete": {
+            "title": "Scan Complete",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "scan_complete",
+          "all_expressed",
+          "empty_category",
+          "all_settled",
+          "freeze_state",
+          "admitted"
+        ],
+        "title": "CompletionStatus",
         "type": "object"
       },
       "ConceptDetail": {
@@ -6176,6 +6329,29 @@
         "title": "EdgeView",
         "type": "object"
       },
+      "EffectiveObligations": {
+        "properties": {
+          "expressed": {
+            "title": "Expressed",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          },
+          "unexpressed": {
+            "title": "Unexpressed",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "total",
+          "expressed",
+          "unexpressed"
+        ],
+        "title": "EffectiveObligations",
+        "type": "object"
+      },
       "EntryFingerprints": {
         "properties": {
           "entry_effective_version": {
@@ -9039,6 +9215,14 @@
             "title": "Next Page"
           },
           "overall": {
+            "enum": [
+              "frozen",
+              "scanning",
+              "scanned",
+              "admitted",
+              "abandoned",
+              "superseded"
+            ],
             "title": "Overall",
             "type": "string"
           },
