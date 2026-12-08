@@ -1099,6 +1099,7 @@ def test_table_list_view_summary_and_full(client, monkeypatch):
     assert response.json() == [summary]
     assert calls[-1] == {
         "database": None,
+        "generation": None,
         "search": None,
         "summary": True,
     }
@@ -1112,6 +1113,7 @@ def test_table_list_view_summary_and_full(client, monkeypatch):
     assert response.json() == [full]
     assert calls[-1] == {
         "database": "shop",
+        "generation": None,
         "search": "ord",
         "summary": False,
     }
@@ -1119,7 +1121,12 @@ def test_table_list_view_summary_and_full(client, monkeypatch):
     response = c.get("/api/v1/tables", headers=headers)
     assert response.status_code == 200
     assert response.json() == [full]
-    assert calls[-1] == {"database": None, "search": None, "summary": False}
+    assert calls[-1] == {
+        "database": None,
+        "generation": None,
+        "search": None,
+        "summary": False,
+    }
 
     full["catalog"] = None
     full["relationships"] = None
@@ -1197,6 +1204,7 @@ def test_table_detail_route_looks_up_dotted_names_and_returns_404(client, monkey
     assert response.json() == row
     assert calls[-1] == {
         "database": "db.with.dot",
+        "generation": None,
         "names": ["db.with.dot.orders.v2"],
     }
 
@@ -1210,7 +1218,7 @@ def readable_describe(monkeypatch):
     monkeypatch.setattr(
         lifecycle,
         "read_policy",
-        lambda project, category: lifecycle.ReadDecision(
+        lambda project, category, **_: lifecycle.ReadDecision(
             project.generation, "hybrid", True, "non_exclusive", None
         ),
     )

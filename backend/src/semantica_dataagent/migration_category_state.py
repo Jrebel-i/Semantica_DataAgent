@@ -7,6 +7,7 @@ import logging
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from types import EllipsisType
 from typing import Any, Literal
 
 from sqlalchemy import select, text
@@ -236,6 +237,7 @@ def read_policy(
     requested: RetrievalMode | None = None,
     *,
     persist: bool = True,
+    generation: str | None | EllipsisType = ...,
 ) -> ReadDecision:
     """Resolve request policy and recheck any degradation in its own transaction."""
     project_id = project.project_id
@@ -246,7 +248,8 @@ def read_policy(
         db.execute(text("BEGIN"))
         pointer_row = generation_pointer(db, project_id)
         pointer = pointer_row.generation if pointer_row else None
-        generation = project_context.read_generation(project_id, pointer)
+        if generation is ...:
+            generation = project_context.read_generation(project_id, pointer)
         states = category_states(db, project_id)
         exclusive = bool(managed_categories(states))
         readable = eligible(
@@ -254,8 +257,8 @@ def read_policy(
             project_id,
             generation,
             exclusive=exclusive,
-            allow_bound_candidate=project_context.bound_generation(project_id)
-            is not None,
+            allow_bound_candidate=generation
+            == project_context.bound_generation(project_id),
         )
         adopted = {
             name for name, entry in states.items() if entry["state"] == "adopted"

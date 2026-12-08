@@ -77,7 +77,7 @@ def _mock_warehouse_graph(
     monkeypatch.setattr(knowledge, "read_graph", lambda _v: object())
     monkeypatch.setattr(knowledge, "execute", fake_execute)
     monkeypatch.setattr(
-        knowledge, "describe", lambda summary=False, project_id=None: tables
+        knowledge, "describe", lambda summary=False, project_id=None, *, generation=...: tables
     )
     monkeypatch.setattr(knowledge, "search", lambda *a, **kw: [])
 

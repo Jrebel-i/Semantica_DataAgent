@@ -562,11 +562,8 @@ def _partition_issues(tree, tables):
 
 def _partition_analysis(tree, project_id=None):
     try:
-        tables = (
-            knowledge.describe()
-            if project_id in (None, "default")
-            else knowledge.describe(project_id=project_id)
-        )
+        generation = project_context.read_generation(project_id or DEFAULT_PROJECT_ID)
+        tables = knowledge.describe(project_id=project_id, generation=generation)
     except Exception as exc:
         raise _annotate_query_failure(
             HTTPException(503, "无法读取分区元数据"), "table_catalog", "data_source"

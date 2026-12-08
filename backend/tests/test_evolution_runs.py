@@ -131,7 +131,7 @@ def _mock_graph(
     monkeypatch.setattr(
         knowledge,
         "describe",
-        lambda summary=False, project_id=None: (
+        lambda summary=False, project_id=None, *, generation=...: (
             tables if project_id == catalog_project_id else []
         ),
     )

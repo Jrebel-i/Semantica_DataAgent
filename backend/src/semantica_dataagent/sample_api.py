@@ -12,7 +12,7 @@ from fastapi import HTTPException
 from pydantic import Field
 from sqlglot import Dialect, exp
 
-from . import knowledge
+from . import knowledge, project_context
 from . import query_api as _query_api
 from .auth import Requester
 from .crypto import decrypt
@@ -106,10 +106,10 @@ def _table_metadata(table, project_id=None):
     # Knowledge may predate catalogs, so load candidates by database.table and
     # let the shared resolver apply the explicit catalog from the request.
     qualified = f"{parsed.db}.{parsed.name}" if parsed.db else parsed.name
-    if project_id in (None, "default"):
-        matches = knowledge.describe(names=[qualified])
-    else:
-        matches = knowledge.describe(names=[qualified], project_id=project_id)
+    generation = project_context.read_generation(project_id or DEFAULT_PROJECT_ID)
+    matches = knowledge.describe(
+        names=[qualified], project_id=project_id, generation=generation
+    )
     metadata, reason = match_table(parsed, table_lookup(matches))
     if parsed.db:
         candidates = [

@@ -1459,10 +1459,14 @@ def _mcp_project_arg() -> str | None:
 
 def describe_tables(names: list[str]) -> list[dict]:
     """Describe tables in the caller's project, including fields and documents."""
+    project_id = _mcp_project_arg()
+    generation = project_context.read_generation(
+        project_id or project_context.DEFAULT_PROJECT_ID
+    )
     subject = project_context.mcp_retrieval_subject()
-    if subject is None:
-        return _describe_tables(names, project_id=_mcp_project_arg())
-    return _describe_tables(names, project_id=_mcp_project_arg(), subject=subject)
+    return _describe_tables(
+        names, project_id=project_id, subject=subject, generation=generation
+    )
 
 
 def search_knowledge(

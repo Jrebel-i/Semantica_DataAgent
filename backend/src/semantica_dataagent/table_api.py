@@ -189,7 +189,7 @@ def _table_sort_key(row: dict) -> tuple[str, str, str, str]:
 
 def _table_scope_digest(
     project_id: str,
-    generation: str,
+    generation: str | None,
     database: str | None,
     search: str | None,
     view: Literal["summary", "full"],
@@ -211,7 +211,7 @@ def _table_scope_digest(
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-def _encode_table_cursor(generation: str, scope: str, row: dict) -> str:
+def _encode_table_cursor(generation: str | None, scope: str, row: dict) -> str:
     payload = {
         "after": list(_table_sort_key(row)),
         "generation": generation,
@@ -223,7 +223,7 @@ def _encode_table_cursor(generation: str, scope: str, row: dict) -> str:
 
 
 def _decode_table_cursor(
-    cursor: str, generation: str, scope: str
+    cursor: str, generation: str | None, scope: str
 ) -> tuple[str, str, str, str]:
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
@@ -285,8 +285,10 @@ def tables(
     cursor: str | None = None,
     exact: bool = False,
 ):
+    generation = project_context.read_generation(context.project_id)
     arguments = {
         "database": database,
+        "generation": generation,
         "search": search,
         "summary": view == "summary",
     }
@@ -305,7 +307,7 @@ def tables(
     total = len(rows)
     scope = _table_scope_digest(
         context.project_id,
-        context.generation,
+        generation,
         database,
         search,
         view,
@@ -314,14 +316,14 @@ def tables(
     )
     start = 0
     if cursor:
-        after = _decode_table_cursor(cursor, context.generation, scope)
+        after = _decode_table_cursor(cursor, generation, scope)
         start = next(
             (index for index, row in enumerate(rows) if _table_sort_key(row) > after),
             total,
         )
     items = rows[start : start + size]
     next_cursor = (
-        _encode_table_cursor(context.generation, scope, items[-1])
+        _encode_table_cursor(generation, scope, items[-1])
         if items and start + len(items) < total
         else None
     )
@@ -338,7 +340,11 @@ def table_detail(
     table: str,
     catalog: str | None = None,
 ):
-    arguments = {"database": database, "names": [f"{database}.{table}"]}
+    arguments = {
+        "database": database,
+        "generation": project_context.read_generation(context.project_id),
+        "names": [f"{database}.{table}"],
+    }
     if context.project_id != DEFAULT_PROJECT_ID:
         arguments["project_id"] = context.project_id
     if context.retrieval_mode == "structured":
@@ -389,8 +395,9 @@ def describe_tables(
     project_id: str | None = None,
     *,
     subject: str | None = None,
+    generation=...,
 ) -> list[dict]:
-    options = {}
+    options = {"generation": generation}
     if project_id not in (None, DEFAULT_PROJECT_ID):
         options["project_id"] = project_id
     if subject is not None:

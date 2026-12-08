@@ -3121,12 +3121,18 @@ def describe(
     project_id=None,
     *,
     subject=None,
+    generation=...,
 ):
+    """Describe tables in the selected generation.
+
+    Omit generation to resolve the current read. An explicit None means the
+    caller already resolved the read and found no generation.
+    """
     from .migration_category_state import NoReadableGeneration, read_policy
 
     values = _project_settings(project_id)
     project = project_context.from_values(values)
-    decision = read_policy(project, category=None)
+    decision = read_policy(project, category=None, generation=generation)
     if decision.generation is None:
         raise NoReadableGeneration()
     if project.generation != decision.generation:

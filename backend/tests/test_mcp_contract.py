@@ -101,6 +101,10 @@ def test_registered_list_output_schema_accepts_pages(
         sql += "x" * PAGE_CHARS
     rows = [{"ref": "task:load_orders", "sql": sql}]
     monkeypatch.setattr(app, f"_{tool_name}", lambda *args, **kwargs: rows)
+    if tool_name == "describe_tables":
+        monkeypatch.setattr(
+            app.project_context, "read_generation", lambda *_: "default"
+        )
     server = app.create_mcp()
 
     async def registered_schema():
@@ -526,11 +530,13 @@ def test_storage_constructors_wrap_unreachable_services(unavailable_port):
 @pytest.fixture
 def readable_describe(monkeypatch):
     from semantica_dataagent import migration_category_state as lifecycle
+    from semantica_dataagent import project_context
 
+    monkeypatch.setattr(project_context, "read_generation", lambda *_: "default")
     monkeypatch.setattr(
         lifecycle,
         "read_policy",
-        lambda project, category: lifecycle.ReadDecision(
+        lambda project, category, **_: lifecycle.ReadDecision(
             project.generation, "hybrid", True, "non_exclusive", None
         ),
     )
