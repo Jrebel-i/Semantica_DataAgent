@@ -207,10 +207,8 @@ def test_rest_adopt_degrade_and_restore(serving, monkeypatch, caplog, failure):
     result = _search(serving)
     assert result.status_code == 200, result.text
     assert project_context.current_project().migration_exclusive
-    assert (
-        "candidate publication (#766)" in _adopt(serving, expected=409).json()["detail"]
-    )
-    assert _state()[CATEGORY]["state"] == "degraded"
+    _adopt(serving)
+    assert _state()[CATEGORY]["state"] == "adopted"
 
 
 def test_settings_writes_and_first_adopt_are_atomic(serving):

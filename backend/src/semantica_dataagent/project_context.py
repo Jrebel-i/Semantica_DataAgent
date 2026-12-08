@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 from .db import (
     Build,
     KnowledgeGeneration,
+    MigrationGenerationState,
     PluginConfig,
     Project,
     ProjectDiscoveryConfig,
@@ -1449,6 +1450,9 @@ def _generation_is_readable(
 ) -> bool:
     row = db.get(KnowledgeGeneration, generation)
     if row is None or generation_access_error(row, project_id) is not None:
+        return False
+    lifecycle = db.get(MigrationGenerationState, (project_id, generation))
+    if lifecycle is not None and lifecycle.abandoned_at is not None:
         return False
     if row.build_id is None:
         # 0009 registered the default project's current generation. 0010

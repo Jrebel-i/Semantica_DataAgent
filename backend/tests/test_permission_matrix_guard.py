@@ -204,6 +204,10 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/migrations/{snapshot_id}/scan"): "project:discovery.manage",
     ("POST", "/api/v1/migrations/{snapshot_id}/adopt"): "project:knowledge.publish",
     (
+        "POST",
+        "/api/v1/migrations/categories/{category}/release",
+    ): "project:knowledge.publish",
+    (
         "GET",
         "/api/v1/migrations/{snapshot_id}/adjudications",
     ): "project:discovery.manage",
@@ -271,6 +275,7 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/relationships/cardinality"): "project:knowledge.publish",
     ("GET", "/api/v1/generations"): "project:knowledge.read",
     ("POST", "/api/v1/generations/{name}/switch"): "project:knowledge.publish",
+    ("POST", "/api/v1/generations/{name}/abandon"): "project:knowledge.publish",
     ("GET", "/api/v1/builds"): "project:knowledge.read",
     ("GET", "/api/v1/builds/{build_id}"): "project:knowledge.read",
     ("POST", "/api/v1/builds"): "project:build.run",
@@ -442,7 +447,6 @@ def _assert_mcp_role_matrix(client, tokens_by_role, project_id, monkeypatch):
         ListToolsRequest,
         TextContent,
     )
-
     from semantica_dataagent.app import create_mcp
     from semantica_dataagent.auth import Requester
     from semantica_dataagent.mcp_context import bind_mcp_context

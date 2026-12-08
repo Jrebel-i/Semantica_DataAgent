@@ -16,7 +16,6 @@ from sqlalchemy.orm import Session
 from . import project_context, retrieval_gate
 from .db import (
     KnowledgeGeneration,
-    MigrationGenerationState,
     MigrationManifest,
     ProjectSetting,
     generation_pointer,
@@ -119,9 +118,6 @@ def eligible(
         allow_legacy=True,
     ):
         return False
-    lifecycle = db.get(MigrationGenerationState, (project_id, generation))
-    if lifecycle is not None and lifecycle.abandoned_at is not None:
-        return False
     return not exclusive or db.get(KnowledgeGeneration, generation).d1_marked
 
 
@@ -152,9 +148,15 @@ def all_admitted(
     project: ProjectContext,
     generation: str,
     states: dict[str, dict[str, Any]],
+    *,
+    admitted: frozenset[str] | None = None,
 ) -> bool:
     adopted = {name for name, entry in states.items() if entry["state"] == "adopted"}
-    return not adopted or adopted <= admitted_categories(db, project, generation)
+    if not adopted:
+        return True
+    if admitted is None:
+        admitted = admitted_categories(db, project, generation)
+    return adopted <= admitted
 
 
 @dataclass(frozen=True)

@@ -13,6 +13,7 @@ from sqlalchemy import or_, select, text
 from sqlalchemy.exc import OperationalError
 
 from . import (
+    knowledge,
     migration_category_state,
     migration_scan,
     project_context,
@@ -21,6 +22,7 @@ from . import (
 )
 from .auth import Requester, bearer, current_requester
 from .db import (
+    KnowledgeGeneration,
     MigrationAdjudication,
     MigrationGenerationState,
     MigrationManifest,
@@ -39,6 +41,7 @@ from .migration_obligations import (
 from .project_api import (
     _resolve_project_context,
     _reverify_project_write_auth,
+    project_permission_scope,
     require_project_permission,
 )
 from .project_audit import actor_name, record_project_audit
@@ -366,7 +369,17 @@ class AdoptedCategory(BaseModel):
     state: Literal["adopted"] = "adopted"
 
 
-@router.post("/api/v1/migrations/{snapshot_id}/adopt", response_model=AdoptedCategory)
+@router.post(
+    "/api/v1/migrations/{snapshot_id}/adopt",
+    response_model=AdoptedCategory,
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Knowledge publish permission required"},
+        404: {"description": "Migration snapshot not found"},
+        409: {"description": "Generation, admission or settings conflict"},
+        503: {"description": "Storage unavailable"},
+    },
+)
 def adopt_category(
     snapshot_id: str,
     body: AdoptCategory,
@@ -390,16 +403,7 @@ def adopt_category(
             generation = snapshot.generation
             category = body.category
             states = migration_category_state.category_states(db, project_id)
-            if migration_category_state.managed_categories(states):
-                raise HTTPException(
-                    409, "Adopt in exclusive mode requires candidate publication (#766)"
-                )
-            pointer = generation_pointer(db, project_id)
-            if pointer is None or pointer.generation != generation:
-                raise HTTPException(
-                    409,
-                    "Adopt requires the serving generation until candidate publication (#766)",
-                )
+            managed = migration_category_state.managed_categories(states)
             if snapshot.state in (
                 "superseded",
                 "abandoned",
@@ -413,17 +417,33 @@ def adopt_category(
             prior = project_context.parse_structured_categories(
                 project_context.read_project_setting_value(db, project_id, key)
             )
-            if prior - {category}:
+            if not managed and prior - {category}:
                 raise HTTPException(
                     409,
                     "First adopt requires an empty list or only the adopted category",
                 )
+            if managed and prior != managed:
+                raise HTTPException(
+                    409, "Structured categories do not match managed categories"
+                )
             values = project_context._read_settings(db, project_id)
             project = project_context.from_values(values, project_id)
-            if category not in migration_category_state.admitted_categories(
+            admitted = migration_category_state.admitted_categories(
                 db, project, generation
-            ):
+            )
+            if category not in admitted:
                 raise HTTPException(409, "Category is not admitted for this generation")
+            if not migration_category_state.all_admitted(
+                db, project, generation, states, admitted=admitted
+            ):
+                raise HTTPException(
+                    409, "An adopted category is not admitted for this generation"
+                )
+            row = db.get(KnowledgeGeneration, generation)
+            build = project_context.successful_generation_build(db, row)
+            if build is None:
+                raise HTTPException(409, "Generation has no successful build")
+            configured = sorted(managed | {category})
             migration_category_state.update_category(
                 db,
                 project_id,
@@ -435,8 +455,9 @@ def adopt_category(
                 actor=requester.id,
             )
             project_context.write_project_setting_value(
-                db, project_id, key, json.dumps([category], ensure_ascii=False)
+                db, project_id, key, json.dumps(configured, ensure_ascii=False)
             )
+            knowledge.go_live(db, project_id, build, actor_id=requester.id)
             _audit(
                 db,
                 snapshot,
@@ -447,10 +468,75 @@ def adopt_category(
                     "category": category,
                     "generation": generation,
                     "previous_structured_categories": sorted(prior),
-                    "structured_categories": [category],
+                    "structured_categories": configured,
                 },
             )
             return AdoptedCategory(category=category, generation=generation)
+    except StorageUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except OperationalError as exc:
+        _busy(exc)
+
+
+class ReleasedCategory(BaseModel):
+    category: str
+    state: Literal["pending"] = "pending"
+
+
+@router.post(
+    "/api/v1/migrations/categories/{category}/release",
+    response_model=ReleasedCategory,
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Knowledge publish permission required"},
+        409: {"description": "Category is not adopted or degraded"},
+    },
+)
+def release_category(
+    category: str,
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_permission_scope("knowledge.publish")),
+    ],
+    requester: Annotated[Requester, Depends(_write_requester)],
+):
+    project_id = scope.project_id
+    try:
+        with sessions().begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            _reverify_project_write_auth(
+                db, requester.id, project_id, "knowledge.publish"
+            )
+            states = migration_category_state.category_states(db, project_id)
+            managed = migration_category_state.managed_categories(states)
+            if category not in managed:
+                raise HTTPException(409, "Category is not adopted or degraded")
+            migration_category_state.update_category(
+                db,
+                project_id,
+                states,
+                category,
+                state="pending",
+                generation=None,
+                reason="released",
+                actor=requester.id,
+            )
+            configured = sorted(managed - {category})
+            project_context.write_project_setting_value(
+                db,
+                project_id,
+                project_context.STRUCTURED_CATEGORIES_KEY,
+                json.dumps(configured, ensure_ascii=False),
+            )
+            record_project_audit(
+                db,
+                project_id=project_id,
+                actor_id=requester.id,
+                actor_name=actor_name(db, requester),
+                action="migration_category_released",
+                detail={"category": category, "structured_categories": configured},
+            )
+            return ReleasedCategory(category=category)
     except OperationalError as exc:
         _busy(exc)
 

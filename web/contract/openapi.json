@@ -1,6 +1,26 @@
 {
   "components": {
     "schemas": {
+      "AbandonGeneration": {
+        "additionalProperties": false,
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "maxLength": 4000,
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "title": "AbandonGeneration",
+        "type": "object"
+      },
       "ActiveSnapshot": {
         "properties": {
           "snapshot_id": {
@@ -12429,6 +12449,25 @@
         "title": "RelationshipLink",
         "type": "object"
       },
+      "ReleasedCategory": {
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "state": {
+            "const": "pending",
+            "default": "pending",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category"
+        ],
+        "title": "ReleasedCategory",
+        "type": "object"
+      },
       "ReopenRequest": {
         "properties": {
           "reason": {
@@ -19479,6 +19518,88 @@
         "summary": "List Generations"
       }
     },
+    "/api/v1/generations/{name}/abandon": {
+      "post": {
+        "operationId": "abandon_generation_api_v1_generations__name__abandon_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/AbandonGeneration"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Knowledge publish permission required"
+          },
+          "404": {
+            "description": "Generation not found"
+          },
+          "409": {
+            "description": "Generation is current, deleting or already abandoned"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Abandon Generation"
+      }
+    },
     "/api/v1/generations/{name}/switch": {
       "post": {
         "operationId": "switch_generation_api_v1_generations__name__switch_post",
@@ -19520,6 +19641,18 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Knowledge publish permission required"
+          },
+          "404": {
+            "description": "Generation not found"
+          },
+          "409": {
+            "description": "Generation is not eligible"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -19529,6 +19662,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Storage unavailable"
           }
         },
         "security": [
@@ -20652,6 +20788,75 @@
         "summary": "Create Or Rotate My Personal Sa"
       }
     },
+    "/api/v1/migrations/categories/{category}/release": {
+      "post": {
+        "operationId": "release_category_api_v1_migrations_categories__category__release_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "category",
+            "required": true,
+            "schema": {
+              "title": "Category",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleasedCategory"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Knowledge publish permission required"
+          },
+          "409": {
+            "description": "Category is not adopted or degraded"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Release Category"
+      }
+    },
     "/api/v1/migrations/{snapshot_id}/adjudications": {
       "get": {
         "operationId": "list_adjudications_api_v1_migrations__snapshot_id__adjudications_get",
@@ -20866,6 +21071,18 @@
             },
             "description": "Successful Response"
           },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Knowledge publish permission required"
+          },
+          "404": {
+            "description": "Migration snapshot not found"
+          },
+          "409": {
+            "description": "Generation, admission or settings conflict"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -20875,6 +21092,9 @@
               }
             },
             "description": "Validation Error"
+          },
+          "503": {
+            "description": "Storage unavailable"
           }
         },
         "security": [

@@ -805,10 +805,9 @@ def auto_review_revisions(records) -> dict[str, str]:
 
 
 def publish_auto_reviews(
-    db, build, generation: str, switched_at: datetime, records
+    db, build, generation: str, switched_at: datetime, published: Mapping[str, str]
 ) -> None:
     """Start review for revisions served by the snapshot that is switching in."""
-    published = auto_review_revisions(records)
     rows = db.scalars(
         select(CorrectionProposal)
         .filter_by(project_id=build.project_id, approval_tier="auto")
@@ -856,6 +855,67 @@ def publish_auto_reviews(
         for revision in observed:
             revision["generation"] = generation
         row.gate_report = json.dumps(report, ensure_ascii=False)
+
+
+def release_published_revision_locks(db, build, published, actor_id):
+    """Remove published refs from the proposal-level lock shared with #768.
+
+    Each revision_refs entry uses the section, key and rev of a gate_report
+    revision. Keep the lock while any of its revisions is still unpublished.
+    """
+    _settle_candidate_locks(db, build, actor_id, published=published)
+
+
+def discard_candidate_locks(db, build, actor_id):
+    """Remove the discarded build's membership while keeping its revision locks."""
+    _settle_candidate_locks(db, build, actor_id, published={})
+
+
+def _settle_candidate_locks(db, build, actor_id, *, published):
+    from .project_audit import record_project_audit
+
+    actor = db.get(User, actor_id)
+    for row in db.scalars(
+        select(CorrectionProposal)
+        .filter_by(project_id=build.project_id, approval_tier="auto")
+        .where(CorrectionProposal.gate_report.contains('"unpublished_lock"'))
+    ):
+        report = json.loads(row.gate_report)
+        lock = report.get("unpublished_lock")
+        if not lock:
+            continue
+        refs = lock["revision_refs"]
+        remaining = [
+            ref
+            for ref in refs
+            if published.get(override_entry_path(ref["section"], ref["key"]).stem)
+            != ref["rev"]
+        ]
+        candidates = lock.get("candidate_builds", [])
+        if len(remaining) == len(refs) and build.id not in candidates:
+            continue
+        if refs and not remaining:
+            del report["unpublished_lock"]
+        else:
+            lock["revision_refs"] = remaining
+            lock["candidate_builds"] = [
+                candidate for candidate in candidates if candidate != build.id
+            ]
+        row.gate_report = json.dumps(report, ensure_ascii=False)
+        if len(remaining) != len(refs):
+            record_project_audit(
+                db,
+                project_id=build.project_id,
+                actor_id=actor_id,
+                actor_name=actor.name if actor is not None else actor_id,
+                action="migration_unpublished_revisions_published",
+                detail={
+                    "proposal_id": row.id,
+                    "build_id": build.id,
+                    "generation": build.generation,
+                    "released": [ref for ref in refs if ref not in remaining],
+                },
+            )
 
 
 def _proposal_categories(project_id: str, report: Mapping) -> set[str]:
@@ -1727,6 +1787,15 @@ def propose_in_project(
                     and prior.plan_id == plan_id
                 ):
                     return _already_enqueued(prior)
+            upload_generation = trigger_evidence.get("upload_generation")
+            if (
+                upload_generation
+                and source == "discovery"
+                and not project_context._generation_is_readable(
+                    db, project_id, upload_generation, allow_candidate=False
+                )
+            ):
+                raise ValueError("Published generation unavailable")
             author = _token_name(db, requester.id)
             for part_id, part_target, part, part_text, part_diff, part_report in parts:
                 decision = _auto_decision(
@@ -1993,18 +2062,25 @@ def _record_source_deletions(
     except (OSError, ValueError, yaml.YAMLError):
         logger.warning("Cannot snapshot deprecation overrides for %s", project_id)
         baseline = None
+    proposals = db.scalars(
+        select(CorrectionProposal).filter_by(project_id=project_id, status="pending")
+    ).all()
+    deprecation_causes = {
+        (
+            row.target,
+            proposal_suppression.trigger_evidence(row.gate_report).get("document_ref"),
+        )
+        for row in proposals
+        if row.source == DEPRECATION_SOURCE
+    }
     for item in deleted:
         doc_ref = item.get("doc_ref")
         source_file = item.get("source_file")
         if not isinstance(doc_ref, str) or not doc_ref:
             continue
         cancelled = 0
-        for row in (
-            db.query(CorrectionProposal)
-            .filter_by(project_id=project_id, status="pending")
-            .all()
-        ):
-            if row.source == DEPRECATION_SOURCE:
+        for row in proposals:
+            if row.status != "pending" or row.source == DEPRECATION_SOURCE:
                 continue
             trigger = proposal_suppression.trigger_evidence(row.gate_report)
             if trigger.get("document_ref") != doc_ref:
@@ -2024,17 +2100,9 @@ def _record_source_deletions(
             kind, _, slug = owner_ref.partition(":")
             if kind not in {"concept", "metric"} or not slug:
                 continue
-            existing = (
-                db.query(CorrectionProposal)
-                .filter_by(
-                    project_id=project_id,
-                    status="pending",
-                    source=DEPRECATION_SOURCE,
-                    target=owner_ref,
-                )
-                .first()
-            )
-            if existing is None:
+            cause = (owner_ref, doc_ref)
+            if cause not in deprecation_causes:
+                deprecation_causes.add(cause)
                 section = "concepts" if kind == "concept" else "metrics"
                 patch = {
                     section: {
@@ -2096,7 +2164,7 @@ def _record_source_deletions(
                         stale_reason="source_doc_deleted",
                     )
                 )
-            else:
+            elif health.status == "active":
                 health.status = "stale"
                 health.stale_reason = "source_doc_deleted"
         audit_details.append(
@@ -2121,6 +2189,40 @@ def _record_source_deletions(
         )
     )
     return created
+
+
+def reconcile_source_restoration(db, project_id, restored, serving):
+    """Recheck deletion causes against the manifest of the new serving snapshot."""
+    from .change_impact_service import _reconcile_health
+
+    restored_refs = {ref for _, ref in restored}
+    serving_refs = {ref for _, ref in serving}
+    affected = set()
+    still_missing = set()
+    for row in db.scalars(
+        select(CorrectionProposal).filter_by(
+            project_id=project_id, source=DEPRECATION_SOURCE
+        )
+    ):
+        evidence = proposal_suppression.trigger_evidence(row.gate_report)
+        ref = evidence.get("document_ref")
+        path = evidence.get("source_file")
+        present = (path, ref) in serving if path else ref in serving_refs
+        if not present:
+            if row.status != "superseded":
+                still_missing.add(row.target)
+        elif (path, ref) in restored or (not path and ref in restored_refs):
+            affected.add(row.target)
+            if row.status == "pending":
+                row.status = "superseded"
+    for target in affected - still_missing:
+        row = db.get(EntityHealthStatus, (project_id, target))
+        if (
+            row is not None
+            and row.status == "stale"
+            and row.stale_reason == "source_doc_deleted"
+        ):
+            _reconcile_health(db, project_id, target)
 
 
 class ProposalView(BaseModel):
