@@ -65,6 +65,165 @@
         "title": "Adjudication",
         "type": "object"
       },
+      "AdjudicationCreate": {
+        "properties": {
+          "category": {
+            "minLength": 1,
+            "title": "Category",
+            "type": "string"
+          },
+          "doc_ref": {
+            "default": "",
+            "title": "Doc Ref",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "revoked",
+              "merged",
+              "non_semantic",
+              "empty_category",
+              "hash_semantic"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "obligation_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Obligation Key"
+          },
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          },
+          "unit_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Ref"
+          }
+        },
+        "required": [
+          "kind",
+          "category",
+          "reason"
+        ],
+        "title": "AdjudicationCreate",
+        "type": "object"
+      },
+      "AdjudicationView": {
+        "properties": {
+          "active": {
+            "title": "Active",
+            "type": "boolean"
+          },
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
+          "doc_ref": {
+            "title": "Doc Ref",
+            "type": "string"
+          },
+          "effective": {
+            "default": true,
+            "title": "Effective",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "obligation_key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Obligation Key"
+          },
+          "project_id": {
+            "title": "Project Id",
+            "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "reviewer_id": {
+            "title": "Reviewer Id",
+            "type": "string"
+          },
+          "scope": {
+            "title": "Scope",
+            "type": "string"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "unit_ref": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Unit Ref"
+          }
+        },
+        "required": [
+          "id",
+          "project_id",
+          "snapshot_id",
+          "category",
+          "kind",
+          "doc_ref",
+          "obligation_key",
+          "unit_ref",
+          "reviewer_id",
+          "reason",
+          "created_at",
+          "scope",
+          "active"
+        ],
+        "title": "AdjudicationView",
+        "type": "object"
+      },
       "AdminLoginRequest": {
         "additionalProperties": false,
         "properties": {
@@ -11894,6 +12053,20 @@
         "title": "RelationshipLink",
         "type": "object"
       },
+      "ReopenRequest": {
+        "properties": {
+          "reason": {
+            "minLength": 1,
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reason"
+        ],
+        "title": "ReopenRequest",
+        "type": "object"
+      },
       "RetrievalSettingsView": {
         "properties": {
           "assessment": {
@@ -20038,6 +20211,185 @@
           }
         ],
         "summary": "Create Or Rotate My Personal Sa"
+      }
+    },
+    "/api/v1/migrations/{snapshot_id}/adjudications": {
+      "get": {
+        "operationId": "list_adjudications_api_v1_migrations__snapshot_id__adjudications_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Category"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AdjudicationView"
+                  },
+                  "title": "Response List Adjudications Api V1 Migrations  Snapshot Id  Adjudications Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Adjudications"
+      },
+      "post": {
+        "operationId": "create_adjudication_api_v1_migrations__snapshot_id__adjudications_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdjudicationCreate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdjudicationView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Create Adjudication"
+      }
+    },
+    "/api/v1/migrations/{snapshot_id}/adjudications/{adjudication_id}/reopen": {
+      "post": {
+        "operationId": "reopen_adjudication_api_v1_migrations__snapshot_id__adjudications__adjudication_id__reopen_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "adjudication_id",
+            "required": true,
+            "schema": {
+              "title": "Adjudication Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReopenRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdjudicationView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Reopen Adjudication"
       }
     },
     "/api/v1/migrations/{snapshot_id}/scan": {

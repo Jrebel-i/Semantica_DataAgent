@@ -5,7 +5,7 @@ import time
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import exists, func, select, text, update
+from sqlalchemy import exists, false, func, select, text, update
 from sqlalchemy.exc import OperationalError
 
 from . import coverage, discovery_doc_source, project_context
@@ -53,6 +53,8 @@ def _required_units(snapshot):
         MigrationAdjudication.doc_ref == unit.doc_ref,
         MigrationAdjudication.unit_ref == unit.unit_ref,
     )
+    if snapshot.state in ("superseded", "abandoned"):
+        waived = false()
     return (
         select(unit)
         .filter_by(project_id=snapshot.project_id, snapshot_id=snapshot.snapshot_id)

@@ -161,3 +161,17 @@ def obligation_can_be_collected(
         )
         is not None
     )
+
+
+def snapshot_adjudication_effective(adjudication, snapshot) -> bool:
+    """Snapshot rulings cease to apply when their snapshot is superseded."""
+    return bool(
+        adjudication.active
+        and (
+            adjudication.scope == "project"
+            or (
+                adjudication.snapshot_id == snapshot.snapshot_id
+                and snapshot.state not in ("superseded", "abandoned")
+            )
+        )
+    )

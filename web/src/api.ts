@@ -1413,6 +1413,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/migrations/{snapshot_id}/adjudications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Adjudications */
+        get: operations["list_adjudications_api_v1_migrations__snapshot_id__adjudications_get"];
+        put?: never;
+        /** Create Adjudication */
+        post: operations["create_adjudication_api_v1_migrations__snapshot_id__adjudications_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/migrations/{snapshot_id}/adjudications/{adjudication_id}/reopen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Reopen Adjudication */
+        post: operations["reopen_adjudication_api_v1_migrations__snapshot_id__adjudications__adjudication_id__reopen_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/migrations/{snapshot_id}/scan": {
         parameters: {
             query?: never;
@@ -2772,6 +2807,64 @@ export interface components {
             stage: "build" | "approval" | "tier3";
             /** Winners */
             winners: string[];
+        };
+        /** AdjudicationCreate */
+        AdjudicationCreate: {
+            /** Category */
+            category: string;
+            /**
+             * Doc Ref
+             * @default
+             */
+            doc_ref: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "revoked" | "merged" | "non_semantic" | "empty_category" | "hash_semantic";
+            /** Obligation Key */
+            obligation_key?: string | null;
+            /** Reason */
+            reason: string;
+            /** Unit Ref */
+            unit_ref?: string | null;
+        };
+        /** AdjudicationView */
+        AdjudicationView: {
+            /** Active */
+            active: boolean;
+            /** Category */
+            category: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Doc Ref */
+            doc_ref: string;
+            /**
+             * Effective
+             * @default true
+             */
+            effective: boolean;
+            /** Id */
+            id: string;
+            /** Kind */
+            kind: string;
+            /** Obligation Key */
+            obligation_key: string | null;
+            /** Project Id */
+            project_id: string;
+            /** Reason */
+            reason: string;
+            /** Reviewer Id */
+            reviewer_id: string;
+            /** Scope */
+            scope: string;
+            /** Snapshot Id */
+            snapshot_id: string | null;
+            /** Unit Ref */
+            unit_ref: string | null;
         };
         /** AdminLoginRequest */
         AdminLoginRequest: {
@@ -6735,6 +6828,11 @@ export interface components {
             to_table: string;
             /** Verified By Human */
             verified_by_human?: boolean | null;
+        };
+        /** ReopenRequest */
+        ReopenRequest: {
+            /** Reason */
+            reason: string;
         };
         /** RetrievalSettingsView */
         RetrievalSettingsView: {
@@ -10943,6 +11041,110 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    list_adjudications_api_v1_migrations__snapshot_id__adjudications_get: {
+        parameters: {
+            query?: {
+                category?: string | null;
+            };
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdjudicationView"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_adjudication_api_v1_migrations__snapshot_id__adjudications_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdjudicationCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdjudicationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    reopen_adjudication_api_v1_migrations__snapshot_id__adjudications__adjudication_id__reopen_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snapshot_id: string;
+                adjudication_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReopenRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdjudicationView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };
