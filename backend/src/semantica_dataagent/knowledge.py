@@ -1928,7 +1928,7 @@ def _register_published_document_changes(db, project_id, build_id, changes, owne
     )
 
 
-def run_build(build_id):
+def run_build(build_id, *, verify_projection=None):
     status, counts, error = "failed", {}, None
     failures = []
     stale_overrides = []
@@ -2582,6 +2582,8 @@ def run_build(build_id):
                 row.affected_files = None
             allocate_snapshot()
             write_snapshot()
+        if verify_projection is not None:
+            verify_projection(values, generation)
         _record_log(build_id, logs, "build", "Build succeeded")
         owners = {}
         deleted_events = manifest_changes.get("deleted") or []

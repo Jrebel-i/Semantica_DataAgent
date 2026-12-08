@@ -153,6 +153,7 @@ def test_build_records_stage_logs_stats_and_utc_times(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(knowledge, "read_graph", lambda values: None)
     monkeypatch.setattr(knowledge, "read_vectors", lambda values: None)
+    monkeypatch.setattr(knowledge, "delete_generation_data", lambda values: None)
     monkeypatch.setattr(relationships, "reconcile", lambda *args: None)
 
     def fake_stage(records, generation, storage):
@@ -219,10 +220,10 @@ def test_queue_retries_after_a_transient_claim_failure(tmp_path, monkeypatch):
     assert attempts[:2] == ["failed", "retried"]
 
 
-@pytest.mark.parametrize("crash_before_commit", [True, False])
-def test_full_build_publication_survives_process_exit(
-    tmp_path, monkeypatch, crash_before_commit
-):
+@pytest.mark.parametrize(
+    "outcome", ["before_commit", "after_commit", "failed_verification"]
+)
+def test_full_build_publication_survives_process_exit(tmp_path, monkeypatch, outcome):
     import json
     import os
 
@@ -265,6 +266,7 @@ def test_full_build_publication_survives_process_exit(
     )
     monkeypatch.setattr(knowledge, "read_graph", lambda values: None)
     monkeypatch.setattr(knowledge, "read_vectors", lambda values: None)
+    monkeypatch.setattr(knowledge, "delete_generation_data", lambda values: None)
     monkeypatch.setattr(relationships, "reconcile", lambda *args: None)
     monkeypatch.setattr(stages, "STAGES", [])
     monkeypatch.setattr(knowledge, "prune_generations", lambda values: os._exit(0))
@@ -281,7 +283,7 @@ def test_full_build_publication_survives_process_exit(
         build_id = build.id
     pid = os.fork()
     if pid == 0:
-        if crash_before_commit:
+        if outcome == "before_commit":
             from sqlalchemy import event
             from sqlalchemy.orm import Session
 
@@ -293,6 +295,13 @@ def test_full_build_publication_survives_process_exit(
                 ):
                     os._exit(0)
 
+        if outcome == "failed_verification":
+
+            def fail_projection(_values, _generation):
+                raise ValueError("dangling metric relationship")
+
+            knowledge.run_build(build_id, verify_projection=fail_projection)
+            os._exit(0)
         knowledge.run_build(build_id)
         os._exit(1)
     _, result = os.waitpid(pid, 0)
@@ -300,9 +309,13 @@ def test_full_build_publication_survives_process_exit(
     with sessions()() as db:
         pointer = db.get(GenerationPointer, 1)
         build = db.get(Build, build_id)
-        if crash_before_commit:
+        if outcome == "before_commit":
             assert pointer.generation == "old"
             assert build.status == "running"
+        elif outcome == "failed_verification":
+            assert pointer.generation == "old"
+            assert build.status == "failed"
+            assert "dangling metric relationship" in build.error
         else:
             assert pointer.generation == build.generation
             assert build.status == "succeeded", (

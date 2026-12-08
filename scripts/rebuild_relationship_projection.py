@@ -13,9 +13,9 @@ from pathlib import Path
 
 from semantica_dataagent import knowledge, project_context, revisions
 from semantica_dataagent.build_queue import active_build, add_queued_build
-from semantica_dataagent.canonical import CanonicalAdapter, load_model_yaml
-from semantica_dataagent.db import Build, sessions
-from semantica_dataagent.relationship_identity import relationship_ref
+from semantica_dataagent.canonical import _legacy_files, _model_files, load_model_yaml
+from semantica_dataagent.db import Build, generation_pointer, sessions
+from semantica_dataagent.relationship_identity import _identifier, relationship_ref
 from semantica_dataagent.semantic_overrides import (
     _model_override_entries,
     dtb_metric_hash,
@@ -44,9 +44,9 @@ RETURN m {.ref, .expression, .dialect, .filters, .grain_json, .concept_ref,
 """
 
 
-def snapshot(project):
-    params = {"generation": project.generation}
-    graph = knowledge.read_graph(project.values)
+def snapshot(values, generation):
+    params = {"generation": generation}
+    graph = knowledge.read_graph(values)
     joins = knowledge.execute(graph, _JOIN_QUERY, params)
     metrics = {}
     for row in knowledge.execute(graph, _METRIC_QUERY, params):
@@ -91,14 +91,29 @@ def rebind(metric, identities, label):
     return True
 
 
+def recover_legacy_edits(root, journal):
+    if not journal.exists():
+        return
+    pending = json.loads(journal.read_bytes())
+    paths = [Path(path) for path in pending["paths"]]
+    for path in paths:
+        if path.name != "metric_definitions.json":
+            raise ValueError("Invalid relationship rebuild journal")
+        safe(root, path)
+    if git(root, "rev-parse", "HEAD").decode().strip() == pending["head"]:
+        git(root, "restore", "--source=HEAD", "--staged", "--worktree", "--", *paths)
+    journal.unlink()
+
+
 def prepare_source(root, identities):
     """Commit all supported authority changes together on the disposable copy."""
     if not (root / ".git").is_dir():
         raise ValueError("The rehearsal source must be a Git copy")
     with repository(root):
+        journal = root / ".git" / "relationship-rebuild.json"
+        recover_legacy_edits(root, journal)
         if git(root, "status", "--porcelain", "--untracked-files=all"):
             raise ValueError("The rehearsal source must be clean")
-        records = CanonicalAdapter().read(root, {}).records
         revision_entries = dict(revisions.active_entries(root))
         aggregates = {}
 
@@ -118,39 +133,42 @@ def prepare_source(root, identities):
             if data["section"] == "metrics" and not data.get("deleted"):
                 updated += plan(path, data, [data["value"]])
 
-        plain_files = {}
-        for record in records:
-            if record.kind != "metric_definition" or not record.source_file:
-                continue
-            path = Path(record.source_file)
-            if path.is_relative_to(revisions.HEADS):
-                continue
-            needs_rewrite = rebind(record.data, identities, path)
-            plain_files[path] = plain_files.get(path, False) or needs_rewrite
-
-        json_files = {}
-        for path, needs_rewrite in plain_files.items():
-            target = safe(root, path)
-            if path.parts[:2] == ("model", "metrics"):
+        metrics_root = root / "model" / "metrics"
+        if metrics_root.is_dir():
+            for target in sorted(_model_files(metrics_root)):
+                path = target.relative_to(root)
+                if path in revision_entries:
+                    continue
                 data = load_model_yaml(target.read_bytes())
                 updated += plan(path, data, [data["metric"], *data["variants"]])
-            elif path.suffix.lower() == ".json":
-                data = json.loads(target.read_bytes())
-                if count := sum(rebind(metric, identities, path) for metric in data):
-                    json_files[path] = data
-                    updated += count
-            elif needs_rewrite:
-                raise ValueError(
-                    f"{path}: convert tabular metric dependencies to JSON before rebuilding"
-                )
+
+        json_files = {}
+        for target in sorted(_legacy_files(root)):
+            if target.name != "metric_definitions.json":
+                continue
+            path = target.relative_to(root)
+            data = json.loads(safe(root, path).read_bytes())
+            if count := sum(rebind(metric, identities, path) for metric in data):
+                json_files[path] = data
+                updated += count
 
         if not aggregates and not json_files:
             return updated
         message = "Rebind warehouse metric dependencies to paired JOIN identities"
-        revisions.append_many_locked(
-            root, list(aggregates.items()), owner="approval", commit_message=message
-        )
+        if json_files:
+            pending = {
+                "head": git(root, "rev-parse", "HEAD").decode().strip(),
+                "paths": [path.as_posix() for path in json_files],
+            }
+            _atomic_write_bytes(
+                journal,
+                json.dumps(pending).encode(),
+                temp_prefix=".relationship-rebuild-",
+            )
         try:
+            revisions.append_many_locked(
+                root, list(aggregates.items()), owner="approval", commit_message=message
+            )
             for path, data in json_files.items():
                 _atomic_write_bytes(
                     safe(root, path),
@@ -163,22 +181,73 @@ def prepare_source(root, identities):
             git(root, "add", "--", *files)
             git(root, "commit", "--quiet", "-m", message, author=_TRIGGER)
         except (OSError, ValueError):
-            if json_files:
-                git(
-                    root,
-                    "restore",
-                    "--source=HEAD",
-                    "--staged",
-                    "--worktree",
-                    "--",
-                    *json_files,
-                )
-            if aggregates:
-                revisions.recover_pending(root)
+            revisions.recover_pending(root)
+            recover_legacy_edits(root, journal)
             raise
         if aggregates:
             revisions.complete_batch(root)
+        recover_legacy_edits(root, journal)
         return updated
+
+
+def reversed_orientation(row):
+    source = tuple(_identifier(part or "") for part in row["source"])
+    target = tuple(_identifier(part or "") for part in row["target"])
+    pairs = [
+        (_identifier(left), _identifier(right))
+        for left, right in zip(row["from_columns"], row["to_columns"], strict=True)
+    ]
+    return (target, source, sorted((right, left) for left, right in pairs)) < (
+        source,
+        target,
+        sorted(pairs),
+    )
+
+
+def join_metadata(rows, ids):
+    result = {}
+    for row in rows:
+        ref = ids[row["ref"]]
+        cardinality = row["cardinality"]
+        if cardinality and reversed_orientation(row):
+            cardinality = knowledge.reverse_cardinality(cardinality)
+        metadata = {
+            "cardinality": cardinality,
+            "cardinality_source": row["cardinality_source"],
+        }
+        if ref in result and result[ref] != metadata:
+            raise ValueError(
+                f"{ref}: baseline JOIN aliases have conflicting cardinalities"
+            )
+        result[ref] = metadata
+    return result
+
+
+def restore_declarations(values, generation, before_joins, after_joins):
+    old = join_metadata(before_joins, join_identities(before_joins))
+    declarations = []
+    for row in after_joins:
+        prior = old.get(row["ref"], {})
+        cardinality = prior.get("cardinality")
+        if (
+            prior.get("cardinality_source") == "declared"
+            and cardinality in knowledge.KNOWN_CARDINALITIES
+            and row["cardinality_source"] is None
+            and row["cardinality"] in (None, "unknown")
+        ):
+            if reversed_orientation(row):
+                cardinality = knowledge.reverse_cardinality(cardinality)
+            declarations.append({"ref": row["ref"], "cardinality": cardinality})
+    if declarations:
+        scope = project_context.from_values(
+            project_context.with_generation(values, generation)
+        )
+        unresolved, conflicts = knowledge.declare_relationship_cardinalities(
+            scope, declarations
+        )
+        if unresolved or conflicts:
+            raise ValueError("Could not restore baseline cardinality declarations")
+    return len(declarations)
 
 
 def reconcile(before, after):
@@ -227,16 +296,6 @@ def reconcile(before, after):
         if fields:
             changed.append({"metric": ref, "fields": fields})
 
-    # Cardinality affects planning, even when the calculation text is identical.
-    def join_metadata(rows, ids):
-        return {
-            ids[row["ref"]]: {
-                "cardinality": row["cardinality"],
-                "cardinality_source": row["cardinality_source"],
-            }
-            for row in rows
-        }
-
     old_metadata = join_metadata(before_joins, old)
     new_metadata = join_metadata(after_joins, new)
     metric_join_differences = []
@@ -269,6 +328,22 @@ def reconcile(before, after):
     }
 
 
+def check_baseline(db, project):
+    pointer = generation_pointer(db, project.project_id)
+    if pointer is None or pointer.generation != project.generation:
+        raise ValueError("The active generation changed before the rebuild")
+    if active_build(db, project.project_id):
+        raise ValueError("An active project build already exists")
+    if (
+        db.query(Build)
+        .filter_by(
+            project_id=project.project_id, triggered_by=_TRIGGER, status="succeeded"
+        )
+        .first()
+    ):
+        raise ValueError("This project already published a relationship rebuild")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--project", required=True)
@@ -285,71 +360,78 @@ def main():
     project = project_context.current_project(args.project)
     if project.project_type != "warehouse" or not project.generation:
         parser.error("a warehouse project with a published baseline is required")
-    with args.report.open("x", encoding="utf-8") as report_file:
-        report = {"before_generation": project.generation}
-        try:
-            with sessions().begin() as db:
-                db.execute(text("BEGIN IMMEDIATE"))
-                if active_build(db, project.project_id):
-                    raise ValueError("An active project build already exists")
-                if (
-                    db.query(Build)
-                    .filter_by(
-                        project_id=project.project_id,
-                        triggered_by=_TRIGGER,
-                        status="succeeded",
-                    )
-                    .first()
-                ):
-                    raise ValueError(
-                        "This project already published a relationship rebuild"
-                    )
-            before = snapshot(project)
-            identities = join_identities(before[0])
-            for ref, metric in before[1].items():
-                rebind(
-                    {**metric, "dependencies": metric["dependencies"].copy()},
-                    identities,
-                    ref,
-                )
-            report["source_metrics_rebound"] = prepare_source(
-                project.source_directory, identities
+    with args.report.open("x", encoding="utf-8"):
+        pass
+    report = {"before_generation": project.generation}
+
+    def write_report():
+        _atomic_write_bytes(
+            args.report,
+            (
+                json.dumps(report, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+            ).encode(),
+            temp_prefix=".relationship-rebuild-",
+        )
+
+    try:
+        with sessions()() as db:
+            check_baseline(db, project)
+        before = snapshot(project.values, project.generation)
+        identities = join_identities(before[0])
+        for ref, metric in before[1].items():
+            rebind(
+                {**metric, "dependencies": metric["dependencies"].copy()},
+                identities,
+                ref,
             )
-            with sessions().begin() as db:
-                db.execute(text("BEGIN IMMEDIATE"))
-                if active_build(db, project.project_id):
-                    raise ValueError("An active project build already exists")
-                build_id = add_queued_build(
-                    db, "full", _TRIGGER, project_id=project.project_id
-                )
-                db.get(Build, build_id).status = "running"
-                report["build_id"] = build_id
-            knowledge.run_build(build_id)
-            with sessions()() as db:
-                build = db.get(Build, build_id)
-                report["build_status"] = build.status
-                if build.status != "succeeded":
-                    raise ValueError(
-                        f"Full build {build_id} failed. Inspect its build log."
-                    )
-                report["after_generation"] = build.generation
-            after_project = project_context.current_project(args.project)
-            if after_project.generation != report["after_generation"]:
-                raise ValueError("The full build is no longer the active generation")
-            report.update(reconcile(before, snapshot(after_project)))
+        report["source_metrics_rebound"] = prepare_source(
+            project.source_directory, identities
+        )
+        with sessions().begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            check_baseline(db, project)
+            build_id = add_queued_build(
+                db, "full", _TRIGGER, project_id=project.project_id
+            )
+            db.get(Build, build_id).status = "running"
+            report["build_id"] = build_id
+
+        def verify(values, generation):
+            after = snapshot(values, generation)
+            restored = restore_declarations(values, generation, before[0], after[0])
+            report["restored_cardinalities"] = restored
+            if restored:
+                after = snapshot(values, generation)
+            report.update(reconcile(before, after))
+            write_report()
             if any(
                 report[key]
                 for key in (
                     "metric_differences",
+                    "metric_join_differences",
                     "dangling",
                     "noncanonical_relationships",
                 )
             ):
                 raise ValueError("The before/after reconciliation found differences")
-        finally:
-            json.dump(report, report_file, ensure_ascii=False, indent=2, sort_keys=True)
-            report_file.write("\n")
-            knowledge.close_readers()
+            report["verified_generation"] = generation
+            write_report()
+
+        knowledge.run_build(build_id, verify_projection=verify)
+        with sessions()() as db:
+            build = db.get(Build, build_id)
+            report["build_status"] = build.status
+            if build.status != "succeeded":
+                raise ValueError(
+                    f"Full build {build_id} failed. Inspect its build log."
+                )
+            report["after_generation"] = build.generation
+        after_project = project_context.current_project(args.project)
+        if after_project.generation != report["after_generation"]:
+            raise ValueError("The full build is no longer the active generation")
+    finally:
+        write_report()
+        knowledge.close_readers()
 
 
 if __name__ == "__main__":
