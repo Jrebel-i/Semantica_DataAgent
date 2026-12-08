@@ -1817,12 +1817,16 @@ def test_compute_entity_hashes_and_legacy_build_without_entity_hashes(
     h1 = knowledge.compute_entity_hashes(r1)
     h2 = knowledge.compute_entity_hashes(r2)
     assert h1 == h2
+    from semantica_dataagent.relationship_identity import relationship_ref
+
     assert {
         "table:shop.orders",
         "task:t1",
         "dim_table:shop.orders",
         "document:rules/doc.md",
-        "relationship:shop.orders:shop.orders:fk",
+        relationship_ref(
+            (None, "shop", "orders"), (None, "shop", "orders"), [("a", "b")]
+        ),
         "lineage:t1:raw.a:shop.orders",
     } <= set(h1)
 

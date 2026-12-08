@@ -22,6 +22,7 @@ from .db import (
     KnowledgeGeneration,
     generation_pointer,
 )
+from .relationship_identity import relationship_ref
 from .source_directory import relative
 from .table_catalog import match_table, table_lookup
 
@@ -529,7 +530,7 @@ def _join_cardinalities(join, left, right, refs, columns, relationships, declare
     declared_pairs = {
         (edge["left_ref"], edge["right_ref"])
         for edge in relationships
-        if edge["relationship"]["ref"] in declared_refs
+        if edge["identity_ref"] in declared_refs
     }
     declared_pairs |= {(right, left) for left, right in declared_pairs}
     matched_declared = set()
@@ -545,7 +546,10 @@ def _join_cardinalities(join, left, right, refs, columns, relationships, declare
             )
             if endpoints not in joined_endpoints:
                 continue
-            if endpoints in declared_pairs and relation["ref"] not in declared_refs:
+            if (
+                endpoints in declared_pairs
+                and edge["identity_ref"] not in declared_refs
+            ):
                 continue
             required = set(
                 zip(
@@ -568,7 +572,7 @@ def _join_cardinalities(join, left, right, refs, columns, relationships, declare
             if reverse:
                 cardinality = knowledge.reverse_cardinality(cardinality)
             matches.append((cardinality, {origins[key] for key in required}, edge))
-            if relation["ref"] in declared_refs:
+            if edge["identity_ref"] in declared_refs:
                 matched_declared.add(endpoints)
     if (joined_endpoints & declared_pairs) - matched_declared:
         return [*matches, ("unknown", set(), None)]
@@ -608,7 +612,7 @@ def _check_joins(scopes, refs, columns, relationships, metric_tables, declared_r
                 for _, cardinality, _, _ in candidates
             ):
                 confirmable = {
-                    edge["relationship"]["ref"]: knowledge.cardinality_review_item(edge)
+                    edge["identity_ref"]: knowledge.cardinality_review_item(edge)
                     for _, cardinality, _, edge in candidates
                     if edge is not None
                     and cardinality not in knowledge.KNOWN_CARDINALITIES
@@ -848,7 +852,28 @@ def _resolve_loaded_bindings(
                 columns,
             )
         )
-    relationship_refs = {edge["relationship"]["ref"] for edge in relationships}
+    endpoints = {
+        table["ref"]: (table.get("catalog"), table["database"], table["name"])
+        for table in physical
+    }
+    relationships = [
+        {
+            **edge,
+            "identity_ref": relationship_ref(
+                endpoints[edge["left_ref"]],
+                endpoints[edge["right_ref"]],
+                list(
+                    zip(
+                        edge["relationship"]["from_columns"],
+                        edge["relationship"]["to_columns"],
+                        strict=True,
+                    )
+                ),
+            ),
+        }
+        for edge in relationships
+    ]
+    relationship_refs = {edge["identity_ref"] for edge in relationships}
     if declared_refs - relationship_refs and any(
         scope.expression.args.get("joins") for scope in scopes
     ):

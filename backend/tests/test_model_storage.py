@@ -4,10 +4,10 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
-
-from semantica_dataagent.canonical import CanonicalAdapter
-from semantica_dataagent.knowledge import read_sources
+from semantica_dataagent.canonical import CanonicalAdapter, Record
+from semantica_dataagent.knowledge import read_sources, validate_records
 from semantica_dataagent.project_context import with_source_directory
+from semantica_dataagent.relationship_identity import relationship_ref
 
 TABLE = {"database": "shop", "name": "orders", "comment": "订单"}
 FIELD = {
@@ -437,6 +437,9 @@ def test_metric_typed_dependencies_resolve_across_model_and_legacy(tmp_path):
             }
         ],
     )
+    ref = relationship_ref(
+        (None, "shop", "orders"), (None, "shop", "orders"), [("id", "id")]
+    )
     metric = {
         "ref": "metric:revenue",
         "expression": "count(id)",
@@ -450,16 +453,14 @@ def test_metric_typed_dependencies_resolve_across_model_and_legacy(tmp_path):
                 "filter": [],
                 "grain": [],
             },
-            "relationship_refs": ["relationship:shop.orders:shop.orders:self"],
+            "relationship_refs": [ref],
         },
     }
     write(tmp_path, path, {"metric": metric, "variants": []})
     records, _, _, _ = read(tmp_path)
     assert [r.data for r in records if r.kind == "metric_definition"] == [metric]
     write(tmp_path, "relationships.json", [])
-    with pytest.raises(
-        ValueError, match=f"{path}.*Dangling.*relationship:shop.orders:shop.orders:self"
-    ):
+    with pytest.raises(ValueError, match=f"{path}.*Dangling.*{ref}"):
         read(tmp_path)
     metric["dependencies"]["relationship_refs"] = []
     metric["grain"]["entity_keys"] = ["field:shop.orders.absent"]
@@ -503,3 +504,34 @@ def test_model_evidence_section_is_resolved_in_its_document(tmp_path):
         ValueError, match=f"{domain}.*Dangling.*{section.ref}.*{doc_path}"
     ):
         read(tmp_path, MarkdownAdapter())
+
+
+def test_build_validation_distinguishes_paired_columns_and_rejects_reverse_duplicate():
+    join = {
+        "name": "link",
+        "from_database": "shop",
+        "from_table": "orders",
+        "from_columns": ["a", "b"],
+        "to_database": "shop",
+        "to_table": "items",
+        "to_columns": ["x", "y"],
+    }
+    original = Record("relationship", join, "a/relationships.json")
+    crossed = Record(
+        "relationship", {**join, "to_columns": ["y", "x"]}, "b/relationships.json"
+    )
+    validate_records([original, crossed])
+    reverse = Record(
+        "relationship",
+        {
+            **join,
+            "name": "renamed",
+            "from_table": "items",
+            "from_columns": ["y", "x"],
+            "to_table": "orders",
+            "to_columns": ["b", "a"],
+        },
+        "b/relationships.json",
+    )
+    with pytest.raises(ValueError, match="Duplicate relationship reference"):
+        validate_records([original, reverse])
