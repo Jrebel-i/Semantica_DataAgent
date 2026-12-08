@@ -292,3 +292,74 @@ test("快速切换项目时丢弃旧项目迟到的 pulls 响应", async () => {
     expect(screen.getByText("成功")).toBeTruthy();
   });
 });
+
+test("compares two successful snapshots for the selected instance only", async () => {
+  stubDomEnvironment();
+  const before = "a".repeat(40);
+  const after = "b".repeat(40);
+  const requested: URLSearchParams[] = [];
+  const messages = getMessages("en");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/pulls")
+        return Response.json([
+          {
+            id: 3,
+            instance_id: "other",
+            status: "succeeded",
+            commit: "c".repeat(40),
+            started_at: "2026-12-03T00:00:00Z",
+          },
+          {
+            id: 2,
+            instance_id: "dtb",
+            status: "succeeded",
+            commit: after,
+            started_at: "2026-12-02T00:00:00Z",
+          },
+          {
+            id: 1,
+            instance_id: "dtb",
+            status: "succeeded",
+            commit: before,
+            started_at: "2026-12-01T00:00:00Z",
+          },
+        ]);
+      if (url.pathname === "/api/v1/source/diff") {
+        requested.push(url.searchParams);
+        return Response.json({
+          diff:
+            url.searchParams.get("path") === "pulls/dtb"
+              ? [
+                  "diff --git a/pulls/dtb/dimension_values.json b/pulls/dtb/dimension_values.json",
+                  "--- a/pulls/dtb/dimension_values.json",
+                  "+++ b/pulls/dtb/dimension_values.json",
+                  "@@ -1 +1 @@",
+                  '-{"remote_truncated":false,"missing_values":"absent_in_scope"}',
+                  '+{"remote_truncated":true,"missing_values":"not_observed"}',
+                ].join("\n")
+              : "",
+        });
+      }
+      return Response.json([]);
+    }),
+  );
+  render(
+    <PullsPanel
+      token="token"
+      project="p"
+      instanceId="dtb"
+      messages={messages}
+    />,
+  );
+  fireEvent.click(
+    await screen.findByRole("button", { name: messages.snapshotCompare }),
+  );
+  expect(await screen.findByText(messages.snapshotUnobserved)).toBeTruthy();
+  expect(requested.map((query) => Object.fromEntries(query))).toEqual([
+    { project: "p", path: "ossie/dtb", before, after },
+    { project: "p", path: "pulls/dtb", before, after },
+  ]);
+});

@@ -1,3 +1,4 @@
+import { PullSnapshotDiff } from "./app/PullSnapshotDiff";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Modal, Space, Table, Tag } from "antd";
 import type { components } from "./api";
@@ -325,6 +326,16 @@ export function PullsPanel({
           />
         </TableScroll>
       </div>
+      {instanceId && (
+        <PullSnapshotDiff
+          key={JSON.stringify([project, instanceId])}
+          token={token}
+          project={effectiveProject}
+          instance={instanceId}
+          pulls={visiblePulls}
+          messages={t}
+        />
+      )}
       {forceTarget !== null && (
         <Modal
           open
