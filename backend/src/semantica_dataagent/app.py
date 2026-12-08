@@ -1332,6 +1332,10 @@ from .conversation_api import router as conversation_router
 
 app.include_router(conversation_router)
 
+from .attribution_api import router as attribution_router
+
+app.include_router(attribution_router)
+
 from .ask_api import ask_dataagent as _ask_dataagent
 from .clarification import Questions
 from .clarification import request_clarification as _request_clarification
@@ -1421,8 +1425,13 @@ def search_knowledge(
 
     The optional mode selects a sample in authenticated read-only evaluation.
     """
-    from .mcp_context import record_search_meta
+    from .mcp_context import (
+        current_conversation_id,
+        current_turn_id,
+        record_search_meta,
+    )
     from .mcp_contract import ToolInvalidInput
+    from .retrieval_attribution import safe_record_search_hits
 
     project_id = _mcp_project_arg()
     try:
@@ -1440,6 +1449,12 @@ def search_knowledge(
                 subject=project_context.mcp_retrieval_subject(),
             )
             record_search_meta(result)
+            safe_record_search_hits(
+                result,
+                query=query,
+                conversation_id=current_conversation_id(),
+                turn_id=current_turn_id(),
+            )
             return result.hits
         return _search_knowledge(
             query,

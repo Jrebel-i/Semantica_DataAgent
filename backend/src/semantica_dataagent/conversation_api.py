@@ -700,6 +700,7 @@ def _finish_turn(
     cancelled_by: str | None = None,
 ):
     effective_sql: list[dict] | None = None
+    citations_to_record = None
     with sessions().begin() as db:
         if status == "cancelled":
             db.execute(text("BEGIN IMMEDIATE"))
@@ -755,6 +756,8 @@ def _finish_turn(
             row.citations = json.dumps(
                 event.data.get("citations", []), ensure_ascii=False
             )
+            if status == "completed":
+                citations_to_record = row.citations
         else:
             try:
                 existing_sql = json.loads(row.sql or "[]")
@@ -769,6 +772,10 @@ def _finish_turn(
         conversation = db.get(Conversation, row.conversation_id)
         if conversation is not None:
             conversation.updated_at = datetime.now(UTC)
+    if citations_to_record is not None:
+        from .retrieval_attribution import safe_record_answer_citations
+
+        safe_record_answer_citations(turn_id, json.loads(citations_to_record))
 
 
 class TurnWork:

@@ -1116,6 +1116,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/knowledge-citations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Knowledge Citations Route */
+        get: operations["knowledge_citations_route_api_v1_knowledge_citations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/knowledge-gaps": {
         parameters: {
             query?: never;
@@ -5190,6 +5207,26 @@ export interface components {
             updated_at: string;
         };
         JsonValue: unknown;
+        /** KnowledgeCitationView */
+        KnowledgeCitationView: {
+            /**
+             * Cited At
+             * Format: date-time
+             */
+            cited_at: string;
+            /** Conversation Id */
+            conversation_id: string;
+            /** Generation */
+            generation: string;
+            /** Ref */
+            ref: string;
+            /** Rev */
+            rev: string;
+            /** Sequence */
+            sequence: number;
+            /** Turn Id */
+            turn_id: number;
+        };
         /** LlmKeyInput */
         LlmKeyInput: {
             /** Api Key */
@@ -9694,6 +9731,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": unknown;
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    knowledge_citations_route_api_v1_knowledge_citations_get: {
+        parameters: {
+            query: {
+                entry_id: string;
+                /** @description Defaults to the project's current knowledge generation. */
+                generation?: string | null;
+                rev?: string | null;
+                limit?: number;
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KnowledgeCitationView"][];
                 };
             };
             /** @description Validation Error */

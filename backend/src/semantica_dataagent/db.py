@@ -528,6 +528,73 @@ class TurnEvent(Base):
     data: Mapped[str]
 
 
+class KnowledgeRetrievalHit(Base):
+    """One retrieved hit, grouped by the search that produced it."""
+
+    __tablename__ = "knowledge_retrieval_hits"
+    __table_args__ = (
+        Index(
+            "ix_knowledge_retrieval_hits_turn",
+            "project_id",
+            "conversation_id",
+            "turn_id",
+        ),
+        Index(
+            "ix_knowledge_retrieval_hits_entry",
+            "project_id",
+            "generation",
+            "hit_ref",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    search_id: Mapped[str]
+    project_id: Mapped[str]
+    generation: Mapped[str]
+    conversation_id: Mapped[str]
+    turn_id: Mapped[int]
+    query_sha256: Mapped[str]
+    rank: Mapped[int]
+    hit_ref: Mapped[str]
+    score: Mapped[float]
+    sources: Mapped[str]
+    knowledge_refs: Mapped[str] = mapped_column(default="[]", server_default="[]")
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
+class KnowledgeAnswerCitation(Base):
+    """A knowledge revision actually cited by a completed answer."""
+
+    __tablename__ = "knowledge_answer_citations"
+    __table_args__ = (
+        UniqueConstraint(
+            "project_id",
+            "generation",
+            "conversation_id",
+            "turn_id",
+            "ref",
+            name="uq_knowledge_answer_citations_turn_ref",
+        ),
+        Index(
+            "ix_knowledge_answer_citations_entry",
+            "project_id",
+            "generation",
+            "entry_id",
+            "rev",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    generation: Mapped[str]
+    conversation_id: Mapped[str]
+    turn_id: Mapped[int]
+    entry_id: Mapped[str]
+    rev: Mapped[str]
+    ref: Mapped[str]
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
 class KnowledgeGeneration(Base):
     __tablename__ = "knowledge_generations"
     name: Mapped[str] = mapped_column(primary_key=True)

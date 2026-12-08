@@ -7913,6 +7913,50 @@
         "type": "object"
       },
       "JsonValue": {},
+      "KnowledgeCitationView": {
+        "properties": {
+          "cited_at": {
+            "format": "date-time",
+            "title": "Cited At",
+            "type": "string"
+          },
+          "conversation_id": {
+            "title": "Conversation Id",
+            "type": "string"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "rev": {
+            "title": "Rev",
+            "type": "string"
+          },
+          "sequence": {
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "conversation_id",
+          "turn_id",
+          "sequence",
+          "generation",
+          "ref",
+          "rev",
+          "cited_at"
+        ],
+        "title": "KnowledgeCitationView",
+        "type": "object"
+      },
       "LlmKeyInput": {
         "additionalProperties": false,
         "properties": {
@@ -18019,6 +18063,118 @@
           }
         ],
         "summary": "Acknowledge Impact"
+      }
+    },
+    "/api/v1/knowledge-citations": {
+      "get": {
+        "operationId": "knowledge_citations_route_api_v1_knowledge_citations_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "entry_id",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "title": "Entry Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Defaults to the project's current knowledge generation.",
+            "in": "query",
+            "name": "generation",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Defaults to the project's current knowledge generation.",
+              "title": "Generation"
+            }
+          },
+          {
+            "in": "query",
+            "name": "rev",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Rev"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 100,
+              "maximum": 500,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/KnowledgeCitationView"
+                  },
+                  "title": "Response Knowledge Citations Route Api V1 Knowledge Citations Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Knowledge Citations Route"
       }
     },
     "/api/v1/knowledge-gaps": {
