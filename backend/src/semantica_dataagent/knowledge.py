@@ -2591,13 +2591,16 @@ def run_build(build_id):
                 [event["doc_ref"] for event in deleted_events],
             )
         if new_values is not None:
+            from .corrections import publish_auto_reviews
+
             with sessions().begin() as db:
+                switched_at = datetime.now(UTC)
                 db.add(
                     KnowledgeGeneration(
                         name=generation,
                         project_id=project.project_id,
                         build_id=build_id,
-                        created_at=datetime.now(UTC).isoformat(),
+                        created_at=switched_at.isoformat(),
                     )
                 )
                 pointer = generation_pointer(db, project.project_id)
@@ -2621,7 +2624,8 @@ def run_build(build_id):
                 build.error = None
                 build.parse_failures = json.dumps(failures, ensure_ascii=False)
                 build.stale_overrides = json.dumps(stale_overrides, ensure_ascii=False)
-                build.finished_at = datetime.now(UTC).isoformat()
+                build.finished_at = switched_at.isoformat()
+                publish_auto_reviews(db, build, generation, switched_at, records)
                 # The published manifest and the events derived from it must
                 # commit together: a crash must not leave a succeeded build
                 # without its extraction/deprecation records.

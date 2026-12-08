@@ -14,9 +14,10 @@ from collections.abc import Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from urllib.parse import unquote
 
 import yaml
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -46,6 +47,7 @@ from .db import (
     DiscoveryPlanDecision,
     EntityHealthStatus,
     KnowledgeGap,
+    KnowledgeGeneration,
     MetadataOverride,
     Project,
     ProjectAudit,
@@ -53,6 +55,7 @@ from .db import (
     sessions,
 )
 from .evolution_gate import correction_retry_blocker
+from .knowledge_refs import entries_from_data
 from .knowledge_synthesizer import (
     LLMUnavailableError,
     OverrideKey,
@@ -72,7 +75,7 @@ from .project_api import (
     project_scope,
 )
 from .project_context import add_queued_build
-from .provenance import override_source
+from .provenance import ReviewState, override_source
 from .refs import bounded_ref
 from .semantic_overrides import (
     OVERRIDE_RELATIVE_PATH,
@@ -92,6 +95,8 @@ from .semantic_overrides import (
     migrate_legacy_metadata_overrides,
     normalize_override_document,
     normalize_structured_patch,
+    override_entry_path,
+    override_metric_ref,
     override_snapshot,
     run_l1_gate,
     strip_review_metadata,
@@ -100,7 +105,15 @@ from .semantic_overrides import (
     write_override_document_locked,
 )
 from .source_directory import git, relative, repository, safe
-from .source_freeze import CategoryFrozenError, guard_source_paths
+from .source_freeze import (
+    CategoryFreezeRecordError,
+    CategoryFrozenError,
+    category_for_path,
+    guard_source_paths,
+)
+from .source_freeze import (
+    _load_store as load_category_freezes,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -679,6 +692,427 @@ def _pure_ontology_addition(
     return has_addition
 
 
+@dataclass(frozen=True)
+class AutoApplyDecision:
+    row: int
+    action: Literal["auto", "manual", "needs_review", "reject"]
+    reason: str
+
+    def as_dict(self) -> dict:
+        return {"row": self.row, "action": self.action, "reason": self.reason}
+
+
+def decide_auto_apply(
+    *,
+    red_line: bool = False,
+    blocked: str | None = None,
+    addition: bool = False,
+    credibility: str | None = None,
+    machine_checked: bool = False,
+    assertions_preserved: bool = False,
+    behavior_unchanged: bool = False,
+    behavior_assessed: bool = False,
+    sql_rewrite: bool = False,
+    regression_passed: bool = False,
+) -> AutoApplyDecision:
+    if red_line:
+        return AutoApplyDecision(1, "reject", "red_line")
+    if blocked or credibility in {"stale", "conflicted"}:
+        return AutoApplyDecision(2, "needs_review", blocked or credibility)
+    if addition and machine_checked:
+        return AutoApplyDecision(3, "auto", "validated_addition")
+    if credibility == "inferred":
+        return AutoApplyDecision(4, "manual", "inferred_edit")
+    if credibility == "verified" and not sql_rewrite:
+        checked = machine_checked and assertions_preserved
+        if behavior_unchanged:
+            return AutoApplyDecision(
+                5, "auto" if checked else "manual", "unchanged_behavior"
+            )
+        return AutoApplyDecision(
+            6, "auto" if checked and behavior_assessed else "manual", "changed_behavior"
+        )
+    if sql_rewrite:
+        return AutoApplyDecision(
+            7,
+            "auto" if machine_checked and regression_passed else "manual",
+            "metric_regression",
+        )
+    return AutoApplyDecision(8, "manual", "no_auto_rule")
+
+
+def _override_keys(patch: Mapping | None) -> set[tuple[str, str]]:
+    return {
+        (section, key)
+        for section in ("concepts", "metrics", "relationships", "tables", "fields")
+        for key in (patch or {}).get(section, {})
+    }
+
+
+def _review_state(report: Mapping, now: datetime) -> ReviewState:
+    state = ReviewState.model_validate(report.get("auto_review", {}))
+    if state.review_deadline is not None and state.review_deadline <= now:
+        return ReviewState()
+    return state
+
+
+def _overlapping_auto_review(
+    db, project_id, patch, *, include_unpublished=False, excluding=None
+) -> bool:
+    keys = _override_keys(patch)
+    now = datetime.now(UTC)
+    if not keys:
+        return False
+    rows = db.query(CorrectionProposal).filter_by(
+        project_id=project_id, approval_tier="auto"
+    )
+    for row in rows.filter(
+        CorrectionProposal.status.in_(
+            ("pending", "applying", "auto_applied", "reverting", "reverted")
+        )
+    ):
+        if row.id == excluding or not keys.intersection(
+            _override_keys(json.loads(row.structured_patch or "{}"))
+        ):
+            continue
+        report = json.loads(row.gate_report or "{}")
+        if "auto_apply_decision" not in report:
+            continue
+        if (
+            include_unpublished
+            and row.status != "reverted"
+            and "auto_review" not in report
+        ):
+            return True
+        if _review_state(report, now).write_locked and any(
+            revision["generation"] and (revision["section"], revision["key"]) in keys
+            for revision in report.get("revisions", ())
+        ):
+            return True
+    return False
+
+
+def publish_auto_reviews(
+    db, build, generation: str, switched_at: datetime, records
+) -> None:
+    """Start review for revisions served by the snapshot that is switching in."""
+    published = {
+        item["id"]: item["rev"]
+        for record in records
+        if record.kind in {"concept", "metric_definition"}
+        for item in entries_from_data(record.data)
+        if item.get("rev")
+    }
+    rows = db.scalars(
+        select(CorrectionProposal)
+        .filter_by(project_id=build.project_id, approval_tier="auto")
+        .where(CorrectionProposal.status.in_(("auto_applied", "reverted")))
+    )
+    for row in rows:
+        report = json.loads(row.gate_report or "{}")
+        if "auto_apply_decision" not in report:
+            continue
+        revisions = report.get("revisions") or ()
+        observed = []
+        superseded = False
+        for revision in revisions:
+            entry_id = override_entry_path(revision["section"], revision["key"]).stem
+            if entry_id in published:
+                if published[entry_id] == revision["rev"]:
+                    observed.append(revision)
+                else:
+                    superseded = True
+        if row.status == "reverted":
+            if (
+                not observed
+                and "auto_review_generation" in report
+                and "rollback_generation" not in report
+            ):
+                report["auto_review"] = ReviewState().model_dump(mode="json")
+                report["rollback_generation"] = generation
+                row.gate_report = json.dumps(report, ensure_ascii=False)
+            continue
+        if "auto_review_generation" in report:
+            continue
+        if not observed:
+            if superseded:
+                report["auto_review"] = ReviewState().model_dump(mode="json")
+                row.gate_report = json.dumps(report, ensure_ascii=False)
+            continue
+        report["auto_review"] = ReviewState(
+            status="pending_review",
+            review_started_at=switched_at,
+            review_deadline=switched_at + timedelta(days=7),
+            write_locked=True,
+        ).model_dump(mode="json")
+        report["auto_review_generation"] = generation
+        for revision in observed:
+            revision["generation"] = generation
+        row.gate_report = json.dumps(report, ensure_ascii=False)
+
+
+def _proposal_categories(project_id: str, report: Mapping) -> set[str]:
+    evidence = report.get("evidence", {}).get("trigger_evidence", {})
+    refs = [evidence.get(key) for key in ("doc_ref", "chunk_ref", "document_ref")]
+    refs.extend(report.get("document_refs") or ())
+    categories = set(report.get("admission_categories") or ())
+    for ref in refs:
+        if not isinstance(ref, str) or not ref.startswith("document:"):
+            continue
+        path = unquote(ref.removeprefix("document:").split("#", 1)[0])
+        # References are relative to the project's Markdown root.
+        path = f"{markdown_root_for_project(project_id)}/{path}"
+        try:
+            category = category_for_path(project_id, path)
+        except ValueError:
+            continue
+        if category:
+            categories.add(category)
+    return categories
+
+
+def _read_admission_blockers(project, report: dict) -> None:
+    from .coverage import read_report
+
+    categories = _proposal_categories(project.project_id, report)
+    if not categories:
+        return
+    blockers = set(report.get("admission_blockers") or ())
+    try:
+        coverage = read_report(project, None)
+    except (KeyError, knowledge.StorageUnavailable, OSError, RuntimeError, ValueError):
+        blockers.add("coverage_unavailable")
+    else:
+        for category in categories:
+            health = coverage.categories.get(category)
+            if health is None:
+                blockers.add("coverage_unavailable")
+            else:
+                blockers.update(health.admission_blockers)
+                if health.health.drifted_sections:
+                    blockers.add("drifted_evidence")
+    report["admission_blockers"] = sorted(blockers)
+
+
+def _bind_candidate_assessment(project, patch, base, report: dict) -> None:
+    """Verify that the paired release report evaluated this metric patch."""
+    assessment = report.get("auto_apply_assessment")
+    if not isinstance(assessment, dict) or not patch or not patch.get("metrics"):
+        return
+    assessment = dict(assessment)
+    report["auto_apply_assessment"] = assessment
+    assessment.pop("candidate_regression_passed", None)
+    paired = assessment.get("paired_report")
+    if not isinstance(paired, dict):
+        return
+    release = paired.get("release_gate") or {}
+    evidence = paired.get("evidence") or {}
+    candidate = evidence.get("candidate_generation")
+    if (
+        release.get("passed") is not True
+        or release.get("source") != "candidate_double_read"
+        or release.get("blockers") != []
+        or evidence.get("baseline_generation") != project.generation
+        or not isinstance(candidate, str)
+        or not candidate
+        or candidate == project.generation
+        or (paired.get("metadata") or {}).get("project") != project.project_id
+    ):
+        return
+    root = project_context.candidate_generations_dir(project.project_id)
+    try:
+        source = safe(root, relative(f"{candidate}/source"))
+        candidate_doc, _ = load_overrides_file(source)
+        expected = merge_overrides_doc(base, patch)
+        for section, key in _override_keys(patch):
+            if strip_review_metadata(
+                candidate_doc[section][key]
+            ) != strip_review_metadata(expected[section][key]):
+                return
+    except (OSError, KeyError, ValueError):
+        return
+    assessment["candidate_generation"] = candidate
+    assessment["candidate_regression_passed"] = True
+
+
+def _auto_decision(db, project_id, kind, patch, base, published, schema, report):
+    keys = _override_keys(patch)
+    categories = _proposal_categories(project_id, report)
+    blocked = None
+    if report.get("admission_blockers"):
+        blocked = "admission_blockers"
+    if categories:
+        try:
+            freezes = load_category_freezes(db, project_id, operation="auto_apply")
+            if categories.intersection(freezes.categories):
+                blocked = "category_write_locked"
+        except CategoryFreezeRecordError:
+            blocked = "category_write_locked"
+    if (
+        not patch
+        or kind != "override"
+        or not keys
+        or any(section not in {"concepts", "metrics"} for section, _ in keys)
+    ):
+        return decide_auto_apply(blocked=blocked)
+    red_line = False
+    markdown_definition = False
+    addition = _ontology_patch(kind, patch) and _pure_ontology_addition(
+        patch, base, published, schema
+    )
+    verified = True
+    has_existing = False
+    inferred = False
+    assertions_preserved = True
+    behavior_unchanged = True
+    sql_rewrite = False
+    for section, key in keys:
+        entry = patch[section][key]
+        before = base.get(section, {}).get(key)
+        if section == "concepts" and published is not None:
+            before = {**published.get(key, {}), **(before or {})} or None
+        ref = f"concept:{key}" if section == "concepts" else override_metric_ref(key)
+        health = db.get(EntityHealthStatus, (project_id, ref))
+        if health is not None and health.status != "active":
+            blocked = "dependency_or_evidence"
+        if before is None:
+            verified = False
+            continue
+        has_existing = True
+        markdown_definition |= _markdown_origin(before)
+        state = before.get("state") or before.get("state_json") or {}
+        if isinstance(state, str):
+            state = json.loads(state)
+        credibility = state.get("credibility")
+        if credibility in {"stale", "conflicted"}:
+            blocked = credibility
+        if state.get("lifecycle") in {"suppressed", "retired"}:
+            blocked = "inactive_definition"
+        verified &= credibility == "verified" or before.get("verified_by_human") is True
+        inferred |= (
+            credibility == "inferred" or before.get("verified_by_human") is False
+        )
+        if section == "metrics":
+            sql_rewrite |= any(
+                field in entry and entry[field] != before.get(field)
+                for field in ("expression", "dialect")
+            )
+            # Metrics replace the complete entry. An omission can relax a
+            # constraint just as much as an explicit deletion.
+            red_line |= any(
+                any(
+                    item not in (entry.get(field) or ())
+                    for item in before.get(field) or ()
+                )
+                for field in ("filters", "constraints")
+            )
+            red_line |= any(
+                before.get(field) and before[field] != entry.get(field)
+                for field in (
+                    "instructions",
+                    "grain",
+                    "concept_ref",
+                    "table",
+                    "tables",
+                    "dependencies",
+                )
+            )
+        else:
+            assertions_preserved &= all(
+                field not in entry
+                or all(item in (entry[field] or ()) for item in before.get(field) or ())
+                for field in ("synonyms", "maps_to", "references", "assertions")
+            )
+        behavior_unchanged &= all(
+            field in {"description", "comment"} or value == before.get(field)
+            for field, value in strip_review_metadata(entry).items()
+        )
+
+    # Only server-produced assessment evidence is accepted here. Submission
+    # evidence and eval_candidate are user inputs and cannot waive these gates.
+    proof = report.get("auto_apply_assessment") or {}
+    generation = _published_generation(db, project_id)
+    proof_matches = (
+        isinstance(proof, dict)
+        and proof.get("definition_digest")
+        == _definition_digest(generation, "", patch, base)
+        and proof.get("patch_sha256")
+        == hashlib.sha256(
+            json.dumps(patch, sort_keys=True, ensure_ascii=False).encode()
+        ).hexdigest()
+    )
+    if markdown_definition:
+        return decide_auto_apply(red_line=red_line, blocked=blocked)
+    candidate = None
+    if proof_matches and isinstance(proof.get("candidate_generation"), str):
+        candidate = db.get(KnowledgeGeneration, proof["candidate_generation"])
+    return decide_auto_apply(
+        red_line=red_line,
+        blocked=blocked,
+        addition=addition and not inferred and not verified,
+        credibility="verified"
+        if has_existing and verified
+        else "inferred"
+        if inferred
+        else None,
+        machine_checked=bool(report.get("passed"))
+        and (
+            addition
+            or (
+                published is not None
+                and bool(patch.get("concepts"))
+                and behavior_unchanged
+            )
+            or (proof_matches and proof.get("machine_checked") is True)
+        ),
+        assertions_preserved=assertions_preserved,
+        behavior_unchanged=behavior_unchanged,
+        behavior_assessed=addition
+        or (proof_matches and proof.get("behavior_assessed") is True),
+        sql_rewrite=sql_rewrite,
+        regression_passed=(
+            proof_matches
+            and proof.get("candidate_regression_passed") is True
+            and proof.get("constraints_preserved") is True
+            and candidate is not None
+            and candidate.project_id == project_id
+            and candidate.build_id == 0
+            and candidate.name != generation
+        ),
+    )
+
+
+def _record_auto_decision(report, proposal_id, target, patch, decision):
+    report["auto_apply_decision"] = decision.as_dict()
+    candidate_id = f"proposal:{proposal_id}"
+    accepted = decision.action == "auto"
+    report["adjudications"] = [
+        Adjudication(
+            fact_ref=bounded_ref(ref),
+            attribute="$entry",
+            candidates=[Candidate(id=candidate_id, value=value)],
+            winners=[candidate_id] if accepted else [],
+            rejected_reasons={} if accepted else {candidate_id: decision.reason},
+            build_id=None,
+            stage="approval",
+        ).model_dump(mode="json")
+        for ref, value in (
+            [
+                (
+                    key
+                    if section in {"tables", "fields", "relationships"}
+                    else override_metric_ref(key)
+                    if section == "metrics"
+                    else f"concept:{key}",
+                    patch[section][key],
+                )
+                for section, key in sorted(_override_keys(patch))
+            ]
+            or [(target, None)]
+        )
+    ]
+
+
 def _ontology_route_enabled(db, project_id: str) -> bool:
     return not project_context.project_is_frozen(
         project_id, db
@@ -1138,6 +1572,12 @@ def propose_in_project(
             is_new_file=is_new_file,
         )
         if not gate_report.passed:
+            gate_report.checks.append(
+                {
+                    "name": "auto_apply_decision",
+                    **decide_auto_apply(red_line=True).as_dict(),
+                }
+            )
             rejected_parts.append((part_target, GateValidationError(gate_report)))
             continue
         gate_payload = _submission_gate_payload(
@@ -1210,9 +1650,7 @@ def propose_in_project(
                 rejected_parts.append(
                     (
                         part_target,
-                        ValueError(
-                            "Correction does not change model/overrides"
-                        ),
+                        ValueError("Correction does not change model/overrides"),
                     )
                 )
                 continue
@@ -1242,10 +1680,22 @@ def propose_in_project(
             "summary_reason": reason,
             "trigger_evidence": trigger_evidence,
         }
+        if part is not None and _ontology_origin_allowed(part_target, trigger_evidence):
+            part_report["document_refs"] = sorted(
+                {
+                    item["doc_ref"]
+                    for section, key in _override_keys(part)
+                    for item in part[section][key].get("evidence", ())
+                    if isinstance(item.get("doc_ref"), str)
+                }
+            )
+            _read_admission_blockers(project, part_report)
+            _bind_candidate_assessment(project, part, base_doc, part_report)
         parts.append((part_id, part_target, part, part_text, part_diff, part_report))
 
     auto_ids: list[str] = []
     created_ids: list[str] = []
+    review_conflicts: list[str] = []
     try:
         with sessions().begin() as db:
             db.execute(text("BEGIN IMMEDIATE"))
@@ -1263,11 +1713,64 @@ def propose_in_project(
                     return _already_enqueued(prior)
             author = _token_name(db, requester.id)
             for part_id, part_target, part, part_text, part_diff, part_report in parts:
+                decision = _auto_decision(
+                    db,
+                    project_id,
+                    resolved_kind,
+                    part,
+                    base_doc,
+                    published,
+                    schema,
+                    part_report,
+                )
+                if (
+                    decision.action == "auto"
+                    and _published_generation(db, project_id) != project.generation
+                ):
+                    decision = decide_auto_apply(blocked="generation_changed")
+                auto_allowed = (
+                    decision.action == "auto"
+                    and knowledge_gap_id is None
+                    and plan_id is None
+                    and _ontology_route_enabled(db, project_id)
+                    and _ontology_origin_allowed(part_target, trigger_evidence)
+                )
+                window_conflict = auto_allowed and _overlapping_auto_review(
+                    db, project_id, part, include_unpublished=True
+                )
+                if window_conflict:
+                    conflict_report = CorrectionProposal.gate_report
+                    safe_report = case(
+                        (func.json_valid(conflict_report), conflict_report), else_="{}"
+                    )
+                    prior = db.scalar(
+                        select(CorrectionProposal.id)
+                        .filter_by(
+                            project_id=project_id,
+                            owner_id=requester.id,
+                            target=part_target,
+                            status="needs_review",
+                        )
+                        .where(
+                            CorrectionProposal.structured_patch
+                            == json.dumps(part, ensure_ascii=False),
+                            func.json_extract(
+                                safe_report, "$.auto_apply_decision.reason"
+                            )
+                            == "review_window_conflict",
+                        )
+                        .order_by(CorrectionProposal.created_at.desc())
+                        .limit(1)
+                    )
+                    if prior is not None:
+                        review_conflicts.append(prior)
+                        continue
+                    decision = decide_auto_apply(blocked="review_window_conflict")
                 if part is not None and resolved_kind == "override":
                     blocker = correction_retry_blocker(
                         db, project_id, part, trigger_evidence
                     )
-                    if blocker is not None:
+                    if blocker is not None and not window_conflict:
                         rejected_parts.append(
                             (
                                 part_target,
@@ -1307,17 +1810,21 @@ def propose_in_project(
                         )
                         continue
                 batch_id = None
-                if (
-                    part is not None
-                    and _ontology_patch(resolved_kind, part)
-                    and knowledge_gap_id is None
-                    and plan_id is None
-                    and _ontology_route_enabled(db, project_id)
-                    and _pure_ontology_addition(part, base_doc, published, schema)
-                    and _within_ontology_quota(
+                if auto_allowed and not window_conflict:
+                    if not _within_ontology_quota(
                         db, project_id, source, trigger_evidence, len(part["concepts"])
+                    ):
+                        decision = AutoApplyDecision(
+                            decision.row, "manual", "batch_quota"
+                        )
+                elif decision.action == "auto":
+                    decision = AutoApplyDecision(
+                        decision.row, "manual", "approval_policy"
                     )
-                ):
+                _record_auto_decision(part_report, part_id, part_target, part, decision)
+                if window_conflict:
+                    review_conflicts.append(part_id)
+                if decision.action == "auto":
                     author = _validate_git_author(author)
                     batch_id = auto_build.reserve_correction_batch(
                         db, project_id, author
@@ -1349,7 +1856,9 @@ def propose_in_project(
                     original=original,
                     diff=part_diff,
                     reason=reason,
-                    status="pending",
+                    status="needs_review"
+                    if decision.action == "needs_review"
+                    else "pending",
                     approval_tier="auto" if batch_id else "manual",
                     batch_id=batch_id,
                     plan_id=plan_id,
@@ -1381,7 +1890,7 @@ def propose_in_project(
                 return existing
         raise
 
-    if not created_ids:
+    if not created_ids and not review_conflicts:
         if evolution_idempotent:
             existing = _enqueued_evolution_proposal(project_id, proposal_id)
             if existing is not None:
@@ -1389,6 +1898,18 @@ def propose_in_project(
         raise rejected_parts[0][1]
     for auto_id in auto_ids:
         _apply_auto_proposal(auto_id, author)
+    if review_conflicts:
+        raise HTTPException(
+            409,
+            detail={
+                "code": "review_window_conflict",
+                "proposal_ids": review_conflicts,
+                "other_proposal_ids": [
+                    item for item in created_ids if item not in review_conflicts
+                ],
+                "suggested_action": "manual_review",
+            },
+        )
     with sessions()() as db:
         view = ProposalView.model_validate(db.get(CorrectionProposal, created_ids[0]))
         result = _submission_result(db, view)
@@ -1632,6 +2153,18 @@ class ProposalView(BaseModel):
 
     @field_validator("gate_report")
     @classmethod
+    def _project_review_state(cls, value):
+        if value and "auto_review" in value:
+            return {
+                **value,
+                "auto_review": _review_state(value, datetime.now(UTC)).model_dump(
+                    mode="json"
+                ),
+            }
+        return value
+
+    @field_validator("gate_report")
+    @classmethod
     def _protect_metric_binding_impact(cls, value, info: ValidationInfo):
         if (
             value
@@ -1859,7 +2392,13 @@ def _pending(db, proposal_id, project_id=None):
     if row is None or (project_id is not None and row.project_id != project_id):
         raise HTTPException(404, "Proposal not found")
     if row.status != "pending":
-        raise HTTPException(409, "Proposal already reviewed")
+        report = json.loads(row.gate_report or "{}")
+        if (
+            row.status != "needs_review"
+            or report.get("auto_apply_decision", {}).get("action") != "needs_review"
+            or report["auto_apply_decision"]["reason"] == "stale_approval_snapshot"
+        ):
+            raise HTTPException(409, "Proposal already reviewed")
     return row
 
 
@@ -2264,8 +2803,17 @@ def _merged_gate_report_json(
                     "provenance",
                     "dtb_metric_baselines",
                     "discovery_evidence",
+                    "document_refs",
                     "routing",
                     "evidence",
+                    "adjudications",
+                    "admission_blockers",
+                    "admission_categories",
+                    "auto_apply_assessment",
+                    "auto_apply_decision",
+                    "auto_review",
+                    "auto_review_generation",
+                    "revisions",
                 ):
                     if preserved_key in existing:
                         payload[preserved_key] = existing[preserved_key]
@@ -2461,6 +3009,11 @@ def _needs_review(
     row.reviewer_name = None
     report = json.loads(row.gate_report or "{}")
     report["approval_conflict"] = reason
+    if report.get("auto_apply_decision", {}).get("action") == "auto":
+        previous = report["auto_apply_decision"]
+        report["auto_apply_decision"] = AutoApplyDecision(
+            previous["row"], "needs_review", "stale_approval_snapshot"
+        ).as_dict()
     db = object_session(row)
     build = current_build(db, row.project_id) if db is not None else None
     hashes = json.loads(build.entity_hashes or "{}") if build is not None else {}
@@ -2524,8 +3077,19 @@ def _apply_auto_proposal(proposal_id: str, author: str) -> None:
             db.execute(text("BEGIN IMMEDIATE"))
             row = db.get(CorrectionProposal, proposal_id)
             if row is not None and row.status == "pending":
+                patch = json.loads(row.structured_patch or "{}")
+                report = json.loads(row.gate_report or "{}")
+                decision = AutoApplyDecision(
+                    report.get("auto_apply_decision", {}).get("row", 8),
+                    "needs_review",
+                    "automatic_write_failed",
+                )
+                row.status = "needs_review"
                 row.approval_tier = "manual"
                 row.batch_id = None
+                report.pop("revisions", None)
+                _record_auto_decision(report, row.id, row.target, patch, decision)
+                row.gate_report = json.dumps(report, ensure_ascii=False)
         logger.info("Automatic correction %s requires review: %s", proposal_id, exc)
 
 
@@ -2763,7 +3327,8 @@ def _apply_proposal(
                 or row.batch_id is None
                 or row.knowledge_gap_id is not None
                 or not _ontology_route_enabled(db, row_project_id)
-                or not _ontology_patch(row_kind, effective_structured)
+                or row_kind != "override"
+                or not effective_structured
                 or not _ontology_origin_allowed(
                     row_target, proposal_suppression.trigger_evidence(row.gate_report)
                 )
@@ -2788,6 +3353,8 @@ def _apply_proposal(
     attempted_write = False
     written_override = None
     try:
+        if auto_apply:
+            _read_admission_blockers(project, submission_gate)
         published = _published_concepts(row_project_id) if auto_apply else None
         schema = None
         if auto_apply and src_dir and effective_structured is not None:
@@ -2823,16 +3390,13 @@ def _apply_proposal(
                 new_content = effective_patch
             else:
                 assert base_doc is not None
-                if auto_apply and not _pure_ontology_addition(
-                    effective_structured, base_doc, published, schema
-                ):
-                    raise ValueError("The effective ontology now requires human review")
                 reviewed_patch = bind_override_review(
                     effective_structured,
                     root,
                     row_project_id,
                     origin=definition_origin,
-                    verified=not auto_apply,
+                    verified=not auto_apply
+                    or (submission_gate.get("auto_apply_decision", {}).get("row") == 5),
                     schema=relationship_schema,
                 )
                 merged_doc = merge_overrides_doc(base_doc, reviewed_patch)
@@ -2897,8 +3461,55 @@ def _apply_proposal(
                     return _needs_review(
                         row, _REVIEW_CONFLICT, effective_structured, definition_origin
                     )
-                if auto_apply and not _ontology_route_enabled(db, row_project_id):
-                    raise ValueError("Project no longer allows automatic correction")
+                if auto_apply:
+                    report = json.loads(row.gate_report or "{}")
+                    if "admission_blockers" in submission_gate:
+                        report["admission_blockers"] = submission_gate[
+                            "admission_blockers"
+                        ]
+                    decision = _auto_decision(
+                        db,
+                        row_project_id,
+                        row_kind,
+                        effective_structured,
+                        base_doc,
+                        published,
+                        schema,
+                        report,
+                    )
+                    if not _ontology_route_enabled(db, row_project_id):
+                        decision = AutoApplyDecision(
+                            decision.row, "needs_review", "approval_policy"
+                        )
+                    if decision.action == "auto" and _overlapping_auto_review(
+                        db,
+                        row_project_id,
+                        effective_structured,
+                        include_unpublished=True,
+                        excluding=row.id,
+                    ):
+                        decision = decide_auto_apply(blocked="review_window_conflict")
+                    if decision.action != "auto" or decision.row != submission_gate.get(
+                        "auto_apply_decision", {}
+                    ).get("row"):
+                        if decision.action == "auto":
+                            decision = AutoApplyDecision(
+                                decision.row, "needs_review", "stale_approval_snapshot"
+                            )
+                        _needs_review(
+                            row,
+                            decision.reason,
+                            effective_structured,
+                            definition_origin,
+                        )
+                        report = json.loads(row.gate_report)
+                        report["auto_apply_decision"] = decision.as_dict()
+                        row.gate_report = json.dumps(report, ensure_ascii=False)
+                        return ProposalView.model_validate(row)
+                    _record_auto_decision(
+                        report, row.id, row.target, effective_structured, decision
+                    )
+                    row.gate_report = json.dumps(report, ensure_ascii=False)
                 if base_doc is not None and (
                     new_content == before_content
                     or (
@@ -2907,9 +3518,7 @@ def _apply_proposal(
                         == base_doc
                     )
                 ):
-                    raise ValueError(
-                        "Correction does not change model/overrides"
-                    )
+                    raise ValueError("Correction does not change model/overrides")
                 row.original = before_content
                 row.patch = new_content
                 if effective_structured is not None:
@@ -2939,9 +3548,17 @@ def _apply_proposal(
                         replace=False,
                     )
                     if not written_override:
-                        raise ValueError(
-                            "Correction does not change model/overrides"
-                        )
+                        raise ValueError("Correction does not change model/overrides")
+                    report = json.loads(row.gate_report)
+                    report["revisions"] = [
+                        {
+                            "section": revision.data["section"],
+                            "key": revision.data["key"],
+                            **revision.metadata,
+                        }
+                        for _, revision in written_override
+                    ]
+                    row.gate_report = json.dumps(report, ensure_ascii=False)
                 else:
                     _write_journal(
                         root,
@@ -3238,8 +3855,20 @@ def _json_override_value(value: Any) -> Any:
     return copy.deepcopy(value)
 
 
-def _metric_concept_references(project_id: str, concept_refs: set[str]) -> list[str]:
-    if not concept_refs:
+class RollbackDependencies(ValueError):
+    def __init__(self, references: list[str]):
+        self.references = references
+        super().__init__(
+            "当前有效代仍有指标引用，须转人工处理："
+            + "、".join(references)
+            + "；请先解除引用后重试"
+        )
+
+
+def _metric_concept_references(
+    project_id: str, refs: set[str], *, generation: str | None = None
+) -> list[str]:
+    if not refs:
         return []
     values = _settings(project_id)
     project = project_context.from_values(values, project_id)
@@ -3256,7 +3885,7 @@ def _metric_concept_references(project_id: str, concept_refs: set[str]) -> list[
             RETURN DISTINCT m.ref AS ref
             ORDER BY ref
             """,
-            {"generation": project.generation, "refs": sorted(concept_refs)},
+            {"generation": generation or project.generation, "refs": sorted(refs)},
         )
     except (
         KeyError,
@@ -3266,7 +3895,7 @@ def _metric_concept_references(project_id: str, concept_refs: set[str]) -> list[
         OSError,
     ) as exc:
         raise ValueError(
-            "无法读取当前有效代中的指标引用，暂不能删除概念，请稍后重试"
+            "无法读取当前有效代中的指标引用，暂不能删除概念或自动回滚，请稍后重试"
         ) from exc
     return sorted({str(row["ref"]) for row in rows if row.get("ref")})
 
@@ -3289,6 +3918,7 @@ def _build_structured_revert_plan(
     applied: str,
     source_path: str,
     commit_sha: str,
+    auto_applied: bool = False,
 ) -> dict[str, Any]:
     try:
         patch = normalize_structured_patch(json.loads(structured_patch))
@@ -3334,18 +3964,16 @@ def _build_structured_revert_plan(
             + " 已被后续提案修改，请管理员手工处理"
         )
 
-    delete_concepts = {
-        f"concept:{key}"
+    affected_refs = {
+        f"concept:{key}" if section == "concepts" else override_metric_ref(key)
         for section, key, before, _after in changed_keys
-        if section == "concepts" and before is _MISSING_OVERRIDE_KEY
+        if (section == "concepts" and before is _MISSING_OVERRIDE_KEY)
+        or (auto_applied and section in {"concepts", "metrics"})
     }
-    references = _metric_concept_references(project_id, delete_concepts)
-    if references:
-        raise ValueError(
-            "概念仍被当前有效代指标引用，不能删除："
-            + "、".join(references)
-            + "；请先解除引用后重试"
-        )
+    if not auto_applied:
+        references = _metric_concept_references(project_id, affected_refs)
+        if references:
+            raise RollbackDependencies(references)
 
     reverse_doc = copy.deepcopy(current_doc)
     for section, key, before, _after in changed_keys:
@@ -3355,8 +3983,12 @@ def _build_structured_revert_plan(
         else:
             entries[key] = copy.deepcopy(before)
     after_content = dump_overrides_yaml(reverse_doc)
-    delete_file = (not is_override) and not original.strip() and not any(
-        reverse_doc[section] for section in reverse_doc if section != "version"
+    delete_file = (
+        (not is_override)
+        and not original.strip()
+        and not any(
+            reverse_doc[section] for section in reverse_doc if section != "version"
+        )
     )
     return {
         "mode": "structured",
@@ -3406,6 +4038,10 @@ def _finalize_revert(
         row.revert_commit_sha = revert_sha
         row.reverted_at = datetime.now(UTC)
         row.auto_applied = False
+        report = json.loads(row.gate_report or "{}")
+        if "rollback_review" in report:
+            report.pop("rollback_review")
+            row.gate_report = json.dumps(report, ensure_ascii=False)
         proposal_suppression.write_revert_entry(
             db,
             proposal_id,
@@ -3558,8 +4194,7 @@ def _recover_git_reverting_row(snap: _RevertingSnapshot) -> None:
             if not source_path:
                 raise ValueError("Structured revert journal has no target file")
             if journal and (
-                journal.get("override") is True
-                or source_path == OVERRIDE_RELATIVE_PATH
+                journal.get("override") is True or source_path == OVERRIDE_RELATIVE_PATH
             ):
                 current = override_snapshot(root)
                 if current == str(journal.get("before_content") or ""):
@@ -3646,9 +4281,25 @@ def revert(
             and (row.target_kind == "override" or source_path == OVERRIDE_RELATIVE_PATH)
         )
         row.status = "reverting"
+        rollback_generation = (
+            _published_generation(db, project_id)
+            if structured_revert and prior_status == "auto_applied"
+            else None
+        )
 
     attempted_revert = False
     try:
+        if rollback_generation is not None:
+            refs = {
+                f"concept:{key}" if section == "concepts" else override_metric_ref(key)
+                for section, key in _override_keys(json.loads(structured_patch))
+                if section in {"concepts", "metrics"}
+            }
+            references = _metric_concept_references(
+                project_id, refs, generation=rollback_generation
+            )
+            if references:
+                raise RollbackDependencies(references)
         with repository(source_dir) as root:
             if git(root, "diff", "--cached", "--name-only"):
                 raise HTTPException(409, "Source repository has staged changes")
@@ -3672,7 +4323,12 @@ def revert(
                     applied=applied_snapshot,
                     source_path=source_path,
                     commit_sha=commit_sha,
+                    auto_applied=prior_status == "auto_applied",
                 )
+                if rollback_generation is not None:
+                    with sessions()() as db:
+                        if _published_generation(db, project_id) != rollback_generation:
+                            raise HTTPException(409, "发布代已切换，请重新检查回滚依赖")
                 _write_revert_journal(
                     root,
                     proposal_id,
@@ -3763,6 +4419,19 @@ def revert(
                     raise HTTPException(409, f"Git revert failed: {exc}") from exc
                 revert_sha = git(root, "rev-parse", "HEAD").decode().strip()
                 return _finalize_revert(proposal_id, revert_sha, actor_name)
+    except RollbackDependencies as exc:
+        with sessions().begin() as db:
+            row = db.get(CorrectionProposal, proposal_id)
+            if row is not None and row.status == "reverting":
+                row.status = prior_status
+                report = json.loads(row.gate_report or "{}")
+                report["rollback_review"] = {
+                    "action": "needs_review",
+                    "reason": "reverse_dependencies",
+                    "dependencies": exc.references,
+                }
+                row.gate_report = json.dumps(report, ensure_ascii=False)
+        raise HTTPException(409, str(exc)) from None
     except (HTTPException, CategoryFrozenError):
         if not attempted_revert:
             _restore_reverting_row(proposal_id, prior_status)

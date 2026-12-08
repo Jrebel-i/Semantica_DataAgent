@@ -319,3 +319,21 @@ def test_suppression_marker_preserves_unparseable_gate_report(rollback_env):
         gate = json.loads(row.gate_report)
         assert gate["_unparsed_gate_report"] == "{"
         assert gate["proposal_suppression"]["mode"] == "structured"
+
+
+def test_reverse_dependencies_record_manual_rollback(rollback_env, monkeypatch):
+    _, requester, client = rollback_env
+    created = propose_concept(requester, "refund_dependent", entry={"name": "退款约束"})
+    monkeypatch.setattr(
+        knowledge, "execute", lambda *args: [{"ref": "metric:refund_amount"}]
+    )
+    blocked = revert(client, created["id"])
+    assert blocked.status_code == 409
+    with sessions()() as db:
+        row = db.get(CorrectionProposal, created["id"])
+        assert row.status == "auto_applied"
+        assert json.loads(row.gate_report)["rollback_review"] == {
+            "action": "needs_review",
+            "reason": "reverse_dependencies",
+            "dependencies": ["metric:refund_amount"],
+        }
