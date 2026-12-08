@@ -32,6 +32,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import cached_property
 from pathlib import Path
+from types import EllipsisType
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
 from cryptography.fernet import Fernet
@@ -851,9 +852,18 @@ def bind_evaluation_read(project_id: str, generation: str | None = None):
         _evaluation_project.reset(token)
 
 
-def read_generation(project_id: str, pointer: str | None) -> str | None:
+def read_generation(
+    project_id: str, pointer: str | None | EllipsisType = ...
+) -> str | None:
+    """Use the bound generation or the project's serving pointer."""
     bound = bound_generation(project_id)
-    return bound if bound is not None else pointer
+    if bound is not None:
+        return bound
+    if pointer is ...:
+        with sessions()() as db:
+            serving = generation_pointer(db, project_id)
+            return serving.generation if serving else None
+    return pointer
 
 
 def bound_generation(project_id: str) -> str | None:

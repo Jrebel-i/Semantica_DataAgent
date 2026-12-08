@@ -16,6 +16,7 @@ from sqlglot.optimizer.scope import ScopeType, traverse_scope
 
 from . import knowledge, project_context
 from .db import Build, sessions
+from .migration_category_state import NoReadableGeneration, read_policy
 from .relationship_identity import relationship_ref
 from .relationships import is_effective_relationship
 from .table_catalog import resolve_table, table_lookup
@@ -140,10 +141,10 @@ def load_snapshot(project_id: str | None = None):
         else knowledge.settings(project_id)
     )
     project = project_context.from_values(values)
-    if not project_context.generation_is_readable(
-        project.project_id, project.generation
-    ):
-        return Snapshot(tables=[], edges=[], documents=[])
+    generation = read_policy(project, category=None).generation
+    if generation is None:
+        raise NoReadableGeneration()
+    values = project_context.with_generation(values, generation)
     version = _build_version(project.project_id)
     key = (
         os.environ["DATAAGENT_DB_PATH"],
@@ -151,7 +152,7 @@ def load_snapshot(project_id: str | None = None):
         values["neo4j_user"],
         values["neo4j_password"],
         project.project_id,
-        project.generation,
+        generation,
         version,
     )
     if (
@@ -161,7 +162,9 @@ def load_snapshot(project_id: str | None = None):
     ):
         return _snapshot_cache[1]
     store = knowledge.read_graph(values)
-    params = {"generation": project.generation}
+    if isinstance(store, knowledge._EmptyGraph):
+        raise NoReadableGeneration()
+    params = {"generation": generation}
     tables = knowledge.execute(
         store,
         """MATCH (t:SDATable {generation:$generation}) OPTIONAL MATCH (t)-[:HAS_FIELD]->(f:SDAField {generation:$generation}) RETURN properties(t) AS table, collect(properties(f)) AS fields""",
