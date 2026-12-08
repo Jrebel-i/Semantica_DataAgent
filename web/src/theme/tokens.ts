@@ -61,3 +61,36 @@ export const antThemeConfig: ThemeConfig = {
     Tabs: { itemSelectedColor: palette.primary, inkBarColor: palette.primary },
   },
 };
+
+export const darkAntThemeConfig: ThemeConfig = {
+  algorithm: antdTheme.darkAlgorithm,
+  token: {
+    colorPrimary: "#A9BCFF",
+    colorInfo: "#A9BCFF",
+    colorLink: "#A9BCFF",
+    colorText: "#EDF1F8",
+    colorTextSecondary: "#A9B5C6",
+    colorTextTertiary: "#A9B5C6",
+    colorBorder: "#394557",
+    colorBorderSecondary: "#394557",
+    colorBgBase: "#151B24",
+    colorBgLayout: "#151B24",
+    colorBgContainer: "#202733",
+    colorBgElevated: "#202733",
+    borderRadius: 10,
+    controlHeight: 38,
+    fontFamily: FONT_SANS_STACK,
+    fontFamilyCode: FONT_MONO_STACK,
+    fontSize: 14,
+  },
+  components: {
+    Button: { primaryShadow: "none" },
+    Table: {
+      cellPaddingBlock: 8,
+      headerBg: "#262F3C",
+      headerColor: "#A9B5C6",
+      borderColor: "#394557",
+    },
+    Tabs: { itemSelectedColor: "#A9BCFF", inkBarColor: "#A9BCFF" },
+  },
+};

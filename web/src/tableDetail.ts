@@ -39,6 +39,7 @@ export function loadTableDetail(
   name: string,
   project?: string,
   catalog?: string,
+  generation?: string,
 ): Promise<TableDetail> {
   const key = JSON.stringify([
     token,
@@ -46,6 +47,7 @@ export function loadTableDetail(
     name,
     project ?? "",
     catalog ?? null,
+    generation ?? "",
   ]);
   const cached = detailCache.get(key);
   if (cached) return cached;

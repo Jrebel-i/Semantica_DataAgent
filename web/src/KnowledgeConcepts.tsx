@@ -46,6 +46,8 @@ function grainText(
 const CONCEPT_PAGE_SIZE = 200;
 const SHOWN_SYNONYMS = 3;
 
+class ConceptPermissionError extends Error {}
+
 async function fetchConcepts<T>(
   path: string,
   params: URLSearchParams,
@@ -56,6 +58,7 @@ async function fetchConcepts<T>(
     headers: { Authorization: `Bearer ${token}` },
     signal,
   });
+  if (response.status === 403) throw new ConceptPermissionError();
   if (!response.ok) throw new Error(`concept request: ${response.status}`);
   return response.json() as Promise<T>;
 }
@@ -71,6 +74,7 @@ export function useKnowledgeConcepts(
     (ConceptList & { project: string; needle: string; page: number }) | null
   >(null);
   const [loading, setLoading] = useState(false);
+  const [forbidden, setForbidden] = useState(false);
   const [failedPage, setFailedPage] = useState<number | null>(null);
   const current =
     enabled && listing?.project === project && listing.needle === needle
@@ -87,6 +91,7 @@ export function useKnowledgeConcepts(
       if (needle) params.set("name", needle);
       setLoading(true);
       setFailedPage(null);
+      setForbidden(false);
       try {
         const result = await fetchConcepts<ConceptList>(
           "",
@@ -114,8 +119,13 @@ export function useKnowledgeConcepts(
                   ).values(),
                 ],
         }));
-      } catch {
-        if (!signal.aborted) setFailedPage(page);
+      } catch (error) {
+        if (signal.aborted) return;
+        if (page === 1 && error instanceof ConceptPermissionError) {
+          setForbidden(true);
+        } else {
+          setFailedPage(page);
+        }
       } finally {
         if (!signal.aborted) setLoading(false);
       }
@@ -125,6 +135,7 @@ export function useKnowledgeConcepts(
 
   useEffect(() => {
     setListing(null);
+    setForbidden(false);
     setFailedPage(null);
     setLoading(false);
     if (!enabled) return;
@@ -154,6 +165,7 @@ export function useKnowledgeConcepts(
       ? Math.max(0, current.total - current.page * CONCEPT_PAGE_SIZE)
       : 0,
     loading,
+    forbidden,
     firstPageFailed: failedPage === 1,
     moreFailed: failedPage !== null && failedPage > 1,
     retryFirstPage,
@@ -235,8 +247,10 @@ export function KnowledgeConceptDetail({
   tables,
   onSelectTable,
   onOpenDocument,
+  onOpenMetric,
   onProposeCorrection,
   messages: t,
+  readOnly = false,
 }: {
   conceptRef: string;
   token: string;
@@ -244,8 +258,10 @@ export function KnowledgeConceptDetail({
   tables: TableSummary[];
   onSelectTable: (table: TableSummary, field?: string) => void;
   onOpenDocument: (ref: string) => void;
+  onOpenMetric?: (ref: string) => void;
   onProposeCorrection: (ref: string, name: string) => void;
   messages: Messages;
+  readOnly?: boolean;
 }) {
   const [detail, setDetail] = useState<ConceptDetail | null | undefined>();
   const [allSynonyms, setAllSynonyms] = useState(false);
@@ -290,9 +306,13 @@ export function KnowledgeConceptDetail({
         </div>
         <div>
           <Tag>{conceptSourceText(detail.source, t)}</Tag>
-          <Button onClick={() => onProposeCorrection(detail.ref, detail.name)}>
-            {t.proposeCorrection}
-          </Button>
+          {!readOnly && (
+            <Button
+              onClick={() => onProposeCorrection(detail.ref, detail.name)}
+            >
+              {t.proposeCorrection}
+            </Button>
+          )}
         </div>
       </header>
       {synonyms.length > 0 && (
@@ -369,7 +389,17 @@ export function KnowledgeConceptDetail({
           <ul className="concept-items">
             {detail.metrics.map((metric) => (
               <li key={metric.ref}>
-                <strong>{metric.name}</strong>
+                {onOpenMetric ? (
+                  <button
+                    className="concept-mapping-link"
+                    type="button"
+                    onClick={() => onOpenMetric(metric.ref)}
+                  >
+                    {metric.name}
+                  </button>
+                ) : (
+                  <strong>{metric.name}</strong>
+                )}
                 <dl className="concept-metric-details">
                   <dt>{t.conceptExpression}</dt>
                   <dd>

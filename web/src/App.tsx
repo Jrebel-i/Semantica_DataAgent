@@ -1,40 +1,14 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import {
-  Alert,
-  Button,
-  ConfigProvider,
-  Space,
-  Table,
-  Tag,
-  Typography,
-  theme as antdTheme,
-} from "antd";
-import { CorrectionsPage, type DestinationFilter } from "./CorrectionsPage";
-import { DiscoveryPage } from "./DiscoveryPage";
-import { EvaluationsPage } from "./EvaluationsPage";
-import { EvolutionPage } from "./EvolutionPage";
-import { HistoricalTicketsPage } from "./HistoricalTicketsPage";
-import { BuildPage } from "./BuildPage";
+import { useCallback, useEffect, useState } from "react";
+import { Alert, Button, Space, Typography } from "antd";
+import type { DestinationFilter } from "./CorrectionsPage";
 import { getMessages, type Language, type Messages } from "./i18n";
 import { ChatPage } from "./ChatPage";
-import { KnowledgePage } from "./KnowledgePage";
-import { isKnowledgeDetailRef } from "./paths";
-import { SearchPage } from "./SearchPage";
 import { LanguageSwitcher } from "./LanguageSwitcher";
-import { PluginsPage } from "./PluginsPage";
-import { SourcePage } from "./SourcePage";
 import { Login } from "./Login";
-import { StatusPage, type Health } from "./StatusPage";
-import { UsersPage } from "./UsersPage";
-import { ProjectsPage } from "./ProjectsPage";
-import { PersonalSettingsPage } from "./PersonalSettingsPage";
-import { McpAccessPage } from "./McpAccessPage";
-import { AgentProfilesPage } from "./AgentSettings";
-import { AgentRunnersPage } from "./AgentRunnersPage";
-import { ProviderSettingsPage } from "./chat/ProviderSettings";
+import type { Health } from "./StatusPage";
 import { SharedConversationPage } from "./chat/SharedConversationPage";
-import { PlatformSettings } from "./PlatformSettings";
-import { SkillsPage } from "./SkillsPage";
+import { isKnowledgeDetailRef } from "./paths";
+import { ThemeProvider } from "./theme";
 import {
   PROJECT_CHANGE_EVENT,
   ProjectSelector,
@@ -44,91 +18,35 @@ import {
 } from "./ProjectSelector";
 import type { components } from "./api";
 import type { ConceptQuestionDraft } from "./chat/types";
+import { AppContent } from "./app/AppContent";
 import {
+  conversationIdFromPath,
+  formatGenerationTime,
+  pathMatches,
+  shareIdFromPath,
+  useMediaMatches,
+} from "./app/helpers";
+import { isFillRoute, refFromRoute, routeForPath } from "./app/routes";
+import { SideNavigation } from "./app/SideNavigation";
+import type {
+  PrimaryGroupId,
+  RailItem,
+  SubNavItem,
+  SubNavGroup,
+  ThemeMode,
+} from "./app/types";
+import {
+  ApartmentOutlined,
   CommentOutlined,
   DatabaseOutlined,
+  FileTextOutlined,
   FolderOpenOutlined,
-  LogoutOutlined,
+  InboxOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
+  MergeCellsOutlined,
   SettingOutlined,
-  SyncOutlined,
-  UserOutlined,
 } from "@ant-design/icons";
-
-type PrimaryGroupId = "chat" | "knowledge" | "data" | "projects" | "settings";
-type ThemeMode = "system" | "light" | "dark";
-
-interface SubNavItem {
-  path: string;
-  label: string;
-  matchPaths?: string[];
-}
-
-interface SubNavGroup {
-  title?: string;
-  items: SubNavItem[];
-}
-
-function formatGenerationTime(value: string | null | undefined) {
-  if (!value) return "";
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return "";
-  const pad = (part: number) => String(part).padStart(2, "0");
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours(),
-  )}:${pad(date.getMinutes())}`;
-}
-
-function conversationIdFromPath(pathname: string) {
-  if (!pathname.startsWith("/chat/")) return "";
-  const encoded = pathname.slice("/chat/".length).replace(/\/+$/, "");
-  if (!encoded) return "";
-  try {
-    return decodeURIComponent(encoded);
-  } catch {
-    return encoded;
-  }
-}
-
-function shareIdFromPath(pathname: string) {
-  if (!pathname.startsWith("/share/")) return "";
-  const raw = pathname.slice("/share/".length).replace(/\/+$/, "");
-  if (!raw || raw.includes("/")) return "";
-  try {
-    return decodeURIComponent(raw);
-  } catch {
-    return raw;
-  }
-}
-
-function matchMediaQuery(query: string): MediaQueryList | null {
-  try {
-    return window.matchMedia(query);
-  } catch {
-    return null;
-  }
-}
-
-function useMediaMatches(queryText: string) {
-  const [matches, setMatches] = useState(
-    () => matchMediaQuery(queryText)?.matches ?? false,
-  );
-  useEffect(() => {
-    const query = matchMediaQuery(queryText);
-    if (!query) return;
-    const onChange = (event: MediaQueryListEvent) => setMatches(event.matches);
-    setMatches(query.matches);
-    if (query.addEventListener) query.addEventListener("change", onChange);
-    else query.addListener(onChange);
-    return () => {
-      if (query.removeEventListener)
-        query.removeEventListener("change", onChange);
-      else query.removeListener(onChange);
-    };
-  }, [queryText]);
-  return matches;
-}
 
 export function App() {
   const [lang, setLang] = useState<Language>(() =>
@@ -210,13 +128,13 @@ export function App() {
   const [personalOpen, setPersonalOpen] = useState(false);
   const [path, setPath] = useState(window.location.pathname);
   const [chatHash, setChatHash] = useState(window.location.hash);
-  const [knowledgeQuery, setKnowledgeQuery] = useState(() =>
-    path === "/knowledge" ? window.location.search : "",
-  );
+  const [routeQuery, setRouteQuery] = useState(() => window.location.search);
   const shareId = shareIdFromPath(path);
   const [pendingConceptQuestion, setPendingConceptQuestion] =
     useState<ConceptQuestionDraft | null>(null);
   const [globalProject, setGlobalProject] = useState(storedProject);
+  const activeProject =
+    new URLSearchParams(routeQuery).get("project") || globalProject;
   const [correctionProposalId, setCorrectionProposalId] = useState<
     string | null
   >(null);
@@ -225,6 +143,7 @@ export function App() {
   const [error, setError] = useState("");
   const [health, setHealth] = useState<Health | null>(null);
   const [generation, setGeneration] = useState<{
+    project: string;
     name: string;
     createdAt: string | null;
   } | null>(null);
@@ -359,11 +278,17 @@ export function App() {
       const { pathname, search, hash } = window.location;
       setPath(pathname);
       setChatHash(hash);
-      setKnowledgeQuery(pathname === "/knowledge" ? search : "");
+      setRouteQuery(search);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+
+  useEffect(() => {
+    const linkedProject = new URLSearchParams(routeQuery).get("project");
+    if (linkedProject && linkedProject !== globalProject)
+      setGlobalProject(linkedProject);
+  }, [globalProject, routeQuery]);
 
   const refresh = useCallback(async () => {
     try {
@@ -380,7 +305,12 @@ export function App() {
     if (loggedIn && !shareId) {
       void refresh();
       const headers = { Authorization: `Bearer ${token}` };
-      void fetch("/api/v1/generations", { headers })
+      const controller = new AbortController();
+      const generationUrl =
+        activeProject === "default"
+          ? "/api/v1/generations"
+          : `/api/v1/generations?${new URLSearchParams({ project: activeProject })}`;
+      void fetch(generationUrl, { headers, signal: controller.signal })
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then(
           (data: {
@@ -390,23 +320,31 @@ export function App() {
               created_at?: string | null;
             }[];
           }) => {
+            if (controller.signal.aborted) return;
             const current = data.generations.find((row) => row.current);
             setGeneration(
               current
-                ? { name: current.name, createdAt: current.created_at ?? null }
+                ? {
+                    project: activeProject,
+                    name: current.name,
+                    createdAt: current.created_at ?? null,
+                  }
                 : null,
             );
           },
         )
-        .catch(() => setGeneration(null));
+        .catch(() => {
+          if (!controller.signal.aborted) setGeneration(null);
+        });
       void fetch("/api/v1/me/dtb-token", { headers })
         .then((r) => (r.ok ? r.json() : Promise.reject()))
         .then((data: { configured: boolean }) =>
           setDtbConfigured(data.configured),
         )
         .catch(() => setDtbConfigured(null));
+      return () => controller.abort();
     }
-  }, [loggedIn, refresh, token, path, shareId]);
+  }, [activeProject, loggedIn, refresh, token, path, shareId]);
 
   const changeLanguage = () => {
     const next = lang === "zh" ? "en" : "zh";
@@ -461,10 +399,71 @@ export function App() {
     history.pushState(null, "", next);
     setPath(nextPath || "/");
     setChatHash("");
-    setKnowledgeQuery(nextPath === "/knowledge" ? (nextQuery ?? "") : "");
+    setRouteQuery(nextQuery ?? "");
     setDrawerOpen(false);
     setPersonalOpen(false);
   };
+
+  const changeGlobalProject = (next: string) => {
+    setGlobalProject(next);
+    const params = new URLSearchParams(routeQuery);
+    const zone = routeForPath(path).zone;
+    const details =
+      zone === "model" || zone === "documents" || zone === "datasource";
+    const nextPath =
+      details && path.startsWith(`/${zone}/`) ? `/${zone}` : path;
+    for (const key of ["project", "ref", "rev", "catalog", "field"]) {
+      params.delete(key);
+    }
+    if (zone === "model") params.delete("from");
+    const query = params.toString();
+    const destination = query ? `${nextPath}?${query}` : nextPath;
+    history.replaceState(null, "", destination);
+    setPath(nextPath);
+    setRouteQuery(query ? `?${query}` : "");
+  };
+
+  useEffect(() => {
+    let chordAt = 0;
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.isContentEditable
+      )
+        return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.key === "/") {
+        const search =
+          document.querySelector<HTMLInputElement>("[data-zone-search]");
+        if (search) {
+          event.preventDefault();
+          search.focus();
+        }
+        return;
+      }
+      if (event.key.toLowerCase() === "g") {
+        chordAt = Date.now();
+        return;
+      }
+      if (Date.now() - chordAt > 900) return;
+      const isDocumentProject =
+        projects.find((row) => row.id === globalProject)?.type === "document";
+      const zones: Record<string, [string, boolean]> = {
+        "1": ["/model", isDocumentProject],
+        "2": ["/documents", false],
+        "3": ["/datasource", isDocumentProject],
+      };
+      const destination = zones[event.key];
+      if (!destination || destination[1]) return;
+      event.preventDefault();
+      chordAt = 0;
+      navigate(destination[0]);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [globalProject, path, projects]);
 
   const navigateToKnowledge = (
     ref?: string,
@@ -478,11 +477,16 @@ export function App() {
       params.set("conversation_id", origin.conversationId);
       params.set("turn_id", String(origin.turnId));
     }
-    navigate(params.size ? `/knowledge?${params}` : "/knowledge");
+    navigate(params.size ? `/effective?${params}` : "/effective");
   };
-  const knowledgeParams = new URLSearchParams(knowledgeQuery);
-  const knowledgeRef = knowledgeParams.get("ref") ?? "";
-  const knowledgeProject = knowledgeParams.get("project") ?? undefined;
+  const knowledgeParams = new URLSearchParams(routeQuery);
+  const routeRef = refFromRoute(path, routeQuery);
+  const knowledgeRef = routeRef?.id ?? knowledgeParams.get("ref") ?? "";
+  const knowledgeProject =
+    routeRef?.project ??
+    knowledgeParams.get("project") ??
+    globalProject ??
+    undefined;
 
   const originConversation = knowledgeParams.get("conversation_id");
   const originTurn = knowledgeParams.get("turn_id");
@@ -517,7 +521,7 @@ export function App() {
   );
 
   const currentProject =
-    projects.find((project) => project.id === globalProject) ??
+    projects.find((project) => project.id === activeProject) ??
     projects[0] ??
     null;
 
@@ -563,77 +567,78 @@ export function App() {
     projects.length > 0 ||
     canCreateProject;
 
-  const isChat = path === "/" || path === "/chat" || path.startsWith("/chat/");
+  const route = routeForPath(path);
+  const isChat = route.id === "chat";
+  const documentProject = currentProject?.type === "document";
+  const unavailableReason = documentProject
+    ? t.zoneDocumentProjectUnavailable
+    : undefined;
   const activeGroup: PrimaryGroupId = (() => {
-    if (isChat) return "chat";
-    if (
-      path === "/knowledge" ||
-      path === "/search" ||
-      ((path === "/knowledge-gaps" || path === "/historical-tickets") &&
-        !canManageProject)
-    ) {
-      return "knowledge";
-    }
+    if (route.id === "chat") return "chat";
+    if (route.id === "effective") return "effective";
+    if (route.id === "model") return "model";
+    if (route.id === "documents") return "documents";
+    if (route.id === "datasource") return "datasource";
+    if (route.id === "projects") return "projects";
     if (
       [
-        "/builds",
-        "/source",
-        "/corrections",
-        "/historical-tickets",
-        "/evaluations",
-        "/knowledge-gaps",
-        "/evolution",
-        "/discovery",
-      ].includes(path)
+        "inbox",
+        "migration",
+        "builds",
+        "evaluations",
+        "historical-tickets",
+        "evolution",
+        "discovery",
+        "search",
+      ].includes(route.id)
     ) {
-      return "data";
+      return "inbox";
     }
-    if (path === "/projects") return "projects";
     return "settings";
   })();
 
-  const topRailItems: {
-    id: PrimaryGroupId;
-    path: string;
-    label: string;
-    icon: ReactNode;
-  }[] = [
+  const topRailItems: RailItem[] = [
     {
       id: "chat",
       path: "/chat",
       label: t.sidebarChat,
       icon: <CommentOutlined />,
+      tone: "utility",
     },
     {
-      id: "knowledge",
-      path: "/knowledge",
-      label: t.sidebarKnowledge,
-      icon: <DatabaseOutlined />,
+      id: "model",
+      path: "/model",
+      label: t.zoneModel,
+      icon: <ApartmentOutlined />,
+      disabledReason: unavailableReason,
+      tone: "layer",
     },
-    ...(canManageProject
-      ? [
-          {
-            id: "data" as const,
-            path: "/builds",
-            label: t.sidebarDataOps,
-            icon: <SyncOutlined />,
-          },
-        ]
-      : []),
-    ...(canViewProjects
-      ? [
-          {
-            id: "projects" as const,
-            path: "/projects",
-            label: t.sidebarProjectsNav,
-            icon: <FolderOpenOutlined />,
-          },
-        ]
-      : []),
+    {
+      id: "documents",
+      path: "/documents",
+      label: t.zoneDocuments,
+      icon: <FileTextOutlined />,
+      tone: "layer",
+    },
+    {
+      id: "datasource",
+      path: "/datasource",
+      label: t.zoneDatasource,
+      icon: <DatabaseOutlined />,
+      disabledReason: unavailableReason,
+      tone: "layer",
+    },
+    {
+      id: "effective",
+      path: "/effective",
+      label: t.zoneEffective,
+      icon: <MergeCellsOutlined />,
+      tone: "merged",
+    },
   ];
 
-  const settingsItem = {
-    id: "settings" as const,
+  const settingsItem: RailItem = {
+    id: "settings",
     path: canManagePlatform
       ? "/agents"
       : canManageUsers
@@ -641,47 +646,82 @@ export function App() {
         : "/personal-settings",
     label: t.sidebarSettings,
     icon: <SettingOutlined />,
+    tone: "utility",
   };
+  const bottomRailItems: RailItem[] = [
+    {
+      id: "inbox",
+      path: "/inbox",
+      label: t.governanceInbox,
+      icon: <InboxOutlined />,
+      tone: "utility",
+    },
+    ...(canViewProjects
+      ? [
+          {
+            id: "projects" as const,
+            path: "/projects",
+            label: t.sidebarProjectsNav,
+            icon: <FolderOpenOutlined />,
+            tone: "utility" as const,
+          },
+        ]
+      : []),
+    settingsItem,
+  ];
 
   const middleGroups: SubNavGroup[] = (() => {
-    if (activeGroup === "knowledge") {
+    if (activeGroup === "effective") {
       return [
         {
-          title: t.sidebarKnowledge,
+          title: t.zoneEffective,
           items: [
-            { path: "/knowledge", label: t.knowledge },
-            { path: "/search", label: t.searchDebug },
-            ...(!canManageProject && projectMember
-              ? [
-                  {
-                    path: "/historical-tickets",
-                    label: t.historicalTicketsTab,
-                  },
-                  { path: "/knowledge-gaps", label: t.gapTitle },
-                ]
-              : []),
+            {
+              path: "/effective",
+              label: t.navigationEffective,
+              matchPaths: ["/knowledge"],
+            },
           ],
         },
       ];
     }
-    if (activeGroup === "data") {
-      if (!canManageProject) {
-        return [
-          {
-            title: t.sidebarGovernance,
-            items: [{ path: "/knowledge-gaps", label: t.gapTitle }],
-          },
-        ];
-      }
-      const dataOpsItems: SubNavItem[] = [
-        ...(canBuild ? [{ path: "/builds", label: t.builds }] : []),
-        ...(canEditKnowledge ? [{ path: "/source", label: t.source }] : []),
+    if (activeGroup === "model") {
+      return [
+        {
+          title: t.zoneModel,
+          items: [{ path: "/model", label: t.navigationModel }],
+        },
       ];
+    }
+    if (activeGroup === "documents") {
+      return [
+        {
+          title: t.zoneDocuments,
+          items: [{ path: "/documents", label: t.navigationDocuments }],
+        },
+      ];
+    }
+    if (activeGroup === "datasource") {
+      return [
+        {
+          title: t.zoneDatasource,
+          items: [
+            { path: "/datasource", label: t.navigationDatasource },
+            ...(canEditKnowledge ? [{ path: "/source", label: t.source }] : []),
+          ],
+        },
+      ];
+    }
+    if (activeGroup === "inbox") {
       const governanceItems: SubNavItem[] = [
-        { path: "/knowledge-gaps", label: t.gapTitle },
-        ...(canReviewCorrections
-          ? [{ path: "/corrections", label: t.correctionTitle }]
-          : []),
+        {
+          path: "/inbox",
+          label: t.governanceInbox,
+          matchPaths: ["/corrections", "/knowledge-gaps"],
+        },
+        { path: "/migration", label: t.navigationMigration },
+        ...(canBuild ? [{ path: "/builds", label: t.builds }] : []),
+        { path: "/search", label: t.searchDebug },
         { path: "/historical-tickets", label: t.historicalTicketsTab },
         ...(canEditKnowledge || canReviewCorrections
           ? [{ path: "/evaluations", label: t.evalQuestionsTab }]
@@ -694,10 +734,10 @@ export function App() {
           : []),
       ];
       return [
-        ...(dataOpsItems.length > 0
-          ? [{ title: t.sidebarDataOps, items: dataOpsItems }]
-          : []),
-        { title: t.sidebarGovernance, items: governanceItems },
+        {
+          title: t.sidebarGovernance,
+          items: governanceItems,
+        },
       ];
     }
     if (activeGroup === "projects") {
@@ -756,284 +796,99 @@ export function App() {
     return [];
   })();
 
-  const matchedMiddleGroup = middleGroups.find((group) =>
-    group.items.some(
-      (item) => item.path === path || Boolean(item.matchPaths?.includes(path)),
-    ),
-  );
   const activeGroupLabel =
-    (activeGroup === "data" ? matchedMiddleGroup?.title : undefined) ??
-    topRailItems.find((item) => item.id === activeGroup)?.label ??
-    settingsItem.label;
+    [...topRailItems, ...bottomRailItems].find(
+      (item) => item.id === activeGroup,
+    )?.label ?? settingsItem.label;
   const activePageLabel = (() => {
     if (isChat) return t.chat;
     for (const group of middleGroups) {
       for (const item of group.items) {
-        if (item.path === path || item.matchPaths?.includes(path)) {
+        if (pathMatches(path, item.path) || item.matchPaths?.includes(path)) {
           return item.label;
         }
       }
     }
-    if (path === "/status") return t.statusPage;
-    return t.statusPage;
+    return (
+      [...topRailItems, ...bottomRailItems].find(
+        (item) => item.id === activeGroup,
+      )?.label ?? t.statusPage
+    );
   })();
 
-  const generationName = generation?.name ?? "";
+  const scopedGeneration =
+    generation?.project === activeProject ? generation : null;
+  const generationName = scopedGeneration?.name ?? "";
   const shortGeneration = generationName
     ? generationName.length > 8
       ? `…${generationName.slice(-8)}`
       : generationName
     : "—";
-  const generationTime = formatGenerationTime(generation?.createdAt);
+  const generationTime = formatGenerationTime(scopedGeneration?.createdAt);
   const generationLabel = generationTime
     ? `${shortGeneration} · ${generationTime}`
     : shortGeneration;
   const conversationId = conversationIdFromPath(path);
-  const isFill = path === "/knowledge";
+  const isFill = isFillRoute(route);
 
-  const content =
-    path === "/knowledge-gaps" ? (
-      <CorrectionsPage token={token} gaps messages={t} />
-    ) : path === "/historical-tickets" ? (
-      canViewProjects ? (
-        <HistoricalTicketsPage
-          token={token}
-          messages={t}
-          onNavigateCorrections={
-            canManageProject
-              ? () => navigate("/corrections?destination=historical_ticket")
-              : undefined
-          }
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/corrections" ? (
-      canReviewCorrections ? (
-        <CorrectionsPage
-          token={token}
-          messages={t}
-          initialProposalId={correctionProposalId}
-          initialDestinationFilter={correctionDestination}
-          onNavigateGaps={() => navigate("/knowledge-gaps")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/evaluations" ? (
-      canEditKnowledge || canReviewCorrections ? (
-        <EvaluationsPage
-          token={token}
-          messages={t}
-          onNavigateDiscovery={() => navigate("/discovery")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/evolution" ? (
-      canManageEvolution ? (
-        <EvolutionPage
-          token={token}
-          messages={t}
-          isSystemAdmin={canManagePlatform}
-          onNavigateCorrections={(proposalId) =>
-            navigate(
-              proposalId
-                ? `/corrections?proposal_id=${encodeURIComponent(proposalId)}`
-                : "/corrections",
-            )
-          }
-          onNavigatePersonalSettings={() => navigate("/personal-settings")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/discovery" ? (
-      canManageDiscovery ? (
-        <DiscoveryPage
-          token={token}
-          messages={t}
-          onNavigateCorrections={(proposalId) =>
-            navigate(
-              proposalId
-                ? `/corrections?proposal_id=${encodeURIComponent(proposalId)}`
-                : "/corrections",
-            )
-          }
-          onNavigateEvaluations={() => navigate("/historical-tickets")}
-          onNavigatePersonalSettings={() => navigate("/personal-settings")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : isChat ? null : path === "/builds" ? (
-      canBuild ? (
-        <BuildPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/source" ? (
-      canEditKnowledge ? (
-        <SourcePage
-          token={token}
-          messages={t}
-          onNavigateBuilds={() => navigate("/builds")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/config" ||
-      path === "/agent-settings" ||
-      path === "/agents" ? (
-      canManagePlatform ? (
-        <AgentProfilesPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/providers" ? (
-      canManagePlatform ? (
-        <ProviderSettingsPage token={token} role={role} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/agent-runners" ? (
-      canManagePlatform ? (
-        <AgentRunnersPage
-          token={token}
-          messages={t}
-          onNavigateAgentConfig={() => navigate("/agents")}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/platform" ? (
-      canManagePlatform ? (
-        <PlatformSettings token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/plugins" ? (
-      canManagePlatform ? (
-        <PluginsPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/skills" ? (
-      canManagePlatform ? (
-        <SkillsPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/users" ? (
-      canManageUsers ? (
-        <UsersPage token={token} messages={t} />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/projects" ? (
-      canViewProjects ? (
-        <ProjectsPage
-          token={token}
-          messages={t}
-          canCreate={canCreateProject}
-          canLifecycle={canProjectLifecycle}
-          includeMemberProjects={!projectAdmin}
-        />
-      ) : (
-        <Alert title={t.forbidden} type="warning" />
-      )
-    ) : path === "/personal-settings" ? (
-      <PersonalSettingsPage
-        token={token}
-        messages={t}
-        language={lang}
-        onChangeLanguage={changeLanguage}
-        onChanged={setDtbConfigured}
-      />
-    ) : path === "/search" ? (
-      <SearchPage
-        token={token}
-        messages={t}
-        onNavigateKnowledge={navigateToKnowledge}
-        onAskConcept={(draft) => {
-          setPendingConceptQuestion(draft);
-          navigateChat();
-        }}
-      />
-    ) : path === "/mcp-access" ? (
-      <McpAccessPage token={token} messages={t} authMethod={authMethod} />
-    ) : path === "/knowledge" ? (
-      <KnowledgePage
-        key={JSON.stringify([knowledgeProject, knowledgeRef])}
-        token={token}
-        messages={t}
-        initialProject={knowledgeProject}
-        initialRef={
-          isKnowledgeDetailRef(knowledgeRef) ? knowledgeRef : undefined
-        }
-        originHref={originHref}
-        onReturnToOrigin={() => {
-          if (originHref && originConversation && originTurn) {
-            navigateChat(originConversation, false, `#turn-${originTurn}`);
-          }
-        }}
-      />
-    ) : (
-      <StatusPage
-        messages={t}
-        health={health}
-        onRefresh={() => void refresh()}
-      />
-    );
+  /*
+   * Keep the remaining derived values below in sync with the route table.
+   * The old nested activeGroup/middleGroups branches were intentionally
+   * replaced here so new deep links cannot silently fall through to status.
+   */
+  void projectMember;
+  void canManageProject;
 
-  const antThemeConfig = isDark
-    ? {
-        algorithm: antdTheme.darkAlgorithm,
-        token: {
-          colorPrimary: "#A9BCFF",
-          colorInfo: "#A9BCFF",
-          colorLink: "#A9BCFF",
-          colorText: "#EDF1F8",
-          colorTextSecondary: "#A9B5C6",
-          colorBorder: "#394557",
-          colorBgLayout: "#151B24",
-          colorBgContainer: "#202733",
-          borderRadius: 10,
-          controlHeight: 38,
-          fontFamily: "var(--font-sans)",
-          fontSize: 14,
-        },
-        components: {
-          Table: { cellPaddingBlock: 8, headerBg: "#262F3C" },
-          Button: { primaryShadow: "none" },
-          Tabs: { itemSelectedColor: "#A9BCFF", inkBarColor: "#A9BCFF" },
-        },
+  const content = (
+    <AppContent
+      path={path}
+      token={token}
+      messages={t}
+      lang={lang}
+      role={role}
+      health={health}
+      refresh={refresh}
+      correctionProposalId={correctionProposalId}
+      correctionDestination={correctionDestination}
+      navigate={navigate}
+      navigateToKnowledge={navigateToKnowledge}
+      navigateChat={navigateChat}
+      project={globalProject}
+      onProjectChange={changeGlobalProject}
+      generation={generationName}
+      projectType={currentProject?.type}
+      knowledgeProject={knowledgeProject}
+      knowledgeRef={knowledgeRef}
+      knowledgeField={routeRef?.field}
+      knowledgeFrom={knowledgeParams.get("from") ?? undefined}
+      originHref={originHref}
+      originConversation={originConversation}
+      originTurn={originTurn}
+      setPendingConceptQuestion={setPendingConceptQuestion}
+      changeLanguage={changeLanguage}
+      setDtbConfigured={setDtbConfigured}
+      authMethod={authMethod}
+      canViewProjects={canViewProjects}
+      canManageProject={canManageProject}
+      canReviewCorrections={canReviewCorrections}
+      canEditKnowledge={canEditKnowledge}
+      canManageEvolution={canManageEvolution}
+      canManageDiscovery={canManageDiscovery}
+      canManagePlatform={canManagePlatform}
+      canBuild={canBuild}
+      canManageUsers={canManageUsers}
+      canCreateProject={canCreateProject}
+      canProjectLifecycle={canProjectLifecycle}
+      projectAdmin={projectAdmin}
+      canManageDatasource={
+        hasProjectPerm("datasource.manage") &&
+        currentProject?.status !== "archived"
       }
-    : {
-        algorithm: antdTheme.defaultAlgorithm,
-        token: {
-          colorPrimary: "#315AC7",
-          colorInfo: "#315AC7",
-          colorLink: "#315AC7",
-          colorText: "#202733",
-          colorTextSecondary: "#627083",
-          colorBorder: "#DCE2EA",
-          colorBgLayout: "#EEF1F5",
-          colorBgContainer: "#FFFFFF",
-          borderRadius: 10,
-          controlHeight: 38,
-          fontFamily: "var(--font-sans)",
-          fontSize: 14,
-        },
-        components: {
-          Table: { cellPaddingBlock: 8, headerBg: "#F7F8FA" },
-          Button: { primaryShadow: "none" },
-          Tabs: { itemSelectedColor: "#315AC7", inkBarColor: "#315AC7" },
-        },
-      };
+    />
+  );
 
   return (
-    <ConfigProvider theme={antThemeConfig}>
+    <ThemeProvider dark={isDark}>
       <main className="app-shell">
         {!shareId && error && (
           <Alert
@@ -1092,208 +947,37 @@ export function App() {
                 onClick={() => setDrawerOpen(false)}
               />
             )}
-            <div
-              className={`side-nav ${navigationExpanded ? "expanded" : ""}${
-                narrow
-                  ? ` side-nav--drawer${drawerOpen ? " side-nav--drawer-open" : ""}`
-                  : ""
-              }`}
-              aria-hidden={narrow && !drawerOpen ? true : undefined}
-            >
-              <aside className="primary-rail" aria-label={t.primaryNavigation}>
-                <div className="rail-logo" title="Semantica">
-                  S
-                </div>
-                <div className="rail-items">
-                  {topRailItems.map((item) => (
-                    <a
-                      key={item.id}
-                      className="nav-item rail-item"
-                      href={item.path}
-                      aria-current={
-                        activeGroup === item.id ? "page" : undefined
-                      }
-                      title={item.label}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        navigate(item.path);
-                      }}
-                    >
-                      <span className="rail-icon" aria-hidden="true">
-                        {item.icon}
-                      </span>
-                      <span className="rail-label">{item.label}</span>
-                    </a>
-                  ))}
-                </div>
-                <div className="rail-bottom">
-                  <a
-                    className="nav-item rail-item"
-                    href={settingsItem.path}
-                    aria-current={
-                      activeGroup === "settings" ? "page" : undefined
-                    }
-                    title={settingsItem.label}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      navigate(settingsItem.path);
-                    }}
-                  >
-                    <span className="rail-icon" aria-hidden="true">
-                      {settingsItem.icon}
-                    </span>
-                    <span className="rail-label">{settingsItem.label}</span>
-                  </a>
-                  <div className="personal-menu">
-                    {personalOpen && (
-                      <div className="account-popover">
-                        <div className="account-popover-head">
-                          <span className="account-name">
-                            {userName}
-                            <small>{role}</small>
-                          </span>
-                        </div>
-                        <a
-                          className="nav-item"
-                          href="/personal-settings"
-                          aria-current={
-                            path === "/personal-settings" ? "page" : undefined
-                          }
-                          title={t.personalSettings}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            navigate("/personal-settings");
-                          }}
-                        >
-                          <span aria-hidden="true">
-                            <UserOutlined />
-                          </span>
-                          <span>{t.personalSettings}</span>
-                        </a>
-                        <Button
-                          type="text"
-                          className="nav-item"
-                          onClick={toggleTheme}
-                        >
-                          {isDark ? t.themeSwitchLight : t.themeSwitchDark}
-                        </Button>
-                        <Button
-                          type="text"
-                          className="nav-item"
-                          onClick={changeLanguage}
-                        >
-                          {lang === "zh" ? "English" : "中文"}
-                        </Button>
-                        <Button
-                          type="text"
-                          className="nav-item"
-                          onClick={() => {
-                            void refresh();
-                            setRefreshKey((value) => value + 1);
-                          }}
-                        >
-                          {t.refresh}
-                        </Button>
-                        <Button
-                          type="text"
-                          className="nav-item"
-                          aria-label={t.logout}
-                          title={t.logout}
-                          icon={<LogoutOutlined />}
-                          onClick={logout}
-                        >
-                          {t.logout}
-                        </Button>
-                      </div>
-                    )}
-                    <Button
-                      type="text"
-                      className="nav-item account-toggle"
-                      icon={<UserOutlined />}
-                      title={t.accountMenu}
-                      aria-label={t.accountMenu}
-                      aria-expanded={personalOpen}
-                      onClick={() => setPersonalOpen((value) => !value)}
-                    />
-                  </div>
-                </div>
-              </aside>
-
-              <aside
-                className={`context-pane${
-                  !narrow && !middleExpanded ? " context-pane--collapsed" : ""
-                }`}
-                aria-label={t.contextNavigation}
-              >
-                <div className="context-pane-head">
-                  <div className="context-pane-heading">
-                    <h2 className="context-pane-title">{activeGroupLabel}</h2>
-                    <span className="context-pane-subtitle">
-                      {t.workspaceSubtitle}
-                    </span>
-                  </div>
-                  {narrow && (
-                    <Button
-                      type="text"
-                      size="small"
-                      className="nav-toggle"
-                      aria-label={t.collapseNavigation}
-                      title={t.collapseNavigation}
-                      onClick={() => setDrawerOpen(false)}
-                    >
-                      <MenuFoldOutlined />
-                    </Button>
-                  )}
-                </div>
-                <div className="context-pane-body">
-                  <div
-                    ref={setNewTarget}
-                    className="context-new-chat"
-                    hidden={!isChat}
-                  />
-                  <div
-                    ref={setSessionTarget}
-                    className="sidebar-sessions"
-                    hidden={!isChat}
-                  />
-                  {!isChat && (
-                    <nav className="context-subnav" aria-label={t.navigation}>
-                      {middleGroups.map((group, groupIndex) => (
-                        <div
-                          key={group.title ?? groupIndex}
-                          className="context-nav-group"
-                        >
-                          {group.title && (
-                            <div className="context-group-label">
-                              {group.title}
-                            </div>
-                          )}
-                          {group.items.map((item) => {
-                            const active =
-                              path === item.path ||
-                              Boolean(item.matchPaths?.includes(path));
-                            return (
-                              <a
-                                key={item.path}
-                                href={item.path}
-                                className="context-nav-link"
-                                aria-current={active ? "page" : undefined}
-                                onClick={(event) => {
-                                  event.preventDefault();
-                                  navigate(item.path);
-                                }}
-                              >
-                                {item.label}
-                              </a>
-                            );
-                          })}
-                        </div>
-                      ))}
-                    </nav>
-                  )}
-                </div>
-              </aside>
-            </div>
+            <SideNavigation
+              messages={t}
+              narrow={narrow}
+              drawerOpen={drawerOpen}
+              navigationExpanded={navigationExpanded}
+              middleExpanded={middleExpanded}
+              activeGroup={activeGroup}
+              activeGroupLabel={activeGroupLabel}
+              railItems={topRailItems}
+              bottomRailItems={bottomRailItems}
+              isChat={isChat}
+              setNewTarget={setNewTarget}
+              setSessionTarget={setSessionTarget}
+              path={path}
+              middleGroups={middleGroups}
+              onNavigate={navigate}
+              onCloseDrawer={() => setDrawerOpen(false)}
+              personalOpen={personalOpen}
+              setPersonalOpen={setPersonalOpen}
+              userName={userName}
+              role={role}
+              isDark={isDark}
+              language={lang}
+              onToggleTheme={toggleTheme}
+              onChangeLanguage={changeLanguage}
+              onRefresh={() => {
+                void refresh();
+                setRefreshKey((value) => value + 1);
+              }}
+              onLogout={logout}
+            />
 
             <div className="workspace-content">
               <header className="workbench-topbar">
@@ -1434,6 +1118,6 @@ export function App() {
           </div>
         )}
       </main>
-    </ConfigProvider>
+    </ThemeProvider>
   );
 }

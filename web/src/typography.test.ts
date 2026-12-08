@@ -15,6 +15,7 @@ function declarations(css: string, selector: string) {
 
 const css = read("./workbench.css");
 const app = read("./App.tsx");
+const themeTokens = read("./theme/tokens.ts");
 const newsreader = read("./fonts/newsreader.css");
 const newsreaderFiles = readdirSync(
   new URL("./fonts/files", import.meta.url),
@@ -31,7 +32,8 @@ describe("typography", () => {
     );
     expect(root).toContain("--font-mono:");
     expect(root).not.toContain("--mono:");
-    expect(app).toContain('fontFamily: "var(--font-sans)"');
+    expect(themeTokens).toContain("fontFamily: FONT_SANS_STACK");
+    expect(themeTokens).toContain("fontFamilyCode: FONT_MONO_STACK");
   });
 
   test("assistant answers use the serif body with sans tables and mono code", () => {
@@ -82,7 +84,7 @@ describe("typography", () => {
       "newsreader-latin-wght-italic.woff2",
       "newsreader-latin-wght-normal.woff2",
     ]);
-    for (const source of [css, newsreader, app]) {
+    for (const source of [css, newsreader, app, themeTokens]) {
       expect(source).not.toMatch(/fonts\.googleapis|fonts\.gstatic/);
     }
     expect(css + newsreader).not.toMatch(/url\(["']?https?:/i);

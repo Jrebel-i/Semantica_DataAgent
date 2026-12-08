@@ -1,0 +1,488 @@
+// @vitest-environment jsdom
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { getMessages } from "../i18n";
+import type { TableSummary } from "../tableDetail";
+import { ZonePage } from "./ZonePage";
+
+const messages = getMessages("zh");
+
+function project(type: "warehouse" | "document", id = "default") {
+  return {
+    id,
+    name: id,
+    type,
+    status: "active",
+    created_at: "2026-01-01T00:00:00Z",
+    my_role: "member",
+  };
+}
+
+function tableRow(name: string): TableSummary {
+  return {
+    ref: `table:dw.${name}`,
+    database: "dw",
+    name,
+    comment: `${name} comment`,
+    field_count: 1,
+    document_count: 0,
+    has_partition: false,
+  } as TableSummary;
+}
+
+function renderZone(
+  zone: "model" | "documents" | "datasource",
+  token: string,
+  extra: Partial<Parameters<typeof ZonePage>[0]> = {},
+) {
+  return render(
+    <ZonePage
+      zone={zone}
+      token={token}
+      messages={messages}
+      project="default"
+      onProjectChange={() => {}}
+      navigate={() => {}}
+      {...extra}
+    />,
+  );
+}
+
+beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: () => ({
+      matches: false,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("document projects", () => {
+  test.each(["model", "datasource"] as const)(
+    "%s zone explains why it is unavailable",
+    async (zone) => {
+      const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("document")]);
+        return Response.json([]);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      renderZone(zone, `doc-${zone}`);
+
+      expect(
+        await screen.findByText(messages.zoneDocumentProjectUnavailable),
+      ).toBeTruthy();
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input).includes("/api/v1/tables?"),
+        ),
+      ).toBe(false);
+      expect(
+        fetchMock.mock.calls.some(([input]) =>
+          String(input).includes("/api/v1/concepts?"),
+        ),
+      ).toBe(false);
+    },
+  );
+});
+
+test("a deep-linked document does not cancel the category list request", async () => {
+  let releaseCategories: ((response: Response) => void) | undefined;
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/categories") {
+        return new Promise<Response>((resolve) => {
+          releaseCategories = resolve;
+        });
+      }
+      if (url.pathname === "/api/v1/document") {
+        return Response.json({
+          ref: "document:policy/a.md",
+          path: "a.md",
+          content: "深链文档",
+          category: "策略",
+          start_line: 1,
+          generated: false,
+        });
+      }
+      return Response.json([]);
+    }),
+  );
+  renderZone("documents", "deep-link-token", {
+    initialRef: "document:policy/a.md",
+  });
+  expect(await screen.findByText("深链文档")).toBeTruthy();
+  act(() => {
+    releaseCategories!(
+      Response.json([
+        {
+          ref: "category:policy",
+          name: "策略",
+          description: "策略文档",
+          documents: [{ ref: "document:policy/a.md", path: "a.md" }],
+        },
+      ]),
+    );
+  });
+  expect(await screen.findByRole("option", { name: /策略/ })).toBeTruthy();
+});
+
+describe("frozen units", () => {
+  test("document write entry is disabled and names the frozen source commit", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/categories") {
+          return Response.json([
+            {
+              ref: "category:policy",
+              name: "策略",
+              description: "策略文档",
+              documents: [
+                {
+                  ref: "document:policy/a.md",
+                  path: "a.md",
+                  start_line: 1,
+                  generated: false,
+                },
+              ],
+            },
+          ]);
+        }
+        if (url.pathname.endsWith("/category-freezes")) {
+          return Response.json({
+            categories: [
+              {
+                category: "策略",
+                state: "frozen",
+                write_locked: true,
+                source_commit: "abc123def456",
+              },
+            ],
+          });
+        }
+        if (url.pathname === "/api/v1/document") {
+          return Response.json({
+            ref: "document:policy/a.md",
+            path: "a.md",
+            content: "冻结文档",
+            category: "策略",
+            start_line: 1,
+            generated: false,
+          });
+        }
+        return Response.json([]);
+      }),
+    );
+    renderZone("documents", "frozen-token");
+    fireEvent.click(await screen.findByRole("option", { name: /策略/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "a.md" }));
+
+    const propose = await screen.findByRole("button", {
+      name: messages.proposeCorrection,
+    });
+    expect((propose as HTMLButtonElement).disabled).toBe(true);
+    expect(propose.getAttribute("title")).toBe(messages.frozenEntryDisabled);
+    expect(screen.getByText(/冻结源提交：abc123def456/)).toBeTruthy();
+  });
+});
+
+describe("keyboard navigation", () => {
+  test("ArrowDown moves between options and Enter opens the focused one", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/categories") {
+          return Response.json([
+            {
+              ref: "category:alpha",
+              name: "Alpha",
+              description: "first",
+              documents: [{ ref: "document:a/a.md", path: "a.md" }],
+            },
+            {
+              ref: "category:beta",
+              name: "Beta",
+              description: "second",
+              documents: [{ ref: "document:b/b.md", path: "b.md" }],
+            },
+          ]);
+        }
+        if (url.pathname.endsWith("/category-freezes"))
+          return Response.json({ categories: [] });
+        return Response.json([]);
+      }),
+    );
+    renderZone("documents", "keyboard-token");
+    const options = await screen.findAllByRole("option");
+    expect(options).toHaveLength(2);
+    options[0].focus();
+    fireEvent.keyDown(options[0], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(options[1]);
+    fireEvent.keyDown(options[1], { key: "Enter" });
+    expect(await screen.findByRole("heading", { name: "Beta" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "b.md" })).toBeTruthy();
+  });
+});
+
+describe("datasource list states", () => {
+  test("first page failure is not rendered as zero tables", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/tables")
+          return new Response("boom", { status: 500 });
+        return Response.json([]);
+      }),
+    );
+    const view = renderZone("datasource", "fail-token");
+    expect(await screen.findByText(messages.listFirstPageFailed)).toBeTruthy();
+    expect(view.container.querySelector(".zone-total")).toBeNull();
+  });
+
+  test("forbidden replaces the count with a permission message", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/tables")
+          return Response.json({ code: "forbidden" }, { status: 403 });
+        return Response.json([]);
+      }),
+    );
+    const view = renderZone("datasource", "forbidden-token");
+    expect(await screen.findByText(messages.listNoPermission)).toBeTruthy();
+    expect(view.container.querySelector(".zone-total")).toBeNull();
+  });
+
+  test("next page failure keeps the loaded rows on screen", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/tables") {
+          if (url.searchParams.get("cursor"))
+            return new Response("boom", { status: 500 });
+          return Response.json({
+            items: [tableRow("one")],
+            total: 2,
+            next_cursor: "1",
+          });
+        }
+        return Response.json([]);
+      }),
+    );
+    renderZone("datasource", "more-token");
+    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: messages.loadMore }));
+    expect(await screen.findByText(messages.listMoreFailed)).toBeTruthy();
+    expect(screen.getByText(/dw\.one/)).toBeTruthy();
+  });
+
+  test("empty search offers a clear action that restores the list", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/tables") {
+          if (url.searchParams.get("search"))
+            return Response.json({ items: [], total: 0, next_cursor: null });
+          return Response.json({
+            items: [tableRow("one")],
+            total: 1,
+            next_cursor: null,
+          });
+        }
+        return Response.json([]);
+      }),
+    );
+    renderZone("datasource", "search-token");
+    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText(messages.searchKnowledge), {
+      target: { value: "zzz" },
+    });
+    expect(await screen.findByText(messages.listEmpty)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: messages.clearSearch }));
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(messages.searchKnowledge) as HTMLInputElement)
+          .value,
+      ).toBe(""),
+    );
+    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
+  });
+});
+
+test("document retry reuses the selected deep link and project", async () => {
+  const requests: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects") {
+        return Response.json([project("warehouse", "linked")]);
+      }
+      if (url.pathname === "/api/v1/document") {
+        requests.push(url.search);
+        if (requests.length === 1) return new Response(null, { status: 503 });
+        return Response.json({
+          ref: "document:policy/a.md",
+          path: "a.md",
+          content: "重试成功",
+          category: "policy",
+        });
+      }
+      return Response.json([]);
+    }),
+  );
+  renderZone("documents", "retry-document", {
+    project: "linked",
+    initialRef: "document:policy/a.md@3",
+  });
+
+  fireEvent.click(
+    await screen.findByRole("button", { name: messages.listRetry }),
+  );
+  expect(requests).toEqual([
+    "?doc_id=document%3Apolicy%2Fa.md&project=linked&rev=3",
+    "?doc_id=document%3Apolicy%2Fa.md&project=linked&rev=3",
+  ]);
+  expect(await screen.findByText("重试成功")).toBeTruthy();
+  expect(screen.getByText("3", { selector: "code" })).toBeTruthy();
+});
+
+test("model override renders the resolved entry and its declared attribute provenance", async () => {
+  const ref = "knowledge:override-abc@0123456789abcdef0123456789abcdef";
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/concepts")
+        return Response.json({ items: [], total: 0 });
+      if (
+        url.pathname === "/api/v1/document" &&
+        url.searchParams.get("doc_id") === "knowledge:override-abc" &&
+        url.searchParams.get("rev") === "0123456789abcdef0123456789abcdef"
+      ) {
+        return Response.json({
+          knowledge_ref: ref,
+          state: {
+            lifecycle: "retired",
+            credibility: "verified",
+            review: { status: "none" },
+          },
+          content: JSON.stringify({
+            section: "metrics",
+            key: "orders",
+            value: {
+              description: "Verified orders",
+              provenance: {
+                attributes: {
+                  description: { layer: "L1", origin: "human", verified: true },
+                },
+              },
+            },
+          }),
+        });
+      }
+      return Response.json([]);
+    }),
+  );
+  renderZone("model", "model-provenance", {
+    initialRef: "override:override-abc@0123456789abcdef0123456789abcdef",
+  });
+  expect(await screen.findByText("Verified orders")).toBeTruthy();
+  expect(screen.getByText("retired")).toBeTruthy();
+  expect(screen.getByText("L1", { selector: "td" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "L1 · human" })).toBeTruthy();
+  expect(screen.getByText(messages.objectConfirmed)).toBeTruthy();
+});
+
+test.each([
+  [
+    "metric:orders",
+    "concept:sales",
+    "/api/v1/concepts/concept%3Asales",
+    { metrics: [{ ref: "metric:orders", expression: "count(order_id)" }] },
+    "count(order_id)",
+  ],
+  [
+    "relationship:join",
+    "table:hive.dw.orders",
+    "/api/v1/tables/dw/orders",
+    {
+      relationships: [
+        { ref: "relationship:join", description: "Order-to-store join" },
+      ],
+    },
+    "Order-to-store join",
+  ],
+] as const)(
+  "loads %s through its source object",
+  async (ref, from, path, payload, value) => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/concepts")
+        return Response.json({ items: [], total: 0 });
+      if (url.pathname === path) return Response.json(payload);
+      return Response.json([], { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderZone("model", `model-${ref}`, { initialRef: ref, initialFrom: from });
+    expect(await screen.findByText(value)).toBeTruthy();
+    if (from.startsWith("table:")) {
+      expect(fetcher).toHaveBeenCalledWith(
+        "/api/v1/tables/dw/orders?catalog=hive&project=default",
+        expect.anything(),
+      );
+    }
+  },
+);

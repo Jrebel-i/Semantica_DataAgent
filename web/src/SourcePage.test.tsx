@@ -619,7 +619,7 @@ test("browses source history and compares versions", async () => {
   });
   vi.stubGlobal("fetch", fetcher);
   render(<App />);
-  fireEvent.click(await screen.findByRole("link", { name: "构建与数据" }));
+  fireEvent.click(await screen.findByRole("link", { name: "数据源" }));
   fireEvent.click(await screen.findByRole("link", { name: "源文件" }));
   fireEvent.click(await screen.findByRole("button", { name: "a.md" }));
   expect(await screen.findByText("current content")).toBeTruthy();

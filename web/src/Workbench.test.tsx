@@ -10,6 +10,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
 
 beforeEach(() => {
+  history.replaceState(null, "", "/chat");
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -139,7 +140,7 @@ function mockNarrowFetch(conversations: object[] = []) {
   );
 }
 
-test("工作台三栏壳层提供独立的问答、知识、构建与数据、项目和设置入口", async () => {
+test("工作台三栏壳层提供问答、三区、合并视图、治理、项目和设置入口", async () => {
   localStorage.setItem("token", "admin");
   vi.stubGlobal(
     "fetch",
@@ -159,16 +160,21 @@ test("工作台三栏壳层提供独立的问答、知识、构建与数据、�
   expect(container.querySelector(".workbench-topbar")).not.toBeNull();
 
   expect(screen.getByRole("link", { name: "对话" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "知识库" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "构建与数据" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "本体语义层" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "知识文档" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "数据源" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "合并视图" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "项目" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "设置" })).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("link", { name: "构建与数据" }));
+  fireEvent.click(screen.getByRole("link", { name: "治理队列" }));
+  expect(
+    (await screen.findAllByRole("link", { name: "治理队列" })).length,
+  ).toBeGreaterThan(0);
+  expect(screen.getByRole("link", { name: "迁移与冻结" })).toBeTruthy();
   expect(await screen.findByRole("link", { name: "构建记录" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "源文件" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "纠错审批" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "知识缺口" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "检索调试" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "自主演化" })).toBeTruthy();
 
   fireEvent.click(screen.getByRole("link", { name: "设置" }));
@@ -186,7 +192,7 @@ test("工作台三栏壳层提供独立的问答、知识、构建与数据、�
   expect(screen.getByRole("link", { name: "MCP 接入" })).toBeTruthy();
 });
 
-test("普通用户只能看到问答、知识和个人设置，中栏折叠状态可恢复", async () => {
+test("普通用户只能看到问答、三区、合并视图、治理与个人设置，中栏折叠状态可恢复", async () => {
   localStorage.setItem("token", "user");
   vi.stubGlobal(
     "fetch",
@@ -205,9 +211,9 @@ test("普通用户只能看到问答、知识和个人设置，中栏折叠状�
   );
   render(<App />);
   expect(await screen.findByRole("button", { name: "新对话" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "知识库" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "合并视图" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "设置" })).toBeTruthy();
-  expect(screen.queryByRole("link", { name: "构建与数据" })).toBeNull();
   expect(screen.queryByRole("link", { name: "项目" })).toBeNull();
 
   fireEvent.click(screen.getByRole("link", { name: "设置" }));
@@ -308,11 +314,11 @@ test("窄屏下侧栏默认收起，顶部按钮打开覆盖式抽屉", async ()
   const sideNav = container.querySelector(".side-nav");
   expect(sideNav?.getAttribute("aria-hidden")).toBe("true");
   expect(sideNav?.className).not.toContain("expanded");
-  expect(screen.queryByRole("link", { name: "知识库" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "合并视图" })).toBeNull();
 
   fireEvent.click(open);
 
-  expect(screen.getByRole("link", { name: "知识库" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "合并视图" })).toBeTruthy();
   expect(container.querySelector(".sidebar-scrim")).not.toBeNull();
   expect(sideNav?.getAttribute("aria-hidden")).toBeNull();
   expect(sideNav?.className).toContain("expanded");
@@ -326,11 +332,11 @@ test("窄屏抽屉可点遮罩关闭，也可点页面入口关闭", async () =>
 
   fireEvent.click(await screen.findByRole("button", { name: "打开导航" }));
   fireEvent.click(screen.getByRole("button", { name: "关闭导航" }));
-  expect(screen.queryByRole("link", { name: "知识库" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "合并视图" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "打开导航" }));
-  fireEvent.click(screen.getByRole("link", { name: "知识库" }));
-  expect(screen.queryByRole("link", { name: "知识库" })).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "合并视图" }));
+  expect(screen.queryByRole("link", { name: "合并视图" })).toBeNull();
   expect(
     container.querySelector(".side-nav")?.getAttribute("aria-hidden"),
   ).toBe("true");
@@ -385,7 +391,7 @@ test("宽屏保持原有折叠状态与本地记忆", async () => {
   mockNarrowFetch();
   const { container } = render(<App />);
 
-  expect(await screen.findByRole("link", { name: "知识库" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "合并视图" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "打开导航" })).toBeNull();
   expect(container.querySelector(".side-nav")?.className).toContain("expanded");
 
@@ -404,21 +410,21 @@ test("跨过断点拉宽窗口时抽屉自动关闭，恢复窄屏仍默认收�
   const { container } = render(<App />);
 
   fireEvent.click(await screen.findByRole("button", { name: "打开导航" }));
-  expect(screen.getByRole("link", { name: "知识库" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "合并视图" })).toBeTruthy();
 
   act(() => viewport.setMatches(false));
 
   expect(screen.queryByRole("button", { name: "打开导航" })).toBeNull();
-  expect(screen.getByRole("link", { name: "知识库" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "合并视图" })).toBeTruthy();
   expect(container.querySelector(".side-nav")?.className).toContain("expanded");
 
   act(() => viewport.setMatches(true));
 
   expect(screen.getByRole("button", { name: "打开导航" })).toBeTruthy();
-  expect(screen.queryByRole("link", { name: "知识库" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "合并视图" })).toBeNull();
 });
 
-test("项目管理员可通过侧栏一键进入构建与数据及项目列表", async () => {
+test("项目管理员可通过侧栏进入治理构建、数据源与项目列表", async () => {
   localStorage.setItem("token", "pa-token");
   vi.stubGlobal(
     "fetch",
@@ -447,16 +453,18 @@ test("项目管理员可通过侧栏一键进入构建与数据及项目列表",
     }),
   );
   render(<App />);
-  const buildsShortcut = await screen.findByRole("link", {
-    name: "构建与数据",
+  const governanceShortcut = await screen.findByRole("link", {
+    name: "治理队列",
   });
-  expect(screen.getByRole("link", { name: "项目" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "项目" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "Agent 配置" })).toBeNull();
 
-  fireEvent.click(buildsShortcut);
+  fireEvent.click(governanceShortcut);
+  fireEvent.click(await screen.findByRole("link", { name: "构建记录" }));
   expect(
     await screen.findByRole("heading", { level: 1, name: "构建记录" }),
   ).toBeTruthy();
+  fireEvent.click(screen.getByRole("link", { name: "数据源" }));
   expect(await screen.findByRole("link", { name: "源文件" })).toBeTruthy();
 });
 
@@ -492,7 +500,7 @@ test("中屏(769-1024px)支持中栏收起与展开，顶部栏展示面包屑�
 
   expect(await screen.findByLabelText("当前项目")).toBeTruthy();
   expect(container.querySelector(".workbench-crumb")?.textContent).toContain(
-    "知识库 / 知识浏览",
+    "合并视图 / 有效模型",
   );
   expect(container.querySelector(".context-pane")?.className).toContain(
     "context-pane--collapsed",

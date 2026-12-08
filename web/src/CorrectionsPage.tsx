@@ -880,9 +880,9 @@ export function CorrectionsPage({
       )
         return;
       if (gaps) {
-        setMissing(data as Gap[]);
+        setMissing(Array.isArray(data) ? (data as Gap[]) : []);
         setMissingProject(project);
-      } else setRows(data as Proposal[]);
+      } else setRows(Array.isArray(data) ? (data as Proposal[]) : []);
       setError("");
     } catch {
       if (

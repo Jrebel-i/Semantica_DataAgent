@@ -16,10 +16,11 @@ export const STAMP_STATUS_META: Record<
 export interface StampProps {
   status: StampStatus;
   children?: ReactNode;
+  ariaLabel?: string;
   className?: string;
 }
 
-export function Stamp({ status, children, className }: StampProps) {
+export function Stamp({ status, children, ariaLabel, className }: StampProps) {
   const previousStatus = useRef(status);
   const [revision, setRevision] = useState(0);
   const meta = STAMP_STATUS_META[status];
@@ -33,7 +34,7 @@ export function Stamp({ status, children, className }: StampProps) {
 
   return (
     <span
-      aria-label={`状态：${label}`}
+      aria-label={ariaLabel ?? `状态：${label}`}
       className={["sda-stamp", className].filter(Boolean).join(" ")}
       data-reimpress={revision > 0 ? "true" : "false"}
       data-revision={revision}
