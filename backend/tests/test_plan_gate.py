@@ -838,3 +838,41 @@ def test_deprecated_metrics_are_not_selected_for_new_plans(client, published, ex
     assert response.status_code == 422, response.text
     if explicit:
         assert response.json()["detail"]["replaced_by"] == "metric:replacement"
+
+
+@pytest.mark.parametrize("lifecycle", ["active", "suppressed"])
+def test_plan_uses_only_effective_relationship_for_declared_join(
+    client, published, lifecycle
+):
+    metrics, edges, _ = published
+    ref = relationship_ref(
+        (None, "shop", "orders"), (None, "shop", "items"), [("id", "order_id")]
+    )
+    metrics[0]["dependencies_json"] = json.dumps(
+        {"table_refs": [ORDERS_TABLE["ref"]], "relationship_refs": [ref]}
+    )
+    edges.append(
+        {
+            "left_ref": ORDERS_TABLE["ref"],
+            "right_ref": ITEMS["ref"],
+            "relationship": {
+                "ref": ref,
+                "cardinality": "one_to_one",
+                "from_columns": ["id"],
+                "to_columns": ["order_id"],
+                "state": json.dumps({"lifecycle": lifecycle}),
+            },
+        }
+    )
+    result = _plan(
+        client,
+        "SELECT SUM(o.total) FROM shop.orders o JOIN shop.items i ON o.id = i.order_id",
+        metric_refs=[SEMANTIC_ORDERS_REF],
+    )
+    if lifecycle == "active":
+        assert result.status_code == 200, result.text
+    else:
+        assert result.status_code == 422, result.text
+        detail = result.json()["detail"]
+        assert detail["code"] == "cardinality_unknown"
+        assert detail["confirmable_relationships"] == []

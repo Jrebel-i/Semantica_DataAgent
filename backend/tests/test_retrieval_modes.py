@@ -420,3 +420,83 @@ def test_single_knowledge_hit_exposes_status_for_the_cited_entry(monkeypatch):
             ),
         }
     ]
+
+
+@pytest.mark.parametrize("lifecycle", ["active", "suppressed"])
+@pytest.mark.parametrize(
+    "table_name", ["orders", "shipments", "customers", "products", "returns"]
+)
+@pytest.mark.parametrize("unrelated_chunk", [False, True])
+def test_structured_table_search_follows_effective_relationship_without_chunks(
+    monkeypatch, scanned_categories, lifecycle, table_name, unrelated_chunk
+):
+    import json
+
+    scanned_categories("operations")
+    direct = {
+        "ref": f"table:operations.{table_name}",
+        "type": "table",
+        "name": table_name,
+    }
+    alternatives = [
+        {"ref": f"table:history.{table_name}_{year}", "type": "table"}
+        for year in (2025, 2024, 2023)
+    ]
+    related = {"ref": "table:finance.payments", "type": "table", "name": "payments"}
+
+    def graph(_store, query, params):
+        if "queryNodes" in query:
+            rows = [{"source": "exact", "item": direct}] + [
+                {"source": "fulltext", "item": item} for item in alternatives
+            ]
+            if unrelated_chunk:
+                rows.append(
+                    {
+                        "source": "fulltext",
+                        "item": {
+                            "ref": "document:unrelated.md#chunk-1",
+                            "type": "document",
+                        },
+                    }
+                )
+            return rows
+        if "RELATES_TO" in query:
+            assert params["generation"] == "test"
+            assert params["refs"] == [
+                direct["ref"],
+                *(item["ref"] for item in alternatives),
+            ]
+            return [
+                {
+                    "item": related,
+                    "relationship": {"state": json.dumps({"lifecycle": lifecycle})},
+                }
+            ]
+        return []
+
+    class EmptyVectors:
+        def search(self, **_kwargs):
+            return [[]]
+
+    monkeypatch.setattr(
+        knowledge,
+        "_project_settings",
+        lambda _: {
+            "knowledge_generation": "test",
+            "knowledge_retrieval_mode": "hybrid" if unrelated_chunk else "structured",
+        },
+    )
+    monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0]])
+    monkeypatch.setattr(knowledge, "collection_name", lambda _: "test")
+    monkeypatch.setattr(knowledge, "read_vectors", lambda _: EmptyVectors())
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: None)
+    monkeypatch.setattr(knowledge, "execute", graph)
+
+    hits = knowledge.search(table_name, "tables", 5)
+    expected = [direct["ref"], *(item["ref"] for item in alternatives)]
+    if lifecycle == "active":
+        expected.append(related["ref"])
+    assert [hit["ref"] for hit in hits] == expected
+    assert hits[0]["sources"] == ["exact"]
+    if lifecycle == "active":
+        assert hits[4]["sources"] == ["graph"]

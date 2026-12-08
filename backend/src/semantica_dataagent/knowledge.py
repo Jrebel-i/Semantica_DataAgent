@@ -3508,6 +3508,26 @@ def search(query, scope: SearchScope, top_k, category=None, project_id=None):
 _DEFAULT_SEARCH = search
 
 
+def _related_table_hits(values, generation, refs, existing_refs, limit):
+    from .relationships import is_effective_relationship
+
+    rows = execute(
+        read_graph(values),
+        """MATCH (seed:SDATable {generation:$generation})-[r:RELATES_TO]-
+                  (target:SDATable {generation:$generation})
+        WHERE seed.ref IN $refs AND NOT target.ref IN $existing_refs
+        RETURN DISTINCT properties(target) AS item, r {.state} AS relationship
+        ORDER BY item.ref""",
+        {"generation": generation, "refs": refs, "existing_refs": existing_refs},
+    )
+    related = {}
+    for row in rows:
+        if is_effective_relationship(row["relationship"]):
+            item = row["item"]
+            related[item["ref"]] = item
+    return fuse({"graph": list(related.values())}, limit)
+
+
 def _search_with_meta(
     query,
     scope: SearchScope,
@@ -4011,6 +4031,25 @@ def _search_with_meta(
                 item["ref"],
             )
         )
+        if 0 < len(results) < top_k:
+            # An unrelated chunk hit must not disable a direct table's fallback.
+            doc_seeded = any(ref.startswith("document:") for ref in seeds)
+            table_seeds = [
+                item["ref"]
+                for item in results
+                if not doc_seeded or item["sources"] != ["graph"]
+            ]
+            if table_seeds:
+                existing_refs = [item["ref"] for item in results]
+                results.extend(
+                    _related_table_hits(
+                        values,
+                        generation,
+                        table_seeds,
+                        existing_refs,
+                        top_k - len(results),
+                    )
+                )
     for item in results:
         item["concept_matches"] = graph_matches.get(item["ref"], [])
     pre_rerank_candidates: tuple[dict, ...] = ()

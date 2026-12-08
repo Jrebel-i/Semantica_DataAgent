@@ -17,6 +17,7 @@ from sqlglot.optimizer.scope import ScopeType, traverse_scope
 from . import knowledge, project_context
 from .db import Build, sessions
 from .relationship_identity import relationship_ref
+from .relationships import is_effective_relationship
 from .table_catalog import resolve_table, table_lookup
 
 # Keys shared above both limits do not identify a relationship.
@@ -34,6 +35,9 @@ class Snapshot:
     column_edges: list[dict] = field(default_factory=list)
 
     def __post_init__(self):
+        self.relationships = [
+            rel for rel in self.relationships if is_effective_relationship(rel)
+        ]
         self.by_name = {full(t).lower(): t for t in self.tables}
         self._lookup = table_lookup(self.tables)
         self.by_short = defaultdict(list)
