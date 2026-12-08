@@ -3545,45 +3545,34 @@ def _search_with_meta(
     skip_rerank: bool = False,
     capture_pre_rerank_limit: int | None = None,
 ) -> SearchResult:
+    from .migration_category_state import NoReadableGeneration, read_policy
+
     if scope not in get_args(SearchScope):
         raise ValueError("Invalid search scope")
     values = _project_settings(project_id)
     project = project_context.from_values(values)
-    effective_mode, admitted = project.resolve_retrieval_policy(mode, category)
+    decision = read_policy(project, category, mode)
+    if decision.generation is None:
+        raise NoReadableGeneration()
+    if project.generation != decision.generation:
+        values = project_context.with_generation(values, decision.generation)
+        project = project_context.from_values(values)
+    effective_mode = decision.mode
     if effective_mode == "docs":
         scope = "docs"
     elif effective_mode == "structured" and scope == "docs":
         raise project_context.RetrievalForbidden("Document search is disabled")
     if category is not None and scope not in ("docs", "all"):
         raise ValueError("category requires docs or all scope")
-    # In structured mode a category selects the rollout policy. Physical
-    # structure has no intrinsic document category, so this must not disable
-    # exact recall or make a category-less entity invisible.
-    rollout = sorted(admitted)
-    hide_docs = effective_mode == "structured" and (category is not None or not rollout)
+    # Category decisions supersede the legacy rollout. Per-item visibility is
+    # applied by the retrieval visibility contract.
+    rollout = []
+    hide_docs = False
     if effective_mode == "structured":
         category = None
     from .semantic_overrides import OVERRIDE_METRICS_SOURCE_KEY
 
     excluded_source = None if effective_mode == "docs" else OVERRIDE_METRICS_SOURCE_KEY
-    if not project_context.generation_is_readable(
-        project.project_id, project.generation
-    ):
-        _, outcome = _maybe_rerank_docs(query, scope, project, values, [])
-        return SearchResult(
-            hits=[],
-            project_id=project.project_id,
-            project_type=project.project_type,
-            generation=project.generation,
-            ranking_version=RANKING_VERSION,
-            rerank_enabled=project.rerank_enabled,
-            rerank_status=outcome.status,
-            rerank_reason=outcome.reason,
-            rerank_model=outcome.model,
-            rerank_candidate_count=outcome.candidate_count,
-            rerank_elapsed_ms=outcome.elapsed_ms,
-            policy_fingerprint=outcome.policy_fingerprint,
-        )
     vector = np.array(embed(values, [query])[0], dtype=np.float32)
     generation = project.generation
     candidate_limit = top_k * 3
@@ -4091,7 +4080,7 @@ def _search_with_meta(
             except json.JSONDecodeError:
                 logger.warning("Invalid metric grain JSON for %s", hit["ref"])
     if effective_mode == "structured" and subject:
-        _attach_evidence_pointers(final_hits, project, subject, admitted)
+        _attach_evidence_pointers(final_hits, project, subject, rollout)
     return SearchResult(
         hits=final_hits,
         project_id=project.project_id,

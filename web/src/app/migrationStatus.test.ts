@@ -54,7 +54,13 @@ const status: MigrationStatus = {
   next_page: 0,
   snapshot_rescan_required: false,
   overall: "frozen",
-  read_decision: { generation: "g" },
+  read_decision: {
+    generation: "g",
+    mode: "hybrid",
+    source_doc_readable: true,
+    reason: "non_exclusive",
+    category_state: null,
+  },
   categories: ["sales", "warehouse"].map((category) => ({
     category,
     scope: "snapshot",

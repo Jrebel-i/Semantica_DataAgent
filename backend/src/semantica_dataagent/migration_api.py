@@ -1,5 +1,6 @@
 """Snapshot-scoped migration status and page execution."""
 
+import json
 from collections import Counter
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -11,7 +12,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select, text
 from sqlalchemy.exc import OperationalError
 
-from . import migration_scan, project_context, retrieval_gate, source_freeze
+from . import (
+    migration_category_state,
+    migration_scan,
+    project_context,
+    retrieval_gate,
+    source_freeze,
+)
 from .auth import Requester, bearer, current_requester
 from .db import (
     MigrationAdjudication,
@@ -29,7 +36,11 @@ from .migration_obligations import (
     observation_is_expressed,
     snapshot_adjudication_effective,
 )
-from .project_api import _resolve_project_context, require_project_permission
+from .project_api import (
+    _resolve_project_context,
+    _reverify_project_write_auth,
+    require_project_permission,
+)
 from .project_audit import actor_name, record_project_audit
 from .storage_errors import StorageUnavailable
 
@@ -117,12 +128,14 @@ def _category_status(
     )
 
 
-class ReadDecisionPlaceholder(BaseModel):
-    generation: str
-    mode: None = None
-    source_doc_readable: None = None
-    reason: None = None
-    category_state: None = None
+class ReadDecisionView(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    generation: str | None
+    mode: project_context.RetrievalMode | Literal["unavailable"]
+    source_doc_readable: bool
+    reason: str
+    category_state: migration_category_state.CategoryState | None
 
 
 class MigrationStatus(BaseModel):
@@ -137,7 +150,7 @@ class MigrationStatus(BaseModel):
         "frozen", "scanning", "scanned", "admitted", "abandoned", "superseded"
     ]
     categories: list[CategoryStatus]
-    read_decision: ReadDecisionPlaceholder
+    read_decision: ReadDecisionView
 
 
 def _authorize(snapshot, requester, *, allow_frozen):
@@ -185,7 +198,9 @@ def active_snapshot(
 
 @router.get("/api/v1/migrations/{snapshot_id}/status", response_model=MigrationStatus)
 def migration_status(
-    snapshot_id: str, requester: Annotated[Requester, Depends(current_requester)]
+    snapshot_id: str,
+    requester: Annotated[Requester, Depends(current_requester)],
+    category: str | None = None,
 ):
     with sessions()() as db, db.begin():
         db.execute(text("BEGIN"))
@@ -213,7 +228,9 @@ def migration_status(
                 _category_status(category, detail)
                 for category, detail in details.items()
             ],
-            read_decision=ReadDecisionPlaceholder(generation=snapshot.generation),
+            read_decision=ReadDecisionView.model_validate(
+                migration_category_state.read_policy(project, category, persist=False)
+            ),
         )
 
 
@@ -334,6 +351,106 @@ def _write_requester(
 ) -> Requester:
     try:
         return current_requester(credentials)
+    except OperationalError as exc:
+        _busy(exc)
+
+
+class AdoptCategory(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    category: str = Field(min_length=1)
+
+
+class AdoptedCategory(BaseModel):
+    category: str
+    generation: str
+    state: Literal["adopted"] = "adopted"
+
+
+@router.post("/api/v1/migrations/{snapshot_id}/adopt", response_model=AdoptedCategory)
+def adopt_category(
+    snapshot_id: str,
+    body: AdoptCategory,
+    requester: Annotated[Requester, Depends(_write_requester)],
+):
+    try:
+        with sessions().begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            snapshot = db.get(MigrationManifest, snapshot_id)
+            if snapshot is None:
+                raise HTTPException(404, "Migration snapshot not found")
+            project_id = snapshot.project_id
+            try:
+                _reverify_project_write_auth(
+                    db, requester.id, project_id, "knowledge.publish"
+                )
+            except HTTPException as exc:
+                if exc.status_code == 404:
+                    raise HTTPException(404, "Migration snapshot not found") from None
+                raise
+            generation = snapshot.generation
+            category = body.category
+            states = migration_category_state.category_states(db, project_id)
+            if migration_category_state.managed_categories(states):
+                raise HTTPException(
+                    409, "Adopt in exclusive mode requires candidate publication (#766)"
+                )
+            pointer = generation_pointer(db, project_id)
+            if pointer is None or pointer.generation != generation:
+                raise HTTPException(
+                    409,
+                    "Adopt requires the serving generation until candidate publication (#766)",
+                )
+            if snapshot.state in (
+                "superseded",
+                "abandoned",
+            ) or not migration_category_state.eligible(
+                db, project_id, generation, exclusive=True
+            ):
+                raise HTTPException(
+                    409, "Adopt requires an eligible D1-marked generation"
+                )
+            key = project_context.STRUCTURED_CATEGORIES_KEY
+            prior = project_context.parse_structured_categories(
+                project_context.read_project_setting_value(db, project_id, key)
+            )
+            if prior - {category}:
+                raise HTTPException(
+                    409,
+                    "First adopt requires an empty list or only the adopted category",
+                )
+            values = project_context._read_settings(db, project_id)
+            project = project_context.from_values(values, project_id)
+            if category not in migration_category_state.admitted_categories(
+                db, project, generation
+            ):
+                raise HTTPException(409, "Category is not admitted for this generation")
+            migration_category_state.update_category(
+                db,
+                project_id,
+                states,
+                category,
+                state="adopted",
+                generation=generation,
+                reason="admitted",
+                actor=requester.id,
+            )
+            project_context.write_project_setting_value(
+                db, project_id, key, json.dumps([category], ensure_ascii=False)
+            )
+            _audit(
+                db,
+                snapshot,
+                requester,
+                "migration_category_adopted",
+                {
+                    "snapshot_id": snapshot_id,
+                    "category": category,
+                    "generation": generation,
+                    "previous_structured_categories": sorted(prior),
+                    "structured_categories": [category],
+                },
+            )
+            return AdoptedCategory(category=category, generation=generation)
     except OperationalError as exc:
         _busy(exc)
 

@@ -1034,7 +1034,13 @@ class ProjectContext:
         return assess(self)
 
     @property
+    def migration_exclusive(self) -> bool:
+        return bool(self._values.get("_migration_exclusive"))
+
+    @property
     def active_structured_categories(self) -> frozenset[str]:
+        if self.migration_exclusive:
+            return frozenset()
         if evaluation_search_mode(self.project_id, None) is not None:
             return frozenset()
         if self.configured_retrieval_mode != "structured":
@@ -1043,6 +1049,8 @@ class ProjectContext:
 
     @property
     def retrieval_mode(self) -> RetrievalMode:
+        if self.migration_exclusive:
+            return "hybrid"
         sample = evaluation_search_mode(self.project_id, None)
         if sample is not None:
             return sample
@@ -1054,6 +1062,8 @@ class ProjectContext:
     def search_mode_before_gate(self, requested: RetrievalMode | None) -> RetrievalMode:
         """Resolve request mode for cursor routing, which only distinguishes docs."""
         configured = self.configured_retrieval_mode
+        if self.migration_exclusive:
+            return "hybrid" if configured == "structured" else configured
         sample = evaluation_search_mode(self.project_id, requested)
         if sample is not None and (
             configured == "hybrid"
@@ -1233,6 +1243,8 @@ def current_project(
     conversation: Any = None,
 ) -> ProjectContext:
     """Load the resolved project's values and metadata."""
+    from .migration_category_state import category_states, managed_categories
+
     resolved = resolve_project_id(
         project_id, request=request, token=token, conversation=conversation
     )
@@ -1241,7 +1253,10 @@ def current_project(
         if project is None:
             raise ProjectNotFound(resolved)
         values = _read_settings(db, resolved)
-    generation = bound_generation(resolved)
+        values["_migration_exclusive"] = bool(
+            managed_categories(category_states(db, resolved))
+        )
+    generation = read_generation(resolved, values.get(GENERATION_KEY))
     if generation is not None:
         values[GENERATION_KEY] = generation
     values = normalize_values(values)
