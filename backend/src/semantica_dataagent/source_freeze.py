@@ -32,8 +32,8 @@ from .api_time import UtcDatetime
 from .auth import Requester
 from .auth import current_requester as rest_requester
 from .db import Project, ProjectSetting, Setting, User, generation_pointer, sessions
-from .storage_errors import StorageUnavailable
 from .source_directory import git, relative
+from .storage_errors import StorageUnavailable
 
 router = APIRouter()
 

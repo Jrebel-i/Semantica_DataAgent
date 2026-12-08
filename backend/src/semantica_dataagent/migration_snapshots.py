@@ -114,7 +114,7 @@ def read_generation_units(project_id, generation):
                 row["line_end"],
             )
         if not isinstance(content, str):
-            raise ValueError("Migration unit content is missing")
+            raise StorageUnavailable("Migration unit content is missing")
         unit = {
             "category": row["category"],
             "doc_ref": row["doc_ref"],

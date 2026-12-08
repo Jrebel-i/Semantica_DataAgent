@@ -41,6 +41,7 @@ def test_refreeze_creates_new_identity_with_same_hash(tmp_path, monkeypatch):
 def test_obligation_survives_manifest_and_project_deletion(tmp_path):
     from sqlalchemy import event, select
     from sqlalchemy.orm import Session
+
     from semantica_dataagent.db import MigrationManifest, MigrationObligation, Project
 
     engine = create_engine(f"sqlite:///{tmp_path / 'retain.db'}")
@@ -87,6 +88,7 @@ def test_database_rejects_two_active_snapshots(tmp_path):
     import pytest
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.orm import Session
+
     from semantica_dataagent.db import MigrationManifest
 
     engine = create_engine(f"sqlite:///{tmp_path / 'active.db'}")
@@ -115,6 +117,7 @@ def test_database_rejects_two_active_snapshots(tmp_path):
 def test_snapshot_status_returns_category_skeleton(tmp_path, monkeypatch):
     from cryptography.fernet import Fernet
     from fastapi.testclient import TestClient
+
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
     from semantica_dataagent.db import sessions
@@ -149,9 +152,11 @@ def test_snapshot_status_returns_category_skeleton(tmp_path, monkeypatch):
 
 def test_terminal_adjudication_requires_obligation_key(tmp_path):
     from datetime import UTC, datetime
+
     import pytest
     from sqlalchemy.exc import IntegrityError
     from sqlalchemy.orm import Session
+
     from semantica_dataagent.db import MigrationAdjudication
 
     engine = create_engine(f"sqlite:///{tmp_path / 'adjudication.db'}")
@@ -174,12 +179,13 @@ def test_terminal_adjudication_requires_obligation_key(tmp_path):
 
 
 def test_freeze_endpoint_creates_first_manifest_without_history(
-    freeze_env, monkeypatch
+    freeze_env, monkeypatch  # noqa: F811
 ):
     from sqlalchemy import select
+    from test_category_freeze import _freeze, _head, _upload
+
     from semantica_dataagent import migration_snapshots
     from semantica_dataagent.db import MigrationManifest, MigrationUnit, sessions
-    from test_category_freeze import _freeze, _head, _upload
 
     client, headers, root = freeze_env
     monkeypatch.setattr(
@@ -209,11 +215,12 @@ def test_freeze_endpoint_creates_first_manifest_without_history(
         assert unit.scan_state == "pending"
 
 
-from test_category_freeze import freeze_env  # noqa: E402, F401
+from test_category_freeze import freeze_env  # noqa: F401
 
 
 def test_failed_refreeze_rolls_back_and_can_retry(tmp_path, monkeypatch):
     import pytest
+
     from semantica_dataagent.db import MigrationManifest, sessions
     from semantica_dataagent.migration_snapshots import freeze_snapshot
 
@@ -240,6 +247,7 @@ def test_failed_refreeze_rolls_back_and_can_retry(tmp_path, monkeypatch):
 
 def test_unreadable_generation_is_not_an_empty_inventory(monkeypatch):
     import pytest
+
     from semantica_dataagent import migration_snapshots, project_context
     from semantica_dataagent.storage_errors import StorageUnavailable
 
