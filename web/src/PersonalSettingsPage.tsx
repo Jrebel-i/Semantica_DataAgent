@@ -521,7 +521,7 @@ export function PersonalSettingsPage({
                       setEnvValueDraft("");
                     }}
                   >
-                    {t.edit ?? "修改"}
+                    {language === "zh" ? "修改" : "Edit"}
                   </Button>
                   <Button
                     size="small"
