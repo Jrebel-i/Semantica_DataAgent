@@ -50,7 +50,8 @@ export interface paths {
         get: operations["get_role_api_v1_admin_roles__role_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete Role */
+        delete: operations["delete_role_api_v1_admin_roles__role_id__delete"];
         options?: never;
         head?: never;
         /** Update Role */
@@ -1196,6 +1197,24 @@ export interface paths {
         get: operations["token_status_api_v1_me_dtb_token_get"];
         /** Save Token */
         put: operations["save_token_api_v1_me_dtb_token_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/llm-key": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Llm Key Status */
+        get: operations["llm_key_status_api_v1_me_llm_key_get"];
+        /** Save Llm Key */
+        put: operations["save_llm_key_api_v1_me_llm_key_put"];
         post?: never;
         delete?: never;
         options?: never;
@@ -5171,6 +5190,16 @@ export interface components {
             updated_at: string;
         };
         JsonValue: unknown;
+        /** LlmKeyInput */
+        LlmKeyInput: {
+            /** Api Key */
+            api_key: string;
+        };
+        /** LlmKeyStatus */
+        LlmKeyStatus: {
+            /** Configured */
+            configured: boolean;
+        };
         /** McpServiceAccountCreate */
         McpServiceAccountCreate: {
             /** Name */
@@ -5223,6 +5252,17 @@ export interface components {
             status: "active" | "revoked";
             /** Token Prefix */
             token_prefix: string;
+        };
+        /** McpToolView */
+        McpToolView: {
+            /** Description */
+            description: string;
+            /** Name */
+            name: string;
+            /** Permission */
+            permission: string | null;
+            /** Project Types */
+            project_types: string[] | null;
         };
         /** MeView */
         MeView: {
@@ -6252,6 +6292,8 @@ export interface components {
         };
         /** RoleCatalog */
         RoleCatalog: {
+            /** Mcp Tools */
+            mcp_tools: components["schemas"]["McpToolView"][];
             /** Permissions */
             permissions: components["schemas"]["PermissionPointView"][];
             /** Roles */
@@ -6264,6 +6306,8 @@ export interface components {
              * @default false
              */
             delegatable: boolean;
+            /** Mcp Tools */
+            mcp_tools?: string[] | null;
             /** Name */
             name: string;
             /** Permissions */
@@ -6279,6 +6323,8 @@ export interface components {
         RoleUpdate: {
             /** Delegatable */
             delegatable?: boolean | null;
+            /** Mcp Tools */
+            mcp_tools?: string[] | null;
             /** Name */
             name?: string | null;
             /** Permissions */
@@ -6295,6 +6341,8 @@ export interface components {
             delegatable: boolean;
             /** Id */
             id: string;
+            /** Mcp Tools */
+            mcp_tools: string[];
             /** Name */
             name: string;
             /** Permissions */
@@ -7095,6 +7143,35 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["RoleView"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_role_api_v1_admin_roles__role_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                role_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
@@ -9853,6 +9930,59 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DtbTokenStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    llm_key_status_api_v1_me_llm_key_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LlmKeyStatus"];
+                };
+            };
+        };
+    };
+    save_llm_key_api_v1_me_llm_key_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LlmKeyInput"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LlmKeyStatus"];
                 };
             };
             /** @description Validation Error */

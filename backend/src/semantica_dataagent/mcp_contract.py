@@ -293,13 +293,23 @@ def install_contract(server):
         current_project_id,
         current_project_type,
     )
-    from .permissions import MCP_TOOL_PERMISSIONS, effective_permissions, evaluate
+    from .permissions import (
+        MCP_TOOL_PERMISSIONS,
+        effective_mcp_tools,
+        effective_permissions,
+        evaluate,
+        register_mcp_tools,
+    )
     from .project_types import ensure_tool_supported, supports_tool
     from .telemetry import register_tool_names
 
     def _caller_permissions(user_id: str, project_id: str) -> frozenset[str]:
         with sessions()() as db:
             return effective_permissions(db, user_id, project_id)
+
+    def _caller_mcp_tools(user_id: str, project_id: str) -> frozenset[str]:
+        with sessions()() as db:
+            return effective_mcp_tools(db, user_id, project_id)
 
     def _verify_live_agent_credential(caller, project_id: str) -> None:
         from .db import AgentCredential, Project, Turn, User, digest
@@ -356,26 +366,35 @@ def install_contract(server):
         tool_name: str, user_id: str, project_id: str, project_type: str
     ) -> None:
         perm = MCP_TOOL_PERMISSIONS.get(tool_name)
-        if perm is None:
-            return
         with sessions()() as db:
-            decision = evaluate(
-                db,
-                user_id,
-                perm,
-                project_id,
-                project_type=project_type,
-            )
-        if not decision.allowed:
-            if decision.status_code == 403:
+            if perm is not None:
+                decision = evaluate(
+                    db,
+                    user_id,
+                    perm,
+                    project_id,
+                    project_type=project_type,
+                )
+                if not decision.allowed:
+                    if decision.status_code == 403:
+                        from .query_api import _audit_mcp_rejection
+
+                        with sessions().begin() as audit_db:
+                            _audit_mcp_rejection(
+                                audit_db, user_id, 403, "tool_permission"
+                            )
+                    raise ToolInvalidInput(decision.reason)
+            allowed_mcp = effective_mcp_tools(db, user_id, project_id)
+            if tool_name not in allowed_mcp:
                 from .query_api import _audit_mcp_rejection
 
                 with sessions().begin() as audit_db:
                     _audit_mcp_rejection(audit_db, user_id, 403, "tool_permission")
-            raise ToolInvalidInput(decision.reason)
+                raise ToolInvalidInput("Permission required")
 
     tools = {tool.name: tool for tool in server._tool_manager.list_tools()}
     register_tool_names(tools)
+    register_mcp_tools(tools)
     for tool in tools.values():
         tool.parameters["additionalProperties"] = False
         tool.parameters.setdefault("properties", {})["cursor"] = {"type": "string"}
@@ -420,6 +439,7 @@ def install_contract(server):
         caller = _requester.get()
         is_eval_cred = caller is not None and caller.credential_type == "eval"
         caller_perms: frozenset[str] | None = None
+        caller_mcp_tools: frozenset[str] | None = None
         agent_invalid = False
         if (
             not is_eval_cred
@@ -439,8 +459,12 @@ def install_contract(server):
                     caller_perms = await asyncio.to_thread(
                         _caller_permissions, caller.id, project_id
                     )
+                    caller_mcp_tools = await asyncio.to_thread(
+                        _caller_mcp_tools, caller.id, project_id
+                    )
                 except Exception:  # noqa: BLE001 - fail closed when permissions cannot be checked
                     caller_perms = frozenset()
+                    caller_mcp_tools = frozenset()
         result.root.tools = (
             []
             if project_type is None or agent_invalid
@@ -454,6 +478,11 @@ def install_contract(server):
                     or caller_perms is None
                     or MCP_TOOL_PERMISSIONS.get(tool.name) is None
                     or MCP_TOOL_PERMISSIONS[tool.name] in caller_perms
+                )
+                and (
+                    is_eval_cred
+                    or caller_mcp_tools is None
+                    or tool.name in caller_mcp_tools
                 )
             ]
         )
@@ -731,12 +760,15 @@ def install_contract(server):
             active_turn = None
             token_name = ""
             provider_secret = ""
+            personal_secret = ""
             project_id: str | None = None
             try:
                 project_id = current_project_id()
             except ToolInvalidInput:
                 project_id = None
             with sessions()() as db:
+                from .personal_settings import decrypt_user_llm_key
+
                 owner = db.get(User, requester.id)
                 token_name = owner.name if owner else ""
                 if (
@@ -763,8 +795,11 @@ def install_contract(server):
                         if active_turn:
                             if active_turn.source == "eval":
                                 return
+                            personal_secret = (
+                                decrypt_user_llm_key(db, conversation.owner_id) or ""
+                            )
                             active_turn = active_turn.id
-            secrets = (requester.token, provider_secret)
+            secrets = (requester.token, provider_secret, personal_secret)
             data = (
                 result.structuredContent
                 if hasattr(result, "structuredContent")

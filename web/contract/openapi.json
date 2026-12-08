@@ -7913,6 +7913,34 @@
         "type": "object"
       },
       "JsonValue": {},
+      "LlmKeyInput": {
+        "additionalProperties": false,
+        "properties": {
+          "api_key": {
+            "maxLength": 8192,
+            "title": "Api Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "api_key"
+        ],
+        "title": "LlmKeyInput",
+        "type": "object"
+      },
+      "LlmKeyStatus": {
+        "properties": {
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "configured"
+        ],
+        "title": "LlmKeyStatus",
+        "type": "object"
+      },
       "McpServiceAccountCreate": {
         "additionalProperties": false,
         "properties": {
@@ -8057,6 +8085,51 @@
           "created_at"
         ],
         "title": "McpServiceAccountView",
+        "type": "object"
+      },
+      "McpToolView": {
+        "properties": {
+          "description": {
+            "title": "Description",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "permission": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Permission"
+          },
+          "project_types": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project Types"
+          }
+        },
+        "required": [
+          "name",
+          "description",
+          "permission",
+          "project_types"
+        ],
+        "title": "McpToolView",
         "type": "object"
       },
       "MeView": {
@@ -11095,6 +11168,13 @@
       },
       "RoleCatalog": {
         "properties": {
+          "mcp_tools": {
+            "items": {
+              "$ref": "#/components/schemas/McpToolView"
+            },
+            "title": "Mcp Tools",
+            "type": "array"
+          },
           "permissions": {
             "items": {
               "$ref": "#/components/schemas/PermissionPointView"
@@ -11112,7 +11192,8 @@
         },
         "required": [
           "roles",
-          "permissions"
+          "permissions",
+          "mcp_tools"
         ],
         "title": "RoleCatalog",
         "type": "object"
@@ -11124,6 +11205,20 @@
             "default": false,
             "title": "Delegatable",
             "type": "boolean"
+          },
+          "mcp_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp Tools"
           },
           "name": {
             "maxLength": 100,
@@ -11169,6 +11264,20 @@
               }
             ],
             "title": "Delegatable"
+          },
+          "mcp_tools": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mcp Tools"
           },
           "name": {
             "anyOf": [
@@ -11217,6 +11326,13 @@
             "title": "Id",
             "type": "string"
           },
+          "mcp_tools": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Mcp Tools",
+            "type": "array"
+          },
           "name": {
             "title": "Name",
             "type": "string"
@@ -11253,6 +11369,7 @@
           "preset",
           "delegatable",
           "permissions",
+          "mcp_tools",
           "created_at",
           "updated_at"
         ],
@@ -13376,6 +13493,41 @@
       }
     },
     "/api/v1/admin/roles/{role_id}": {
+      "delete": {
+        "operationId": "delete_role_api_v1_admin_roles__role_id__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "role_id",
+            "required": true,
+            "schema": {
+              "title": "Role Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Role"
+      },
       "get": {
         "operationId": "get_role_api_v1_admin_roles__role_id__get",
         "parameters": [
@@ -18210,6 +18362,70 @@
           }
         ],
         "summary": "Save Token"
+      }
+    },
+    "/api/v1/me/llm-key": {
+      "get": {
+        "operationId": "llm_key_status_api_v1_me_llm_key_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LlmKeyStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Llm Key Status"
+      },
+      "put": {
+        "operationId": "save_llm_key_api_v1_me_llm_key_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/LlmKeyInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LlmKeyStatus"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Save Llm Key"
       }
     },
     "/api/v1/me/mcp-sa": {

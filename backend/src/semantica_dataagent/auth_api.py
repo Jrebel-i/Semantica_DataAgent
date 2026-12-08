@@ -20,12 +20,19 @@ from .auth import Requester, current_requester
 from .db import (
     McpServiceAccount,
     OAuthState,
+    PlatformRoleBinding,
+    Project,
+    ProjectRoleBinding,
+    Role,
+    Setting,
     User,
     UserAudit,
     UserSession,
     digest,
     sessions,
 )
+from .permissions import is_allowed_dingtalk_default_role
+from .project_context import DEFAULT_PROJECT_ID
 
 logger = logging.getLogger(__name__)
 
@@ -307,6 +314,38 @@ def dingtalk_callback(body: DingtalkCallbackRequest) -> DingtalkLoginView:
                 )
                 db.add(user)
                 db.flush()
+                assigned_default_role_id: str | None = None
+                default_role_setting = db.get(Setting, "dingtalk_default_role_id")
+                if default_role_setting is not None and default_role_setting.value:
+                    candidate_role_id = default_role_setting.value.strip()
+                    default_role = db.get(Role, candidate_role_id)
+                    if default_role is not None and is_allowed_dingtalk_default_role(
+                        default_role
+                    ):
+                        if default_role.scope == "platform":
+                            db.add(
+                                PlatformRoleBinding(
+                                    user_id=user.id,
+                                    role_id=default_role.id,
+                                    granted_by=None,
+                                    created_at=now,
+                                )
+                            )
+                            assigned_default_role_id = default_role.id
+                        elif (
+                            default_role.scope == "project"
+                            and db.get(Project, DEFAULT_PROJECT_ID) is not None
+                        ):
+                            db.add(
+                                ProjectRoleBinding(
+                                    project_id=DEFAULT_PROJECT_ID,
+                                    user_id=user.id,
+                                    role_id=default_role.id,
+                                    granted_by=None,
+                                    created_at=now,
+                                )
+                            )
+                            assigned_default_role_id = default_role.id
                 db.add(
                     UserAudit(
                         actor_id=user.id,
@@ -317,6 +356,7 @@ def dingtalk_callback(body: DingtalkCallbackRequest) -> DingtalkLoginView:
                                 "name": user.name,
                                 "corp_id": corp_id,
                                 "email": email,
+                                "default_role_id": assigned_default_role_id,
                             },
                             ensure_ascii=False,
                             sort_keys=True,

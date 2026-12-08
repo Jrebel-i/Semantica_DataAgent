@@ -7,20 +7,24 @@ import uuid
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from .api_time import UtcDatetime
 from .audit_log import record_audit_event
 from .auth import Requester, admin_requester
-from .db import PlatformRoleBinding, ProjectRoleBinding, Role, User, sessions
+from .db import PlatformRoleBinding, ProjectRoleBinding, Role, Setting, User, sessions
 from .permissions import (
+    MCP_TOOL_PERMISSIONS,
     PERMISSION_POINTS,
     delegatable_permissions,
     ensure_explicit_project_managers_remain,
     is_active_platform_admin,
+    registered_mcp_tools,
+    role_mcp_tools,
     role_permissions,
+    validate_role_mcp_tools,
     validate_role_permissions,
 )
 
@@ -35,6 +39,13 @@ class PermissionPointView(BaseModel):
     project_types: list[str] | None
 
 
+class McpToolView(BaseModel):
+    name: str
+    description: str
+    permission: str | None
+    project_types: list[str] | None
+
+
 class RoleView(BaseModel):
     id: str
     name: str
@@ -42,6 +53,7 @@ class RoleView(BaseModel):
     preset: bool
     delegatable: bool
     permissions: list[str]
+    mcp_tools: list[str]
     created_at: UtcDatetime
     updated_at: UtcDatetime
 
@@ -49,6 +61,7 @@ class RoleView(BaseModel):
 class RoleCatalog(BaseModel):
     roles: list[RoleView]
     permissions: list[PermissionPointView]
+    mcp_tools: list[McpToolView]
 
 
 class RoleCreate(BaseModel):
@@ -58,6 +71,7 @@ class RoleCreate(BaseModel):
     scope: Literal["platform", "project"] = "project"
     delegatable: bool = False
     permissions: list[str]
+    mcp_tools: list[str] | None = None
 
 
 class RoleUpdate(BaseModel):
@@ -66,6 +80,7 @@ class RoleUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=100, pattern=r"\S")
     delegatable: bool | None = None
     permissions: list[str] | None = None
+    mcp_tools: list[str] | None = None
 
 
 def role_view(row: Role) -> RoleView:
@@ -76,6 +91,7 @@ def role_view(row: Role) -> RoleView:
         preset=row.preset,
         delegatable=row.delegatable,
         permissions=sorted(role_permissions(row)),
+        mcp_tools=sorted(role_mcp_tools(row)),
         created_at=row.created_at,
         updated_at=row.updated_at,
     )
@@ -121,6 +137,7 @@ def delegation_conflicts(db, role: Role, new_permissions: set[str]) -> list[dict
 
 @router.get("/api/v1/admin/roles", response_model=RoleCatalog)
 def list_roles(_: Annotated[Requester, Depends(admin_requester)]):
+    tools = registered_mcp_tools()
     with sessions()() as db:
         rows = db.query(Role).order_by(Role.preset.desc(), Role.name, Role.id).all()
         return RoleCatalog(
@@ -136,6 +153,17 @@ def list_roles(_: Annotated[Requester, Depends(admin_requester)]):
                     else None,
                 )
                 for point in PERMISSION_POINTS
+            ],
+            mcp_tools=[
+                McpToolView(
+                    name=tool.name,
+                    description=tool.description,
+                    permission=tool.permission,
+                    project_types=sorted(tool.project_types)
+                    if tool.project_types
+                    else None,
+                )
+                for tool in sorted(tools.values(), key=lambda item: item.name)
             ],
         )
 
@@ -162,6 +190,13 @@ def create_role(
     body: RoleCreate, actor: Annotated[Requester, Depends(admin_requester)]
 ):
     permissions = validate_role_permissions(body.scope, body.permissions)
+    if body.mcp_tools is None:
+        perm_set = set(permissions)
+        mcp_tools = sorted(
+            name for name, perm in MCP_TOOL_PERMISSIONS.items() if perm in perm_set
+        )
+    else:
+        mcp_tools = validate_role_mcp_tools(body.mcp_tools)
     now = datetime.now(UTC)
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -176,6 +211,7 @@ def create_role(
                 preset=False,
                 delegatable=body.delegatable if body.scope == "project" else False,
                 permissions=json.dumps(permissions),
+                mcp_tools=json.dumps(mcp_tools),
                 created_at=now,
                 updated_at=now,
             )
@@ -280,6 +316,11 @@ def update_role(
                         },
                     )
                 row.permissions = json.dumps(permissions)
+            if body.mcp_tools is not None:
+                validated_tools = validate_role_mcp_tools(
+                    body.mcp_tools, existing=role_mcp_tools(row)
+                )
+                row.mcp_tools = json.dumps(validated_tools)
             row.updated_at = datetime.now(UTC)
             db.flush()
             view = role_view(row)
@@ -291,3 +332,54 @@ def update_role(
         actor=actor, action="role.update", target_type="role", target_id=view.id
     )
     return view
+
+
+@router.delete("/api/v1/admin/roles/{role_id}", status_code=204)
+def delete_role(
+    role_id: str,
+    actor: Annotated[Requester, Depends(admin_requester)],
+) -> Response:
+    with sessions()() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        try:
+            _reverify_platform_admin_actor(db, actor)
+            row = db.get(Role, role_id)
+            if row is None:
+                raise HTTPException(status_code=404, detail="Role not found")
+            if row.preset:
+                raise HTTPException(status_code=409, detail="系统内置角色不可删除")
+            platform_users = {
+                uid
+                for (uid,) in db.query(PlatformRoleBinding.user_id)
+                .filter(PlatformRoleBinding.role_id == role_id)
+                .all()
+            }
+            project_users = {
+                uid
+                for (uid,) in db.query(ProjectRoleBinding.user_id)
+                .filter(ProjectRoleBinding.role_id == role_id)
+                .all()
+            }
+            affected_users = len(platform_users | project_users)
+            if affected_users > 0:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"该角色仍有 {affected_users} 名绑定用户，请先解除绑定后再删除",
+                )
+            default_setting = db.get(Setting, "dingtalk_default_role_id")
+            if default_setting is not None and default_setting.value == role_id:
+                db.delete(default_setting)
+            role_name = row.name
+            db.delete(row)
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+    record_audit_event(
+        actor=actor,
+        action="role.delete",
+        target_type="role",
+        target_id=role_id,
+        details={"name": role_name},
+    )
+    return Response(status_code=204)

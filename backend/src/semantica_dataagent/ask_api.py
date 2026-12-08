@@ -31,6 +31,7 @@ from .conversation_api import (
 from .db import Conversation, Provider, Setting, Turn, sessions
 from .mcp_context import current_requester
 from .mcp_contract import ToolInvalidInput, ToolUnavailable
+from .personal_settings import PersonalLlmKeyMissingError, resolve_user_llm_key
 from .project_context import project_type, read_retrieval_mode
 from .provider_api import provider_config
 
@@ -185,6 +186,12 @@ def _start_turn(
                 conversation.agent_profile_id = resolved.agent_profile_id
             conversation.updated_at = now
 
+        cfg = provider_config(provider)
+        try:
+            cfg.api_key = resolve_user_llm_key(db, current_requester().id)
+        except PersonalLlmKeyMissingError as exc:
+            raise ToolInvalidInput(str(exc)) from None
+
         turn = Turn(
             conversation_id=conversation.id,
             provider_id=provider_id,
@@ -203,7 +210,7 @@ def _start_turn(
             "conversation_id": conversation.id,
             "turn_id": turn.id,
             "agent": agent_id,
-            "provider": provider_config(provider),
+            "provider": cfg,
             "model": model,
             "runner": runner,
             "project_id": project_id,

@@ -71,6 +71,7 @@ from .db import (
 )
 from .failure_diagnostics import failure_details, failure_label
 from .permissions import evaluate, require_permission
+from .personal_settings import PersonalLlmKeyMissingError, resolve_user_llm_key
 from .project_api import require_query_project_access
 from .project_context import (
     ARCHIVED_DETAIL,
@@ -1666,6 +1667,12 @@ async def _start_turn(
                 conversation.provider_id = provider_id
                 conversation.model = model
                 conversation.updated_at = now
+            provider_settings = provider_config(provider)
+            if source != "eval":
+                try:
+                    provider_settings.api_key = resolve_user_llm_key(db, requester.id)
+                except PersonalLlmKeyMissingError as exc:
+                    raise HTTPException(status_code=422, detail=str(exc)) from None
             turn = Turn(
                 conversation_id=conversation.id,
                 provider_id=provider_id,
@@ -1685,7 +1692,6 @@ async def _start_turn(
             db.flush()
             turn_id = turn.id
             conversation_id = conversation.id
-            provider_settings = provider_config(provider)
             initial_events: list[EventView] = []
             if body.concept_selection is not None and source == "online":
                 try:
@@ -1977,6 +1983,11 @@ async def confirm_query(
             )
             raise HTTPException(503, "Agent runtime is unavailable")
         provider_settings = provider_config(provider)
+        if turn.source != "eval":
+            try:
+                provider_settings.api_key = resolve_user_llm_key(db, requester.id)
+            except PersonalLlmKeyMissingError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from None
         model = turn.model or conversation.model
         effort = turn.effort
         conversation_project_id = conversation.project_id

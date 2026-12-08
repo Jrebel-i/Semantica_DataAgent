@@ -30,6 +30,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     token = initialize()
     with TestClient(app) as test_client:
+        test_client.put(
+            "/api/v1/me/llm-key",
+            headers=_headers(token),
+            json={"api_key": "test-personal-llm-key"},
+        )
         yield test_client, token
 
 

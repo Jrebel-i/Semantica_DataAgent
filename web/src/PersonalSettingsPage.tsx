@@ -20,6 +20,9 @@ export function PersonalSettingsPage({
 }) {
   const [value, setValue] = useState("");
   const [configured, setConfigured] = useState(false);
+  const [llmKeyValue, setLlmKeyValue] = useState("");
+  const [llmKeyConfigured, setLlmKeyConfigured] = useState(false);
+  const [llmKeyBusy, setLlmKeyBusy] = useState(false);
   const [error, setError] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -45,6 +48,16 @@ export function PersonalSettingsPage({
           .configured;
         setConfigured(isConfigured);
         onChanged?.(isConfigured);
+      })
+      .catch(() => setError(t.error));
+    void fetch("/api/v1/me/llm-key", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (r) => {
+        if (!r.ok) throw new Error();
+        const isConfigured = ((await r.json()) as { configured: boolean })
+          .configured;
+        setLlmKeyConfigured(isConfigured);
       })
       .catch(() => setError(t.error));
   }, [token, t.error, onChanged]);
@@ -139,6 +152,29 @@ export function PersonalSettingsPage({
       setError("");
     } catch {
       setError(t.error);
+    }
+  }
+
+  async function saveLlmKey(next: string) {
+    setLlmKeyBusy(true);
+    try {
+      const response = await fetch("/api/v1/me/llm-key", {
+        method: "PUT",
+        headers,
+        body: JSON.stringify({ api_key: next }),
+      });
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response, t.error));
+      }
+      const isConfigured = ((await response.json()) as { configured: boolean })
+        .configured;
+      setLlmKeyConfigured(isConfigured);
+      setLlmKeyValue("");
+      setError("");
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : t.error);
+    } finally {
+      setLlmKeyBusy(false);
     }
   }
 
@@ -245,6 +281,48 @@ export function PersonalSettingsPage({
           </Button>
           <span className="save-reason">
             {!value ? t.notModified : t.unsavedChanges}
+          </span>
+        </div>
+      </section>
+
+      <section className="card section-card">
+        <div className="card-title-row">
+          <h2 className="card-title">{t.llmKeyTitle}</h2>
+          <Tag color={llmKeyConfigured ? "success" : "default"}>
+            {llmKeyConfigured ? t.providerConfigured : t.providerNotConfigured}
+          </Tag>
+        </div>
+        <div className="field">
+          <label className="field-label" htmlFor="personal-llm-key">
+            {t.llmKey}
+          </label>
+          <Input.Password
+            id="personal-llm-key"
+            aria-label={t.llmKey}
+            value={llmKeyValue}
+            placeholder={llmKeyConfigured ? t.llmKeySaved : t.llmKeyPlaceholder}
+            onChange={(event) => setLlmKeyValue(event.target.value)}
+          />
+          <p className="field-hint">{t.llmKeyHint}</p>
+        </div>
+        <div className="save-bar">
+          <Button
+            type="primary"
+            loading={llmKeyBusy}
+            disabled={!llmKeyValue.trim()}
+            onClick={() => void saveLlmKey(llmKeyValue)}
+          >
+            {t.saveSettings}
+          </Button>
+          <Button
+            loading={llmKeyBusy}
+            disabled={!llmKeyConfigured}
+            onClick={() => void saveLlmKey("")}
+          >
+            {t.deleteToken}
+          </Button>
+          <span className="save-reason">
+            {!llmKeyValue ? t.notModified : t.unsavedChanges}
           </span>
         </div>
       </section>

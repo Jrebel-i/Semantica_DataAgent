@@ -37,6 +37,8 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("DELETE", "/api/v1/me/mcp-sa/{sa_id}"): "authenticated_self",
     ("GET", "/api/v1/me/dtb-token"): "authenticated_self",
     ("PUT", "/api/v1/me/dtb-token"): "authenticated_self",
+    ("GET", "/api/v1/me/llm-key"): "authenticated_self",
+    ("PUT", "/api/v1/me/llm-key"): "authenticated_self",
     ("GET", "/api/v1/me/agent-defaults/{agent_profile_id}"): "authenticated_self",
     ("PUT", "/api/v1/me/agent-defaults/{agent_profile_id}"): "authenticated_self",
     ("DELETE", "/api/v1/me/agent-defaults/{agent_profile_id}"): "authenticated_self",
@@ -58,6 +60,7 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/admin/roles/{role_id}"): "platform:role.manage",
     ("POST", "/api/v1/admin/roles"): "platform:role.manage",
     ("PATCH", "/api/v1/admin/roles/{role_id}"): "platform:role.manage",
+    ("DELETE", "/api/v1/admin/roles/{role_id}"): "platform:role.manage",
     # Legacy compat token endpoints (Admin only)
     ("GET", "/api/v1/tokens"): "platform:user.manage",
     ("POST", "/api/v1/tokens"): "platform:user.manage",

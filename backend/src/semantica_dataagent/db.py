@@ -130,6 +130,7 @@ class Role(Base):
     preset: Mapped[bool] = mapped_column(default=False, server_default="0")
     delegatable: Mapped[bool] = mapped_column(default=False, server_default="0")
     permissions: Mapped[str] = mapped_column(default="[]", server_default="[]")
+    mcp_tools: Mapped[str | None] = mapped_column(default=None)
     created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
@@ -689,6 +690,13 @@ class PersonalDtbToken(Base):
     __tablename__ = "personal_dtb_tokens"
     owner_id: Mapped[str] = mapped_column(primary_key=True)
     encrypted_token: Mapped[str]
+
+
+class PersonalLlmKey(Base):
+    __tablename__ = "personal_llm_keys"
+    owner_id: Mapped[str] = mapped_column(primary_key=True)
+    encrypted_key: Mapped[str]
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
 
 class QueryExecution(Base):

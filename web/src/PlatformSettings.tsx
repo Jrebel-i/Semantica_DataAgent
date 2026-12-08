@@ -1,6 +1,16 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Input } from "antd";
+import { Alert, Button, Input, Select } from "antd";
+import type { components } from "./api";
 import type { Messages } from "./i18n";
+
+type RoleRow = components["schemas"]["RoleView"];
+
+const DISALLOWED_DINGTALK_PERMISSIONS = new Set([
+  "user.manage",
+  "role.manage",
+  "platform.settings",
+  "project.lifecycle",
+]);
 
 const fields = [
   "neo4j_uri",
@@ -44,6 +54,7 @@ export function PlatformSettings({
   const [changed, setChanged] = useState<Record<string, string>>({});
   const [status, setStatus] = useState("");
   const [loaded, setLoaded] = useState(false);
+  const [roleOptions, setRoleOptions] = useState<RoleRow[]>([]);
   useEffect(() => {
     void fetch("/api/v1/settings", {
       headers: { Authorization: `Bearer ${token}` },
@@ -53,17 +64,34 @@ export function PlatformSettings({
         return response.json() as Promise<Record<string, string | null>>;
       })
       .then((data) => {
-        setValues(
-          Object.fromEntries(
+        setValues({
+          ...Object.fromEntries(
             fields.map((field) => [
               field,
               field === "neo4j_password" ? "" : (data[field] ?? ""),
             ]),
           ),
-        );
+          dingtalk_default_role_id: data.dingtalk_default_role_id ?? "",
+        });
         setLoaded(true);
       })
       .catch(() => setStatus(t.error));
+    void fetch("/api/v1/admin/roles", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const catalog = (await response.json()) as { roles?: RoleRow[] };
+        const allowed = (catalog.roles ?? []).filter(
+          (role) =>
+            role.id !== "platform_admin" &&
+            !role.permissions.some((perm) =>
+              DISALLOWED_DINGTALK_PERMISSIONS.has(perm),
+            ),
+        );
+        setRoleOptions(allowed);
+      })
+      .catch(() => setRoleOptions([]));
   }, [token, t.error]);
   async function save() {
     try {
@@ -127,6 +155,32 @@ export function PlatformSettings({
               {hints[field] && <p className="field-hint">{hints[field]}</p>}
             </div>
           ))}
+          <div className="field">
+            <label
+              className="field-label"
+              htmlFor="platform-dingtalk_default_role_id"
+            >
+              {t.dingtalkDefaultRole}
+            </label>
+            <Select
+              id="platform-dingtalk_default_role_id"
+              aria-label={t.dingtalkDefaultRole}
+              value={values.dingtalk_default_role_id ?? ""}
+              style={{ width: "100%" }}
+              options={[
+                { value: "", label: t.dingtalkDefaultRoleNone },
+                ...roleOptions.map((role) => ({
+                  value: role.id,
+                  label: `${role.name} (${role.scope === "platform" ? t.roleScopePlatform : t.roleScopeProject})`,
+                })),
+              ]}
+              onChange={(nextValue) => {
+                setValues({ ...values, dingtalk_default_role_id: nextValue });
+                setChanged({ ...changed, dingtalk_default_role_id: nextValue });
+              }}
+            />
+            <p className="field-hint">{t.dingtalkDefaultRoleHint}</p>
+          </div>
         </div>
         <div className="save-bar">
           <Button

@@ -27,6 +27,11 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     token = initialize()
     with TestClient(app) as test_client:
+        test_client.put(
+            "/api/v1/me/llm-key",
+            headers=_headers(token),
+            json={"api_key": "test-personal-llm-key"},
+        )
         yield test_client, token
 
 
@@ -95,7 +100,13 @@ def _user_token(c: TestClient, admin: str, name: str, projects: list[dict]) -> d
         json={"name": name, "role": "user", "projects": projects},
     )
     assert response.status_code == 201, response.text
-    return response.json()
+    created = response.json()
+    c.put(
+        "/api/v1/me/llm-key",
+        headers=_headers(created["token"]),
+        json={"api_key": "test-personal-llm-key"},
+    )
+    return created
 
 
 def _provider(c: TestClient, admin: str) -> dict:
