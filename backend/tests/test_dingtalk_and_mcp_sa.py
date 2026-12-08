@@ -56,14 +56,20 @@ def test_dingtalk_status_and_start_disabled_vs_enabled(env_client, monkeypatch):
     client, _ = env_client
     r = client.get("/api/v1/auth/status")
     assert r.status_code == 200
-    assert r.json() == {"dingtalk_enabled": False}
+    assert r.json() == {
+        "dingtalk_enabled": False,
+        "admin_password_configured": False,
+    }
 
     assert client.get("/api/v1/auth/dingtalk/start").status_code == 503
 
     _configure_dingtalk(monkeypatch)
     r = client.get("/api/v1/auth/status")
     assert r.status_code == 200
-    assert r.json() == {"dingtalk_enabled": True}
+    assert r.json() == {
+        "dingtalk_enabled": True,
+        "admin_password_configured": False,
+    }
 
     start = client.get("/api/v1/auth/dingtalk/start")
     assert start.status_code == 200

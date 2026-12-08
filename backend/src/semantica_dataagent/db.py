@@ -54,6 +54,10 @@ class User(Base):
     dingtalk_corp_id: Mapped[str | None] = mapped_column(nullable=True, default=None)
     email: Mapped[str | None] = mapped_column(nullable=True, default=None)
     avatar_url: Mapped[str | None] = mapped_column(nullable=True, default=None)
+    username: Mapped[str | None] = mapped_column(
+        unique=True, nullable=True, default=None
+    )
+    password_hash: Mapped[str | None] = mapped_column(nullable=True, default=None)
 
 
 class UserSession(Base):
@@ -100,6 +104,7 @@ class McpServiceAccount(Base):
     name: Mapped[str] = mapped_column(nullable=False)
     token_digest: Mapped[str] = mapped_column(unique=True, nullable=False)
     token_prefix: Mapped[str] = mapped_column(nullable=False)
+    masked_preview: Mapped[str | None] = mapped_column(nullable=True, default=None)
     status: Mapped[str] = mapped_column(
         default="active", server_default="active", nullable=False
     )

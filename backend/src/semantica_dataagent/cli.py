@@ -17,6 +17,7 @@ from alembic.script import ScriptDirectory
 from cryptography.fernet import Fernet
 from sqlalchemy import create_engine
 
+from .auth import hash_password
 from .db import User, digest, sessions
 
 
@@ -140,12 +141,41 @@ def migrate_database() -> MigrationResult:
     return MigrationResult(path, before, after or "", backup)
 
 
+def _validate_admin_password(password: str) -> str:
+    if len(password) < 8 or not password.strip():
+        raise ValueError("Admin password must be at least 8 characters")
+    return hash_password(password)
+
+
+def set_admin_password(password: str, username: str = "admin") -> None:
+    clean_username = username.strip() or "admin"
+    password_hash = _validate_admin_password(password)
+    with sessions().begin() as db:
+        user = db.query(User).filter(User.username == clean_username).first()
+        if user is None and clean_username == "admin":
+            user = (
+                db.query(User)
+                .filter(User.role == "admin", User.status == "active")
+                .order_by(User.created_at.asc())
+                .first()
+            )
+        if user is None or user.status != "active" or user.role != "admin":
+            raise RuntimeError(
+                "Admin user not found; run `semantica-dataagent init` first"
+            )
+        if user.username is None:
+            user.username = clean_username
+        user.password_hash = password_hash
+
+
 def initialize() -> str:
     Fernet(os.environ["DATAAGENT_ENCRYPTION_KEY"].encode())
     path = Path(os.environ["DATAAGENT_DB_PATH"])
     _check_offline_legacy_migration_gate(path)
     config = _migration_config()
     command.upgrade(config, "head")
+    env_password = os.environ.get("DATAAGENT_ADMIN_PASSWORD")
+    password_hash = _validate_admin_password(env_password) if env_password else None
     with sessions().begin() as db:
         if db.query(User).first():
             raise RuntimeError("Database already has a token")
@@ -154,6 +184,8 @@ def initialize() -> str:
         user = User(
             credential_digest=digest(token),
             name="initial admin",
+            username="admin",
+            password_hash=password_hash,
             role="admin",
             status="active",
             credential_version=1,
@@ -176,6 +208,18 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="semantica-dataagent")
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("init", help="create the database and initial admin token")
+    set_admin_pw = commands.add_parser(
+        "set-admin-password", help="set or reset the admin login password"
+    )
+    set_admin_pw.add_argument(
+        "--password",
+        help="new admin password (or set DATAAGENT_ADMIN_PASSWORD)",
+    )
+    set_admin_pw.add_argument(
+        "--username",
+        default="admin",
+        help="admin username (default: admin)",
+    )
     commands.add_parser(
         "migrate", help="upgrade the database schema and print before/after versions"
     )
@@ -830,6 +874,25 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     if args.command == "init":
         print(initialize())
+        return 0
+    if args.command == "set-admin-password":
+        password = (
+            args.password
+            if args.password is not None
+            else os.environ.get("DATAAGENT_ADMIN_PASSWORD")
+        )
+        if not password:
+            print(
+                "set-admin-password failed: --password or DATAAGENT_ADMIN_PASSWORD is required",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            set_admin_password(password, username=args.username)
+        except (ValueError, RuntimeError) as exc:
+            print(f"set-admin-password failed: {exc}", file=sys.stderr)
+            return 1
+        print("Admin password updated.")
         return 0
     if args.command == "migrate":
         try:

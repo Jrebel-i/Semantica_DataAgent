@@ -1,28 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
-import { Alert, Button, Input, Space, Table, Tag } from "antd";
+import { Alert, Button, Input, Space, Tag, Typography } from "antd";
 import type { Messages } from "./i18n";
 import { copyText } from "./chat/sse";
-import { TableScroll } from "./TableScroll";
 
 const SERVER_NAME = "semantica-dataagent";
 const MASK = "••••••••";
 const SA_PLACEHOLDER = "<YOUR_MCP_SA_TOKEN>";
 
-type McpServiceAccountRow = {
-  id: string;
-  name: string;
-  token_prefix: string;
-  status: "active" | "revoked";
-  created_at: string;
-  last_used_at: string | null;
-  revoked_at: string | null;
+type PersonalSaStatus = {
+  configured: boolean;
+  id?: string | null;
+  masked_preview?: string | null;
+  created_at?: string | null;
+  last_used_at?: string | null;
 };
 
-type McpServiceAccountCreated = McpServiceAccountRow & {
+type PersonalSaCreated = PersonalSaStatus & {
   token: string;
 };
 
-function formatTime(value: string | null) {
+function formatTime(value: string | null | undefined) {
   return value ? new Date(value).toLocaleString() : "—";
 }
 
@@ -46,33 +43,49 @@ export function McpAccessPage({
   const [revealed, setRevealed] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
-  const [saRows, setSaRows] = useState<McpServiceAccountRow[]>([]);
-  const [saName, setSaName] = useState("");
+  const [saStatus, setSaStatus] = useState<PersonalSaStatus>({
+    configured: false,
+  });
   const [saBusy, setSaBusy] = useState(false);
-  const [revokingId, setRevokingId] = useState<string | null>(null);
   const [createdSaToken, setCreatedSaToken] = useState("");
 
-  const loadSaRows = useCallback(async () => {
+  const loadSaStatus = useCallback(async () => {
     try {
-      const response = await fetch("/api/v1/me/mcp-sa", {
+      const response = await fetch("/api/v1/me/sa", {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) return;
-      const rows = (await response.json()) as McpServiceAccountRow[];
-      if (Array.isArray(rows)) setSaRows(rows);
+      const data = (await response.json()) as PersonalSaStatus;
+      if (data && typeof data.configured === "boolean") {
+        setSaStatus(data);
+      }
     } catch {
       // Non-fatal in environments without SA endpoint stubbed.
     }
   }, [token]);
 
   useEffect(() => {
-    void loadSaRows();
-  }, [loadSaRows]);
+    void loadSaStatus();
+  }, [loadSaStatus]);
 
   const effectiveToken =
     createdSaToken || (authMethod === "token" ? token : "");
   const displayToken = effectiveToken || SA_PLACEHOLDER;
   const connectionUrl = url.trim();
+  const cursorConfig = JSON.stringify(
+    {
+      mcpServers: {
+        [SERVER_NAME]: {
+          url: connectionUrl,
+          headers: {
+            Authorization: `Bearer ${displayToken}`,
+          },
+        },
+      },
+    },
+    null,
+    2,
+  );
   const claudeCommand = `claude mcp add --transport http ${SERVER_NAME} ${connectionUrl} --header "Authorization: Bearer ${displayToken}"`;
   const codexConfig = `[mcp_servers.${SERVER_NAME}]\nurl = "${connectionUrl}"\nhttp_headers = { "Authorization" = "Bearer ${displayToken}" }`;
   const masked = (value: string) =>
@@ -90,51 +103,45 @@ export function McpAccessPage({
     }
   }
 
-  async function handleCreateSa() {
-    const trimmed = saName.trim();
-    if (!trimmed) return;
+  async function handleGenerateOrRotateSa() {
     setSaBusy(true);
     setNotice("");
     setError("");
     try {
-      const response = await fetch("/api/v1/me/mcp-sa", {
+      const response = await fetch("/api/v1/me/sa", {
         method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ name: trimmed }),
+        headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) throw new Error();
-      const created = (await response.json()) as McpServiceAccountCreated;
+      const created = (await response.json()) as PersonalSaCreated;
+      setSaStatus(created);
       setCreatedSaToken(created.token);
       setRevealed(true);
-      setSaName("");
-      setNotice(t.mcpSaCreatedNotice);
-      await loadSaRows();
+      setNotice(t.personalSaGeneratedNotice);
     } catch {
-      setError(t.mcpSaCreateError);
+      setError(t.personalSaActionError);
     } finally {
       setSaBusy(false);
     }
   }
 
-  async function handleRevokeSa(saId: string) {
-    setRevokingId(saId);
+  async function handleRevokeSa() {
+    setSaBusy(true);
     setNotice("");
     setError("");
     try {
-      const response = await fetch(`/api/v1/me/mcp-sa/${saId}`, {
+      const response = await fetch("/api/v1/me/sa", {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) throw new Error();
-      setNotice(t.mcpSaRevoked);
-      await loadSaRows();
+      setSaStatus({ configured: false });
+      setCreatedSaToken("");
+      setNotice(t.personalSaRevokedNotice);
     } catch {
-      setError(t.mcpSaRevokeError);
+      setError(t.personalSaActionError);
     } finally {
-      setRevokingId(null);
+      setSaBusy(false);
     }
   }
 
@@ -179,87 +186,49 @@ export function McpAccessPage({
       <section className="card section-card">
         <div className="card-title-row">
           <div>
-            <h2 className="card-title">{t.mcpSaTitle}</h2>
-            <p className="field-hint">{t.mcpSaHint}</p>
+            <h2 className="card-title">{t.personalSaTitle}</h2>
+            <p className="field-hint">{t.personalSaHint}</p>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {saStatus.configured && saStatus.masked_preview && (
+              <Tag style={{ fontFamily: "monospace", marginInlineEnd: 0 }}>
+                {saStatus.masked_preview}
+              </Tag>
+            )}
+            <Tag
+              color={saStatus.configured ? "success" : "default"}
+              style={{ marginInlineEnd: 0 }}
+            >
+              {saStatus.configured
+                ? t.personalSaConfigured
+                : t.personalSaUnconfigured}
+            </Tag>
           </div>
         </div>
-        <Space.Compact style={{ width: "100%", maxWidth: 480, marginBottom: 16 }}>
-          <Input
-            aria-label={t.mcpSaNameColumn}
-            placeholder={t.mcpSaNamePlaceholder}
-            value={saName}
-            onChange={(event) => setSaName(event.target.value)}
-            onPressEnter={() => void handleCreateSa()}
-          />
+        {saStatus.configured && (
+          <Space wrap style={{ marginBottom: 12 }}>
+            <Typography.Text type="secondary">
+              {t.personalSaCreatedAt}: {formatTime(saStatus.created_at)}
+            </Typography.Text>
+            <Typography.Text type="secondary">
+              {t.personalSaLastUsedAt}: {formatTime(saStatus.last_used_at)}
+            </Typography.Text>
+          </Space>
+        )}
+        <Space wrap>
           <Button
             type="primary"
             loading={saBusy}
-            disabled={!saName.trim()}
-            onClick={() => void handleCreateSa()}
+            onClick={() => void handleGenerateOrRotateSa()}
           >
-            {t.mcpSaCreate}
+            {saStatus.configured ? t.personalSaRotate : t.personalSaGenerate}
           </Button>
-        </Space.Compact>
-        {saRows.length > 0 ? (
-          <TableScroll label={t.mcpSaTitle}>
-            <Table<McpServiceAccountRow>
-              rowKey="id"
-              size="small"
-              pagination={false}
-              dataSource={saRows}
-              columns={[
-                { title: t.mcpSaNameColumn, dataIndex: "name", key: "name" },
-                {
-                  title: t.mcpSaPrefixColumn,
-                  dataIndex: "token_prefix",
-                  key: "token_prefix",
-                  render: (value: string) => <code>{value}…</code>,
-                },
-                {
-                  title: t.mcpSaStatusColumn,
-                  dataIndex: "status",
-                  key: "status",
-                  render: (value: "active" | "revoked") => (
-                    <Tag color={value === "active" ? "green" : "default"}>
-                      {value === "active"
-                        ? t.mcpSaStatusActive
-                        : t.mcpSaStatusRevoked}
-                    </Tag>
-                  ),
-                },
-                {
-                  title: t.mcpSaCreatedAtColumn,
-                  dataIndex: "created_at",
-                  key: "created_at",
-                  render: (value: string) => formatTime(value),
-                },
-                {
-                  title: t.mcpSaLastUsedAtColumn,
-                  dataIndex: "last_used_at",
-                  key: "last_used_at",
-                  render: (value: string | null) => formatTime(value),
-                },
-                {
-                  title: t.mcpSaActionsColumn,
-                  key: "actions",
-                  render: (_: unknown, row: McpServiceAccountRow) =>
-                    row.status === "active" ? (
-                      <Button
-                        size="small"
-                        danger
-                        loading={revokingId === row.id}
-                        onClick={() => void handleRevokeSa(row.id)}
-                      >
-                        {t.mcpSaRevoke}
-                      </Button>
-                    ) : null,
-                },
-              ]}
-            />
-          </TableScroll>
-        ) : (
-          <p className="field-hint">{t.mcpSaEmpty}</p>
-        )}
+          {saStatus.configured && (
+            <Button danger loading={saBusy} onClick={() => void handleRevokeSa()}>
+              {t.personalSaRevoke}
+            </Button>
+          )}
+        </Space>
       </section>
       <div className="mcp-grid">
         <section className="card section-card">
@@ -306,6 +275,19 @@ export function McpAccessPage({
         </section>
       </div>
       <div className="mcp-grid">
+        <section className="card section-card">
+          <div className="card-title-row">
+            <h2 className="card-title">{t.cursorConfig}</h2>
+            <Button onClick={() => void copy(cursorConfig, t.cursorCopied)}>
+              {t.copyCursor}
+            </Button>
+          </div>
+          <div className="code-panel">
+            <pre aria-label={t.cursorConfig}>
+              <code>{masked(cursorConfig)}</code>
+            </pre>
+          </div>
+        </section>
         <section className="card section-card">
           <div className="card-title-row">
             <h2 className="card-title">{t.claudeCommand}</h2>

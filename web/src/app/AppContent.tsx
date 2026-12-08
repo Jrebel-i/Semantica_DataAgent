@@ -359,6 +359,7 @@ export function AppContent({
           token={token}
           messages={t}
           language={lang}
+          role={role}
           onChangeLanguage={changeLanguage}
           onChanged={setDtbConfigured}
         />

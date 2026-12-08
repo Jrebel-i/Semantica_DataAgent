@@ -284,6 +284,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/auth/admin/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Admin Login */
+        post: operations["admin_login_api_v1_auth_admin_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/auth/admin/password": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Change Admin Password */
+        put: operations["change_admin_password_api_v1_auth_admin_password_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/auth/dingtalk/callback": {
         parameters: {
             query?: never;
@@ -1304,6 +1338,25 @@ export interface paths {
         post?: never;
         /** Revoke My Mcp Service Account */
         delete: operations["revoke_my_mcp_service_account_api_v1_me_mcp_sa__sa_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/me/sa": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get My Personal Sa */
+        get: operations["get_my_personal_sa_api_v1_me_sa_get"];
+        put?: never;
+        /** Create Or Rotate My Personal Sa */
+        post: operations["create_or_rotate_my_personal_sa_api_v1_me_sa_post"];
+        /** Revoke My Personal Sa */
+        delete: operations["revoke_my_personal_sa_api_v1_me_sa_delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2632,6 +2685,20 @@ export interface components {
             /** Winners */
             winners: string[];
         };
+        /** AdminLoginRequest */
+        AdminLoginRequest: {
+            /** Password */
+            password: string;
+            /** Username */
+            username: string;
+        };
+        /** AdminPasswordChangeRequest */
+        AdminPasswordChangeRequest: {
+            /** New Password */
+            new_password: string;
+            /** Old Password */
+            old_password: string;
+        };
         /** AdminUserCreate */
         AdminUserCreate: {
             /** Name */
@@ -3035,6 +3102,11 @@ export interface components {
         };
         /** AuthStatusView */
         AuthStatusView: {
+            /**
+             * Admin Password Configured
+             * @default false
+             */
+            admin_password_configured: boolean;
             /** Dingtalk Enabled */
             dingtalk_enabled: boolean;
         };
@@ -5443,6 +5515,40 @@ export interface components {
             /** Updated At */
             updated_at?: string | null;
         };
+        /** PersonalSaCreatedView */
+        PersonalSaCreatedView: {
+            /**
+             * Configured
+             * @default true
+             */
+            configured: boolean;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Id */
+            id: string;
+            /** Last Used At */
+            last_used_at?: string | null;
+            /** Masked Preview */
+            masked_preview: string;
+            /** Token */
+            token: string;
+        };
+        /** PersonalSaView */
+        PersonalSaView: {
+            /** Configured */
+            configured: boolean;
+            /** Created At */
+            created_at?: string | null;
+            /** Id */
+            id?: string | null;
+            /** Last Used At */
+            last_used_at?: string | null;
+            /** Masked Preview */
+            masked_preview?: string | null;
+        };
         /** PlanInput */
         PlanInput: {
             /** Metric Refs */
@@ -7825,6 +7931,70 @@ export interface operations {
                     "application/json": {
                         [key: string]: string | null;
                     };
+                };
+            };
+        };
+    };
+    admin_login_api_v1_auth_admin_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminLoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DingtalkLoginView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    change_admin_password_api_v1_auth_admin_password_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminPasswordChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -10289,6 +10459,64 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    get_my_personal_sa_api_v1_me_sa_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalSaView"];
+                };
+            };
+        };
+    };
+    create_or_rotate_my_personal_sa_api_v1_me_sa_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalSaCreatedView"];
+                };
+            };
+        };
+    };
+    revoke_my_personal_sa_api_v1_me_sa_delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

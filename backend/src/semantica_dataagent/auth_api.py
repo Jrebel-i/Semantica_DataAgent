@@ -16,7 +16,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from .api_time import UtcDatetime
-from .auth import Requester, current_requester
+from .auth import (
+    Requester,
+    admin_requester,
+    current_requester,
+    hash_password,
+    verify_password,
+)
 from .db import (
     McpServiceAccount,
     OAuthState,
@@ -45,6 +51,8 @@ DEFAULT_DINGTALK_API_BASE_URL = "https://api.dingtalk.com"
 DEFAULT_SESSION_TTL_SECONDS = 604800  # 7 days
 OAUTH_STATE_TTL_SECONDS = 600  # 10 minutes
 DINGTALK_HTTP_TIMEOUT_SECONDS = 15.0
+SESSION_COOKIE_NAME = "sda_session"
+_DUMMY_PASSWORD_HASH = hash_password("dummy-password-for-constant-time-check")
 
 
 class DingtalkConfig(BaseModel):
@@ -102,6 +110,21 @@ def load_dingtalk_config() -> DingtalkConfig:
 
 class AuthStatusView(BaseModel):
     dingtalk_enabled: bool
+    admin_password_configured: bool = False
+
+
+class AdminLoginRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    username: str = Field(min_length=1, max_length=128, pattern=r"\S")
+    password: str = Field(min_length=1, max_length=256)
+
+
+class AdminPasswordChangeRequest(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    old_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=8, max_length=256)
 
 
 class DingtalkStartView(BaseModel):
@@ -143,6 +166,23 @@ class McpServiceAccountView(BaseModel):
 
 class McpServiceAccountCreated(McpServiceAccountView):
     token: str
+
+
+class PersonalSaView(BaseModel):
+    configured: bool
+    id: str | None = None
+    masked_preview: str | None = None
+    created_at: UtcDatetime | None = None
+    last_used_at: UtcDatetime | None = None
+
+
+class PersonalSaCreatedView(BaseModel):
+    configured: bool = True
+    id: str
+    token: str
+    masked_preview: str
+    created_at: UtcDatetime
+    last_used_at: UtcDatetime | None = None
 
 
 def _exchange_dingtalk_access_token(config: DingtalkConfig, auth_code: str) -> str:
@@ -197,9 +237,81 @@ def _sa_view(row: McpServiceAccount) -> McpServiceAccountView:
     )
 
 
+def _mask_sa_token(plaintext: str) -> str:
+    return f"{plaintext[:12]}...{plaintext[-4:]}"
+
+
+def _revoke_active_sas(db, user_id: str, now: datetime) -> None:
+    active_rows = (
+        db.query(McpServiceAccount)
+        .filter(
+            McpServiceAccount.user_id == user_id,
+            McpServiceAccount.status == "active",
+        )
+        .all()
+    )
+    for old in active_rows:
+        old.status = "revoked"
+        old.revoked_at = now
+
+
+def _issue_user_session(
+    db,
+    user: User,
+    *,
+    auth_method: str,
+    now: datetime,
+    ttl_seconds: int,
+    response: Response,
+) -> DingtalkLoginView:
+    session_token = f"sda_sess_{secrets.token_urlsafe(32)}"
+    expires_at = now + timedelta(seconds=ttl_seconds)
+    db.add(
+        UserSession(
+            user_id=user.id,
+            token_digest=digest(session_token),
+            credential_version=user.credential_version,
+            auth_method=auth_method,
+            created_at=now,
+            expires_at=expires_at,
+            last_used_at=now,
+        )
+    )
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=session_token,
+        httponly=True,
+        samesite="lax",
+        max_age=ttl_seconds,
+        path="/",
+    )
+    return DingtalkLoginView(
+        token=session_token,
+        user_id=user.id,
+        name=user.name,
+        role="admin" if user.role == "admin" else "user",
+        avatar_url=user.avatar_url,
+        expires_at=expires_at,
+    )
+
+
 @router.get("/api/v1/auth/status", response_model=AuthStatusView)
 def get_auth_status() -> AuthStatusView:
-    return AuthStatusView(dingtalk_enabled=load_dingtalk_config().enabled)
+    with sessions()() as db:
+        admin_password_configured = (
+            db.query(User.id)
+            .filter(
+                User.role == "admin",
+                User.status == "active",
+                User.password_hash.is_not(None),
+            )
+            .first()
+            is not None
+        )
+    return AuthStatusView(
+        dingtalk_enabled=load_dingtalk_config().enabled,
+        admin_password_configured=admin_password_configured,
+    )
 
 
 @router.get("/api/v1/auth/dingtalk/start", response_model=DingtalkStartView)
@@ -237,7 +349,9 @@ def start_dingtalk_login() -> DingtalkStartView:
 
 
 @router.post("/api/v1/auth/dingtalk/callback", response_model=DingtalkLoginView)
-def dingtalk_callback(body: DingtalkCallbackRequest) -> DingtalkLoginView:
+def dingtalk_callback(
+    body: DingtalkCallbackRequest, response: Response
+) -> DingtalkLoginView:
     config = load_dingtalk_config()
     if not config.enabled:
         raise HTTPException(status_code=503, detail="钉钉登录未配置")
@@ -287,9 +401,6 @@ def dingtalk_callback(body: DingtalkCallbackRequest) -> DingtalkLoginView:
 
     if config.allowed_corp_ids and corp_id not in config.allowed_corp_ids:
         raise HTTPException(status_code=403, detail="当前企业未授权登录")
-
-    session_token = f"sda_sess_{secrets.token_urlsafe(32)}"
-    expires_at = now + timedelta(seconds=config.session_ttl_seconds)
 
     with sessions()() as db:
         db.execute(text("BEGIN IMMEDIATE"))
@@ -380,24 +491,13 @@ def dingtalk_callback(body: DingtalkCallbackRequest) -> DingtalkLoginView:
                     raise HTTPException(status_code=403, detail="用户已被停用")
                 user.last_used_at = now
 
-            db.add(
-                UserSession(
-                    user_id=user.id,
-                    token_digest=digest(session_token),
-                    credential_version=user.credential_version,
-                    auth_method="dingtalk",
-                    created_at=now,
-                    expires_at=expires_at,
-                    last_used_at=now,
-                )
-            )
-            result = DingtalkLoginView(
-                token=session_token,
-                user_id=user.id,
-                name=user.name,
-                role="admin" if user.role == "admin" else "user",
-                avatar_url=user.avatar_url,
-                expires_at=expires_at,
+            result = _issue_user_session(
+                db,
+                user,
+                auth_method="dingtalk",
+                now=now,
+                ttl_seconds=config.session_ttl_seconds,
+                response=response,
             )
             db.commit()
             return result
@@ -411,9 +511,76 @@ def dingtalk_callback(body: DingtalkCallbackRequest) -> DingtalkLoginView:
             raise
 
 
+@router.post("/api/v1/auth/admin/login", response_model=DingtalkLoginView)
+def admin_login(body: AdminLoginRequest, response: Response) -> DingtalkLoginView:
+    clean_username = body.username.strip()
+    now = datetime.now(UTC).replace(tzinfo=None)
+    ttl_seconds = load_dingtalk_config().session_ttl_seconds
+    with sessions()() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        try:
+            user = db.query(User).filter(User.username == clean_username).first()
+            stored_hash = user.password_hash if user is not None else None
+            password_ok = verify_password(
+                body.password, stored_hash or _DUMMY_PASSWORD_HASH
+            )
+            if (
+                user is None
+                or user.status != "active"
+                or user.role != "admin"
+                or stored_hash is None
+                or not password_ok
+            ):
+                db.rollback()
+                raise HTTPException(status_code=401, detail="用户名或密码错误")
+            user.last_used_at = now
+            result = _issue_user_session(
+                db,
+                user,
+                auth_method="password",
+                now=now,
+                ttl_seconds=ttl_seconds,
+                response=response,
+            )
+            db.commit()
+            return result
+        except HTTPException:
+            if db.in_transaction():
+                db.rollback()
+            raise
+        except Exception:
+            if db.in_transaction():
+                db.rollback()
+            raise
+
+
+@router.put("/api/v1/auth/admin/password", status_code=204)
+def change_admin_password(
+    body: AdminPasswordChangeRequest,
+    requester: Annotated[Requester, Depends(admin_requester)],
+) -> Response:
+    if not body.new_password.strip():
+        raise HTTPException(status_code=422, detail="新密码不能为空")
+    with sessions().begin() as db:
+        user = db.get(User, requester.id)
+        if user is None or user.status != "active" or user.role != "admin":
+            raise HTTPException(status_code=403, detail="Admin required")
+        if not user.password_hash:
+            raise HTTPException(
+                status_code=400, detail="管理员尚未设置密码，请先通过 CLI 初始化密码"
+            )
+        if not verify_password(body.old_password, user.password_hash):
+            raise HTTPException(status_code=400, detail="原密码错误")
+        user.password_hash = hash_password(body.new_password)
+        if not user.username:
+            user.username = "admin"
+    return Response(status_code=204)
+
+
 @router.post("/api/v1/auth/logout", status_code=204)
 def logout_session(
     requester: Annotated[Requester, Depends(current_requester)],
+    response: Response,
 ) -> Response:
     if requester.credential_type == "session":
         now = datetime.now(UTC).replace(tzinfo=None)
@@ -430,6 +597,81 @@ def logout_session(
             )
             if session is not None:
                 session.revoked_at = now
+    response.delete_cookie(SESSION_COOKIE_NAME, path="/")
+    return Response(status_code=204)
+
+
+@router.get("/api/v1/me/sa", response_model=PersonalSaView)
+def get_my_personal_sa(
+    requester: Annotated[Requester, Depends(current_requester)],
+) -> PersonalSaView:
+    with sessions()() as db:
+        row = (
+            db.query(McpServiceAccount)
+            .filter(
+                McpServiceAccount.user_id == requester.id,
+                McpServiceAccount.status == "active",
+            )
+            .order_by(McpServiceAccount.created_at.desc())
+            .first()
+        )
+        if row is None:
+            return PersonalSaView(configured=False)
+        return PersonalSaView(
+            configured=True,
+            id=row.id,
+            masked_preview=row.masked_preview or f"{row.token_prefix}...",
+            created_at=row.created_at,
+            last_used_at=row.last_used_at,
+        )
+
+
+@router.post("/api/v1/me/sa", response_model=PersonalSaCreatedView, status_code=201)
+def create_or_rotate_my_personal_sa(
+    requester: Annotated[Requester, Depends(current_requester)],
+) -> PersonalSaCreatedView:
+    plaintext = f"sda_sa_{secrets.token_urlsafe(32)}"
+    preview = _mask_sa_token(plaintext)
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with sessions()() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        try:
+            _revoke_active_sas(db, requester.id, now)
+            db.flush()
+            row = McpServiceAccount(
+                user_id=requester.id,
+                name="personal-sa",
+                token_digest=digest(plaintext),
+                token_prefix=plaintext[:14],
+                masked_preview=preview,
+                status="active",
+                created_at=now,
+            )
+            db.add(row)
+            db.flush()
+            result = PersonalSaCreatedView(
+                configured=True,
+                id=row.id,
+                token=plaintext,
+                masked_preview=preview,
+                created_at=row.created_at,
+                last_used_at=row.last_used_at,
+            )
+            db.commit()
+            return result
+        except Exception:
+            if db.in_transaction():
+                db.rollback()
+            raise
+
+
+@router.delete("/api/v1/me/sa", status_code=204)
+def revoke_my_personal_sa(
+    requester: Annotated[Requester, Depends(current_requester)],
+) -> Response:
+    now = datetime.now(UTC).replace(tzinfo=None)
+    with sessions().begin() as db:
+        _revoke_active_sas(db, requester.id, now)
     return Response(status_code=204)
 
 
@@ -457,14 +699,18 @@ def create_my_mcp_service_account(
     requester: Annotated[Requester, Depends(current_requester)],
 ) -> McpServiceAccountCreated:
     plaintext = f"sda_sa_{secrets.token_urlsafe(32)}"
+    preview = _mask_sa_token(plaintext)
     now = datetime.now(UTC).replace(tzinfo=None)
     clean_name = body.name.strip()
     with sessions().begin() as db:
+        _revoke_active_sas(db, requester.id, now)
+        db.flush()
         row = McpServiceAccount(
             user_id=requester.id,
             name=clean_name,
             token_digest=digest(plaintext),
             token_prefix=plaintext[:14],
+            masked_preview=preview,
             status="active",
             created_at=now,
         )
