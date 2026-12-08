@@ -10,8 +10,6 @@ from sqlalchemy.exc import OperationalError
 
 from . import coverage, discovery_doc_source, project_context
 from .db import (
-    CoverageScan,
-    CoverageStatement,
     MigrationAdjudication,
     MigrationGenerationState,
     MigrationManifest,
@@ -21,9 +19,10 @@ from .db import (
     sessions,
 )
 from .migration_obligations import (
+    SCANNABLE_KINDS,
     active_terminal_adjudications,
     adjudication_effective,
-    matches_fingerprint,
+    expressed_obligations,
     obligation_key,
 )
 from .storage_errors import StorageUnavailable
@@ -58,7 +57,7 @@ def _required_units(snapshot):
     return (
         select(unit)
         .filter_by(project_id=snapshot.project_id, snapshot_id=snapshot.snapshot_id)
-        .where(unit.kind.in_(("chunk", "section", "forced_include")), ~waived)
+        .where(unit.kind.in_(SCANNABLE_KINDS), ~waived)
     )
 
 
@@ -143,11 +142,15 @@ def _observations(project_id, generation, run_id, units, requester):
 
 
 def _insert_obligations(db, snapshot, known, observations):
-    new_keys = {
-        (doc_ref, obligation_key(doc_ref, statement["evidence"]["statement"]))
-        for (_, doc_ref, _), statements in observations.items()
-        for statement in statements
-    } - known.keys()
+    categories = {}
+    for (category, doc_ref, _), statements in observations.items():
+        for statement in statements:
+            key = (doc_ref, obligation_key(doc_ref, statement["evidence"]["statement"]))
+            categories.setdefault(key, set()).add(category)
+    for key in categories.keys() & known.keys():
+        if len(categories[key]) == 1:
+            known[key].category = next(iter(categories[key]))
+    new_keys = categories.keys() - known.keys()
     if not new_keys:
         return
     bindings = {
@@ -166,6 +169,11 @@ def _insert_obligations(db, snapshot, known, observations):
             doc_ref=doc_ref,
             obligation_key=key,
             origin_snapshot=snapshot.snapshot_id,
+            category=(
+                next(iter(categories[doc_ref, key]))
+                if len(categories[doc_ref, key]) == 1
+                else None
+            ),
             status="adjudicated" if binding else "unsettled",
             resolved_by=binding,
         )
@@ -174,50 +182,14 @@ def _insert_obligations(db, snapshot, known, observations):
 
 
 def _refresh_status(db, snapshot, known, doc_refs):
-    unit = MigrationUnit
-    scan = CoverageScan
-    statement = CoverageStatement
-    observed_units = (
-        _required_units(snapshot).where(unit.doc_ref.in_(doc_refs)).subquery()
+    units = db.scalars(
+        _required_units(snapshot).where(MigrationUnit.doc_ref.in_(doc_refs))
     )
-    rows = db.execute(
-        select(statement, scan.observed_at_ns, observed_units.c.fingerprint)
-        .join(
-            scan,
-            (
-                (scan.project_id == statement.project_id)
-                & (scan.generation == statement.generation)
-                & (scan.doc_ref == statement.doc_ref)
-                & (scan.unit_ref == statement.unit_ref)
-            ),
-        )
-        .join(
-            observed_units,
-            (
-                (observed_units.c.category == statement.category)
-                & (observed_units.c.doc_ref == statement.doc_ref)
-                & (observed_units.c.unit_ref == statement.unit_ref)
-                & (observed_units.c.observed_at_ns == scan.observed_at_ns)
-            ),
-        )
-        .where(
-            statement.project_id == snapshot.project_id,
-            statement.generation == snapshot.generation,
-            scan.complete.is_(True),
-        )
-    )
-    latest = {}
-    for row, observed_at_ns, fingerprint in rows:
-        if not matches_fingerprint(row.evidence, fingerprint):
-            continue
-        key = (row.doc_ref, obligation_key(row.doc_ref, row.evidence["statement"]))
-        rank = (observed_at_ns, coverage._DISPOSITION_PRIORITY[row.disposition])
-        if key not in latest or rank > latest[key][0]:
-            latest[key] = (rank, row.disposition)
+    expressed = expressed_obligations(units, snapshot.observation_watermarks or {})
     for key, obligation in known.items():
         if adjudication_effective(obligation) is not None:
             obligation.status = "adjudicated"
-        elif key in latest and latest[key][1] == "expressed":
+        elif (obligation.category, *key) in expressed:
             obligation.status = "expressed"
         else:
             obligation.status = "unsettled"
@@ -238,6 +210,7 @@ def _commit_page(db, snapshot, units, observations, observed_at_ns):
     }
     _insert_obligations(db, snapshot, known, observations)
     db.flush()
+    watermarks = dict(snapshot.observation_watermarks or {})
     for unit in units:
         key = {
             "project_id": snapshot.project_id,
@@ -262,7 +235,12 @@ def _commit_page(db, snapshot, units, observations, observed_at_ns):
         ):
             raise StorageUnavailable("A newer coverage observation already exists")
         unit.observed_at_ns = observed_at_ns
+        unit.observations = list(deduplicated.values())
+        watermarks[unit.category] = max(
+            watermarks.get(unit.category, 0), observed_at_ns
+        )
 
+    snapshot.observation_watermarks = watermarks
     db.flush()
     _refresh_status(db, snapshot, known, doc_refs)
     for unit in units:

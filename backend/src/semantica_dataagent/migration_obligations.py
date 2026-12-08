@@ -7,17 +7,20 @@ from unicodedata import normalize
 
 from sqlalchemy import select
 
+from . import coverage
 from .db import (
     CoverageScan,
     CoverageStatement,
     MigrationAdjudication,
     MigrationManifest,
     MigrationObligation,
+    MigrationUnit,
 )
 
 _NUMBERING = re.compile(r"^(?:\d+(?:\.\d+)*[.)）][ \t]+|\d+、[ \t]*)")
 _TERMINAL_KINDS = ("revoked", "merged", "non_semantic")
 DEFAULT_OBLIGATION_RETENTION = 10
+SCANNABLE_KINDS = ("chunk", "section", "forced_include")
 
 
 def obligation_key(doc_ref: str, statement: str) -> str:
@@ -53,6 +56,7 @@ def matches_fingerprint(evidence, fingerprint):
 @dataclass
 class _Inherited:
     origin_snapshot: str
+    category: str | None
     resolved_by: str | None = None
 
 
@@ -73,21 +77,44 @@ def inherit_obligations(db, snapshot, units):
         .where(MigrationObligation.project_id == project_id)
         .order_by(MigrationManifest.snapshot_at_ns, MigrationObligation.snapshot_id)
     )
+    # Older rows did not record ownership. Recover it from retained inventories
+    # only when a document had a single category in that snapshot.
+    legacy_categories = {}
+    for snapshot_id, doc_ref, category in db.execute(
+        select(MigrationUnit.snapshot_id, MigrationUnit.doc_ref, MigrationUnit.category)
+        .join(
+            MigrationObligation,
+            (MigrationObligation.project_id == MigrationUnit.project_id)
+            & (MigrationObligation.snapshot_id == MigrationUnit.snapshot_id)
+            & (MigrationObligation.doc_ref == MigrationUnit.doc_ref)
+            & (MigrationObligation.category.is_(None)),
+        )
+        .where(MigrationUnit.project_id == project_id)
+        .distinct()
+    ):
+        legacy_categories.setdefault((snapshot_id, doc_ref), set()).add(category)
+
     for row in db.scalars(sources):
         key = (row.doc_ref, row.obligation_key)
-        entry = inherited.setdefault(key, _Inherited(row.origin_snapshot))
+        candidates = legacy_categories.get((row.snapshot_id, row.doc_ref), set())
+        category = row.category or (
+            next(iter(candidates)) if len(candidates) == 1 else None
+        )
+        entry = inherited.setdefault(key, _Inherited(row.origin_snapshot, category))
+        if category is not None:
+            entry.category = category
         binding = active.get(adjudication_effective(row))
         if binding is not None and (binding.doc_ref, binding.obligation_key) == key:
             entry.resolved_by = binding.id
 
     inventory = {
-        (unit["category"], unit["doc_ref"], unit["unit_ref"]): unit["fingerprint"]
+        (unit.category, unit.doc_ref, unit.unit_ref): unit
         for unit in units
-        if unit["kind"] in ("chunk", "section", "forced_include")
+        if unit.kind in SCANNABLE_KINDS
     }
     # Coverage is generation-scoped. Only use complete observations of the frozen content.
-    coverage = (
-        select(CoverageStatement)
+    observations = (
+        select(CoverageStatement, CoverageScan.observed_at_ns)
         .join(
             CoverageScan,
             (
@@ -104,22 +131,36 @@ def inherit_obligations(db, snapshot, units):
             CoverageStatement.category.in_(snapshot.categories),
         )
     )
-    for row in db.scalars(coverage):
-        fingerprint = inventory.get((row.category, row.doc_ref, row.unit_ref))
-        if fingerprint is None:
+    current_categories = {}
+    for row, observed_at_ns in db.execute(observations):
+        if observed_at_ns > snapshot.observation_watermarks[row.category]:
+            continue
+        unit = inventory.get((row.category, row.doc_ref, row.unit_ref))
+        if unit is None:
             # A previously observed unit can leave the manifest before its
             # outstanding statements have ever been frozen into an obligation.
             if row.disposition == "expressed":
                 continue
-        elif not matches_fingerprint(row.evidence, fingerprint):
-            continue
+        else:
+            if not matches_fingerprint(row.evidence, unit.fingerprint):
+                continue
+            if unit.observations is None:
+                unit.observations = []
+            unit.observations.append(
+                {"disposition": row.disposition, "evidence": row.evidence}
+            )
+            unit.observed_at_ns = observed_at_ns
         key = (row.doc_ref, obligation_key(row.doc_ref, row.evidence["statement"]))
-        inherited.setdefault(key, _Inherited(snapshot.snapshot_id))
+        inherited.setdefault(key, _Inherited(snapshot.snapshot_id, row.category))
+        if unit is not None:
+            current_categories.setdefault(key, set()).add(row.category)
 
     # The union also retains removed units' unresolved obligations. An inactive
     # binding (including a reopened one) falls back to a matching active ruling.
     for (doc_ref, key), entry in inherited.items():
         binding = entry.resolved_by or by_key.get((doc_ref, key))
+        candidates = current_categories.get((doc_ref, key), set())
+        category = next(iter(candidates)) if len(candidates) == 1 else entry.category
         db.add(
             MigrationObligation(
                 project_id=project_id,
@@ -127,6 +168,7 @@ def inherit_obligations(db, snapshot, units):
                 doc_ref=doc_ref,
                 obligation_key=key,
                 origin_snapshot=entry.origin_snapshot,
+                category=category,
                 status="adjudicated" if binding else "unsettled",
                 resolved_by=binding,
             )
@@ -177,12 +219,37 @@ def snapshot_adjudication_effective(adjudication, snapshot) -> bool:
     )
 
 
+def expressed_obligations(units, watermarks):
+    """Resolve text anchors from the snapshot's own bounded unit observations."""
+    latest = {}
+    for unit in units:
+        observed_at_ns = unit.observed_at_ns
+        if observed_at_ns is None or observed_at_ns > watermarks.get(unit.category, -1):
+            continue
+        for observation in unit.observations or ():
+            evidence = observation["evidence"]
+            if not matches_fingerprint(evidence, unit.fingerprint):
+                continue
+            disposition = observation["disposition"]
+            key = (
+                unit.category,
+                unit.doc_ref,
+                obligation_key(unit.doc_ref, evidence["statement"]),
+            )
+            rank = (observed_at_ns, coverage._DISPOSITION_PRIORITY[disposition])
+            if key not in latest or rank > latest[key][0]:
+                latest[key] = (rank, disposition)
+    return {
+        key for key, (_, disposition) in latest.items() if disposition == "expressed"
+    }
+
+
 def completion_criteria(units, obligations, waived_units, expressed, empty_ruling):
     """Evaluate D3 for one category using snapshot-scoped evidence and bindings."""
     required = (
         unit
         for unit in units
-        if unit.kind in ("chunk", "section", "forced_include")
+        if unit.kind in SCANNABLE_KINDS
         and (unit.doc_ref, unit.unit_ref) not in waived_units
     )
     scan_complete = all(unit.scan_state == "done" for unit in required)

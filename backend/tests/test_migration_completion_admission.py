@@ -64,3 +64,63 @@ def test_empty_category_needs_ruling_and_ignores_non_scannable_units():
         result["scan_complete"] and result["empty_category"] and result["all_settled"]
     )
     assert not result["all_expressed"]
+
+
+def test_admission_truth_table_and_independent_blocker_exemptions():
+    from semantica_dataagent import retrieval_gate
+
+    decide = getattr(retrieval_gate, "migration_admission_reasons", None)
+    assert decide is not None, "migration admission decision is unavailable"
+    complete = {
+        "scan_complete": True,
+        "all_expressed": True,
+        "empty_category": False,
+        "all_settled": True,
+    }
+    assert decide(complete, [], [], [], "frozen") == []
+    assert decide({**complete, "all_settled": False}, [], [], [], "frozen")
+    assert decide(complete, ["empty_denominator"], [], [], "frozen") == [
+        "empty_denominator"
+    ]
+    empty = {**complete, "all_expressed": False, "empty_category": True}
+    assert decide(empty, ["empty_denominator"], [], [], "frozen") == []
+    assert (
+        decide(
+            complete,
+            ["unscanned_or_incomplete"],
+            [],
+            ["no_unit", "out_of_scope", "hash_semantic"],
+            "frozen",
+        )
+        == []
+    )
+    assert decide(
+        complete, ["unscanned_or_incomplete"], ["missing"], ["no_unit"], "frozen"
+    )
+    assert decide(complete, ["unscanned_or_incomplete"], [], ["unknown"], "frozen")
+    assert (
+        decide(
+            empty,
+            ["empty_denominator", "unscanned_or_incomplete"],
+            [],
+            ["no_unit"],
+            "structured_authority",
+        )
+        == []
+    )
+    assert decide(
+        empty,
+        ["empty_denominator", "unscanned_or_incomplete"],
+        ["missing"],
+        ["no_unit"],
+        "frozen",
+    ) == ["unscanned_or_incomplete"]
+    for blocker in (
+        "missing_evidence",
+        "stale_overrides",
+        "drifted_sections",
+        "unattributed",
+    ):
+        assert blocker in decide(complete, [blocker], [], [], "frozen")
+    assert decide(complete, [], [], [], "document_authority")
+    assert decide(complete, [], [], [], None)

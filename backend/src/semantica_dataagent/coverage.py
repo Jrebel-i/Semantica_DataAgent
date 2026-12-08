@@ -363,6 +363,13 @@ def statement_record(disposition: Disposition, draft) -> dict:
 def read_report(
     project: project_context.ProjectContext, category: str | None
 ) -> CoverageReport:
+    report, _ = read_report_with_unscanned(project, category)
+    return report
+
+
+def read_report_with_unscanned(
+    project: project_context.ProjectContext, category: str | None
+) -> tuple[CoverageReport, dict[str, list[tuple[str, str | None]]]]:
     params = {
         "project_id": project.project_id,
         "generation": project.generation,
@@ -480,13 +487,19 @@ def read_report(
     required_units = {
         (doc_ref, unit) for doc_ref, (_, units) in documents.items() for unit in units
     }
-    return CoverageReport(
+    unscanned = defaultdict(list)
+    for doc_ref, (name, units) in documents.items():
+        unscanned[name].extend(
+            (doc_ref, unit) for unit in units or [None] if (doc_ref, unit) not in scans
+        )
+    report = CoverageReport(
         **scope,
         categories=dict(categories),
         statement_manifest_version=statement_manifest_version(manifest),
         statement_manifest_commit=manifest_commit,
         complete_scan_rounds=complete_scan_rounds(manifest, required_units),
     )
+    return report, dict(unscanned)
 
 
 def retention_approval(project_id: str, chunk: dict, statement: str) -> str | None:

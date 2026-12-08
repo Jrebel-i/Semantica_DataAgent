@@ -34,13 +34,15 @@ def freeze_snapshot(db, project_id, generation, categories, exclusions, units, a
         previous.state = "superseded"
         previous.superseded_at = datetime.now(UTC)
         db.flush()
+    frozen_at_ns = time.time_ns()
     snapshot = MigrationManifest(
         project_id=project_id,
         generation=generation,
         snapshot_id=uuid.uuid4().hex,
         snapshot_hash=hashlib.sha256(payload.encode()).hexdigest(),
         parent_snapshot=previous.snapshot_id if previous else None,
-        snapshot_at_ns=time.time_ns(),
+        snapshot_at_ns=frozen_at_ns,
+        observation_watermarks=dict.fromkeys(categories, frozen_at_ns),
         categories=categories,
         exclusions=exclusions,
         run_id=uuid.uuid4().hex,
@@ -49,16 +51,17 @@ def freeze_snapshot(db, project_id, generation, categories, exclusions, units, a
     )
     db.add(snapshot)
     db.flush()
-    for unit in units:
-        db.add(
-            MigrationUnit(
-                project_id=project_id,
-                snapshot_id=snapshot.snapshot_id,
-                scan_state="pending",
-                **unit,
-            )
+    frozen_units = [
+        MigrationUnit(
+            project_id=project_id,
+            snapshot_id=snapshot.snapshot_id,
+            scan_state="pending",
+            **unit,
         )
-    inherit_obligations(db, snapshot, units)
+        for unit in units
+    ]
+    db.add_all(frozen_units)
+    inherit_obligations(db, snapshot, frozen_units)
     return snapshot
 
 
