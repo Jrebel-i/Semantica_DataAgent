@@ -3625,6 +3625,15 @@ export interface components {
             /** Ref */
             ref: string;
         };
+        /** CategoryAdjudications */
+        CategoryAdjudications: {
+            /** Empty Category */
+            empty_category: number;
+            /** Hash Semantic */
+            hash_semantic: number;
+            /** Terminal */
+            terminal: number;
+        };
         /** CategoryCoverage */
         CategoryCoverage: {
             /** Admission Blockers */
@@ -3723,27 +3732,52 @@ export interface components {
             /** Write Locked */
             write_locked: boolean;
         };
+        /** CategoryInput */
+        CategoryInput: {
+            /** By Kind */
+            by_kind: {
+                [key: string]: number;
+            };
+            /** By Scan State */
+            by_scan_state: {
+                [key: string]: number;
+            };
+            /** Missing Units */
+            missing_units: [
+                string,
+                string | null
+            ][];
+            /** Total */
+            total: number;
+            /** Unscanned Reasons */
+            unscanned_reasons: string[];
+        };
+        /** CategoryObligations */
+        CategoryObligations: {
+            /** Settled */
+            settled: number;
+            /** Total */
+            total: number;
+            /** Unsettled */
+            unsettled: number;
+        };
         /** CategoryStatus */
         CategoryStatus: {
-            /** Adjudications */
-            adjudications?: null;
-            /**
-             * Blockers
-             * @default []
-             */
+            adjudications: components["schemas"]["CategoryAdjudications"];
+            /** Blockers */
             blockers: string[];
             /** Category */
             category: string;
-            /** Effective */
-            effective?: null;
-            /** Input */
-            input?: null;
-            /** Obligations */
-            obligations?: null;
-            /** Scope */
-            scope?: string | null;
-            /** Status */
-            status?: null;
+            effective: components["schemas"]["EffectiveObligations"];
+            input: components["schemas"]["CategoryInput"];
+            obligations: components["schemas"]["CategoryObligations"];
+            /**
+             * Scope
+             * @default snapshot
+             * @constant
+             */
+            scope: "snapshot";
+            status: components["schemas"]["CompletionStatus"];
         };
         /** CategoryView */
         CategoryView: {
@@ -3774,6 +3808,21 @@ export interface components {
         ClarificationAnswerRequest: {
             /** Choices */
             choices: components["schemas"]["ClarificationAnswerChoice"][];
+        };
+        /** CompletionStatus */
+        CompletionStatus: {
+            /** Admitted */
+            admitted: boolean;
+            /** All Expressed */
+            all_expressed: boolean;
+            /** All Settled */
+            all_settled: boolean;
+            /** Empty Category */
+            empty_category: boolean;
+            /** Freeze State */
+            freeze_state: ("document_authority" | "frozen" | "structured_authority") | null;
+            /** Scan Complete */
+            scan_complete: boolean;
         };
         /** ConceptDetail */
         ConceptDetail: {
@@ -4907,6 +4956,15 @@ export interface components {
             /** Upstream */
             upstream: string;
         };
+        /** EffectiveObligations */
+        EffectiveObligations: {
+            /** Expressed */
+            expressed: number;
+            /** Total */
+            total: number;
+            /** Unexpressed */
+            unexpressed: number;
+        };
         /** EntryFingerprints */
         EntryFingerprints: {
             /** Entry Effective Version */
@@ -5818,8 +5876,11 @@ export interface components {
             generation: string;
             /** Next Page */
             next_page: number | null;
-            /** Overall */
-            overall: string;
+            /**
+             * Overall
+             * @enum {string}
+             */
+            overall: "frozen" | "scanning" | "scanned" | "admitted" | "abandoned" | "superseded";
             /** Parent Snapshot */
             parent_snapshot: string | null;
             read_decision: components["schemas"]["ReadDecisionPlaceholder"];

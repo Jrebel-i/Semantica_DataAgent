@@ -685,6 +685,7 @@ class CoverageScan(Base):
     unit_ref: Mapped[str] = mapped_column(primary_key=True)
     observed_at_ns: Mapped[int] = mapped_column(default=0, server_default="0")
     complete: Mapped[bool] = mapped_column(default=True, server_default="1")
+    manifest_version: Mapped[int | None]
 
 
 class CoverageStatement(Base):
@@ -1231,6 +1232,7 @@ class MigrationManifest(Base):
     snapshot_at_ns: Mapped[int]
     categories: Mapped[list] = mapped_column(JSON)
     exclusions: Mapped[list] = mapped_column(JSON)
+    observation_watermarks: Mapped[dict[str, int] | None] = mapped_column(JSON)
     run_id: Mapped[str]
     created_by: Mapped[str]
     state: Mapped[str]
@@ -1252,6 +1254,7 @@ class MigrationUnit(Base):
     fingerprint: Mapped[str]
     scan_state: Mapped[str]
     observed_at_ns: Mapped[int | None]
+    observations: Mapped[list[dict] | None] = mapped_column(JSON)
 
 
 class MigrationObligation(Base):
@@ -1261,6 +1264,7 @@ class MigrationObligation(Base):
     doc_ref: Mapped[str] = mapped_column(primary_key=True)
     obligation_key: Mapped[str] = mapped_column(primary_key=True)
     origin_snapshot: Mapped[str]
+    category: Mapped[str | None]
     status: Mapped[str]
     resolved_by: Mapped[str | None]
 

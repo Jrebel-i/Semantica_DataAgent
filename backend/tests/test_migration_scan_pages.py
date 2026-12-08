@@ -66,7 +66,9 @@ def _observe(
         "unit_ref": unit["unit_ref"],
     }
     with sessions().begin() as db:
-        db.add(CoverageScan(**key, complete=True, observed_at_ns=10))
+        db.add(
+            CoverageScan(**key, complete=True, observed_at_ns=10, manifest_version=2)
+        )
         db.add(
             CoverageStatement(
                 **key,
@@ -248,6 +250,30 @@ def scan_api(tmp_path, monkeypatch):
                         }
                     }
                 ]
+            elif "AS chunk_content" in query:
+                rows = [
+                    {
+                        "doc_ref": row["document_ref"],
+                        "category": row["category"],
+                        "unit_ref": row["chunk_ref"],
+                        "chunk_content": row["content"],
+                        "section_input": False,
+                    }
+                    for row in chunks.values()
+                    if row["document_ref"] not in parameters["excluded_document_refs"]
+                ]
+            elif "collect(unit) AS units" in query:
+                documents = {}
+                for row in chunks.values():
+                    category = row["category"]
+                    if parameters["category"] not in (None, category):
+                        continue
+                    doc_ref = row["document_ref"]
+                    document = documents.setdefault(
+                        doc_ref, {"doc_ref": doc_ref, "category": category, "units": []}
+                    )
+                    document["units"].append(row["chunk_ref"])
+                rows = list(documents.values())
             else:
                 rows = []
             return {"success": True, "records": rows}

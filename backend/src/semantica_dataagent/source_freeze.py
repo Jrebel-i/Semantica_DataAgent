@@ -233,6 +233,12 @@ def _load_store(db, project_id: str, *, operation: str) -> _CategoryFreezeStore:
         ) from None
 
 
+def admission_freeze_states(db, project_id: str) -> dict[str, FreezeState]:
+    """Load category authority for admission; let the caller deny failed reads."""
+    store = _load_store(db, project_id, operation="migration_admission")
+    return {category: record.state for category, record in store.categories.items()}
+
+
 def _save_store(db, project_id: str, store: _CategoryFreezeStore) -> None:
     value = json.dumps(
         store.model_dump(mode="json"),
