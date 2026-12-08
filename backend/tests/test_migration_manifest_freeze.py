@@ -36,3 +36,112 @@ def test_refreeze_creates_new_identity_with_same_hash(tmp_path, monkeypatch):
         old = db.get(MigrationManifest, first_id)
         assert old.state == "superseded"
         assert old.superseded_at is not None
+
+
+def test_obligation_survives_manifest_and_project_deletion(tmp_path):
+    from sqlalchemy import event, select
+    from sqlalchemy.orm import Session
+    from semantica_dataagent.db import MigrationManifest, MigrationObligation, Project
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'retain.db'}")
+    event.listen(
+        engine,
+        "connect",
+        lambda connection, _: connection.execute("PRAGMA foreign_keys=ON"),
+    )
+    Base.metadata.create_all(engine)
+    with Session(engine) as db, db.begin():
+        db.add(Project(id="p", name="p", type="warehouse"))
+        db.add(
+            MigrationManifest(
+                snapshot_id="s",
+                project_id="p",
+                generation="g",
+                snapshot_hash="h",
+                snapshot_at_ns=1,
+                categories=[],
+                exclusions=[],
+                run_id="r",
+                created_by="u",
+                state="frozen",
+            )
+        )
+        db.add(
+            MigrationObligation(
+                project_id="p",
+                snapshot_id="s",
+                doc_ref="d",
+                obligation_key="k",
+                origin_snapshot="s",
+                status="unsettled",
+            )
+        )
+    with Session(engine) as db, db.begin():
+        db.delete(db.get(MigrationManifest, "s"))
+        db.delete(db.get(Project, "p"))
+    with Session(engine) as db:
+        assert db.scalar(select(MigrationObligation)).obligation_key == "k"
+
+
+def test_database_rejects_two_active_snapshots(tmp_path):
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+    from semantica_dataagent.db import MigrationManifest
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'active.db'}")
+    Base.metadata.create_all(engine)
+
+    def manifest(snapshot):
+        return MigrationManifest(
+            snapshot_id=snapshot,
+            project_id="p",
+            generation="g",
+            snapshot_hash="h",
+            snapshot_at_ns=1,
+            categories=[],
+            exclusions=[],
+            run_id="r",
+            created_by="u",
+            state="frozen",
+        )
+
+    with Session(engine) as db, db.begin():
+        db.add(manifest("s1"))
+    with pytest.raises(IntegrityError), Session(engine) as db, db.begin():
+        db.add(manifest("s2"))
+
+
+def test_snapshot_status_returns_category_skeleton(tmp_path, monkeypatch):
+    from cryptography.fernet import Fernet
+    from fastapi.testclient import TestClient
+    from semantica_dataagent.app import app
+    from semantica_dataagent.cli import initialize
+    from semantica_dataagent.db import sessions
+    from semantica_dataagent.migration_snapshots import freeze_snapshot
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "api.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
+    monkeypatch.setenv("DATAAGENT_AGENT_MODE", "local")
+    token = initialize()
+    with sessions().begin() as db:
+        snapshot_id = freeze_snapshot(
+            db, "default", "default", ["sales"], [], [], "u"
+        ).snapshot_id
+    with TestClient(app) as client:
+        response = client.get(
+            f"/api/v1/migrations/{snapshot_id}/status",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["snapshot_id"] == snapshot_id
+    assert [item["category"] for item in body["categories"]] == ["sales"]
+    assert set(body["read_decision"]) == {
+        "generation",
+        "mode",
+        "source_doc_readable",
+        "reason",
+        "category_state",
+    }
