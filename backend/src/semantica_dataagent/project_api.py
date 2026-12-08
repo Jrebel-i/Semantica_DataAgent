@@ -570,7 +570,9 @@ def project_path_permission_scope(
     return _dependency
 
 
-ProjectSourceState = Literal["pending", "building", "effective", "failed", "unknown"]
+ProjectSourceState = Literal[
+    "pending", "building", "effective", "candidate_ready", "failed", "unknown"
+]
 
 
 class AutoBuildUpdate(BaseModel):
@@ -588,6 +590,9 @@ class ProjectSourceStatus(BaseModel):
     due_in_seconds: int | None
     last_build_id: int | None
     source_commit: str | None
+    serving_commit: str | None
+    candidate_commit: str | None
+    candidate_pending: bool
     auto_build: bool
     error: str | None
 

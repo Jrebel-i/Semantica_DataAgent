@@ -8,6 +8,19 @@ const PAGE_SIZE = 200;
 const LONG_PENDING_MS = 60_000;
 const terminal = new Set<Job["status"]>(["succeeded", "failed", "skipped"]);
 
+export function uploadBuildState(
+  jobStates: (Job["build_state"] | undefined)[],
+): Job["build_state"] {
+  if (
+    !jobStates.length ||
+    jobStates.some((state) => !state || state === "pending")
+  )
+    return "pending";
+  return jobStates.includes("candidate_ready")
+    ? "candidate_ready"
+    : "effective";
+}
+
 export function UploadProgress({
   commit,
   paths,
@@ -49,6 +62,7 @@ export function UploadProgress({
         const matched: Job[] = [];
         const params = new URLSearchParams({
           project,
+          source_commit: commit,
           limit: String(PAGE_SIZE),
         });
         for (;;) {
@@ -68,23 +82,17 @@ export function UploadProgress({
             ),
           );
           const last = page.at(-1);
-          if (
-            page.length < PAGE_SIZE ||
-            !last ||
-            (matched.length && last.source_commit !== commit)
-          )
-            break;
+          if (page.length < PAGE_SIZE || !last) break;
           params.set("before", String(last.id));
         }
         if (controller.signal.aborted) return;
         setJobs(matched);
         setUnavailable(false);
+        const matchedPaths = new Set(matched.map((job) => job.doc_path));
         const complete =
-          matched.length > 0 &&
-          (truncated ||
-            paths.every((path) =>
-              matched.some((job) => job.doc_path === path),
-            )) &&
+          uploadBuildState(matched.map((job) => job.build_state)) ===
+            "effective" &&
+          paths.every((path) => matchedPaths.has(path)) &&
           matched.every((job) => terminal.has(job.status));
         if (complete) return;
       } catch {
@@ -100,22 +108,26 @@ export function UploadProgress({
     };
   }, [commit, paths, project, token, truncated]);
 
-  const byPath = new Map(jobs.map((job) => [job.doc_path, job]));
+  const byPath = new Map([...jobs].reverse().map((job) => [job.doc_path, job]));
   const documents = [...new Set([...paths, ...byPath.keys()])];
-  const published = jobs.filter((job) => job.status !== "pending").length;
-  const finished = jobs.filter((job) => terminal.has(job.status)).length;
-  const built =
-    (documents.length > 0 && published === documents.length) ||
-    status?.source_commit === commit;
-  const buildLabel = built
-    ? t.sourceStatusEffectiveHeading
-    : status?.state === "building"
-      ? t.sourceStatusBuildingHeading
-      : status?.state === "failed"
-        ? t.sourceStatusFailedHeading
-        : (status?.auto_build ?? autoBuild) === false || longPending
-          ? t.uploadWaitingForBuild
-          : t.sourceStatusPendingHeading;
+  const buildStates = documents.map((path) => byPath.get(path)?.build_state);
+  const published = buildStates.filter((state) => state === "effective").length;
+  const finished = [...byPath.values()].filter((job) =>
+    terminal.has(job.status),
+  ).length;
+  const buildState = uploadBuildState(buildStates);
+  const buildLabel =
+    buildState === "effective"
+      ? t.sourceStatusEffectiveHeading
+      : buildState === "candidate_ready"
+        ? t.sourceStatusCandidateReady
+        : status?.state === "building"
+          ? t.sourceStatusBuildingHeading
+          : status?.state === "failed"
+            ? t.sourceStatusFailedHeading
+            : (status?.auto_build ?? autoBuild) === false || longPending
+              ? t.uploadWaitingForBuild
+              : t.sourceStatusPendingHeading;
   const labels: Record<Job["status"], string> = {
     pending: t.sourceStatusPendingNoTime,
     queued: t.uploadExtractionQueued,
@@ -125,7 +137,6 @@ export function UploadProgress({
     skipped: t.uploadExtractionSkipped,
   };
   const total = Math.max(1, documents.length);
-  const missingLabel = built ? t.uploadExtractionMissing : buildLabel;
 
   return (
     <section aria-live="polite">
@@ -134,7 +145,7 @@ export function UploadProgress({
         <progress
           aria-label={t.uploadBuildStage}
           max={total}
-          value={built ? total : published}
+          value={published}
         />{" "}
         <span>{buildLabel}</span>
       </div>
@@ -155,7 +166,7 @@ export function UploadProgress({
               <li key={path}>
                 <span>{path}</span>
                 {" · "}
-                <span>{job ? labels[job.status] : missingLabel}</span>
+                <span>{job ? labels[job.status] : buildLabel}</span>
                 {job?.message && <span>{` · ${job.message}`}</span>}
               </li>
             );

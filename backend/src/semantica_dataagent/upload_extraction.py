@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, computed_field
-from sqlalchemy import or_, select, text, update
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 
 from . import discovery_doc_source, knowledge, project_context
@@ -24,6 +24,7 @@ from .audit_log import record_audit_event
 from .db import (
     Build,
     CorrectionBatchBuild,
+    GenerationPointer,
     KnowledgeGeneration,
     MigrationGenerationState,
     Project,
@@ -61,6 +62,7 @@ class JobView(BaseModel):
     old_doc_path: str | None
     status: Literal["pending", "queued", "running", "succeeded", "failed", "skipped"]
     generation: str | None
+    build_state: Literal["pending", "candidate_ready", "effective"]
     batch_id: str | None
     created_at: UtcDatetime
     updated_at: UtcDatetime
@@ -449,14 +451,70 @@ def reconcile_interrupted_uploads() -> None:
             )
 
 
-def list_jobs(project_id: str, before: int | None, limit: int) -> list[JobView]:
+def list_jobs(
+    project_id: str, before: int | None, limit: int, *, source_commit: str | None = None
+) -> list[JobView]:
     with sessions()() as db:
-        query = select(Job).where(Job.project_id == project_id)
+        # Older recovery jobs recorded only the generation. Resolve that
+        # linkage from build history even after a settled generation is pruned.
+        legacy_build = (
+            select(Build.id)
+            .where(
+                Build.project_id == Job.project_id,
+                Build.generation == Job.generation,
+                Build.status == "succeeded",
+            )
+            .order_by(Build.id.desc())
+            .limit(1)
+            .correlate(Job)
+            .scalar_subquery()
+        )
+        build_state = case(
+            (
+                Build.go_live_settled.is_(True)
+                | (GenerationPointer.generation == Build.generation),
+                "effective",
+            ),
+            (
+                KnowledgeGeneration.deleting.is_(False)
+                & MigrationGenerationState.abandoned_at.is_(None),
+                "candidate_ready",
+            ),
+            else_="pending",
+        )
+        query = (
+            select(*Job.__table__.c, build_state.label("build_state"))
+            .outerjoin(
+                Build,
+                (Build.id == func.coalesce(Job.build_id, legacy_build))
+                & (Build.project_id == Job.project_id)
+                & (Build.status == "succeeded")
+                & Build.generation.is_not(None)
+                & (Job.generation.is_(None) | (Job.generation == Build.generation)),
+            )
+            .outerjoin(
+                KnowledgeGeneration,
+                (KnowledgeGeneration.name == Build.generation)
+                & (KnowledgeGeneration.build_id == Build.id)
+                & (KnowledgeGeneration.project_id == Job.project_id),
+            )
+            .outerjoin(
+                GenerationPointer, GenerationPointer.project_id == Job.project_id
+            )
+            .outerjoin(
+                MigrationGenerationState,
+                (MigrationGenerationState.project_id == Job.project_id)
+                & (MigrationGenerationState.generation == Build.generation),
+            )
+            .where(Job.project_id == project_id)
+        )
+        if source_commit is not None:
+            query = query.where(Job.source_commit == source_commit)
         if before is not None:
             query = query.where(Job.id < before)
         return [
             JobView.model_validate(row)
-            for row in db.scalars(query.order_by(Job.id.desc()).limit(limit))
+            for row in db.execute(query.order_by(Job.id.desc()).limit(limit)).mappings()
         ]
 
 
@@ -706,6 +764,7 @@ def _enqueue_covered(
             # Coverage proves identical document bytes. Retain the cursor,
             # budget and model checkpoint when a pruned snapshot is replaced.
             job.generation = generation
+            job.build_id = published[generation]
             job.status = "queued"
             job.updated_at = datetime.now(UTC)
             job.message = None

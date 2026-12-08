@@ -228,13 +228,17 @@ test("folder upload fills the category, previews, then confirms", async () => {
       );
       return Response.json({ commit: "c".repeat(40) });
     }
-    if (url === "/api/v1/documents/extraction-jobs?project=default&limit=200")
+    if (
+      url ===
+      `/api/v1/documents/extraction-jobs?project=default&source_commit=${"c".repeat(40)}&limit=200`
+    )
       return Response.json([
         {
           id: 1,
           source_commit: "c".repeat(40),
           doc_path: manyFiles[0],
           status: "running",
+          build_state: "effective",
         },
       ]);
     return Response.json([]);
@@ -681,6 +685,9 @@ const pendingStatus = {
   due_in_seconds: 12,
   last_build_id: null,
   source_commit: null,
+  serving_commit: null,
+  candidate_commit: null,
+  candidate_pending: false,
   auto_build: true,
   error: null,
 };
@@ -748,6 +755,9 @@ test("shows the failure reason for a failed build", async () => {
         return Response.json({
           ...pendingStatus,
           state: "failed",
+          last_build_id: 18,
+          source_commit: "a1b2c3d4e5",
+          serving_commit: "a1b2c3d4e5",
           due_in_seconds: null,
           error: "维度值读取失败",
         });
@@ -758,6 +768,73 @@ test("shows the failure reason for a failed build", async () => {
   );
   render(<SourcePage token="t" messages={getMessages("zh")} />);
   expect(await screen.findByText("构建失败：维度值读取失败")).toBeTruthy();
+  expect(screen.getByText(/在服版本 a1b2c3d/)).toBeTruthy();
+  expect(screen.queryByText("源文件待构建")).toBeNull();
+});
+
+test.each(["candidate_ready", "effective"] as const)(
+  "shows pending go-live and serving commit with source state %s",
+  async (state) => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/v1/projects") return Response.json(projects);
+        if (url.includes("/source-status"))
+          return Response.json({
+            ...pendingStatus,
+            state,
+            due_in_seconds: null,
+            last_build_id: 18,
+            source_commit: state === "effective" ? "a1b2c3d4" : "f1f2f3f4",
+            serving_commit: "a1b2c3d4",
+            candidate_commit: state === "effective" ? "a1b2c3d4" : "f1f2f3f4",
+            candidate_pending: true,
+          });
+        return Response.json([]);
+      }),
+    );
+    render(<SourcePage token="t" messages={getMessages("zh")} />);
+    expect(await screen.findByText(/在服版本 a1b2c3d/)).toBeTruthy();
+    expect(screen.getAllByText("已构建，待上线")).toHaveLength(
+      state === "effective" ? 1 : 2,
+    );
+    expect(screen.queryByText(/f1f2f3f/)).toBeNull();
+  },
+);
+
+test("switching to an empty project clears source state and ignores late responses", async () => {
+  let complete!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => {
+    complete = resolve;
+  });
+  const fetcher = vi.fn(async (url: string) => {
+    if (url === "/api/v1/projects") return Response.json(projects);
+    if (url.includes("/default/source-status")) return pending;
+    if (url.includes("/docs/source-status"))
+      return Response.json({
+        ...pendingStatus,
+        state: "unknown",
+        due_in_seconds: null,
+      });
+    return Response.json([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  render(<SourcePage token="t" messages={getMessages("zh")} />);
+  fireEvent.mouseDown((await screen.findAllByRole("combobox"))[0]);
+  fireEvent.click(await screen.findByTitle("Platform Docs"));
+  expect(await screen.findByText("尚未构建")).toBeTruthy();
+
+  await act(async () => {
+    complete(
+      Response.json({
+        ...pendingStatus,
+        state: "failed",
+        error: "之前项目的错误",
+      }),
+    );
+  });
+  expect(screen.getByText("尚未构建知识库")).toBeTruthy();
+  expect(screen.queryByText(/之前项目的错误/)).toBeNull();
 });
 
 test("polls pending status every three seconds", async () => {
