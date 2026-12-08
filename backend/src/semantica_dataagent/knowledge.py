@@ -1887,10 +1887,10 @@ def _run_stages_and_reconcile(
     _record_log(build_id, logs, "relationships", "Reconciled relationships")
 
 
-def _register_published_document_changes(db, project_id, build_id, changes, owners):
+def _register_build_document_changes(db, build, changes, owners):
     from . import corrections, upload_extraction
 
-    build = db.get(Build, build_id)
+    project_id = build.project_id
     requester_id = upload_extraction.resolve_event_requester(
         db, project_id, build.triggered_by
     )
@@ -1899,36 +1899,55 @@ def _register_published_document_changes(db, project_id, build_id, changes, owne
             "excluded_document_refs", ()
         )
     )
+    extraction_kinds = ("added", "modified")
+    if build.go_live_settled:
+        extraction_kinds += ("renamed",)
     extraction_changes = {
-        **changes,
-        **{
-            kind: [
-                event
-                for event in changes[kind]
-                if event["doc_ref"] not in excluded_refs
-            ]
-            for kind in ("added", "modified", "renamed")
-        },
+        kind: [
+            event for event in changes[kind] if event["doc_ref"] not in excluded_refs
+        ]
+        for kind in extraction_kinds
     }
+    if build.go_live_settled:
+        extraction_changes["deleted"] = changes["deleted"]
     upload_extraction.register_manifest_changes(
         db,
         project_id=project_id,
-        build_id=build_id,
+        build_id=build.id,
         changes=extraction_changes,
         requester_id=requester_id,
     )
-    deleted = changes.get("deleted") or []
+    deleted = extraction_changes.get("deleted")
     if not deleted:
         return
     corrections.record_source_deletions(
         project_id=project_id,
-        build_id=build_id,
+        build_id=build.id,
         actor_id=requester_id,
         deleted=[
             {**event, "owners": owners.get(event["doc_ref"], [])} for event in deleted
         ],
         db=db,
     )
+
+
+@contextmanager
+def _publication_transaction(values, generation, project_id, deleted):
+    from .migration_category_state import category_states, managed_categories
+
+    owners = None
+    while True:
+        with sessions().begin() as db:
+            db.execute(text("BEGIN IMMEDIATE"))
+            exclusive = bool(managed_categories(category_states(db, project_id)))
+            if exclusive or not deleted or owners is not None:
+                yield db, exclusive, owners or {}
+                return
+        # Look up owners outside the SQLite write lock, then re-read the category
+        # state under the lock that will commit publication.
+        owners = evidence_owners(
+            values, generation, project_id, [event["doc_ref"] for event in deleted]
+        )
 
 
 def run_build(build_id, *, verify_projection=None):
@@ -1945,6 +1964,9 @@ def run_build(build_id, *, verify_projection=None):
             build = db.get(Build, build_id)
             if build is None:
                 raise ValueError("Build record not found")
+            if build.status == "succeeded":
+                published = True
+                return
             logs = _load_logs(build.logs)
             build_type = build.build_type or "full"
         _record_log(build_id, logs, "build", f"{build_type} build started")
@@ -2173,9 +2195,6 @@ def run_build(build_id, *, verify_projection=None):
             build = db.get(Build, build_id)
             build.source_commit = commit
             build.source_hashes = json.dumps(hashes, sort_keys=True)
-            build.source_manifest = json.dumps(
-                current_manifest, sort_keys=True, ensure_ascii=False
-            )
             build.document_changes = json.dumps(
                 {**manifest_changes, "adjudications": adjudications},
                 sort_keys=True,
@@ -2589,20 +2608,12 @@ def run_build(build_id, *, verify_projection=None):
         if verify_projection is not None:
             verify_projection(values, generation)
         _record_log(build_id, logs, "build", "Build succeeded")
-        owners = {}
-        deleted_events = manifest_changes.get("deleted") or []
-        if deleted_events:
-            owners = evidence_owners(
-                values,
-                generation,
-                project.project_id,
-                [event["doc_ref"] for event in deleted_events],
-            )
         if new_values is not None:
-            from .corrections import publish_auto_reviews
+            from .corrections import auto_review_revisions, publish_auto_reviews
 
-            with sessions().begin() as db:
-                db.execute(text("BEGIN IMMEDIATE"))
+            with _publication_transaction(
+                values, generation, project.project_id, manifest_changes["deleted"]
+            ) as (db, exclusive, owners):
                 switched_at = datetime.now(UTC)
                 db.add(
                     KnowledgeGeneration(
@@ -2613,16 +2624,21 @@ def run_build(build_id, *, verify_projection=None):
                         d1_marked=written_storage.d1_marked(),
                     )
                 )
-                pointer = generation_pointer(db, project.project_id)
-                if pointer is None:
-                    db.add(
-                        GenerationPointer(
-                            project_id=project.project_id, generation=generation
+                if not exclusive:
+                    pointer = generation_pointer(db, project.project_id)
+                    if pointer is None:
+                        db.add(
+                            GenerationPointer(
+                                project_id=project.project_id, generation=generation
+                            )
                         )
-                    )
-                else:
-                    pointer.generation = generation
+                    else:
+                        pointer.generation = generation
                 build = db.get(Build, build_id)
+                build.source_manifest = json.dumps(
+                    current_manifest, sort_keys=True, ensure_ascii=False
+                )
+                build.go_live_settled = not exclusive
                 build.generated_origin_manifest = json.dumps(
                     origin_manifest, sort_keys=True, ensure_ascii=False
                 )
@@ -2635,17 +2651,11 @@ def run_build(build_id, *, verify_projection=None):
                 build.parse_failures = json.dumps(failures, ensure_ascii=False)
                 build.stale_overrides = json.dumps(stale_overrides, ensure_ascii=False)
                 build.finished_at = switched_at.isoformat()
-                publish_auto_reviews(db, build, generation, switched_at, records)
-                # The published manifest and the events derived from it must
-                # commit together: a crash must not leave a succeeded build
-                # without its extraction/deprecation records.
-                _register_published_document_changes(
-                    db,
-                    project.project_id,
-                    build_id,
-                    manifest_changes,
-                    owners,
-                )
+                if exclusive:
+                    build.pending_auto_reviews = auto_review_revisions(records)
+                else:
+                    publish_auto_reviews(db, build, generation, switched_at, records)
+                _register_build_document_changes(db, build, manifest_changes, owners)
             published = True
             new_values = None
         if published:

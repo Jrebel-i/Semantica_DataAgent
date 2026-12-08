@@ -548,9 +548,9 @@ def test_upgrade_0083_keeps_legacy_rows_and_backfills_known_category(
             )
         }
 
+    head = ScriptDirectory.from_config(config).get_current_head()
     migration = migrate_database()
-    assert (migration.before, migration.after) == ("0083", "0084")
-    assert ScriptDirectory.from_config(config).get_heads() == ["0084"]
+    assert (migration.before, migration.after) == ("0083", head)
     assert migration.backup is not None and migration.backup.is_file()
     assert migrate_database().backup is None
 
