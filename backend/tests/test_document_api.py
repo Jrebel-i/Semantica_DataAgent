@@ -1,10 +1,15 @@
 import json
 from dataclasses import asdict
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
 from semantica_dataagent.markdown import section_instances
+
+
+def _sha(content):
+    return sha256(content.encode("utf-8")).hexdigest()
 
 
 def _seed_retired_rule(tmp_path):
@@ -106,6 +111,7 @@ def test_read_section_instance_uses_parser_ranges_and_original_table(monkeypatch
     monkeypatch.setattr(document_api.knowledge, "execute", execute)
     full = document_api.read_document(ref)
     assert full.get("sections") == rows
+    assert full["content_sha256"] == _sha(full["content"])
     assert (full["content"], full["start_line"], full["end_line"]) == (
         content.replace("\r\n", "\n"),
         1,
@@ -122,6 +128,7 @@ def test_read_section_instance_uses_parser_ranges_and_original_table(monkeypatch
             "content": body,
             "start_line": instance.line_start,
             "end_line": instance.line_end,
+            "content_sha256": _sha(body),
             "sections": [row],
         }
     with pytest.raises(ValueError, match="Section instance not found"):
@@ -194,6 +201,7 @@ def test_read_document_returns_structured_reference_for_current_entry(
         "content": "# rule: policy\n\n原文",
         "start_line": 1,
         "end_line": 3,
+        "content_sha256": _sha("# rule: policy\n\n原文"),
         "generated": False,
         "doc_ref": document,
         "knowledge": [item],
@@ -249,6 +257,7 @@ def test_read_document_restores_retired_entry_from_source_with_status(
     assert result["doc_ref"] == "document:model/orders/policy.md"
     assert (result["category"], result["path"]) == ("model", "orders/policy.md")
     assert result["content"] == "# rule: policy\n\n旧版"
+    assert result["content_sha256"] == _sha(result["content"])
     assert result["knowledge_ref"] == old_ref
     assert result["knowledge_refs"] == [old_ref]
     assert result["state"]["lifecycle"] == "retired"
@@ -279,6 +288,83 @@ def test_read_document_restores_retired_entry_from_source_with_status(
         }
     ]
     document_api.DocumentView.model_validate(result)
+
+
+def test_read_document_renders_a_requested_revision_with_a_stable_hash(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import document_api, revisions
+
+    root = tmp_path / "source"
+    root.mkdir()
+    entry = Path("model/knowledge/business/orders.yaml")
+    first = revisions.append(
+        root,
+        entry,
+        {
+            "id": "orders",
+            "rules": [{"id": "policy", "kind": "rule", "content": "旧版正文"}],
+        },
+        expected_rev=None,
+        owner="approval",
+    )
+    second = revisions.append(
+        root,
+        entry,
+        {
+            "id": "orders",
+            "rules": [{"id": "policy", "kind": "rule", "content": "新版正文"}],
+        },
+        expected_rev=first.rev,
+        owner="approval",
+    )
+    assert first.rev != second.rev
+    monkeypatch.setattr(
+        document_api.knowledge,
+        "settings",
+        lambda: {
+            "knowledge_generation": "test",
+            "source_directory": str(root),
+        },
+    )
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
+    monkeypatch.setattr(document_api.knowledge, "execute", lambda *_: [])
+
+    first_render = document_api.read_document("knowledge:orders/policy", rev=first.rev)
+    repeated_render = document_api.read_document(
+        "knowledge:orders/policy", rev=first.rev
+    )
+    current_render = document_api.read_document("knowledge:orders/policy")
+    by_versioned_ref = document_api.read_document(
+        f"knowledge:orders/policy@{first.rev}"
+    )
+    current_by_versioned_ref = document_api.read_document(
+        f"knowledge:orders/policy@{second.rev}"
+    )
+    by_document_ref = document_api.read_document(
+        "document:model/orders/policy.md", rev=first.rev
+    )
+
+    assert first_render == repeated_render
+    assert first_render["content"] == "# rule: policy\n\n旧版正文"
+    assert first_render["content_sha256"] == _sha(first_render["content"])
+    assert first_render["state"]["lifecycle"] == "retired"
+    assert first_render["content_sha256"] != current_render["content_sha256"]
+    assert by_versioned_ref["content"] == first_render["content"]
+    assert by_versioned_ref["content_sha256"] == first_render["content_sha256"]
+    assert (
+        current_by_versioned_ref["content_sha256"] == current_render["content_sha256"]
+    )
+    assert by_document_ref["ref"] == "document:model/orders/policy.md"
+    assert by_document_ref["knowledge_ref"] == first_render["knowledge_ref"]
+    assert by_document_ref["content"] == first_render["content"]
+    assert by_document_ref["content_sha256"] == first_render["content_sha256"]
+    document_api.DocumentView.model_validate(by_document_ref)
+
+    with pytest.raises(ValueError, match="revision"):
+        document_api.read_document(
+            f"knowledge:orders/policy@{first.rev}", rev=second.rev
+        )
 
 
 def test_read_document_restores_deleted_override_without_a_document_anchor(
@@ -425,6 +511,7 @@ def test_read_document_by_legacy_anchor_returns_its_structured_identity(
         "content": "# rule: policy\n\n原文",
         "start_line": 1,
         "end_line": 3,
+        "content_sha256": _sha("# rule: policy\n\n原文"),
         "generated": False,
         "doc_ref": document,
         "knowledge": [item],
