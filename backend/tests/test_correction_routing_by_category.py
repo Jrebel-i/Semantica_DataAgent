@@ -147,10 +147,18 @@ def test_routed_candidate_is_submitted_and_approved(client, tmp_path, monkeypatc
 
 
 @pytest.mark.parametrize(
-    "state,expected", [("pending", "document"), ("adopted", "override")]
+    "state,model_target,model_path,expected",
+    [
+        ("pending", None, None, "document"),
+        ("adopted", None, None, "override"),
+        ("pending", "document:knowledge/rules/gmv.md", None, "document"),
+        ("pending", None, "knowledge/rules/gmv.md", "document"),
+        ("adopted", "document:knowledge/rules/gmv.md", None, "override"),
+        ("adopted", None, "knowledge/rules/gmv.md", "override"),
+    ],
 )
 def test_new_document_target_uses_its_path_category(
-    tmp_path, monkeypatch, state, expected
+    tmp_path, monkeypatch, state, model_target, model_path, expected
 ):
     from semantica_dataagent import knowledge_synthesizer as synth
     from semantica_dataagent.db import ProjectSetting, sessions
@@ -163,7 +171,14 @@ def test_new_document_target_uses_its_path_category(
             ProjectSetting(
                 project_id="routing",
                 key="migration_category_state",
-                value=json.dumps({"metrics": {"state": state}}),
+                value=json.dumps(
+                    {
+                        "metrics": {"state": state},
+                        "rules": {
+                            "state": "pending" if state == "adopted" else "degraded"
+                        },
+                    }
+                ),
             )
         )
     candidate = synth.synthesize_knowledge(
@@ -173,12 +188,18 @@ def test_new_document_target_uses_its_path_category(
         target="document:knowledge/metrics/gmv.md",
         llm_fn=lambda _: {
             "route": "override",
+            "target": model_target,
+            "new_doc_path": model_path,
             "patch": "# GMV\n金额合计\n",
             "reason": "新增口径",
             "structured_patch": {"version": 1, "concepts": {"gmv": {"name": "GMV"}}},
         },
     )
     assert candidate.target_kind == expected
+    if expected == "document":
+        assert candidate.resolved_path == "knowledge/metrics/gmv.md"
+    else:
+        assert candidate.target == "concept:gmv"
 
 
 def test_full_markdown_in_description_does_not_become_a_concept(tmp_path, monkeypatch):
