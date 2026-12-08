@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Modal, Select, Space, Tag } from "antd";
 import type { components } from "./api";
-import { readErrorDetail } from "./httpErrors";
+import { markdownWriteLockMessage, readErrorDetail } from "./httpErrors";
 import type { Messages } from "./i18n";
 import { Markdown } from "./Markdown";
 import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
@@ -50,6 +50,25 @@ export function HistoricalTicketsPage({
   const [search, setSearch] = useState("");
   const [viewMode, setViewMode] = useState<"rendered" | "raw">("rendered");
   const [error, setError] = useState("");
+  const [writeLock, setWriteLock] =
+    useState<HistoricalTicketList["write_lock"]>();
+  const canWrite = canManage && !isArchived && writeLock === null;
+  const lockReason = writeLock
+    ? markdownWriteLockMessage(writeLock, t)
+    : undefined;
+
+  function changeProject(next: string) {
+    if (next === project) return;
+    setWriteLock(undefined);
+    setTickets([]);
+    setSelectedSlug("");
+    setModalOpen(false);
+    setSaving(false);
+    setPendingProposalCount(0);
+    setTotalTables(0);
+    setError("");
+    setProject(next);
+  }
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<HistoricalTicket | null>(null);
@@ -87,6 +106,7 @@ export function HistoricalTicketsPage({
       }
       const items = Array.isArray(data.items) ? data.items : [];
       setTickets(items);
+      setWriteLock(data.write_lock ?? null);
       setPendingProposalCount(data.pending_proposal_count ?? 0);
       setTotalTables(data.total_tables ?? 0);
       setError("");
@@ -95,6 +115,7 @@ export function HistoricalTicketsPage({
         currentProjectRef.current === project &&
         generation === requestGeneration.current
       ) {
+        setWriteLock(undefined);
         setError(
           failure instanceof Error
             ? failure.message
@@ -154,6 +175,7 @@ export function HistoricalTicketsPage({
   }
 
   async function saveTicket() {
+    if (!canWrite) return;
     setSaving(true);
     setError("");
     try {
@@ -176,25 +198,28 @@ export function HistoricalTicketsPage({
       });
       if (!response.ok) {
         throw new Error(
-          await readErrorDetail(response, t.historicalTicketsSaveError),
+          await readErrorDetail(response, t.historicalTicketsSaveError, t),
         );
       }
       const saved = (await response.json()) as HistoricalTicket;
+      if (currentProjectRef.current !== project) return;
       setModalOpen(false);
       setSelectedSlug(saved.slug);
-      await loadTickets();
+      if (currentProjectRef.current === project) await loadTickets();
     } catch (failure) {
+      if (currentProjectRef.current !== project) return;
       setError(
         failure instanceof Error
           ? failure.message
           : t.historicalTicketsSaveError,
       );
     } finally {
-      setSaving(false);
+      if (currentProjectRef.current === project) setSaving(false);
     }
   }
 
   async function deleteTicket(ticket: HistoricalTicket) {
+    if (!canWrite) return;
     setError("");
     try {
       const response = await fetch(
@@ -206,11 +231,12 @@ export function HistoricalTicketsPage({
       );
       if (!response.ok) {
         throw new Error(
-          await readErrorDetail(response, t.historicalTicketsSaveError),
+          await readErrorDetail(response, t.historicalTicketsSaveError, t),
         );
       }
-      await loadTickets();
+      if (currentProjectRef.current === project) await loadTickets();
     } catch (failure) {
+      if (currentProjectRef.current !== project) return;
       setError(
         failure instanceof Error
           ? failure.message
@@ -232,7 +258,7 @@ export function HistoricalTicketsPage({
         <ProjectSelector
           token={token}
           value={project}
-          onChange={setProject}
+          onChange={changeProject}
           messages={t}
           includeArchived
         />
@@ -262,6 +288,7 @@ export function HistoricalTicketsPage({
       </section>
 
       {error && <Alert type="error" title={error} showIcon />}
+      {lockReason && <Alert type="warning" title={lockReason} showIcon />}
 
       {onNavigateCorrections && canManage && (
         <div className="gov-info-banner">
@@ -286,6 +313,8 @@ export function HistoricalTicketsPage({
                   type="primary"
                   autoInsertSpace={false}
                   onClick={openCreateModal}
+                  disabled={!canWrite}
+                  title={lockReason}
                 >
                   {t.historicalTicketsAdd}
                 </Button>
@@ -372,6 +401,8 @@ export function HistoricalTicketsPage({
                     size="small"
                     autoInsertSpace={false}
                     onClick={() => openEditModal(selected)}
+                    disabled={!canWrite}
+                    title={lockReason}
                   >
                     {t.historicalTicketsEdit}
                   </Button>
@@ -380,6 +411,8 @@ export function HistoricalTicketsPage({
                     danger
                     autoInsertSpace={false}
                     onClick={() => void deleteTicket(selected)}
+                    disabled={!canWrite}
+                    title={lockReason}
                   >
                     {t.historicalTicketsDelete}
                   </Button>
@@ -396,7 +429,10 @@ export function HistoricalTicketsPage({
         open={modalOpen}
         title={editing ? t.historicalTicketsEdit : t.historicalTicketsAdd}
         okText={t.historicalTicketsSave}
-        okButtonProps={{ autoInsertSpace: false, disabled: !formTitle.trim() }}
+        okButtonProps={{
+          autoInsertSpace: false,
+          disabled: !canWrite || !formTitle.trim(),
+        }}
         cancelText={t.cancel}
         confirmLoading={saving}
         onOk={() => void saveTicket()}

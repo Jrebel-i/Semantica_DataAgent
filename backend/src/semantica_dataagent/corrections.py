@@ -55,6 +55,7 @@ from .db import (
     User,
     sessions,
 )
+from .document_coexistence import MarkdownWriteLock
 from .evolution_gate import correction_retry_blocker
 from .knowledge_refs import entries_from_data
 from .knowledge_synthesizer import (
@@ -2147,6 +2148,7 @@ class ProposalView(BaseModel):
     reviewed_at: UtcDatetime | None
     reverted_at: UtcDatetime | None = None
     revert_commit_sha: str | None = None
+    write_lock: MarkdownWriteLock | None = None
     created_at: UtcDatetime
     model_config = {"from_attributes": True}
 
@@ -2353,6 +2355,46 @@ def _proposal_review_context(db, scope, requester):
     return None
 
 
+def _proposal_views(db, scope, requester, rows):
+    context = _proposal_review_context(db, scope, requester)
+    views = [ProposalView.model_validate(row, context=context) for row in rows]
+    writable_documents = [
+        (row, view)
+        for row, view in zip(rows, views, strict=True)
+        if row.target_kind == "document"
+        and row.status in {"pending", "approved", "auto_applied"}
+    ]
+    if not writable_documents:
+        return views
+    try:
+        store = load_category_freezes(db, scope.project_id, operation="read")
+    except CategoryFreezeRecordError as exc:
+        lock = MarkdownWriteLock.model_validate(exc.detail)
+        for _, view in writable_documents:
+            view.write_lock = lock
+        return views
+    if not store.categories:
+        return views
+
+    markdown_root = relative(markdown_root_for_project(scope.project_id))
+    for row, view in writable_documents:
+        try:
+            path = relative(
+                row.source_path or _validate_doc_relpath(row.target, scope.project_id)
+            )
+        except ValueError:
+            continue
+        if not path.is_relative_to(markdown_root):
+            continue
+        parts = path.relative_to(markdown_root).parts
+        record = store.categories.get(parts[0]) if parts else None
+        if record is not None:
+            view.write_lock = MarkdownWriteLock(
+                code=f"category_{record.state}", source_commit=record.source_commit
+            )
+    return views
+
+
 @router.get("/api/v1/corrections", response_model=list[ProposalView])
 def list_proposals(
     scope: Annotated[project_context.ProjectContext, Depends(project_scope)],
@@ -2373,11 +2415,12 @@ def list_proposals(
         if plan_id is not None:
             _current_plan(db, scope.project_id, plan_id)
             query = query.filter(CorrectionProposal.plan_id == plan_id)
-        context = _proposal_review_context(db, scope, requester)
-        views = [
-            ProposalView.model_validate(row, context=context)
-            for row in query.order_by(CorrectionProposal.created_at.desc()).all()
-        ]
+        views = _proposal_views(
+            db,
+            scope,
+            requester,
+            query.order_by(CorrectionProposal.created_at.desc()).all(),
+        )
         if destination_kind is not None:
             views = [v for v in views if v.destination_kind == destination_kind]
         return views
@@ -2393,9 +2436,7 @@ def get_proposal(
         row = db.get(CorrectionProposal, proposal_id)
         if row is None or row.project_id != scope.project_id:
             raise HTTPException(404, "Proposal not found")
-        return ProposalView.model_validate(
-            row, context=_proposal_review_context(db, scope, requester)
-        )
+        return _proposal_views(db, scope, requester, [row])[0]
 
 
 def _pending(db, proposal_id, project_id=None):

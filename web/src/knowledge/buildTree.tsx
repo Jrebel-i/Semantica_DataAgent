@@ -151,6 +151,9 @@ export function buildKnowledgeTree({
           onClick={() => openDocument(document.ref)}
         >
           {safeDecodePath(document.path)}
+          {document.coexistence?.divergent === true && (
+            <Tag color="orange">{messages.documentDivergence}</Tag>
+          )}
         </button>
       ),
     })),

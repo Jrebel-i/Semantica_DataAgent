@@ -889,3 +889,55 @@ test("supports semantic model target upload, path filtering, and quick increment
   fireEvent.click(screen.getByRole("button", { name: "查看构建记录" }));
   expect(onNavigateBuilds).toHaveBeenCalledTimes(1);
 });
+
+test.each([
+  ["frozen", "冻结源提交", 200],
+  ["structured", "已结构化，修改走条目/纠错", 409],
+])(
+  "a %s source path cannot be submitted from preview",
+  async (_state, reason, status) => {
+    const fetcher = vi.fn(async (url: string) => {
+      if (url === "/api/v1/projects") return Response.json(projects);
+      if (url.includes("/source/upload/preview")) {
+        if (status === 409)
+          return Response.json({ detail: reason }, { status });
+        return Response.json({
+          category: "model",
+          target: "knowledge/model",
+          added: [],
+          overwritten: ["knowledge/model/policy.md"],
+          unchanged: [],
+          deleted: [],
+          counts: { added: 0, overwritten: 1, unchanged: 0, deleted: 0 },
+          truncated: false,
+          write_lock: {
+            code: "category_frozen",
+            source_commit: "a".repeat(40),
+          },
+        });
+      }
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    render(<SourcePage token="t" messages={getMessages("zh")} />);
+    fireEvent.click(
+      await screen.findByRole("button", { name: "＋ 上传源文件" }),
+    );
+    fireEvent.change(screen.getByLabelText("选择文件"), {
+      target: { files: [new File(["# 口径"], "policy.md")] },
+    });
+    fireEvent.change(screen.getByLabelText("新建知识类"), {
+      target: { value: "model" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "预览" }));
+    expect(await screen.findByText(new RegExp(reason))).toBeTruthy();
+    const commit = screen.getByRole<HTMLButtonElement>("button", {
+      name: "确认上传",
+    });
+    expect(commit.disabled).toBe(true);
+    fireEvent.click(commit);
+    expect(
+      fetcher.mock.calls.some(([url]) => url.includes("/source/upload?")),
+    ).toBe(false);
+  },
+);

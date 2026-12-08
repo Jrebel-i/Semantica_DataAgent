@@ -178,3 +178,50 @@ test("lists historical tickets, navigates to pending proposals, and supports cre
     expect(calls.some((c) => c.method === "DELETE")).toBe(true),
   );
 });
+
+test.each([
+  ["category_frozen", "a".repeat(40), "冻结源提交"],
+  [
+    "category_structured_authority",
+    "b".repeat(40),
+    "已结构化，修改走条目/纠错",
+  ],
+])(
+  "keeps historical tickets readable with %s",
+  async (code, source_commit, reason) => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (input === "/api/v1/projects") {
+        return Response.json([
+          {
+            id: "default",
+            name: "默认",
+            status: "active",
+            type: "warehouse",
+            my_role: "admin",
+          },
+        ]);
+      }
+      return Response.json({
+        items: [
+          {
+            slug: "existing",
+            title: "历史工单正文",
+            path: "knowledge/historical-tickets/existing.md",
+            content: "历史仍可读",
+            source_label: "人工录入",
+            updated_at: "2026-11-26T10:00:00Z",
+          },
+        ],
+        write_lock: { code, source_commit },
+      });
+    });
+    render(<HistoricalTicketsPage token={code} messages={getMessages("zh")} />);
+    expect(await screen.findByText("历史仍可读")).toBeTruthy();
+    expect(screen.getByText(new RegExp(reason))).toBeTruthy();
+    for (const name of ["新增历史工单", "编辑工单", "删除工单"]) {
+      expect(
+        screen.getByRole<HTMLButtonElement>("button", { name }).disabled,
+      ).toBe(true);
+    }
+  },
+);

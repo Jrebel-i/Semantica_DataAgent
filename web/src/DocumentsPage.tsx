@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Alert, Button, Tree, Typography } from "antd";
+import { Alert, Button, Tag, Tree, Typography } from "antd";
 import type { paths } from "./api";
 import type { Messages } from "./i18n";
 import { safeDecodePath } from "./paths";
@@ -87,6 +87,9 @@ export function DocumentsPage({
                 }
               >
                 {safeDecodePath(d.path)}
+                {d.coexistence?.divergent === true && (
+                  <Tag color="orange">{messages.documentDivergence}</Tag>
+                )}
               </Button>
             ),
           })),
@@ -103,6 +106,9 @@ export function DocumentsPage({
             {safeDecodePath(doc.path)}{" "}
             {doc.generated && `(${messages.generated})`}
           </Typography.Title>
+          {doc.coexistence?.divergent === true && (
+            <Alert type="warning" title={messages.documentDivergence} />
+          )}
           <pre style={{ whiteSpace: "pre-wrap" }}>
             {doc.content
               .split("\n")

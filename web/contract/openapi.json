@@ -5339,6 +5339,34 @@
         "title": "DiscoveryStageCount",
         "type": "object"
       },
+      "DocumentCoexistence": {
+        "properties": {
+          "divergent": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Divergent"
+          },
+          "entries": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Entries",
+            "type": "array"
+          }
+        },
+        "required": [
+          "entries",
+          "divergent"
+        ],
+        "title": "DocumentCoexistence",
+        "type": "object"
+      },
       "DocumentContext": {
         "properties": {
           "backfill": {
@@ -5477,6 +5505,16 @@
       },
       "DocumentSummary": {
         "properties": {
+          "coexistence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentCoexistence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -5498,6 +5536,16 @@
           "category": {
             "title": "Category",
             "type": "string"
+          },
+          "coexistence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DocumentCoexistence"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "content": {
             "title": "Content",
@@ -7967,6 +8015,16 @@
             "default": 0,
             "title": "Total Tables",
             "type": "integer"
+          },
+          "write_lock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarkdownWriteLock"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "title": "HistoricalTicketListView",
@@ -8367,6 +8425,30 @@
           "configured"
         ],
         "title": "LlmKeyStatus",
+        "type": "object"
+      },
+      "MarkdownWriteLock": {
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "source_commit": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Commit"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "MarkdownWriteLock",
         "type": "object"
       },
       "McpServiceAccountCreate": {
@@ -10309,6 +10391,16 @@
             "default": "document",
             "title": "Target Kind",
             "type": "string"
+          },
+          "write_lock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarkdownWriteLock"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -12736,6 +12828,16 @@
             },
             "title": "Unchanged",
             "type": "array"
+          },
+          "write_lock": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MarkdownWriteLock"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -12828,6 +12930,27 @@
           }
         },
         "title": "SourceUpload",
+        "type": "object"
+      },
+      "SourceUploadConflict": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": true,
+                "type": "object"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "SourceUploadConflict",
         "type": "object"
       },
       "StaleOverrideWarning": {
@@ -24190,6 +24313,16 @@
             },
             "description": "Successful Response"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceUploadConflict"
+                }
+              }
+            },
+            "description": "Source write conflicts with current authority or content"
+          },
           "422": {
             "content": {
               "application/json": {
@@ -24250,6 +24383,16 @@
               }
             },
             "description": "Successful Response"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SourceUploadConflict"
+                }
+              }
+            },
+            "description": "Markdown write entry has retired"
           },
           "422": {
             "content": {

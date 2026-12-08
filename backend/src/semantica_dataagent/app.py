@@ -7,7 +7,7 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager, contextmanager
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
 import httpx
@@ -52,6 +52,11 @@ from .db import (
     User,
     generation_pointer,
     sessions,
+)
+from .document_coexistence import (
+    MarkdownWriteLock,
+    markdown_write_lock,
+    reject_structured_markdown_write,
 )
 from .embedding_client import validate_settings
 from .permissions import (
@@ -1499,7 +1504,7 @@ def lookup_dim_values(
 
 def list_categories() -> list[dict]:
     """List knowledge categories in the caller's project."""
-    return _list_categories(project_id=_mcp_project_arg())
+    return _list_categories(project_id=_mcp_project_arg(), include_coexistence=False)
 
 
 def read_category_index(category: str) -> dict:
@@ -1523,6 +1528,7 @@ def read_document(
         rev=rev,
         evidence_token=evidence_token,
         subject=project_context.mcp_retrieval_subject(),
+        include_coexistence=False,
     )
 
 
@@ -2235,6 +2241,10 @@ class SourceCommit(BaseModel):
     message: str | None = None
 
 
+class SourceUploadConflict(BaseModel):
+    detail: str | dict[str, Any]
+
+
 class SourcePreview(BaseModel):
     category: str
     target: str
@@ -2244,6 +2254,7 @@ class SourcePreview(BaseModel):
     deleted: list[str]
     counts: dict[str, int]
     truncated: bool
+    write_lock: MarkdownWriteLock | None = None
 
 
 class SourceContent(BaseModel):
@@ -2360,6 +2371,12 @@ def validate_source_gap(body, project_id):
     "/api/v1/source/upload",
     response_model=SourceCommit,
     response_model_exclude_unset=True,
+    responses={
+        409: {
+            "description": "Source write conflicts with current authority or content",
+            "model": SourceUploadConflict,
+        }
+    },
 )
 def upload_sources(
     body: SourceUpload,
@@ -2428,6 +2445,7 @@ def upload_sources(
                             existing.read_bytes()
                         )
             files = kept_files
+        paths = [target / source.relative(name) for name in files]
         if files:
             # The primitive guard below remains the enforcement point.  This
             # precheck only avoids writing an extraction journal for a write
@@ -2435,11 +2453,13 @@ def upload_sources(
             # are skipped so an all-generated upload stays a successful no-op.
             from .source_freeze import guard_source_paths
 
-            guard_source_paths(
-                root,
-                [target / source.relative(name) for name in files],
-                operation="source_upload",
-            )
+            guard_source_paths(root, paths, operation="source_upload")
+        reject_structured_markdown_write(
+            root,
+            source.relative(category_root),
+            paths,
+            replacing=(delete_root or target) if body.replace else None,
+        )
         journal_prepared = False
         if documents:
             category_base = source.relative(category_root)
@@ -2537,7 +2557,16 @@ def recover_document_extraction_jobs(
     return upload_extraction.recover(scope.project_id, age_hours=age_hours)
 
 
-@app.post("/api/v1/source/upload/preview", response_model=SourcePreview)
+@app.post(
+    "/api/v1/source/upload/preview",
+    response_model=SourcePreview,
+    responses={
+        409: {
+            "description": "Markdown write entry has retired",
+            "model": SourceUploadConflict,
+        }
+    },
+)
 def preview_sources(
     body: SourceUpload,
     scope: Annotated[
@@ -2561,11 +2590,38 @@ def preview_sources(
                 delete_root.as_posix() if delete_root else None,
                 append_only=body.append_only,
             )
+            destinations = {
+                target / source.relative(name): data for name, data in files.items()
+            }
+            _, skipped = upload_extraction.filter_generated_upload(
+                scope.project_id,
+                {
+                    path.as_posix(): data
+                    for path, data in destinations.items()
+                    if path.suffix == ".md"
+                },
+                requester_id=None,
+            )
+            skipped_paths = set(skipped)
+            paths = [
+                path for path in destinations if path.as_posix() not in skipped_paths
+            ]
+            write_lock = None
+            if paths:
+                replacing = (delete_root or target) if body.replace else None
+                write_lock = markdown_write_lock(
+                    root, [*paths, replacing] if replacing else paths, scope.project_id
+                )
+                if write_lock is None:
+                    reject_structured_markdown_write(
+                        root, source.relative(category_root), paths, replacing=replacing
+                    )
     except (ValueError, OSError) as exc:
         raise HTTPException(422, str(exc)) from exc
     return SourcePreview(
         category=body.category if body.category is not None else target.name,
         target=target.as_posix(),
+        write_lock=write_lock,
         **result,
     )
 

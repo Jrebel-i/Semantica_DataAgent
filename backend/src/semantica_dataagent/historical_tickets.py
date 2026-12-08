@@ -31,6 +31,7 @@ from .db import (
     User,
     sessions,
 )
+from .document_coexistence import MarkdownWriteLock, markdown_write_lock
 from .mcp_context import bind_mcp_context
 from .project_api import project_permission_scope
 from .semantic_overrides import validate_markdown_relpath
@@ -105,6 +106,7 @@ class HistoricalTicketListView(BaseModel):
     items: list[HistoricalTicketView] = Field(default_factory=list)
     pending_proposal_count: int = 0
     total_tables: int = 0
+    write_lock: MarkdownWriteLock | None = None
 
 
 class HistoricalTicketCreate(BaseModel):
@@ -894,6 +896,12 @@ def list_historical_tickets(
     search: Annotated[str | None, Query()] = None,
 ):
     items = list_historical_tickets_on_disk(scope.project_id)
+    _, rel_dir = _tickets_rel_dir(scope.project_id)
+    write_lock = None
+    if scope.source_directory_value is not None:
+        write_lock = markdown_write_lock(
+            scope.source_directory, [PurePosixPath(rel_dir)], scope.project_id
+        )
     table_set: set[str] = set()
     for item in items:
         table_set.update(item.tables)
@@ -927,6 +935,7 @@ def list_historical_tickets(
         items=items,
         pending_proposal_count=pending_count,
         total_tables=len(table_set),
+        write_lock=write_lock,
     )
 
 

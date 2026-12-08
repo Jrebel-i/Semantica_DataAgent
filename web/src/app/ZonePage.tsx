@@ -18,6 +18,7 @@ import {
   type TableSummary,
 } from "../tableDetail";
 import type { Messages } from "../i18n";
+import { markdownWriteLockMessage } from "../httpErrors";
 import type { components } from "../api";
 import type { Category, Document } from "../knowledge/types";
 import { ListState, type ListStateKind } from "./ListState";
@@ -879,6 +880,9 @@ export function ZonePage({
                         {freeze?.write_locked && (
                           <Tag color="orange">{t.migrationFrozen}</Tag>
                         )}
+                        {category.documents.some(
+                          (row) => row.coexistence?.divergent === true,
+                        ) && <Tag color="orange">{t.documentDivergence}</Tag>}
                       </button>
                     </li>
                   );
@@ -901,6 +905,9 @@ export function ZonePage({
                       }}
                     >
                       {row.path}
+                      {row.coexistence?.divergent === true && (
+                        <Tag color="orange">{t.documentDivergence}</Tag>
+                      )}
                     </button>
                   ))}
                   {(() => {
@@ -910,9 +917,12 @@ export function ZonePage({
                     );
                     return freeze?.write_locked ? (
                       <p className="zone-frozen-reason">
-                        {t.frozenReason.replace(
-                          "{commit}",
-                          freeze.source_commit ?? "—",
+                        {markdownWriteLockMessage(
+                          {
+                            code: `category_${freeze.state}`,
+                            source_commit: freeze.source_commit,
+                          },
+                          t,
                         )}
                       </p>
                     ) : null;
@@ -942,8 +952,38 @@ export function ZonePage({
                   <header className="zone-document-head">
                     <h2>{document.path}</h2>
                     {document.generated && <Tag>{t.generatedReadOnly}</Tag>}
+                    {document.state?.lifecycle === "retired" && (
+                      <Tag>{t.documentRetired}</Tag>
+                    )}
                   </header>
+                  {document.coexistence && (
+                    <>
+                      {document.coexistence.divergent !== false && (
+                        <Alert
+                          type="warning"
+                          title={
+                            document.coexistence.divergent
+                              ? t.documentDivergence
+                              : t.documentComparisonUnavailable
+                          }
+                        />
+                      )}
+                      <ul>
+                        {document.coexistence.entries.map((ref) => {
+                          const href = hrefFor(ref, { project });
+                          return (
+                            href && (
+                              <li key={ref}>
+                                <a href={href}>{ref}</a>
+                              </li>
+                            )
+                          );
+                        })}
+                      </ul>
+                    </>
+                  )}
                   {!selection?.rev &&
+                    document.state?.lifecycle !== "retired" &&
                     (() => {
                       const category = categories.find(
                         (row) =>
@@ -963,12 +1003,31 @@ export function ZonePage({
                       return freeze?.write_locked ? (
                         <>
                           <p className="zone-frozen-reason">
-                            {t.frozenReason.replace(
-                              "{commit}",
-                              freeze.source_commit ?? "—",
+                            {markdownWriteLockMessage(
+                              {
+                                code: `category_${freeze.state}`,
+                                source_commit: freeze.source_commit,
+                              },
+                              t,
                             )}
                           </p>
                           <Button disabled title={t.frozenEntryDisabled}>
+                            {t.proposeCorrection}
+                          </Button>
+                        </>
+                      ) : document.coexistence ? (
+                        <>
+                          {document.coexistence.entries.length > 0 && (
+                            <p>{t.structuredDocumentReadOnly}</p>
+                          )}
+                          <Button
+                            disabled
+                            title={
+                              document.coexistence.entries.length > 0
+                                ? t.structuredDocumentReadOnly
+                                : t.documentComparisonUnavailable
+                            }
+                          >
                             {t.proposeCorrection}
                           </Button>
                         </>

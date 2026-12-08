@@ -31,7 +31,8 @@ const messages = {
     neo4jAddressHint: "bolt:// 地址，不得包含用户信息或查询参数。",
     milvusAddressHint: "Milvus HTTP 地址。",
     embeddingAddressHint: "兼容 OpenAI embeddings 的服务地址。",
-    rerankAddressHint: "兼容 /rerank 协议的重排服务地址（例如 http://rerank:7997）。",
+    rerankAddressHint:
+      "兼容 /rerank 协议的重排服务地址（例如 http://rerank:7997）。",
     rerankModelHint: "重排模型名称（例如 model/bge-reranker-v2-m3）。",
     sourceDirectoryHint: "知识源文件所在目录，构建从这里读取。",
     scheduleIntervalHint: "自动增量构建间隔（秒），0 表示关闭。",
@@ -96,6 +97,7 @@ const messages = {
     searchKnowledge: "搜索知识",
     documentRestoreRevision: "还原此版本",
     documentCurrentRevision: "查看当前版本",
+    documentRetired: "已退役",
     citationsFailed: "引用查询失败",
     citationsEmpty: "没有回答引用此版本。",
     citedAnswer: "回答 #{turn}",
@@ -141,6 +143,9 @@ const messages = {
     inspectorOpenModel: "在本体语义层打开",
     inspectorOpenDatasource: "在数据源区打开",
     freezeStatusUnavailable: "冻结状态暂不可用，暂时无法提纠错。",
+    documentDivergence: "Markdown 与结构化条目存在分歧",
+    documentComparisonUnavailable: "暂无法核对 Markdown 与结构化条目",
+    structuredDocumentReadOnly: "已结构化，修改走条目/纠错",
     frozenEntryDisabled: "该单元已冻结，写入入口已置灰。",
     frozenReason: "冻结源提交：{commit}。解冻后可继续提交纠错。",
     migrationTitle: "迁移与冻结",
@@ -1644,6 +1649,7 @@ const messages = {
     searchKnowledge: "Search knowledge",
     documentRestoreRevision: "Open this revision",
     documentCurrentRevision: "View current version",
+    documentRetired: "Retired",
     citationsFailed: "Could not load citations",
     citationsEmpty: "No answers cite this version.",
     citedAnswer: "Answer #{turn}",
@@ -1693,6 +1699,11 @@ const messages = {
     inspectorOpenDatasource: "Open in data sources",
     freezeStatusUnavailable:
       "Correction is unavailable while the freeze status is unknown.",
+    documentDivergence: "Markdown differs from the structured entries",
+    documentComparisonUnavailable:
+      "Unable to compare Markdown with the structured entries",
+    structuredDocumentReadOnly:
+      "Structured entry exists. Make changes through the entry or corrections.",
     frozenEntryDisabled: "This unit is frozen; write entries are disabled.",
     frozenReason:
       "Frozen source commit: {commit}. Unfreeze the unit before submitting corrections.",

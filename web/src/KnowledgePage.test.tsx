@@ -383,6 +383,64 @@ test("文档分组仍可展开并打开文档", async () => {
   expect(await screen.findByText(/订单定义/)).toBeTruthy();
 });
 
+test.each([true, false])(
+  "transitions the document write entry when mapped=%s",
+  async (mapped) => {
+    const ref = "document:model/orders/policy.md";
+    const coexistence = mapped
+      ? {
+          divergent: true,
+          entries: ["knowledge:orders/policy@0123456789abcdef0123456789abcdef"],
+        }
+      : undefined;
+    const row = { ref, path: "policy.md", coexistence };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string) => {
+        if (url === "/api/v1/projects") return Response.json(projects);
+        if (url.startsWith("/api/v1/categories"))
+          return Response.json([
+            {
+              ref: "category:model",
+              name: "规则",
+              description: "",
+              documents: [row],
+            },
+          ]);
+        if (url.startsWith("/api/v1/document"))
+          return Response.json({
+            ...row,
+            category: "model",
+            content: "口径正文",
+            start_line: 1,
+            generated: false,
+          });
+        if (url.startsWith("/api/v1/concepts"))
+          return Response.json({ items: [], total: 0 });
+        return Response.json([]);
+      }),
+    );
+    const messages = getMessages("zh");
+    render(<KnowledgePage token={`migration-${mapped}`} messages={messages} />);
+    await expandKnowledgeGroup("知识文档 (1)");
+    await expandKnowledgeGroup("规则");
+    const rowButton = await screen.findByRole("button", { name: "policy.md" });
+    expect(rowButton.textContent?.includes(messages.documentDivergence)).toBe(
+      mapped,
+    );
+    fireEvent.click(rowButton);
+    expect(await screen.findByText("口径正文")).toBeTruthy();
+    expect(screen.queryAllByText(messages.documentDivergence)).toHaveLength(
+      mapped ? 2 : 0,
+    );
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", {
+        name: messages.proposeCorrection,
+      }).disabled,
+    ).toBe(mapped);
+  },
+);
+
 test("列表请求带 summary 视图，点击表后请求详情并按 ref 缓存", async () => {
   const tables = [table("shop", "orders"), table("shop", "customers")];
   installFetch(tables);
