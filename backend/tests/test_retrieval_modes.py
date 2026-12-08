@@ -1,6 +1,7 @@
 """Project retrieval mode behavior at the shared search boundary."""
 
 import pytest
+
 from semantica_dataagent import coverage, knowledge, project_context
 
 
@@ -277,6 +278,7 @@ def test_parse_coverage_threshold_rejects_non_number_with_friendly_error():
 def settings_client(tmp_path, monkeypatch):
     from cryptography.fernet import Fernet
     from fastapi.testclient import TestClient
+
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
 
