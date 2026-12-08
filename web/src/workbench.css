@@ -6480,6 +6480,17 @@ button.chat-header-id:not(.ant-btn):focus-visible {
   color: var(--muted);
   font-size: 12px;
 }
+.migration-section {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.migration-section h2 {
+  margin: 0;
+}
+.migration-reference {
+  overflow-wrap: anywhere;
+}
 
 @media (max-width: 1180px) {
   .knowledge-layout,

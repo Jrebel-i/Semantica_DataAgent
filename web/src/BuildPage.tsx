@@ -40,7 +40,11 @@ const statusColors: Record<BuildStatus, string> = {
   cancelled: "default",
 };
 
-const countLabels: Record<string, keyof Messages> = {
+type CountLabel = {
+  [Key in keyof Messages]: Messages[Key] extends string ? Key : never;
+}[keyof Messages];
+
+const countLabels: Record<string, CountLabel> = {
   added: "fileAdded",
   changed: "fileChanged",
   deleted: "fileDeleted",
