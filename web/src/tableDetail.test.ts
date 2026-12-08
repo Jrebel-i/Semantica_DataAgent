@@ -77,3 +77,31 @@ test("422 的结构化候选保留 catalog 内逗号和空格", async () => {
     ],
   });
 });
+
+test("a published generation gets a fresh table detail", async () => {
+  const fetcher = vi
+    .fn(async () => Response.json({}))
+    .mockResolvedValueOnce(Response.json({ comment: "previous generation" }))
+    .mockResolvedValueOnce(Response.json({ comment: "current generation" }));
+  vi.stubGlobal("fetch", fetcher);
+
+  const first = await loadTableDetail(
+    "token",
+    "shop",
+    "orders",
+    "p",
+    "hive",
+    "p_old",
+  );
+  const current = await loadTableDetail(
+    "token",
+    "shop",
+    "orders",
+    "p",
+    "hive",
+    "p_new",
+  );
+  expect(first.comment).toBe("previous generation");
+  expect(current.comment).toBe("current generation");
+  expect(fetcher).toHaveBeenCalledTimes(2);
+});

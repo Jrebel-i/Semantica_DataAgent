@@ -74,9 +74,15 @@ export function PullsPanel({
   token,
   project,
   messages: t,
+  instanceId,
+  onOpenInstance,
+  canTriggerPull = true,
 }: {
   token: string;
   project?: string;
+  instanceId?: string;
+  onOpenInstance?: (id: string) => void;
+  canTriggerPull?: boolean;
   messages: Messages;
 }) {
   const effectiveProject = project || "default";
@@ -165,7 +171,13 @@ export function PullsPanel({
     return error ? <Alert type="error" title={error} /> : null;
   }
 
-  const blockedAlerts = latestBlockedPulls(pulls);
+  const visibleInstances = instanceId
+    ? instances.filter((row) => row.id === instanceId)
+    : instances;
+  const visiblePulls = instanceId
+    ? pulls.filter((row) => row.instance_id === instanceId)
+    : pulls;
+  const blockedAlerts = latestBlockedPulls(visiblePulls);
 
   return (
     <section className="stack">
@@ -185,7 +197,7 @@ export function PullsPanel({
           }
           description={row.error || row.warnings?.join("；") || undefined}
           action={
-            row.instance_id ? (
+            row.instance_id && canTriggerPull ? (
               <Button
                 danger
                 type="primary"
@@ -198,10 +210,10 @@ export function PullsPanel({
           }
         />
       ))}
-      {instances.length > 0 && (
+      {visibleInstances.length > 0 && (
         <div className="card section-card">
           <div className="stack">
-            {instances.map((inst) => (
+            {visibleInstances.map((inst) => (
               <div
                 key={inst.id}
                 data-testid={`pull-instance-${inst.id}`}
@@ -214,7 +226,13 @@ export function PullsPanel({
                 }}
               >
                 <Space wrap>
-                  <strong>{inst.display_name}</strong>
+                  {onOpenInstance ? (
+                    <Button type="link" onClick={() => onOpenInstance(inst.id)}>
+                      {inst.display_name}
+                    </Button>
+                  ) : (
+                    <strong>{inst.display_name}</strong>
+                  )}
                   <Tag>{inst.id}</Tag>
                   <Tag color="blue">{inst.plugin_id}</Tag>
                   <Tag color={inst.enabled ? "green" : "default"}>
@@ -232,7 +250,8 @@ export function PullsPanel({
                   )}
                 </Space>
                 <Button
-                  disabled={runningInstanceId !== null}
+                  disabled={!canTriggerPull || runningInstanceId !== null}
+                  title={canTriggerPull ? undefined : t.forbidden}
                   loading={runningInstanceId === inst.id}
                   onClick={() => void triggerPull(inst.id, false)}
                 >
@@ -247,7 +266,7 @@ export function PullsPanel({
         <TableScroll label={t.pullRecords}>
           <Table
             rowKey="id"
-            dataSource={pulls}
+            dataSource={visiblePulls}
             pagination={false}
             locale={{ emptyText: t.pullHistoryEmpty }}
             columns={[
