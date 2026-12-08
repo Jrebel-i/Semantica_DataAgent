@@ -85,6 +85,7 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
         EvolutionRound,
         EvolutionRun,
         GenerationPointer,
+        KnowledgeAnswerCitation,
         KnowledgeGap,
         KnowledgeGeneration,
         PersonalDtbToken,
@@ -367,6 +368,20 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
             .scalar()
         )
 
+    with sessions().begin() as db:
+        db.add(
+            KnowledgeAnswerCitation(
+                project_id="default",
+                generation="naive",
+                conversation_id="conversation",
+                turn_id=turn_id,
+                entry_id="orders/policy",
+                rev="a" * 32,
+                ref=f"knowledge:orders/policy@{'a' * 32}",
+                created_at=datetime(2026, 1, 1),
+            )
+        )
+
     from semantica_dataagent import (
         crypto,
         discovery_runner,
@@ -560,6 +575,11 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
             "/api/v1/corrections/time-proposal", headers=headers
         ).json(),
         "knowledge_gaps": c.get("/api/v1/knowledge-gaps", headers=headers).json(),
+        "knowledge_citations": c.get(
+            "/api/v1/knowledge-citations",
+            headers=headers,
+            params={"entry_id": "orders/policy", "generation": "naive"},
+        ).json(),
         "knowledge_gap_review": gap_reviewed.json(),
         "build": c.get(f"/api/v1/builds/{build_id}", headers=headers).json(),
         "builds": c.get("/api/v1/builds", headers=headers).json(),
