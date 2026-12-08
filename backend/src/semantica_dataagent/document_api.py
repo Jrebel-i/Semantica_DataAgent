@@ -7,7 +7,7 @@ from urllib.parse import unquote
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
 
-from . import knowledge, project_context
+from . import knowledge, migration_category_state, project_context
 from .auth import Requester, current_requester, current_user
 from .document_coexistence import (
     DocumentCoexistence,
@@ -143,6 +143,7 @@ def read_document(
     evidence_token: str | None = None,
     subject: str | None = None,
     include_coexistence: bool = True,
+    expected_purpose: project_context.ReadPurpose = "runtime",
 ) -> dict:
     """Read a document by its legacy ``document:`` ref or structured ref."""
     if section is not None and section_ref is not None:
@@ -153,21 +154,29 @@ def read_document(
         else knowledge.settings(project_id)
     )
     project = project_context.from_values(values)
+    decision = migration_category_state.read_policy(project, category=None)
+    if decision.generation is None:
+        raise migration_category_state.NoReadableGeneration()
+    if project.generation != decision.generation:
+        values = project_context.with_generation(values, decision.generation)
+        project = project_context.from_values(values)
     structured = project.retrieval_mode == "structured"
     knowledge_ref = doc_id if doc_id.startswith("knowledge:") else ""
-    allowed_evidence = (
-        structured
-        and section is None
-        and project_context.valid_evidence_token(
-            project, subject, doc_id, section_ref, evidence_token
+    allowed_evidence = evidence_token is not None
+    if allowed_evidence and (
+        section is not None
+        or not project_context.valid_evidence_token(
+            project,
+            subject,
+            doc_id,
+            section_ref,
+            evidence_token,
+            expected_purpose=expected_purpose,
         )
-    )
-    rollout = sorted(project.active_structured_categories) if structured else []
-    if (
-        structured
-        and not allowed_evidence
-        and (not rollout or evidence_token is not None)
     ):
+        raise project_context.RetrievalForbidden("A signed section is required")
+    rollout = sorted(project.active_structured_categories) if structured else []
+    if structured and not allowed_evidence and not rollout:
         raise project_context.RetrievalForbidden("A signed section is required")
     if rev is not None:
         historical = _read_requested_revision(
@@ -213,7 +222,7 @@ def read_document(
         },
     )
     rows = sorted(
-        rows,
+        (row for row in rows if decision.document_visible(row["doc"])),
         key=lambda row: (
             (row.get("doc") or {}).get("ref") or "",
             (row.get("doc") or {}).get("path") or "",
@@ -476,6 +485,7 @@ def document_route(
             rev=rev,
             evidence_token=evidence_token,
             subject=project_context.evidence_subject(requester),
+            expected_purpose="runtime",
         )
     except project_context.RetrievalForbidden:
         raise

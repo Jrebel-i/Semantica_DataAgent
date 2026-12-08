@@ -13,7 +13,6 @@ from urllib.parse import urlsplit
 
 import httpx
 import pytest
-
 from semantica_dataagent import eval_paired
 from semantica_dataagent.cli import main
 from semantica_dataagent.mcp_context import (
@@ -21,6 +20,7 @@ from semantica_dataagent.mcp_context import (
     EVAL_HEADER,
     EVAL_MODE_HEADER,
 )
+from test_document_api import _publish_fixture_generation
 
 SUITE = Path(__file__).resolve().parents[2] / "eval/demo"
 PASSAGE = "document:operations/products.md#chunk-2"
@@ -59,6 +59,7 @@ def _seed_rule_versions(tmp_path):
 def _source_chain_client(monkeypatch, root, *, structured=False):
     from semantica_dataagent import document_api, project_context
 
+    _publish_fixture_generation(root.parent, monkeypatch)
     values = {
         "knowledge_generation": "test",
         "source_directory": str(root),

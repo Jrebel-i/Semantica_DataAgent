@@ -201,6 +201,8 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_ossie_concepts.py::test_datasets_emit_concepts_linked_to_canonical_fields`、`::test_tpcds_legacy_records_and_hashes_match_archived_baseline` | 相同断言失败；`de89965`、`4b24873`、#691 返工版三点复现确认存量；疑与 #470 的 test_ossie_source 家族同源 | #722 |
 | `backend/tests/test_agent.py` 7 项 | `ValueError: Invalid generation`；`11f6e78` 临时 worktree 抽验双侧一致确认存量；疑与代际计数在测试进程内的初始化/复用相关 | #725 |
 | `backend/tests/test_api.py::test_search_route_requires_auth_and_returns_fusion_hits` | `assert 200 == 422`（期望未授权 422 实际 200）；`4b24873` 双侧复现（含 #716 钉钉登录，auth 相关票合并时须复验） | #727 |
+| `backend/tests/test_project_isolation.py::test_only_system_admins_can_create_or_see_other_projects` | `assert 503 == 200`（管理员检索刚建且未构建的项目时读代不可用）；`b753288` 归档副本复现 | #789 |
+| `backend/tests/test_project_context_guard.py::test_project_level_reads_only_use_the_context_entry` | `auth_api.py` 的会话与服务账号令牌前缀被识别为存储前缀；`b753288` 归档副本复现 | #790 |
 
 ## 从 LESSONS 升级的规则
 

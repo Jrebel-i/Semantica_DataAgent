@@ -32,7 +32,7 @@ from .db import Conversation, Provider, Setting, Turn, sessions
 from .mcp_context import current_requester
 from .mcp_contract import ToolInvalidInput, ToolUnavailable
 from .personal_settings import PersonalLlmKeyMissingError, resolve_user_llm_key
-from .project_context import project_type, read_retrieval_mode
+from .project_context import current_project
 from .provider_api import provider_config
 
 logger = logging.getLogger(__name__)
@@ -223,6 +223,7 @@ async def _run_turn(
     if work.cancel_reason is not None:
         raise asyncio.CancelledError
     project_id = context["project_id"]
+    retrieval_project = current_project(project_id)
     request = AgentTurnRequest(
         conversation_id=context["conversation_id"],
         prompt=question.strip(),
@@ -238,8 +239,9 @@ async def _run_turn(
             project_id=context["project_id"],
         ),
         turn_id=context["turn_id"],
-        project_type=project_type(project_id),
-        knowledge_retrieval_mode=read_retrieval_mode(project_id),
+        project_type=retrieval_project.project_type,
+        knowledge_retrieval_mode=retrieval_project.retrieval_mode,
+        migration_exclusive=retrieval_project.migration_exclusive,
     )
     seq = 0
     terminal = False

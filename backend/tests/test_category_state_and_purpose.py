@@ -358,12 +358,13 @@ def test_verified_eval_purpose_for_three_sources(serving, monkeypatch):
         token = project_context.evidence_token(
             project, "user:1", "document:1", "section:1"
         )
+        purpose = project_context.read_purpose(PROJECT)
         observations.append(
             (
-                project_context.read_purpose(PROJECT),
+                purpose,
                 project_context.bound_generation(PROJECT),
                 project.generation,
-                token,
+                bool(token),
             )
         )
         lifecycle.read_policy(project, CATEGORY)
@@ -374,7 +375,7 @@ def test_verified_eval_purpose_for_three_sources(serving, monkeypatch):
     host = {"host": "127.0.0.1:8000"}
     response = _mcp_call(client, unbound, "search_knowledge", args, extra_headers=host)
     assert response.status_code == 200, response.text
-    assert observations.pop() == ("evaluation", None, GEN, None)
+    assert observations.pop() == ("evaluation", None, GEN, True)
     assert _state()[CATEGORY]["state"] == "adopted"
 
     mcp_context.register_eval_token(runtime_token, PROJECT)
@@ -383,7 +384,7 @@ def test_verified_eval_purpose_for_three_sources(serving, monkeypatch):
             client, runtime_token, "search_knowledge", args, extra_headers=host
         )
         assert response.status_code == 200, response.text
-        assert observations.pop() == ("evaluation", None, GEN, None)
+        assert observations.pop() == ("evaluation", None, GEN, True)
     finally:
         mcp_context.unregister_eval_token(runtime_token)
     assert _state()[CATEGORY]["state"] == "adopted"
@@ -414,7 +415,7 @@ def test_verified_eval_purpose_for_three_sources(serving, monkeypatch):
         json={"sql": "SELECT 1"},
     )
     assert response.status_code == 200, response.text
-    assert observations.pop() == ("evaluation", GEN, GEN, None)
+    assert observations.pop() == ("evaluation", GEN, GEN, True)
     assert _state()[CATEGORY]["state"] == "adopted"
 
     with project_context.bind_generation(PROJECT, "other_generation"):

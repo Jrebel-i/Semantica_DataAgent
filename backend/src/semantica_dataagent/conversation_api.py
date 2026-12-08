@@ -81,7 +81,7 @@ from .project_context import (
     ARCHIVED_DETAIL,
     DEFAULT_PROJECT_ID,
     FROZEN_STATUSES,
-    read_retrieval_mode,
+    current_project,
 )
 from .provider_api import EFFORT_LEVELS, EffortLevel, provider_config
 from .query_api import query_requester
@@ -1750,6 +1750,7 @@ async def _start_turn(
             prompt = build_attachment_prompt(prompt, attachments)
         else:
             attachments = []
+        retrieval_project = current_project(project_id)
         run_request = AgentTurnRequest(
             conversation_id=conversation_id,
             prompt=prompt,
@@ -1765,7 +1766,8 @@ async def _start_turn(
             turn_id=turn_id,
             effort=body.effort,
             project_type=project_type,
-            knowledge_retrieval_mode=mode or read_retrieval_mode(project_id),
+            knowledge_retrieval_mode=mode or retrieval_project.retrieval_mode,
+            migration_exclusive=retrieval_project.migration_exclusive,
             attachments=tuple(attachments),
             skill=skill_snapshot,
             mounted_skills=mounted_skills,
@@ -2077,6 +2079,7 @@ async def confirm_query(
         if work.cancel_reason is not None:
             ready.cancel()
             return
+        retrieval_project = current_project(conversation_project_id)
         run_request = AgentTurnRequest(
             conversation_id=conversation_id,
             prompt=prompt,
@@ -2094,7 +2097,8 @@ async def confirm_query(
             turn_id=turn_id,
             effort=effort,
             project_type=conversation_project_type,
-            knowledge_retrieval_mode=read_retrieval_mode(conversation_project_id),
+            knowledge_retrieval_mode=retrieval_project.retrieval_mode,
+            migration_exclusive=retrieval_project.migration_exclusive,
         )
 
         cleanup_stack = contextlib.ExitStack()

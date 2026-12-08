@@ -168,6 +168,12 @@ class ReadDecision:
     category_state: CategoryState | None
     hidden_categories: frozenset[str] = frozenset()
 
+    def document_visible(self, document: Mapping[str, Any]) -> bool:
+        return (
+            bool(document.get("generated"))
+            or (document.get("category") or "") not in self.hidden_categories
+        )
+
 
 def read_decision(
     state: CategoryState | None,

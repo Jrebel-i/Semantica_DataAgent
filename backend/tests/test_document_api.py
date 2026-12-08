@@ -4,8 +4,35 @@ from hashlib import sha256
 from pathlib import Path
 
 import pytest
-
+from semantica_dataagent.db import (
+    Base,
+    Build,
+    GenerationPointer,
+    KnowledgeGeneration,
+    sessions,
+)
 from semantica_dataagent.markdown import section_instances
+
+
+def _publish_fixture_generation(tmp_path, monkeypatch):
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "document.db"))
+    Base.metadata.create_all(sessions().kw["bind"])
+    with sessions().begin() as db:
+        build = Build(
+            status="succeeded",
+            counts="{}",
+            started_at="2026-12-09T00:00:00Z",
+            generation="test",
+        )
+        db.add(build)
+        db.flush()
+        db.add(KnowledgeGeneration(name="test", build_id=build.id))
+        db.add(GenerationPointer(generation="test"))
+
+
+@pytest.fixture(autouse=True)
+def published_fixture_generation(tmp_path, monkeypatch):
+    _publish_fixture_generation(tmp_path, monkeypatch)
 
 
 def _sha(content):
@@ -372,7 +399,6 @@ def test_read_document_restores_deleted_override_without_a_document_anchor(
     tmp_path, monkeypatch
 ):
     from override_fixtures import seed_override_entries_locked
-
     from semantica_dataagent import document_api, revisions
 
     root = tmp_path / "source"
@@ -570,7 +596,6 @@ def test_metric_comparison_ignores_order_and_unpublished_entries(
     tmp_path, monkeypatch, amount
 ):
     from override_fixtures import seed_override_entries_locked
-
     from semantica_dataagent import document_api
     from semantica_dataagent.knowledge_refs import metrics_document_ref
     from semantica_dataagent.semantic_overrides import _render_metrics_markdown

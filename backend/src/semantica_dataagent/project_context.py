@@ -732,18 +732,26 @@ def evidence_token(
     section_ref: str,
     *,
     expires: int | None = None,
-    purpose: ReadPurpose | None = None,
-) -> str | None:
-    # V1 has no purpose claim. Evaluation signing waits for the V2 contract.
-    if (purpose or read_purpose(project.project_id)) == "evaluation":
-        return None
+) -> str:
     if expires is None:
         expires = int(time.time()) + EVIDENCE_TTL_SECONDS
-    return _sign_evidence(project, subject, doc_ref, section_ref, expires)
+    return _sign_evidence(
+        project,
+        subject,
+        doc_ref,
+        section_ref,
+        expires,
+        read_purpose(project.project_id),
+    )
 
 
 def _sign_evidence(
-    project: ProjectContext, subject: str, doc_ref: str, section_ref: str, expires: int
+    project: ProjectContext,
+    subject: str,
+    doc_ref: str,
+    section_ref: str,
+    expires: int,
+    purpose: ReadPurpose,
 ) -> str:
     configured_key = os.environ.get("DATAAGENT_ENCRYPTION_KEY")
     root_key = configured_key.encode() if configured_key else _evidence_fallback_key
@@ -752,12 +760,13 @@ def _sign_evidence(
     )
     payload = json.dumps(
         [
-            "retrieval-evidence-v1",
+            "retrieval-evidence-v2",
             project.project_id,
             project.generation,
             subject,
             doc_ref,
             section_ref,
+            purpose,
             expires,
         ],
         separators=(",", ":"),
@@ -772,6 +781,8 @@ def valid_evidence_token(
     doc_ref: str,
     section_ref: str | None,
     token: str | None,
+    *,
+    expected_purpose: ReadPurpose = "runtime",
 ) -> bool:
     if (
         not subject
@@ -786,7 +797,10 @@ def valid_evidence_token(
         return False
     expires = int(expiry)
     return int(time.time()) < expires and hmac.compare_digest(
-        token, _sign_evidence(project, subject, doc_ref, section_ref, expires)
+        token,
+        _sign_evidence(
+            project, subject, doc_ref, section_ref, expires, expected_purpose
+        ),
     )
 
 
