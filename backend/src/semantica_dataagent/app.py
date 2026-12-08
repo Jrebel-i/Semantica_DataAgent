@@ -7,6 +7,7 @@ import os
 import re
 import time
 from contextlib import asynccontextmanager, contextmanager
+from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from urllib.parse import urlsplit
 
@@ -45,8 +46,8 @@ from .auth import (
 from .build_queue import build_queue, recover_interrupted_builds
 from .db import (
     Build,
-    GenerationPointer,
     KnowledgeGeneration,
+    MigrationGenerationState,
     Project,
     ProjectMember,
     Setting,
@@ -72,8 +73,10 @@ from .project_api import (
     record_retrieval_change,
     resolve_project_scope,
 )
+from .project_audit import actor_name, record_project_audit
 from .project_context import ProjectContext
 from .scheduler import build_cron_scheduler, instance_pull_scheduler, scheduler
+from .storage_errors import StorageUnavailable
 
 
 @asynccontextmanager
@@ -942,8 +945,7 @@ async def probe(name: str, values: dict[str, str]) -> Status:
                 await asyncio.to_thread(check_milvus, values["milvus_uri"])
             elif name == "rerank":
                 base = values["rerank_url"].strip().rstrip("/")
-                if base.endswith("/rerank"):
-                    base = base[: -len("/rerank")]
+                base = base.removesuffix("/rerank")
                 async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
                     response = await client.get(base + "/health")
                     response.raise_for_status()
@@ -1135,7 +1137,26 @@ def list_generations(
         )
 
 
-@app.post("/api/v1/generations/{name}/switch", response_model=GenerationView)
+def _generation_for_action(db, project_id: str, name: str) -> KnowledgeGeneration:
+    row = db.get(KnowledgeGeneration, name)
+    if row is None or row.project_id != project_id:
+        raise HTTPException(404, "Generation not found")
+    if row.deleting:
+        raise HTTPException(409, "Generation is being deleted")
+    return row
+
+
+@app.post(
+    "/api/v1/generations/{name}/switch",
+    response_model=GenerationView,
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Knowledge publish permission required"},
+        404: {"description": "Generation not found"},
+        409: {"description": "Generation is not eligible"},
+        503: {"description": "Storage unavailable"},
+    },
+)
 def switch_generation(
     name: str,
     scope: Annotated[
@@ -1148,14 +1169,7 @@ def switch_generation(
         _reverify_project_write_auth(
             db, requester.id, scope.project_id, "knowledge.publish"
         )
-        row = db.get(KnowledgeGeneration, name)
-        if row is None:
-            raise HTTPException(status_code=404, detail="Generation not found")
-        access_error = project_context.generation_access_error(row, scope.project_id)
-        if access_error is not None:
-            if row.project_id != scope.project_id:
-                raise HTTPException(status_code=404, detail="Generation not found")
-            raise HTTPException(status_code=409, detail=access_error)
+        row = _generation_for_action(db, scope.project_id, name)
         build = project_context.successful_generation_build(db, row)
         if build is None:
             raise HTTPException(
@@ -1163,24 +1177,88 @@ def switch_generation(
             )
         states = migration_category_state.category_states(db, scope.project_id)
         exclusive = bool(migration_category_state.managed_categories(states))
-        if not migration_category_state.eligible(
-            db, scope.project_id, name, exclusive=exclusive
-        ) or (
-            exclusive
-            and not migration_category_state.all_admitted(db, scope, name, states)
-        ):
-            raise HTTPException(409, "Generation is not eligible for this project")
-        pointer = generation_pointer(db, scope.project_id)
-        if pointer is None:
-            db.add(GenerationPointer(project_id=scope.project_id, generation=name))
-        else:
-            pointer.generation = name
+        try:
+            if not migration_category_state.eligible(
+                db, scope.project_id, name, exclusive=exclusive
+            ) or (
+                exclusive
+                and not migration_category_state.all_admitted(
+                    db,
+                    project_context.from_values(
+                        project_context._read_settings(db, scope.project_id),
+                        scope.project_id,
+                    ),
+                    name,
+                    states,
+                )
+            ):
+                raise HTTPException(409, "Generation is not eligible for this project")
+            knowledge.go_live(db, scope.project_id, build, actor_id=requester.id)
+        except StorageUnavailable as exc:
+            raise HTTPException(503, str(exc)) from exc
         return GenerationView(
             name=name,
             current=True,
             created_at=row.created_at,
             source_commit=build.source_commit,
             counts=json.loads(build.counts),
+        )
+
+
+class AbandonGeneration(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    reason: str | None = Field(default=None, min_length=1, max_length=4000)
+
+
+@app.post(
+    "/api/v1/generations/{name}/abandon",
+    status_code=204,
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Knowledge publish permission required"},
+        404: {"description": "Generation not found"},
+        409: {"description": "Generation is current, deleting or already abandoned"},
+    },
+)
+def abandon_generation(
+    name: str,
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("knowledge.publish"))
+    ],
+    requester: Annotated[Requester, Depends(current_requester)],
+    body: AbandonGeneration | None = None,
+):
+    from .corrections import discard_candidate_locks
+
+    project_id = scope.project_id
+    reason = body.reason if body else None
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        _reverify_project_write_auth(db, requester.id, project_id, "knowledge.publish")
+        row = _generation_for_action(db, project_id, name)
+        pointer = generation_pointer(db, project_id)
+        if pointer is not None and pointer.generation == name:
+            raise HTTPException(409, "The serving generation cannot be abandoned")
+        state = db.get(MigrationGenerationState, (project_id, name))
+        if state is not None and state.abandoned_at is not None:
+            raise HTTPException(409, "Generation is already abandoned")
+        if state is None:
+            state = MigrationGenerationState(project_id=project_id, generation=name)
+            db.add(state)
+        state.abandoned_at = datetime.now(UTC)
+        state.abandoned_by = requester.id
+        state.abandon_reason = reason
+        build = project_context.successful_generation_build(db, row)
+        if build is not None and not build.go_live_settled:
+            discard_candidate_locks(db, build, requester.id)
+            upload_extraction.discard_candidate_jobs(db, build)
+        record_project_audit(
+            db,
+            project_id=project_id,
+            actor_id=requester.id,
+            actor_name=actor_name(db, requester),
+            action="migration_generation_abandoned",
+            detail={"generation": name, "reason": reason},
         )
 
 

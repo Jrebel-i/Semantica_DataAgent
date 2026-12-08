@@ -1887,66 +1887,156 @@ def _run_stages_and_reconcile(
     _record_log(build_id, logs, "relationships", "Reconciled relationships")
 
 
-def _register_build_document_changes(db, build, changes, owners):
-    from . import corrections, upload_extraction
+def _register_build_extraction(db, build, changes):
+    from . import upload_extraction
 
-    project_id = build.project_id
-    requester_id = upload_extraction.resolve_event_requester(
-        db, project_id, build.triggered_by
-    )
     excluded_refs = set(
         json.loads(build.generated_origin_manifest or "{}").get(
             "excluded_document_refs", ()
         )
     )
-    extraction_kinds = ("added", "modified")
-    if build.go_live_settled:
-        extraction_kinds += ("renamed",)
-    extraction_changes = {
-        kind: [
-            event for event in changes[kind] if event["doc_ref"] not in excluded_refs
-        ]
-        for kind in extraction_kinds
-    }
-    if build.go_live_settled:
-        extraction_changes["deleted"] = changes["deleted"]
     upload_extraction.register_manifest_changes(
         db,
-        project_id=project_id,
+        project_id=build.project_id,
         build_id=build.id,
-        changes=extraction_changes,
-        requester_id=requester_id,
+        changes={
+            kind: [
+                event
+                for event in changes[kind]
+                if event["doc_ref"] not in excluded_refs
+            ]
+            for kind in ("added", "modified")
+        },
     )
-    deleted = extraction_changes.get("deleted")
-    if not deleted:
+
+
+def _live_manifest(build):
+    if build is None or build.source_manifest is None:
+        return None
+    try:
+        manifest = json.loads(build.source_manifest)
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(manifest, dict) or any(
+        not isinstance(entry, dict)
+        or not all(
+            isinstance(entry.get(key), str) and entry[key]
+            for key in ("doc_ref", "sha256")
+        )
+        for entry in manifest.values()
+    ):
+        return None
+    return manifest
+
+
+def _manifest_can_settle_deletions(build):
+    if build is None:
+        return False
+    # The roots flag describes this snapshot. The older skip reason was
+    # relative to the previous build, so an ambiguous legacy snapshot is
+    # conservatively excluded from deletion settlement.
+    try:
+        metadata = json.loads(build.document_changes or "{}")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(metadata, dict):
+        return False
+    return (
+        metadata.get(
+            "markdown_roots_present",
+            metadata.get("deletion_skip_reason") != "untrusted_reader_or_config",
+        )
+        is True
+    )
+
+
+def _live_document_changes(previous, build, old_manifest, new_manifest):
+    return classify_document_changes(
+        old_manifest,
+        new_manifest,
+        manifest_unknown=old_manifest is None or new_manifest is None,
+        deletions_trusted=_manifest_can_settle_deletions(previous)
+        and _manifest_can_settle_deletions(build)
+        and (not previous.config_hash or previous.config_hash == build.config_hash),
+    )
+
+
+def go_live(db, project_id, build, *, switched_at=None, actor_id=None):
+    """Settle a serving transition in the caller's SQLite writer transaction."""
+    from . import corrections, upload_extraction
+
+    generation = build.generation
+    pointer = generation_pointer(db, project_id)
+    previous_generation = pointer.generation if pointer else None
+    if previous_generation == generation and build.go_live_settled:
         return
-    corrections.record_source_deletions(
-        project_id=project_id,
-        build_id=build.id,
-        actor_id=requester_id,
-        deleted=[
-            {**event, "owners": owners.get(event["doc_ref"], [])} for event in deleted
-        ],
-        db=db,
+    previous_row = db.get(KnowledgeGeneration, previous_generation) if pointer else None
+    previous = (
+        project_context.successful_generation_build(db, previous_row)
+        if previous_row is not None
+        else None
     )
-
-
-@contextmanager
-def _publication_transaction(values, generation, project_id, deleted):
-    from .migration_category_state import category_states, managed_categories
-
-    owners = None
-    while True:
-        with sessions().begin() as db:
-            db.execute(text("BEGIN IMMEDIATE"))
-            exclusive = bool(managed_categories(category_states(db, project_id)))
-            if exclusive or not deleted or owners is not None:
-                yield db, exclusive, owners or {}
-                return
-        # Look up owners outside the SQLite write lock, then re-read the category
-        # state under the lock that will commit publication.
+    old_manifest, new_manifest = _live_manifest(previous), _live_manifest(build)
+    changes = _live_document_changes(previous, build, old_manifest, new_manifest)
+    if pointer is None:
+        db.add(GenerationPointer(project_id=project_id, generation=generation))
+    else:
+        pointer.generation = generation
+    actor = actor_id or upload_extraction.resolve_event_requester(
+        db, project_id, build.triggered_by
+    )
+    deleted = changes["deleted"]
+    renamed = changes["renamed"]
+    if deleted or renamed:
+        values = project_context.normalize_values(
+            project_context._read_settings(db, project_id)
+        )
         owners = evidence_owners(
-            values, generation, project_id, [event["doc_ref"] for event in deleted]
+            values, generation, project_id, [d["doc_ref"] for d in deleted]
+        )
+        old_owners = evidence_owners(
+            values, previous_generation, project_id, [r["old_doc_ref"] for r in renamed]
+        )
+        corrections.record_source_deletions(
+            project_id=project_id,
+            build_id=build.id,
+            actor_id=actor,
+            deleted=[{**d, "owners": owners.get(d["doc_ref"], [])} for d in deleted]
+            + [
+                {
+                    "source_file": r["old_source_file"],
+                    "doc_ref": r["old_doc_ref"],
+                    "owners": old_owners.get(r["old_doc_ref"], []),
+                }
+                for r in renamed
+            ],
+            db=db,
+        )
+
+    if new_manifest is not None:
+        old_refs = {
+            (path, entry["doc_ref"]) for path, entry in (old_manifest or {}).items()
+        }
+        new_refs = {(path, entry["doc_ref"]) for path, entry in new_manifest.items()}
+        restored = new_refs - old_refs
+        if restored:
+            corrections.reconcile_source_restoration(db, project_id, restored, new_refs)
+    if not build.go_live_settled:
+        published = build.pending_auto_reviews or {}
+        corrections.publish_auto_reviews(
+            db, build, generation, switched_at or datetime.now(UTC), published
+        )
+        corrections.release_published_revision_locks(db, build, published, actor)
+        build.pending_auto_reviews = None
+        build.go_live_settled = True
+    if deleted or renamed:
+        upload_extraction.register_manifest_changes(
+            db,
+            project_id=project_id,
+            build_id=build.id,
+            changes=changes,
+            requester_id=actor,
+            live_event_key=f"go_live:{build.id}:{uuid.uuid4().hex}",
         )
 
 
@@ -2068,10 +2158,11 @@ def run_build(build_id, *, verify_projection=None):
             previous_publication, markdown_roots
         )
         manifest_unknown = previous_manifest is _UNKNOWN_MANIFEST
+        roots_present = markdown_roots_present(project.source_directory, plugins)
         deletions_trusted = (
             previous_publication is not None
             and not manifest_unknown
-            and markdown_roots_present(project.source_directory, plugins)
+            and roots_present
             and (
                 not previous_publication.get("config_hash")
                 or previous_publication["config_hash"] == config_hash
@@ -2196,7 +2287,11 @@ def run_build(build_id, *, verify_projection=None):
             build.source_commit = commit
             build.source_hashes = json.dumps(hashes, sort_keys=True)
             build.document_changes = json.dumps(
-                {**manifest_changes, "adjudications": adjudications},
+                {
+                    **manifest_changes,
+                    "adjudications": adjudications,
+                    "markdown_roots_present": roots_present,
+                },
                 sort_keys=True,
                 ensure_ascii=False,
             )
@@ -2609,11 +2704,14 @@ def run_build(build_id, *, verify_projection=None):
             verify_projection(values, generation)
         _record_log(build_id, logs, "build", "Build succeeded")
         if new_values is not None:
-            from .corrections import auto_review_revisions, publish_auto_reviews
+            from .corrections import auto_review_revisions
+            from .migration_category_state import category_states, managed_categories
 
-            with _publication_transaction(
-                values, generation, project.project_id, manifest_changes["deleted"]
-            ) as (db, exclusive, owners):
+            with sessions().begin() as db:
+                db.execute(text("BEGIN IMMEDIATE"))
+                exclusive = bool(
+                    managed_categories(category_states(db, project.project_id))
+                )
                 switched_at = datetime.now(UTC)
                 db.add(
                     KnowledgeGeneration(
@@ -2624,21 +2722,11 @@ def run_build(build_id, *, verify_projection=None):
                         d1_marked=written_storage.d1_marked(),
                     )
                 )
-                if not exclusive:
-                    pointer = generation_pointer(db, project.project_id)
-                    if pointer is None:
-                        db.add(
-                            GenerationPointer(
-                                project_id=project.project_id, generation=generation
-                            )
-                        )
-                    else:
-                        pointer.generation = generation
                 build = db.get(Build, build_id)
                 build.source_manifest = json.dumps(
                     current_manifest, sort_keys=True, ensure_ascii=False
                 )
-                build.go_live_settled = not exclusive
+                build.go_live_settled = False
                 build.generated_origin_manifest = json.dumps(
                     origin_manifest, sort_keys=True, ensure_ascii=False
                 )
@@ -2651,11 +2739,10 @@ def run_build(build_id, *, verify_projection=None):
                 build.parse_failures = json.dumps(failures, ensure_ascii=False)
                 build.stale_overrides = json.dumps(stale_overrides, ensure_ascii=False)
                 build.finished_at = switched_at.isoformat()
-                if exclusive:
-                    build.pending_auto_reviews = auto_review_revisions(records)
-                else:
-                    publish_auto_reviews(db, build, generation, switched_at, records)
-                _register_build_document_changes(db, build, manifest_changes, owners)
+                build.pending_auto_reviews = auto_review_revisions(records)
+                if not exclusive:
+                    go_live(db, project.project_id, build, switched_at=switched_at)
+                _register_build_extraction(db, build, manifest_changes)
             published = True
             new_values = None
         if published:

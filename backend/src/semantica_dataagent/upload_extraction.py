@@ -25,6 +25,7 @@ from .db import (
     Build,
     CorrectionBatchBuild,
     KnowledgeGeneration,
+    MigrationGenerationState,
     Project,
     ProjectMember,
     Setting,
@@ -192,6 +193,7 @@ def register_manifest_changes(
     build_id: int,
     changes: dict,
     requester_id: str | None = None,
+    live_event_key: str | None = None,
 ) -> int:
     """Register one durable extraction or metadata event per published change."""
     build = db.get(Build, build_id)
@@ -199,14 +201,14 @@ def register_manifest_changes(
         raise ValueError("Published build not found in project")
     candidate = not build.go_live_settled
     actor = requester_id or resolve_event_requester(db, project_id, build.triggered_by)
-    event_key = f"build:{build_id}"
+    event_key = live_event_key or f"build:{build_id}"
     now = datetime.now(UTC)
-    events = [
-        *changes.get("added", ()),
-        *changes.get("modified", ()),
-        *changes.get("renamed", ()),
-        *changes.get("deleted", ()),
-    ]
+    kinds = (
+        ("renamed", "deleted")
+        if live_event_key
+        else ("added", "modified", "renamed", "deleted")
+    )
+    events = [event for kind in kinds for event in changes.get(kind, ())]
     created = 0
     for event in events:
         doc_path = event["source_file"]
@@ -235,6 +237,7 @@ def register_manifest_changes(
                     Job.doc_path.in_(affected_paths),
                     Job.status == "pending",
                     Job.event_key != event_key,
+                    (Job.build_id != build_id) | Job.build_id.is_(None),
                 )
             ).all():
                 pending.status = "skipped"
@@ -468,6 +471,18 @@ def _is_ancestor(root: str | Path | None, earlier: str, later: str | None) -> bo
         return False
 
 
+def discard_candidate_jobs(db, build):
+    db.execute(
+        update(Job)
+        .where(
+            Job.project_id == build.project_id,
+            Job.build_id == build.id,
+            Job.status.in_(("pending", "queued", "running", "failed")),
+        )
+        .values(status="skipped", message="not_published", updated_at=datetime.now(UTC))
+    )
+
+
 def _published_builds(db, project_id: str):
     return (
         db.query(Build)
@@ -479,6 +494,13 @@ def _published_builds(db, project_id: str):
             KnowledgeGeneration.name == Build.generation,
             KnowledgeGeneration.project_id == project_id,
             KnowledgeGeneration.deleting.is_(False),
+            ~select(MigrationGenerationState)
+            .where(
+                MigrationGenerationState.project_id == Build.project_id,
+                MigrationGenerationState.generation == Build.generation,
+                MigrationGenerationState.abandoned_at.is_not(None),
+            )
+            .exists(),
         )
     )
 
@@ -818,7 +840,7 @@ def _process_page(job: Job) -> None:
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         row = db.get(Job, job.id)
-        if row is None:
+        if row is None or row.status != "running":
             return
         row.updated_at = datetime.now(UTC)
         if result.errors:
@@ -909,7 +931,7 @@ def work_once() -> bool:
             with sessions().begin() as db:
                 db.execute(
                     update(Job)
-                    .where(Job.id == job.id)
+                    .where(Job.id == job.id, Job.status == "running")
                     .values(
                         status="failed",
                         message="文档抽取失败，可通过补领接口重试",
