@@ -1413,6 +1413,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/migrations/{snapshot_id}/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Migration Status */
+        get: operations["migration_status_api_v1_migrations__snapshot_id__status_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/plugins": {
         parameters: {
             query?: never;
@@ -3593,6 +3610,28 @@ export interface components {
             /** Write Locked */
             write_locked: boolean;
         };
+        /** CategoryStatus */
+        CategoryStatus: {
+            /** Adjudications */
+            adjudications?: null;
+            /**
+             * Blockers
+             * @default []
+             */
+            blockers: string[];
+            /** Category */
+            category: string;
+            /** Effective */
+            effective?: null;
+            /** Input */
+            input?: null;
+            /** Obligations */
+            obligations?: null;
+            /** Scope */
+            scope?: string | null;
+            /** Status */
+            status?: null;
+        };
         /** CategoryView */
         CategoryView: {
             /** Description */
@@ -5658,6 +5697,22 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** MigrationStatus */
+        MigrationStatus: {
+            /** Categories */
+            categories: components["schemas"]["CategoryStatus"][];
+            /** Generation */
+            generation: string;
+            /** Overall */
+            overall: string;
+            /** Parent Snapshot */
+            parent_snapshot: string | null;
+            read_decision: components["schemas"]["ReadDecisionPlaceholder"];
+            /** Snapshot Hash */
+            snapshot_hash: string;
+            /** Snapshot Id */
+            snapshot_id: string;
+        };
         /** ModelCapability */
         ModelCapability: {
             /**
@@ -6613,6 +6668,19 @@ export interface components {
             /** Plan Bindings */
             plan_bindings: components["schemas"]["ProvenanceBinding"][];
             query: components["schemas"]["ProvenanceQuery"];
+        };
+        /** ReadDecisionPlaceholder */
+        ReadDecisionPlaceholder: {
+            /** Category State */
+            category_state?: null;
+            /** Generation */
+            generation: string;
+            /** Mode */
+            mode?: null;
+            /** Reason */
+            reason?: null;
+            /** Source Doc Readable */
+            source_doc_readable?: null;
         };
         /** RecoveryResult */
         RecoveryResult: {
@@ -10824,6 +10892,37 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    migration_status_api_v1_migrations__snapshot_id__status_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MigrationStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
             };
         };
     };

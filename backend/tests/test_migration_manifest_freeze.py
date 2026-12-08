@@ -145,3 +145,29 @@ def test_snapshot_status_returns_category_skeleton(tmp_path, monkeypatch):
         "reason",
         "category_state",
     }
+
+
+def test_terminal_adjudication_requires_obligation_key(tmp_path):
+    from datetime import UTC, datetime
+    import pytest
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+    from semantica_dataagent.db import MigrationAdjudication
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'adjudication.db'}")
+    Base.metadata.create_all(engine)
+    with pytest.raises(IntegrityError), Session(engine) as db, db.begin():
+        db.add(
+            MigrationAdjudication(
+                id="a",
+                project_id="p",
+                category="sales",
+                kind="revoked",
+                doc_ref="d",
+                reviewer_id="u",
+                reason="reason",
+                created_at=datetime.now(UTC),
+                scope="project",
+                active=True,
+            )
+        )

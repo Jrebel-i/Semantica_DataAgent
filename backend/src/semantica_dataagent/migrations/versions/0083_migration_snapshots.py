@@ -76,6 +76,10 @@ def upgrade():
         sa.Column("created_at", sa.DateTime(), nullable=False),
         sa.Column("scope", sa.String(), nullable=False),
         sa.Column("active", sa.Boolean(), nullable=False),
+        sa.CheckConstraint(
+            "kind NOT IN ('revoked', 'merged', 'non_semantic') OR obligation_key IS NOT NULL",
+            name="ck_migration_terminal_obligation_key",
+        ),
     )
     op.create_index(
         "uq_migration_active_adjudication",

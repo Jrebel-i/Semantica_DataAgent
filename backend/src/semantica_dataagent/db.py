@@ -1268,6 +1268,10 @@ class MigrationObligation(Base):
 class MigrationAdjudication(Base):
     __tablename__ = "migration_adjudications"
     __table_args__ = (
+        CheckConstraint(
+            "kind NOT IN ('revoked', 'merged', 'non_semantic') OR obligation_key IS NOT NULL",
+            name="ck_migration_terminal_obligation_key",
+        ),
         Index(
             "uq_migration_active_adjudication",
             "project_id",
