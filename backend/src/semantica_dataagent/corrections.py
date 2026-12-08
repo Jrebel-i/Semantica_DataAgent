@@ -902,7 +902,7 @@ def _bind_candidate_assessment(project, patch, base, report: dict) -> None:
     assessment = dict(assessment)
     report["auto_apply_assessment"] = assessment
     assessment.pop("candidate_regression_passed", None)
-    paired = assessment.get("paired_report")
+    paired = assessment.pop("paired_report", None)
     if not isinstance(paired, dict):
         return
     release = paired.get("release_gate") or {}

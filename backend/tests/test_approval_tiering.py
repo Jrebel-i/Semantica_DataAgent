@@ -1099,3 +1099,4 @@ def test_metric_rewrite_requires_report_for_exact_candidate(
         "reason": "metric_regression",
     }
     assert created["status"] == ("auto_applied" if matching_candidate else "pending")
+    assert "paired_report" not in created["gate_report"]["auto_apply_assessment"]
