@@ -35,6 +35,7 @@ from pymilvus.exceptions import (
 )
 from semantica.graph_store import GraphStore
 from semantica.vector_store.milvus_store import MilvusStore
+from sqlalchemy import text
 
 from . import knowledge_fulltext, project_context, rerank_client, rerank_config
 from .canonical import KINDS, Record
@@ -2542,6 +2543,7 @@ def run_build(build_id, *, verify_projection=None):
                     STAGES,
                     _reconcile_snapshot,
                 )
+            return storage
 
         try:
             previous_generation = None
@@ -2549,7 +2551,7 @@ def run_build(build_id, *, verify_projection=None):
                 previous_generation = generation
                 record_affected_files()
                 allocate_snapshot()
-            write_snapshot(previous_generation)
+            written_storage = write_snapshot(previous_generation)
         except Exception as exc:
             if build_type != "incremental":
                 raise
@@ -2581,7 +2583,7 @@ def run_build(build_id, *, verify_projection=None):
                 row.fallback_reason = "incremental_failed"
                 row.affected_files = None
             allocate_snapshot()
-            write_snapshot()
+            written_storage = write_snapshot()
         if verify_projection is not None:
             verify_projection(values, generation)
         _record_log(build_id, logs, "build", "Build succeeded")
@@ -2598,6 +2600,7 @@ def run_build(build_id, *, verify_projection=None):
             from .corrections import publish_auto_reviews
 
             with sessions().begin() as db:
+                db.execute(text("BEGIN IMMEDIATE"))
                 switched_at = datetime.now(UTC)
                 db.add(
                     KnowledgeGeneration(
@@ -2605,6 +2608,7 @@ def run_build(build_id, *, verify_projection=None):
                         project_id=project.project_id,
                         build_id=build_id,
                         created_at=switched_at.isoformat(),
+                        d1_marked=written_storage.d1_marked(),
                     )
                 )
                 pointer = generation_pointer(db, project.project_id)

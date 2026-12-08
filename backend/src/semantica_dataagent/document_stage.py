@@ -73,6 +73,7 @@ def write(records, generation, storage):
                             bisect_right(starts, part["start_line"]) - 1
                         ],
                         "category": d["category"],
+                        "generated": d.get("generated", False),
                         "path": d["path"],
                         "source_file": d["source_file"],
                         "source_key": d["source_key"],
