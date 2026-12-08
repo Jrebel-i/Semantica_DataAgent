@@ -31,7 +31,8 @@ from . import project_context
 from .api_time import UtcDatetime
 from .auth import Requester
 from .auth import current_requester as rest_requester
-from .db import ProjectSetting, Setting, User, generation_pointer, sessions
+from .db import Project, ProjectSetting, Setting, User, generation_pointer, sessions
+from .storage_errors import StorageUnavailable
 from .source_directory import git, relative
 
 router = APIRouter()
@@ -554,6 +555,18 @@ def freeze_category(
         raise HTTPException(422, "Source directory is not configured")
     from .source_directory import consistent_read
 
+    build_snapshot = _build_boundary(project_id)
+    with sessions()() as read_db:
+        project = read_db.get(Project, project_id)
+        warehouse = project is not None and project.type == "warehouse"
+    units = []
+    if warehouse:
+        from .migration_snapshots import read_generation_units
+
+        try:
+            units = read_generation_units(project_id, build_snapshot.generation)
+        except (StorageUnavailable, ValueError) as exc:
+            raise HTTPException(503, "Migration inventory unavailable") from exc
     with consistent_read(source) as root:
         head = _assert_verified_commit(root, request.source_commit)
         category_dir = root / _category_relative(project_id, category)
@@ -570,7 +583,6 @@ def freeze_category(
             raise HTTPException(
                 409, "Knowledge category is not committed in the current source HEAD"
             )
-        build_snapshot = _build_boundary(project_id)
         with sessions().begin() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             store = _load_store(db, project_id, operation="freeze")
@@ -629,6 +641,29 @@ def freeze_category(
                 )
                 store.categories[category] = record
                 _save_store(db, project_id, store)
+            if warehouse:
+                from .migration_snapshots import freeze_snapshot
+
+                pointer = generation_pointer(db, project_id)
+                current_generation = (
+                    pointer.generation
+                    if pointer
+                    else project_context.DEFAULT_PROJECT_ID
+                )
+                if current_generation != build_snapshot.generation:
+                    raise HTTPException(
+                        409, "Knowledge generation changed during freeze"
+                    )
+                categories = sorted(store.categories)
+                freeze_snapshot(
+                    db,
+                    project_id,
+                    current_generation,
+                    categories,
+                    [],
+                    [unit for unit in units if unit["category"] in categories],
+                    actor,
+                )
     return _view(project_id, category, record, _build_boundary(project_id))
 
 

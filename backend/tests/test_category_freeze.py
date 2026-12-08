@@ -13,6 +13,9 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture
 def freeze_env(tmp_path, monkeypatch):
+    from semantica_dataagent import migration_snapshots
+
+    monkeypatch.setattr(migration_snapshots, "read_generation_units", lambda *_: [])
     monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))

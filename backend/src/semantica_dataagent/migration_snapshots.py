@@ -70,3 +70,56 @@ def create_generation_state(db, project_id, generation):
         state = MigrationGenerationState(project_id=project_id, generation=generation)
         db.add(state)
     return state
+
+
+def read_generation_units(project_id, generation):
+    """Read the same source-document inventory used by coverage scans."""
+    from . import coverage, knowledge, project_context
+    from .discovery_doc_source import section_body, source_lines
+
+    project = project_context.current_project(project_id)
+    params = {
+        "generation": generation,
+        "category": None,
+        "categories": None,
+        "doc_path": None,
+        "excluded_document_refs": knowledge.published_generated_origins(
+            project_id, generation
+        ).get("excluded_document_refs", []),
+    }
+    rows = knowledge.execute(
+        knowledge.read_graph(project.values),
+        coverage.DOCUMENT_UNITS
+        + """
+        WHERE unit IS NOT NULL AND NOT d.ref IN $excluded_document_refs
+        RETURN d.ref AS doc_ref, d.category AS category, unit AS unit_ref,
+               c.content AS chunk_content, d.content AS document_content,
+               s.line_start AS line_start, s.line_end AS line_end,
+               c IS NULL AS section_input
+        """,
+        params,
+    )
+    result = {}
+    for row in rows:
+        content = row["chunk_content"]
+        if row["section_input"]:
+            content = section_body(
+                source_lines(row["document_content"]),
+                row["line_start"],
+                row["line_end"],
+            )
+        if not isinstance(content, str):
+            raise ValueError("Migration unit content is missing")
+        unit = {
+            "category": row["category"],
+            "doc_ref": row["doc_ref"],
+            "unit_ref": row["unit_ref"],
+            "kind": "section" if row["section_input"] else "chunk",
+            "fingerprint": hashlib.sha256(content.encode("utf-8")).hexdigest(),
+            "observed_at_ns": None,
+        }
+        key = (unit["category"], unit["doc_ref"], unit["unit_ref"], unit["kind"])
+        if key in result and result[key] != unit:
+            raise ValueError("Migration unit has conflicting content")
+        result[key] = unit
+    return list(result.values())

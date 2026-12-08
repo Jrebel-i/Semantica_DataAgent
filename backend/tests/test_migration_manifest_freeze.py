@@ -171,3 +171,42 @@ def test_terminal_adjudication_requires_obligation_key(tmp_path):
                 active=True,
             )
         )
+
+
+def test_freeze_endpoint_creates_first_manifest_without_history(
+    freeze_env, monkeypatch
+):
+    from sqlalchemy import select
+    from semantica_dataagent import migration_snapshots
+    from semantica_dataagent.db import MigrationManifest, MigrationUnit, sessions
+    from test_category_freeze import _freeze, _head, _upload
+
+    client, headers, root = freeze_env
+    monkeypatch.setattr(
+        migration_snapshots,
+        "read_generation_units",
+        lambda *_: [
+            {
+                "category": "sales",
+                "doc_ref": "document:sales/example.md",
+                "unit_ref": "chunk:1",
+                "kind": "chunk",
+                "fingerprint": "abc",
+                "observed_at_ns": None,
+            }
+        ],
+    )
+    response = _upload(client, headers, "knowledge/sales", {"example.md": "# Sales\n"})
+    assert response.status_code == 200
+    response = _freeze(client, headers, "sales", _head(root))
+    assert response.status_code == 200
+    with sessions()() as db:
+        snapshot = db.scalar(select(MigrationManifest))
+        assert snapshot is not None
+        assert snapshot.categories == ["sales"]
+        unit = db.scalar(select(MigrationUnit))
+        assert unit.doc_ref == "document:sales/example.md"
+        assert unit.scan_state == "pending"
+
+
+from test_category_freeze import freeze_env  # noqa: E402, F401
