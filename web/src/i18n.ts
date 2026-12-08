@@ -766,10 +766,10 @@ const messages = {
     refresh: "刷新",
     usersManagement: "用户管理",
     usersHint:
-      "每位用户严格绑定唯一登录令牌；创建、重置或恢复时明文令牌仅展示一次。",
+      "管理用户启用状态与平台/项目角色授权；用户个人 SA 请在各自「个人设置」中生成与管理。",
     createUser: "创建用户",
     disableUser: "停用",
-    restoreUser: "恢复并重置令牌",
+    restoreUser: "恢复启用",
     resetToken: "重置令牌",
     platformRoles: "平台角色",
     credentialVersion: "凭据版本",
@@ -2347,7 +2347,7 @@ const messages = {
     refresh: "Refresh",
     usersManagement: "User management",
     usersHint:
-      "Each user has exactly one active login token; plaintext is shown once on create, reset, or restore.",
+      "Manage user status and platform/project roles; each user manages their own 1:1 Personal SA in Personal Settings.",
     createUser: "Create user",
     disableUser: "Disable",
     restoreUser: "Restore & rotate token",

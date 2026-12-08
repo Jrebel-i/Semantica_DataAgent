@@ -409,27 +409,65 @@ export function PersonalSettingsPage({
             <h2 className="card-title">{t.adminPasswordCardTitle}</h2>
           </div>
           <p className="field-hint">{t.adminPasswordCardHint}</p>
-          {pwNotice && <Alert type="success" title={pwNotice} />}
-          {pwError && <Alert type="error" title={pwError} />}
-          <Space direction="vertical" size="small" style={{ width: "100%", maxWidth: 400 }}>
-            <Input.Password
-              aria-label={t.oldPasswordLabel}
-              placeholder={t.oldPasswordLabel}
-              value={oldPassword}
-              onChange={(e) => setOldPassword(e.target.value)}
-            />
-            <Input.Password
-              aria-label={t.newPasswordLabel}
-              placeholder={t.newPasswordLabel}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-            />
-            <Input.Password
-              aria-label={t.confirmNewPasswordLabel}
-              placeholder={t.confirmNewPasswordLabel}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-            />
+          {pwNotice && (
+            <div style={{ marginBottom: 12 }}>
+              <Alert type="success" title={pwNotice} />
+            </div>
+          )}
+          {pwError && (
+            <div style={{ marginBottom: 12 }}>
+              <Alert type="error" title={pwError} />
+            </div>
+          )}
+          <div
+            style={{
+              display: "grid",
+              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
+              gap: 16,
+              marginTop: 8,
+            }}
+          >
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label className="field-label" htmlFor="admin-old-password">
+                {t.oldPasswordLabel}
+              </label>
+              <Input.Password
+                id="admin-old-password"
+                aria-label={t.oldPasswordLabel}
+                placeholder={t.oldPasswordLabel}
+                value={oldPassword}
+                onChange={(e) => setOldPassword(e.target.value)}
+                autoComplete="current-password"
+              />
+            </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label className="field-label" htmlFor="admin-new-password">
+                {t.newPasswordLabel}
+              </label>
+              <Input.Password
+                id="admin-new-password"
+                aria-label={t.newPasswordLabel}
+                placeholder={t.newPasswordLabel}
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                autoComplete="new-password"
+              />
+            </div>
+            <div className="field" style={{ marginBottom: 0 }}>
+              <label className="field-label" htmlFor="admin-confirm-password">
+                {t.confirmNewPasswordLabel}
+              </label>
+              <Input.Password
+                id="admin-confirm-password"
+                aria-label={t.confirmNewPasswordLabel}
+                placeholder={t.confirmNewPasswordLabel}
+                value={confirmPassword}
+                onChange={(e) => setConfirmPassword(e.target.value)}
+                autoComplete="new-password"
+              />
+            </div>
+          </div>
+          <div className="save-bar" style={{ marginTop: 16 }}>
             <Button
               type="primary"
               loading={pwBusy}
@@ -438,7 +476,7 @@ export function PersonalSettingsPage({
             >
               {t.updatePassword}
             </Button>
-          </Space>
+          </div>
         </section>
       )}
       <section className="card section-card">

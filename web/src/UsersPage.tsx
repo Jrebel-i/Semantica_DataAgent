@@ -522,10 +522,6 @@ export function UsersPage({
                   ),
               },
               {
-                title: t.credentialVersion,
-                render: (_, row) => `v${row.credential_version}`,
-              },
-              {
                 title: t.tokenProjects,
                 render: (_, row) =>
                   row.projects && row.projects.length > 0 ? (
@@ -553,26 +549,13 @@ export function UsersPage({
                 render: (_, row) => (
                   <Space wrap>
                     {row.status === "active" ? (
-                      <>
-                        <Button
-                          autoInsertSpace={false}
-                          onClick={() => {
-                            setResetTarget(row);
-                            setResetVersion(row.credential_version);
-                            setResetConflict(false);
-                            setResetError("");
-                          }}
-                        >
-                          {t.resetToken}
-                        </Button>
-                        <Button
-                          autoInsertSpace={false}
-                          danger
-                          onClick={() => setDisableTarget(row)}
-                        >
-                          {t.disableUser}
-                        </Button>
-                      </>
+                      <Button
+                        autoInsertSpace={false}
+                        danger
+                        onClick={() => setDisableTarget(row)}
+                      >
+                        {t.disableUser}
+                      </Button>
                     ) : (
                       <Button
                         autoInsertSpace={false}
