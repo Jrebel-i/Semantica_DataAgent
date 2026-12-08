@@ -766,6 +766,14 @@ class PersonalLlmKey(Base):
     updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
 
+class PersonalEnvVar(Base):
+    __tablename__ = "personal_env_vars"
+    owner_id: Mapped[str] = mapped_column(primary_key=True)
+    var_name: Mapped[str] = mapped_column(primary_key=True)
+    encrypted_value: Mapped[str]
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+
+
 class QueryExecution(Base):
     __tablename__ = "query_executions"
     id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid.uuid4().hex)

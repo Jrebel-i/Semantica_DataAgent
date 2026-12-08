@@ -41,6 +41,16 @@ test("个人设置页按项目写而不读地设置、替换与删除 Skill 个�
       if (url === "/api/v1/me/dtb-token") {
         return Response.json({ configured: false });
       }
+      if (url === "/api/v1/me/env-vars" && method === "GET") {
+        return Response.json([]);
+      }
+      if (url.startsWith("/api/v1/me/env-vars/") && method === "PUT") {
+        const name = decodeURIComponent(url.split("/").pop() ?? "");
+        return Response.json({ name, masked_preview: "jev-****8899" });
+      }
+      if (url.startsWith("/api/v1/me/env-vars/") && method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
       if (url === "/api/v1/projects") {
         return Response.json([
           {
@@ -148,16 +158,35 @@ test("个人设置页支持绑定与清空个人大模型 SK 且不回显明文"
       const url = String(input);
       const method = init?.method ?? "GET";
       if (url === "/api/v1/me/dtb-token") {
-        return Response.json({ configured: false });
+        return Response.json({
+          configured: true,
+          masked_preview: "dev-****9012",
+        });
       }
       if (url === "/api/v1/me/llm-key" && method === "GET") {
-        return Response.json({ configured: llmConfigured });
+        return Response.json({
+          configured: llmConfigured,
+          masked_preview: llmConfigured ? "sk-p****-123" : null,
+        });
       }
       if (url === "/api/v1/me/llm-key" && method === "PUT") {
         const body = JSON.parse(String(init?.body)) as { api_key: string };
         savedKey = body.api_key;
         llmConfigured = Boolean(body.api_key);
-        return Response.json({ configured: llmConfigured });
+        return Response.json({
+          configured: llmConfigured,
+          masked_preview: llmConfigured ? "sk-p****-123" : null,
+        });
+      }
+      if (url === "/api/v1/me/env-vars" && method === "GET") {
+        return Response.json([]);
+      }
+      if (url.startsWith("/api/v1/me/env-vars/") && method === "PUT") {
+        const name = decodeURIComponent(url.split("/").pop() ?? "");
+        return Response.json({ name, masked_preview: "jev-****8899" });
+      }
+      if (url.startsWith("/api/v1/me/env-vars/") && method === "DELETE") {
+        return new Response(null, { status: 204 });
       }
       if (url === "/api/v1/projects") {
         return Response.json([]);
@@ -183,6 +212,8 @@ test("个人设置页支持绑定与清空个人大模型 SK 且不回显明文"
   await waitFor(() => expect(savedKey).toBe("sk-personal-secret-123"));
   await waitFor(() => expect(llmInput.value).toBe(""));
   expect(screen.queryByText("sk-personal-secret-123")).toBeNull();
+  expect(await screen.findByText("dev-****9012")).toBeTruthy();
+  expect(await screen.findByText("sk-p****-123")).toBeTruthy();
 
   const deleteButtons = screen.getAllByRole("button", { name: /删\s*除/ });
   await waitFor(() => {

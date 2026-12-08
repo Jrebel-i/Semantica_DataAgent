@@ -5503,6 +5503,17 @@
           "configured": {
             "title": "Configured",
             "type": "boolean"
+          },
+          "masked_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Masked Preview"
           }
         },
         "required": [
@@ -7982,6 +7993,17 @@
           "configured": {
             "title": "Configured",
             "type": "boolean"
+          },
+          "masked_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Masked Preview"
           }
         },
         "required": [
@@ -8446,6 +8468,58 @@
           "project_types"
         ],
         "title": "PermissionPointView",
+        "type": "object"
+      },
+      "PersonalEnvVarInput": {
+        "additionalProperties": false,
+        "properties": {
+          "value": {
+            "maxLength": 8192,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value"
+        ],
+        "title": "PersonalEnvVarInput",
+        "type": "object"
+      },
+      "PersonalEnvVarView": {
+        "properties": {
+          "masked_preview": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Masked Preview"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "PersonalEnvVarView",
         "type": "object"
       },
       "PlanInput": {
@@ -18541,6 +18615,122 @@
           }
         ],
         "summary": "Save Token"
+      }
+    },
+    "/api/v1/me/env-vars": {
+      "get": {
+        "operationId": "list_env_vars_api_v1_me_env_vars_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/PersonalEnvVarView"
+                  },
+                  "title": "Response List Env Vars Api V1 Me Env Vars Get",
+                  "type": "array"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Env Vars"
+      }
+    },
+    "/api/v1/me/env-vars/{name}": {
+      "delete": {
+        "operationId": "delete_env_var_api_v1_me_env_vars__name__delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Delete Env Var"
+      },
+      "put": {
+        "operationId": "upsert_env_var_api_v1_me_env_vars__name__put",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "name",
+            "required": true,
+            "schema": {
+              "title": "Name",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonalEnvVarInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalEnvVarView"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Upsert Env Var"
       }
     },
     "/api/v1/me/llm-key": {

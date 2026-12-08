@@ -58,9 +58,14 @@ class ModelIntegrityTest(unittest.TestCase):
             self.verify()
 
     def test_model_specs_are_pinned_and_share_one_verifier(self):
-        assert set(self.module.MODELS) == {'bge-m3', 'bge-small-zh-v1.5'}
+        assert set(self.module.MODELS) == {
+            'bge-m3',
+            'bge-small-zh-v1.5',
+            'bge-reranker-v2-m3',
+        }
         bge_m3 = self.module.MODELS['bge-m3']
         small = self.module.MODELS['bge-small-zh-v1.5']
+        reranker = self.module.MODELS['bge-reranker-v2-m3']
         assert bge_m3['root'] == Path('/model/bge-m3')
         assert bge_m3['revision'] == '5617a9f61b028005a4858fdac845db406aefb181'
         assert small['root'] == Path('/model/bge-small-zh-v1.5')
@@ -70,7 +75,13 @@ class ModelIntegrityTest(unittest.TestCase):
         assert small['files']['pytorch_model.bin'] == (
             '7c5fe667bbed05dc10e246e229b701ad266fe4d95ab946e9e5aa402056611b88'
         )
-        for model in (bge_m3, small):
+        assert reranker['root'] == Path('/model/bge-reranker-v2-m3')
+        assert reranker['repo'] == 'BAAI/bge-reranker-v2-m3'
+        assert reranker['revision'] == '953dc6f6f85a1b2dbfca4c34a2796e7dde08d41e'
+        assert reranker['files']['model.safetensors'] == (
+            'd9e3e081faff1eefb84019509b2f5558fd74c1a05a2c7db22f74174fcedb5286'
+        )
+        for model in (bge_m3, small, reranker):
             assert len(model['revision']) == 40
             assert all(
                 len(checksum) == 64

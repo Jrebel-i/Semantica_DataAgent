@@ -899,6 +899,7 @@ async def probe(name: str, values: dict[str, str]) -> Status:
         "neo4j": ("neo4j_uri", "neo4j_user"),
         "milvus": ("milvus_uri",),
         "embedding": ("embedding_url",),
+        "rerank": ("rerank_url",),
     }[name]
     if not all(values.get(key) for key in required) or (
         name == "neo4j"
@@ -913,6 +914,13 @@ async def probe(name: str, values: dict[str, str]) -> Status:
                 await check_neo4j(values)
             elif name == "milvus":
                 await asyncio.to_thread(check_milvus, values["milvus_uri"])
+            elif name == "rerank":
+                base = values["rerank_url"].strip().rstrip("/")
+                if base.endswith("/rerank"):
+                    base = base[: -len("/rerank")]
+                async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
+                    response = await client.get(base + "/health")
+                    response.raise_for_status()
             else:
                 async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
                     response = await client.get(
@@ -929,7 +937,7 @@ async def probe(name: str, values: dict[str, str]) -> Status:
 async def health() -> dict[str, Status]:
     with sessions()() as db:
         values = {row.key: row.value for row in db.query(Setting).all()}
-    names = ("neo4j", "milvus", "embedding")
+    names = ("neo4j", "milvus", "embedding", "rerank")
     results = await asyncio.gather(*(probe(name, values) for name in names))
     return dict(zip(names, results, strict=True))
 

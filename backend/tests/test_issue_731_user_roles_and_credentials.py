@@ -361,7 +361,7 @@ def test_personal_llm_key_storage_and_strict_isolation(app_client, monkeypatch):
     # Initially unconfigured
     st0 = client.get("/api/v1/me/llm-key", headers=_h(user_a["token"]))
     assert st0.status_code == 200
-    assert st0.json() == {"configured": False}
+    assert st0.json() == {"configured": False, "masked_preview": None}
 
     class FakeRunner:
         agent_id = "pi"
@@ -375,6 +375,7 @@ def test_personal_llm_key_storage_and_strict_isolation(app_client, monkeypatch):
         async def run(self, request):
             captured_keys.append(request.provider.api_key)
             captured_urls.append(request.provider.base_url)
+            captured_envs.append(dict(request.skill_secrets or {}))
             yield AgentEvent(
                 DONE,
                 {
@@ -387,6 +388,7 @@ def test_personal_llm_key_storage_and_strict_isolation(app_client, monkeypatch):
 
     captured_keys: list[str | None] = []
     captured_urls: list[str] = []
+    captured_envs: list[dict[str, str]] = []
     monkeypatch.setattr(
         assistant_catalog, "resolve_runner_adapter", lambda db, agent: FakeRunner()
     )
@@ -412,15 +414,37 @@ def test_personal_llm_key_storage_and_strict_isolation(app_client, monkeypatch):
     assert "个人" in ask_fail.json()["detail"]
     assert captured_keys == []
 
-    # Bind personal SK for User A; response never echoes key
+    # Bind personal SK for User A; response returns masked preview, never full key
     put_a = client.put(
         "/api/v1/me/llm-key",
         headers=_h(user_a["token"]),
         json={"api_key": "sk-personal-user-a"},
     )
     assert put_a.status_code == 200
-    assert put_a.json() == {"configured": True}
+    assert put_a.json() == {"configured": True, "masked_preview": "sk-p****er-a"}
     assert "sk-personal-user-a" not in put_a.text
+
+    # Custom personal env var CRUD + reserved name guard + injection into Agent
+    bad_env = client.put(
+        "/api/v1/me/env-vars/PATH",
+        headers=_h(user_a["token"]),
+        json={"value": "/tmp/evil"},
+    )
+    assert bad_env.status_code == 422
+
+    put_env = client.put(
+        "/api/v1/me/env-vars/JEV_SK",
+        headers=_h(user_a["token"]),
+        json={"value": "jev-secret-value-9988"},
+    )
+    assert put_env.status_code == 200
+    assert put_env.json()["name"] == "JEV_SK"
+    assert put_env.json()["masked_preview"] == "jev-****9988"
+    assert "jev-secret-value-9988" not in put_env.text
+
+    env_list = client.get("/api/v1/me/env-vars", headers=_h(user_a["token"]))
+    assert env_list.status_code == 200
+    assert [item["name"] for item in env_list.json()] == ["JEV_SK"]
 
     ask_ok = client.post(
         "/api/v1/conversations/ask",
@@ -430,6 +454,11 @@ def test_personal_llm_key_storage_and_strict_isolation(app_client, monkeypatch):
     assert ask_ok.status_code == 200
     assert captured_keys == ["sk-personal-user-a"]
     assert captured_urls == ["https://gateway.internal/v1"]
+    assert captured_envs == [{"JEV_SK": "jev-secret-value-9988"}]
+
+    del_env = client.delete("/api/v1/me/env-vars/JEV_SK", headers=_h(user_a["token"]))
+    assert del_env.status_code == 204
+    assert client.get("/api/v1/me/env-vars", headers=_h(user_a["token"])).json() == []
 
     # Clear personal SK -> subsequent ask is rejected again
     cleared = client.put(
@@ -438,7 +467,7 @@ def test_personal_llm_key_storage_and_strict_isolation(app_client, monkeypatch):
         json={"api_key": ""},
     )
     assert cleared.status_code == 200
-    assert cleared.json() == {"configured": False}
+    assert cleared.json() == {"configured": False, "masked_preview": None}
     ask_after_clear = client.post(
         "/api/v1/conversations/ask",
         headers=_h(user_a["token"]),

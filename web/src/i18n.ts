@@ -278,10 +278,10 @@ const messages = {
     buildsHint: "查看构建队列、知识代和审批记录。",
     workbenchConfig: "配置",
     personalSettings: "个人设置",
-    personalSettingsHint: "界面语言与个人 DTB 凭据。",
+    personalSettingsHint: "界面语言、AI Gov Dev Key 与个人大模型 SK。",
     language: "界面语言",
     languageHint: "切换后立即生效，并保存在当前浏览器。",
-    dtbToken: "DTB / AI Gov Dev Key",
+    dtbToken: "AI Gov Dev Key",
     dtbTokenSaved: "已保存，输入新值可替换",
     dtbTokenPlaceholder: "粘贴个人 AI Gov Dev Key",
     dtbTokenHint:
@@ -292,6 +292,13 @@ const messages = {
     llmKeyPlaceholder: "粘贴个人大模型 API Key / SK",
     llmKeyHint:
       "用于在线问数会话的大模型调用（与平台后台公共 SK 严格隔离），不会回显明文或密文。",
+    personalEnvTitle: "个人环境变量",
+    personalEnvHint:
+      "自定义 K=V 环境变量（例如 JEV_SK），加密保存并仅展示前后缀；调用在线 Agent 时自动注入会话环境供 Skill 与工具读取，禁止覆盖系统保留变量。",
+    personalEnvKeyPlaceholder: "变量名，例如 JEV_SK",
+    personalEnvValuePlaceholder: "输入变量值（加密保存）",
+    personalEnvAdd: "保存环境变量",
+    personalEnvEmpty: "尚未配置个人环境变量。",
     dingtalkDefaultRole: "钉钉首次登录默认角色",
     dingtalkDefaultRoleHint:
       "新用户首次通过钉钉扫码登录自动建号时分配的初始角色；留空则不自动分配，禁止设为平台管理员。",
@@ -1686,10 +1693,10 @@ const messages = {
     workbenchConfig: "Configuration",
     personalSettings: "Personal settings",
     personalSettingsHint:
-      "Interface language and your personal DTB credential.",
+      "Interface language, AI Gov Dev Key, and personal LLM SK.",
     language: "Interface language",
     languageHint: "Takes effect immediately and is saved in this browser.",
-    dtbToken: "DTB / AI Gov Dev Key",
+    dtbToken: "AI Gov Dev Key",
     dtbTokenSaved: "Saved; enter a new value to replace it",
     dtbTokenPlaceholder: "Paste your personal AI Gov Dev Key",
     dtbTokenHint:
@@ -1700,6 +1707,13 @@ const messages = {
     llmKeyPlaceholder: "Paste your personal LLM API Key / SK",
     llmKeyHint:
       "Used for online Q&A sessions (strictly isolated from platform background SKs); never echoed in UI or logs.",
+    personalEnvTitle: "Personal Environment Variables",
+    personalEnvHint:
+      "Custom K=V environment variables (e.g. JEV_SK), stored encrypted with masked preview only; automatically injected into your online Agent session. Reserved system variables cannot be overridden.",
+    personalEnvKeyPlaceholder: "Variable name, e.g. JEV_SK",
+    personalEnvValuePlaceholder: "Enter value (stored encrypted)",
+    personalEnvAdd: "Save variable",
+    personalEnvEmpty: "No personal environment variables configured yet.",
     dingtalkDefaultRole: "DingTalk First-Login Default Role",
     dingtalkDefaultRoleHint:
       "Initial role bound when a new user first signs in via DingTalk; leave empty for none. Platform admin is forbidden.",

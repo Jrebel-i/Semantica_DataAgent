@@ -235,7 +235,10 @@ def test_settings_are_secret_and_health_uses_new_values(client, monkeypatch):
     start = time.monotonic()
     health = c.get("/healthz").json()
     assert time.monotonic() - start < 5
-    assert all(item["status"] == "down" for item in health.values())
+    assert all(
+        health[name]["status"] == "down" for name in ("neo4j", "milvus", "embedding")
+    )
+    assert health["rerank"]["status"] == "not_configured"
     c.put("/api/v1/settings", headers=headers, json={"values": {"embedding_url": None}})
     assert c.get("/healthz").json()["embedding"]["status"] == "not_configured"
 

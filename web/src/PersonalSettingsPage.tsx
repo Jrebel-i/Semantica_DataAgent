@@ -20,9 +20,20 @@ export function PersonalSettingsPage({
 }) {
   const [value, setValue] = useState("");
   const [configured, setConfigured] = useState(false);
+  const [maskedPreview, setMaskedPreview] = useState<string | null>(null);
   const [llmKeyValue, setLlmKeyValue] = useState("");
   const [llmKeyConfigured, setLlmKeyConfigured] = useState(false);
+  const [llmKeyMaskedPreview, setLlmKeyMaskedPreview] = useState<string | null>(
+    null,
+  );
   const [llmKeyBusy, setLlmKeyBusy] = useState(false);
+  const [envVars, setEnvVars] = useState<
+    Array<{ name: string; masked_preview?: string | null }>
+  >([]);
+  const [envKeyDraft, setEnvKeyDraft] = useState("");
+  const [envValueDraft, setEnvValueDraft] = useState("");
+  const [envBusy, setEnvBusy] = useState(false);
+  const [envError, setEnvError] = useState("");
   const [error, setError] = useState("");
   const [projects, setProjects] = useState<Project[]>([]);
   const [selectedProjectId, setSelectedProjectId] = useState("");
@@ -44,10 +55,13 @@ export function PersonalSettingsPage({
     })
       .then(async (r) => {
         if (!r.ok) throw new Error();
-        const isConfigured = ((await r.json()) as { configured: boolean })
-          .configured;
-        setConfigured(isConfigured);
-        onChanged?.(isConfigured);
+        const data = (await r.json()) as {
+          configured: boolean;
+          masked_preview?: string | null;
+        };
+        setConfigured(data.configured);
+        setMaskedPreview(data.masked_preview ?? null);
+        onChanged?.(data.configured);
       })
       .catch(() => setError(t.error));
     void fetch("/api/v1/me/llm-key", {
@@ -55,11 +69,27 @@ export function PersonalSettingsPage({
     })
       .then(async (r) => {
         if (!r.ok) throw new Error();
-        const isConfigured = ((await r.json()) as { configured: boolean })
-          .configured;
-        setLlmKeyConfigured(isConfigured);
+        const data = (await r.json()) as {
+          configured: boolean;
+          masked_preview?: string | null;
+        };
+        setLlmKeyConfigured(data.configured);
+        setLlmKeyMaskedPreview(data.masked_preview ?? null);
       })
       .catch(() => setError(t.error));
+    void fetch("/api/v1/me/env-vars", {
+      headers: { Authorization: `Bearer ${token}` },
+    })
+      .then(async (r) =>
+        r.ok
+          ? ((await r.json()) as Array<{
+              name: string;
+              masked_preview?: string | null;
+            }>)
+          : [],
+      )
+      .then((rows) => setEnvVars(Array.isArray(rows) ? rows : []))
+      .catch(() => setEnvVars([]));
   }, [token, t.error, onChanged]);
 
   useEffect(() => {
@@ -144,10 +174,13 @@ export function PersonalSettingsPage({
         body: JSON.stringify({ token: next }),
       });
       if (!response.ok) throw new Error();
-      const isConfigured = ((await response.json()) as { configured: boolean })
-        .configured;
-      setConfigured(isConfigured);
-      onChanged?.(isConfigured);
+      const data = (await response.json()) as {
+        configured: boolean;
+        masked_preview?: string | null;
+      };
+      setConfigured(data.configured);
+      setMaskedPreview(data.masked_preview ?? null);
+      onChanged?.(data.configured);
       setValue("");
       setError("");
     } catch {
@@ -166,15 +199,75 @@ export function PersonalSettingsPage({
       if (!response.ok) {
         throw new Error(await readErrorDetail(response, t.error));
       }
-      const isConfigured = ((await response.json()) as { configured: boolean })
-        .configured;
-      setLlmKeyConfigured(isConfigured);
+      const data = (await response.json()) as {
+        configured: boolean;
+        masked_preview?: string | null;
+      };
+      setLlmKeyConfigured(data.configured);
+      setLlmKeyMaskedPreview(data.masked_preview ?? null);
       setLlmKeyValue("");
       setError("");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : t.error);
     } finally {
       setLlmKeyBusy(false);
+    }
+  }
+
+  async function saveEnvVar() {
+    const cleanKey = envKeyDraft.trim();
+    const cleanVal = envValueDraft.trim();
+    if (!cleanKey || !cleanVal) return;
+    setEnvBusy(true);
+    setEnvError("");
+    try {
+      const response = await fetch(
+        `/api/v1/me/env-vars/${encodeURIComponent(cleanKey)}`,
+        {
+          method: "PUT",
+          headers,
+          body: JSON.stringify({ value: cleanVal }),
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response, t.error));
+      }
+      const saved = (await response.json()) as {
+        name: string;
+        masked_preview?: string | null;
+      };
+      setEnvVars((prev) => {
+        const rest = prev.filter((item) => item.name !== saved.name);
+        return [...rest, saved].sort((a, b) => a.name.localeCompare(b.name));
+      });
+      setEnvKeyDraft("");
+      setEnvValueDraft("");
+    } catch (caught) {
+      setEnvError(caught instanceof Error ? caught.message : t.error);
+    } finally {
+      setEnvBusy(false);
+    }
+  }
+
+  async function deleteEnvVar(name: string) {
+    setEnvBusy(true);
+    setEnvError("");
+    try {
+      const response = await fetch(
+        `/api/v1/me/env-vars/${encodeURIComponent(name)}`,
+        {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!response.ok) {
+        throw new Error(await readErrorDetail(response, t.error));
+      }
+      setEnvVars((prev) => prev.filter((item) => item.name !== name));
+    } catch (caught) {
+      setEnvError(caught instanceof Error ? caught.message : t.error);
+    } finally {
+      setEnvBusy(false);
     }
   }
 
@@ -250,10 +343,20 @@ export function PersonalSettingsPage({
       </section>
       <section className="card section-card">
         <div className="card-title-row">
-          <h2 className="card-title">DTB token</h2>
-          <span className="muted">
-            {configured ? t.providerConfigured : t.providerNotConfigured}
-          </span>
+          <h2 className="card-title">{t.dtbToken}</h2>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {configured && maskedPreview && (
+              <Tag style={{ fontFamily: "monospace", marginInlineEnd: 0 }}>
+                {maskedPreview}
+              </Tag>
+            )}
+            <Tag
+              color={configured ? "success" : "default"}
+              style={{ marginInlineEnd: 0 }}
+            >
+              {configured ? t.providerConfigured : t.providerNotConfigured}
+            </Tag>
+          </div>
         </div>
         <div className="field">
           <label className="field-label" htmlFor="dtb-token">
@@ -261,9 +364,15 @@ export function PersonalSettingsPage({
           </label>
           <Input.Password
             id="dtb-token"
-            aria-label="DTB token"
+            aria-label={t.dtbToken}
             value={value}
-            placeholder={configured ? t.dtbTokenSaved : t.dtbTokenPlaceholder}
+            placeholder={
+              configured
+                ? maskedPreview
+                  ? `${maskedPreview}（${t.dtbTokenSaved}）`
+                  : t.dtbTokenSaved
+                : t.dtbTokenPlaceholder
+            }
             onChange={(event) => setValue(event.target.value)}
           />
           <p className="field-hint">{t.dtbTokenHint}</p>
@@ -288,9 +397,21 @@ export function PersonalSettingsPage({
       <section className="card section-card">
         <div className="card-title-row">
           <h2 className="card-title">{t.llmKeyTitle}</h2>
-          <Tag color={llmKeyConfigured ? "success" : "default"}>
-            {llmKeyConfigured ? t.providerConfigured : t.providerNotConfigured}
-          </Tag>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            {llmKeyConfigured && llmKeyMaskedPreview && (
+              <Tag style={{ fontFamily: "monospace", marginInlineEnd: 0 }}>
+                {llmKeyMaskedPreview}
+              </Tag>
+            )}
+            <Tag
+              color={llmKeyConfigured ? "success" : "default"}
+              style={{ marginInlineEnd: 0 }}
+            >
+              {llmKeyConfigured
+                ? t.providerConfigured
+                : t.providerNotConfigured}
+            </Tag>
+          </div>
         </div>
         <div className="field">
           <label className="field-label" htmlFor="personal-llm-key">
@@ -300,7 +421,13 @@ export function PersonalSettingsPage({
             id="personal-llm-key"
             aria-label={t.llmKey}
             value={llmKeyValue}
-            placeholder={llmKeyConfigured ? t.llmKeySaved : t.llmKeyPlaceholder}
+            placeholder={
+              llmKeyConfigured
+                ? llmKeyMaskedPreview
+                  ? `${llmKeyMaskedPreview}（${t.llmKeySaved}）`
+                  : t.llmKeySaved
+                : t.llmKeyPlaceholder
+            }
             onChange={(event) => setLlmKeyValue(event.target.value)}
           />
           <p className="field-hint">{t.llmKeyHint}</p>
@@ -325,6 +452,90 @@ export function PersonalSettingsPage({
             {!llmKeyValue ? t.notModified : t.unsavedChanges}
           </span>
         </div>
+      </section>
+
+      <section className="card section-card">
+        <div className="card-title-row">
+          <h2 className="card-title">{t.personalEnvTitle}</h2>
+        </div>
+        <p className="field-hint">{t.personalEnvHint}</p>
+        {envError && <Alert type="error" title={envError} />}
+        <div
+          className="row"
+          style={{ gap: 8, marginTop: 8, marginBottom: 12, flexWrap: "wrap" }}
+        >
+          <Input
+            aria-label={t.personalEnvKeyPlaceholder}
+            placeholder={t.personalEnvKeyPlaceholder}
+            value={envKeyDraft}
+            onChange={(event) => setEnvKeyDraft(event.target.value)}
+            style={{ maxWidth: 240, fontFamily: "monospace" }}
+          />
+          <Input.Password
+            aria-label={t.personalEnvValuePlaceholder}
+            placeholder={t.personalEnvValuePlaceholder}
+            value={envValueDraft}
+            onChange={(event) => setEnvValueDraft(event.target.value)}
+            style={{ flex: 1, minWidth: 220 }}
+          />
+          <Button
+            type="primary"
+            loading={envBusy}
+            disabled={!envKeyDraft.trim() || !envValueDraft.trim()}
+            onClick={() => void saveEnvVar()}
+          >
+            {t.personalEnvAdd}
+          </Button>
+        </div>
+        {envVars.length === 0 ? (
+          <Typography.Text type="secondary">
+            {t.personalEnvEmpty}
+          </Typography.Text>
+        ) : (
+          <div className="stack" style={{ gap: 8 }}>
+            {envVars.map((item) => (
+              <div
+                key={item.name}
+                className="row"
+                style={{
+                  justifyContent: "space-between",
+                  padding: "6px 10px",
+                  border: "1px solid var(--border-color, #e5e7eb)",
+                  borderRadius: 6,
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <code style={{ fontWeight: 600 }}>{item.name}</code>
+                  {item.masked_preview && (
+                    <Tag style={{ fontFamily: "monospace", marginInlineEnd: 0 }}>
+                      {item.masked_preview}
+                    </Tag>
+                  )}
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                  <Button
+                    size="small"
+                    disabled={envBusy}
+                    onClick={() => {
+                      setEnvKeyDraft(item.name);
+                      setEnvValueDraft("");
+                    }}
+                  >
+                    {t.edit ?? "修改"}
+                  </Button>
+                  <Button
+                    size="small"
+                    danger
+                    disabled={envBusy}
+                    onClick={() => void deleteEnvVar(item.name)}
+                  >
+                    {t.deleteToken}
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </section>
 
       <section className="card section-card">

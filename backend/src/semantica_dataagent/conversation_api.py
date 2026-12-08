@@ -71,7 +71,11 @@ from .db import (
 )
 from .failure_diagnostics import failure_details, failure_label
 from .permissions import evaluate, require_permission
-from .personal_settings import PersonalLlmKeyMissingError, resolve_user_llm_key
+from .personal_settings import (
+    PersonalLlmKeyMissingError,
+    decrypt_user_env_vars,
+    resolve_user_llm_key,
+)
 from .project_api import require_query_project_access
 from .project_context import (
     ARCHIVED_DETAIL,
@@ -1590,6 +1594,12 @@ async def _start_turn(
             skill_snapshot, mounted_skills, skill_secrets = secret_stack.enter_context(
                 project_skill_run_secrets(requester, project_id, body.skill_name)
             )
+        with sessions()() as env_db:
+            personal_env = decrypt_user_env_vars(env_db, requester.id)
+        if personal_env:
+            merged_env = dict(personal_env)
+            merged_env.update(skill_secrets)
+            skill_secrets = merged_env
         with sessions().begin() as db:
             db.execute(text("BEGIN IMMEDIATE"))
             conversation: Conversation | None = None

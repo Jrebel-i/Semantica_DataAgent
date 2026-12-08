@@ -1,6 +1,7 @@
 namespace: semantica-dataagent
 resources:
   - embedding.yaml
+  - rerank.yaml
 configMapGenerator:
   - name: embedding-integrity
     files:
