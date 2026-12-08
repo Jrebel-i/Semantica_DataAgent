@@ -34,6 +34,7 @@ from .crypto import decrypt
 from .db import (
     CorrectionProposal,
     ProjectEvolutionConfig,
+    ProjectSetting,
     Provider,
     Setting,
     sessions,
@@ -317,6 +318,19 @@ def route_decision(
     }
 
 
+def _migration_category_state(project_id: str, category: str) -> str:
+    with sessions()() as db:
+        row = db.get(ProjectSetting, (project_id, "migration_category_state"))
+        value = row.value if row else None
+    try:
+        data = json.loads(value) if value else None
+    except (TypeError, ValueError):
+        return "pending"
+    entry = data.get(category) if isinstance(data, dict) else None
+    state = entry.get("state") if isinstance(entry, dict) else None
+    return state if state in ("adopted", "degraded") else "pending"
+
+
 def _build_system_prompt(allow_multi: bool) -> str:
     base = (
         "你是企业级数仓语义知识库演进与纠错专家。请根据输入的脱敏上下文（项目类型、表与字段元数据、"
@@ -344,6 +358,8 @@ def _build_system_prompt(allow_multi: bool) -> str:
         '设置 route="new_document"，new_doc_path 为相对路径 `<markdown_root>/<category>/<slug>.md`（禁止路径穿越、隐藏文件、非 .md 后缀及顶层目录），'
         "target 为 `document:<new_doc_path>`，并在 patch 中输出规范的完整 Markdown 内容。\n"
         "4. 若 caller 已显式指定可编辑目标 target，则遵守该目标类型输出对应 patch 或 structured_patch。\n"
+        "5. 文档纠错请始终提供完整 Markdown patch；若内容可表达为 relationship、metric 或 concept，"
+        "同时提供符合 schema 的 structured_patch。FAQ 和排障指南不得转为结构化条目。\n"
     )
     if allow_multi:
         return (
@@ -1599,7 +1615,59 @@ def _build_single_candidate(
         else default_reference_sql
     )
 
-    if explicit_target and explicit_generated:
+    document = explicit_doc or (
+        _match_existing_doc(raw_target, all_docs)
+        if not explicit_target or explicit_target.startswith("document:")
+        else None
+    )
+    category = str((document or {}).get("category") or "")
+    if not category and new_doc_path:
+        try:
+            rel_path = _normalize_new_doc_target(new_doc_path, md_root)
+        except ValueError:
+            pass
+        else:
+            category = Path(rel_path).relative_to(md_root).parts[0]
+    structured_for_document = False
+    if (
+        source_type in {"manual", "evolution"}
+        and (document or new_doc_path)
+        and category
+        and category.lower() not in {"faq", "faqs"}
+    ):
+        if _migration_category_state(project_id, category) in {"adopted", "degraded"}:
+            if isinstance(raw_structured, Mapping):
+                try:
+                    normalized = normalize_structured_patch(dict(raw_structured))
+                except ValueError:
+                    pass
+                else:
+                    structured_for_document = bool(
+                        any(
+                            normalized[key]
+                            for key in ("relationships", "metrics", "concepts")
+                        )
+                        and not any(normalized[key] for key in ("tables", "fields"))
+                    )
+                    if structured_for_document:
+                        structured_target = _derive_override_target(normalized) or ""
+                        structured_for_document = run_l1_gate(
+                            target=structured_target,
+                            patch=dump_overrides_yaml(normalized),
+                            reason=reason,
+                            structured_patch=normalized,
+                            target_kind="override",
+                            project_id=project_id,
+                        ).passed
+
+    if structured_for_document and proj_type != "document":
+        route = "override"
+        raw_target = _derive_override_target(normalized) or ""
+        raw_patch = ""
+    elif document and not explicit_generated and source_type in {"manual", "evolution"}:
+        route = "existing_document"
+        raw_target = str(document["ref"])
+    elif explicit_target and explicit_generated:
         route = "override"
         raw_target = explicit_target
     elif (
