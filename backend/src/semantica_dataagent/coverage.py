@@ -398,8 +398,55 @@ def read_report(
     return report
 
 
+_COVERAGE_INVENTORY = DOCUMENT_UNITS + (
+    "RETURN d.ref AS doc_ref, d.category AS category, collect(unit) AS units"
+)
+_COVERAGE_EVIDENCE = """
+MATCH (e:SDAEvidence {generation:$generation, project_id:$project_id})
+WHERE $category IS NULL OR e.category = $category
+RETURN e.category AS category,
+       sum(CASE WHEN e.status = 'missing' THEN 1 ELSE 0 END) AS missing,
+       count(DISTINCT CASE WHEN e.status = 'drifted' THEN
+           [e.doc_ref, e.section_ref] END) AS drifted
+"""
+_COVERAGE_OWNERS = """
+MATCH (owner:SDAEntity {generation:$generation})
+WHERE owner.ref IN $refs
+MATCH (owner)-[:HAS_EVIDENCE]->(e:SDAEvidence {
+    generation:$generation, project_id:$project_id
+})
+RETURN owner.ref AS ref, collect(DISTINCT e.category) AS categories
+"""
+
+
+def _read_admission_graph(graph, params, refs):
+    # Read the graph inputs used by D11 in one storage round trip.
+    query = f"""CALL {{ {_COVERAGE_INVENTORY} }}
+    RETURN 'inventory' AS kind, doc_ref, category, units, null AS missing,
+           null AS drifted, null AS ref, null AS categories
+    UNION ALL
+    CALL {{ {_COVERAGE_EVIDENCE} }}
+    RETURN 'evidence' AS kind, null AS doc_ref, category, null AS units, missing,
+           drifted, null AS ref, null AS categories
+    UNION ALL
+    CALL {{ {_COVERAGE_OWNERS} }}
+    RETURN 'owners' AS kind, null AS doc_ref, null AS category, null AS units,
+           null AS missing, null AS drifted, ref, categories
+    """
+    rows = knowledge.execute(graph, query, {**params, "refs": refs})
+    grouped = defaultdict(list)
+    for row in rows:
+        grouped[row.get("kind", "inventory")].append(row)
+    return grouped["inventory"], grouped["evidence"], grouped["owners"]
+
+
 def read_report_with_unscanned(
-    project: project_context.ProjectContext, category: str | None, *, db=None
+    project: project_context.ProjectContext,
+    category: str | None,
+    *,
+    db=None,
+    admission_only=False,
+    admission_graph=None,
 ) -> tuple[CoverageReport, dict[str, list[tuple[str, str | None]]]]:
     params = {
         "project_id": project.project_id,
@@ -409,13 +456,6 @@ def read_report_with_unscanned(
         "doc_path": None,
     }
     graph = knowledge.read_graph(project.values)
-    inventory = knowledge.execute(
-        graph,
-        DOCUMENT_UNITS
-        + "RETURN d.ref AS doc_ref, d.category AS category, collect(unit) AS units",
-        params,
-    )
-    documents = {row["doc_ref"]: (row["category"], row["units"]) for row in inventory}
     scope = {"project_id": project.project_id, "generation": project.generation}
     own_session = db is None
     with sessions()() if own_session else nullcontext(db) as report_db:
@@ -446,6 +486,27 @@ def read_report_with_unscanned(
             .order_by(Build.id.desc())
             .limit(1)
         )
+    refs = [
+        f"{warning['kind']}:{warning['key']}"
+        for warning in json.loads(warnings or "[]")
+    ]
+    if admission_only:
+        key = (project.project_id, project.generation, category, tuple(refs))
+        if admission_graph is not None and key in admission_graph:
+            inventory, evidence, owners = admission_graph[key]
+        else:
+            inventory, evidence, owners = _read_admission_graph(graph, params, refs)
+            if admission_graph is not None:
+                admission_graph[key] = (inventory, evidence, owners)
+    else:
+        inventory = knowledge.execute(graph, _COVERAGE_INVENTORY, params)
+        evidence = knowledge.execute(graph, _COVERAGE_EVIDENCE, params)
+        owners = (
+            knowledge.execute(graph, _COVERAGE_OWNERS, {**params, "refs": refs})
+            if refs
+            else []
+        )
+    documents = {row["doc_ref"]: (row["category"], row["units"]) for row in inventory}
     manifest_categories = {
         name: {
             key: entry.get("disposition", "deferred")
@@ -458,66 +519,37 @@ def read_report_with_unscanned(
     categories = defaultdict(
         CategoryCoverage, summarize(documents, scans, manifest_categories)
     )
-    for row in knowledge.execute(
-        graph,
-        """
-        MATCH (e:SDAEvidence {generation:$generation, project_id:$project_id})
-        WHERE $category IS NULL OR e.category = $category
-        RETURN e.category AS category,
-               sum(CASE WHEN e.status = 'missing' THEN 1 ELSE 0 END) AS missing,
-               count(DISTINCT CASE WHEN e.status = 'drifted' THEN
-                   [e.doc_ref, e.section_ref] END) AS drifted
-        """,
-        params,
-    ):
+    for row in evidence:
         health = categories[row["category"] or "_unattributed"].health
         health.missing_evidence = row["missing"]
         health.drifted_sections = row["drifted"]
-    for row in knowledge.execute(
-        graph,
-        """
-        MATCH (d:SDADocument {generation:$generation})-[:HAS_SECTION]->
-              (s:SDASection {generation:$generation})
-        WHERE NOT coalesce(d.generated, false) AND d.path <> 'metrics.md'
-          AND ($category IS NULL OR d.category = $category)
-        RETURN d.category AS category, count(s) AS sections
-        """,
-        params,
-    ):
-        categories[row["category"]].health.sections = row["sections"]
-    if warnings:
-        refs = [
-            f"{warning['kind']}:{warning['key']}" for warning in json.loads(warnings)
-        ]
-        if refs:
-            ownership = {
-                row["ref"]: row["categories"]
-                for row in knowledge.execute(
-                    graph,
-                    """
-                    MATCH (owner:SDAEntity {generation:$generation})
-                    WHERE owner.ref IN $refs
-                    MATCH (owner)-[:HAS_EVIDENCE]->(e:SDAEvidence {
-                        generation:$generation, project_id:$project_id
-                    })
-                    RETURN owner.ref AS ref, collect(DISTINCT e.category) AS categories
-                    """,
-                    {**params, "refs": refs},
-                )
-            }
-            for ref in refs:
-                for source_category in ownership.get(ref) or ["_unattributed"]:
-                    if category in (None, source_category):
-                        categories[source_category].health.stale_overrides += 1
-    complete, unresolved = discovery_context.backfill_health(graph, project)
-    for source_category in unresolved:
-        if category in (None, source_category):
-            categories.setdefault(source_category, CategoryCoverage())
+    ownership = {row["ref"]: row["categories"] for row in owners}
+    for ref in refs:
+        for source_category in ownership.get(ref) or ["_unattributed"]:
+            if category in (None, source_category):
+                categories[source_category].health.stale_overrides += 1
+    if not admission_only:
+        for row in knowledge.execute(
+            graph,
+            """
+            MATCH (d:SDADocument {generation:$generation})-[:HAS_SECTION]->
+                  (s:SDASection {generation:$generation})
+            WHERE NOT coalesce(d.generated, false) AND d.path <> 'metrics.md'
+              AND ($category IS NULL OR d.category = $category)
+            RETURN d.category AS category, count(s) AS sections
+            """,
+            params,
+        ):
+            categories[row["category"]].health.sections = row["sections"]
+        complete, unresolved = discovery_context.backfill_health(graph, project)
+        for source_category in unresolved:
+            if category in (None, source_category):
+                categories.setdefault(source_category, CategoryCoverage())
+        if complete:
+            for source_category, summary in categories.items():
+                summary.health.needs_reconciliation = unresolved.get(source_category, 0)
     if category is not None:
         categories.setdefault(category, CategoryCoverage())
-    if complete:
-        for source_category, summary in categories.items():
-            summary.health.needs_reconciliation = unresolved.get(source_category, 0)
     required_units = {
         (doc_ref, unit) for doc_ref, (_, units) in documents.items() for unit in units
     }
