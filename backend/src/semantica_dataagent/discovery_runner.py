@@ -1440,7 +1440,11 @@ async def _execute_discovery_run_async(
 ) -> None:
     with sessions()() as db:
         row = db.get(DiscoveryRun, run_id)
-        if row is None or row.status != "running":
+        if (
+            row is None
+            or row.status != "running"
+            or row.trigger_type == DOCUMENT_MIGRATION_SOURCE
+        ):
             return
         project_id = row.project_id
         owner_id = row.created_by or owner_id

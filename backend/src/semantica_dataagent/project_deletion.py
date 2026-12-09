@@ -22,6 +22,7 @@ from sqlalchemy import func, update
 
 from . import auto_build, project_context
 from .db import (
+    DOCUMENT_MIGRATION_SOURCE,
     AgentCredential,
     Build,
     CatalogSkillProject,
@@ -42,6 +43,10 @@ from .db import (
     KnowledgeGap,
     KnowledgeGeneration,
     MetadataOverride,
+    MigrationAdjudication,
+    MigrationManifest,
+    MigrationObligation,
+    MigrationUnit,
     Project,
     ProjectDeletion,
     ProjectDiscoveryConfig,
@@ -266,6 +271,17 @@ def _delete_database(project_id: str, settings: dict) -> None:
         db.query(DiscoveryPlan).filter(DiscoveryPlan.project_id == project_id).delete(
             synchronize_session=False
         )
+        task_snapshots = db.query(MigrationManifest.snapshot_id).filter_by(
+            project_id=project_id, source_type=DOCUMENT_MIGRATION_SOURCE
+        )
+        for model in (MigrationUnit, MigrationObligation, MigrationAdjudication):
+            db.query(model).filter(
+                model.project_id == project_id,
+                model.snapshot_id.in_(task_snapshots.statement),
+            ).delete(synchronize_session=False)
+        db.query(MigrationManifest).filter_by(
+            project_id=project_id, source_type=DOCUMENT_MIGRATION_SOURCE
+        ).delete(synchronize_session=False)
         db.query(DiscoveryRun).filter(DiscoveryRun.project_id == project_id).delete(
             synchronize_session=False
         )

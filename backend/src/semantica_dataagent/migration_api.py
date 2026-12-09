@@ -227,6 +227,8 @@ def migration_status(
         db.execute(text("BEGIN"))
         snapshot = db.get(MigrationManifest, snapshot_id)
         _authorize(snapshot, requester, allow_frozen=True)
+        if snapshot.source_type == DOCUMENT_MIGRATION_SOURCE:
+            raise HTTPException(409, "Use the document migration task status")
         progress = migration_scan.scan_progress(db, snapshot)
         with project_context.bind_generation(snapshot.project_id, snapshot.generation):
             project = project_context.current_project(snapshot.project_id)
@@ -818,6 +820,10 @@ def create_adjudication(
                 or body.category not in snapshot.categories
             ):
                 raise HTTPException(409, "Snapshot or category is not active")
+            if terminal and snapshot.source_type == DOCUMENT_MIGRATION_SOURCE:
+                raise HTTPException(
+                    409, "Project rulings require a generation snapshot"
+                )
             if terminal and db.scalar(
                 active_terminal_adjudications(snapshot.project_id).where(
                     MigrationAdjudication.doc_ref == body.doc_ref,
@@ -903,6 +909,12 @@ def reopen_adjudication(
             row = db.get(MigrationAdjudication, adjudication_id)
             if row is None or row.project_id != snapshot.project_id:
                 raise HTTPException(404, "Adjudication not found")
+            if snapshot.source_type == DOCUMENT_MIGRATION_SOURCE and (
+                row.scope == "project" or row.snapshot_id != snapshot_id
+            ):
+                raise HTTPException(
+                    409, "Ruling is outside the document migration snapshot"
+                )
             if not row.active:
                 raise HTTPException(409, "Adjudication already reopened")
             row.active = False
@@ -1006,22 +1018,21 @@ def migrate_documents(
                 db, scope.project_id
             )
         with project_context.bind_generation(scope.project_id, generation):
+            roots = document_migration.read_roots(
+                body.document_refs, scope.project_id, unavailable
+            )
+            accepted, skipped = document_migration.partition_documents(
+                roots.values(), unavailable
+            )
             docs, truncated = document_migration.resolve_closure(
-                body.document_refs, scope.project_id, unavailable=unavailable
+                accepted, scope.project_id, roots=roots
             )
     except (ValueError, migration_category_state.NoReadableGeneration) as exc:
         raise HTTPException(422, str(exc)) from exc
     except (StorageUnavailable, source_freeze.CategoryFreezeRecordError) as exc:
         raise HTTPException(503, "Document migration source is unavailable") from exc
 
-    requested = set(body.document_refs)
-    pending, _ = document_migration.partition_documents(docs, unavailable)
-    accepted, skipped = document_migration.partition_documents(
-        [doc for doc in docs if doc["ref"] in requested], unavailable
-    )
-    docs = document_migration.reachable_documents(docs, accepted)
-    pending_refs = set(pending)
-    targets = [doc["ref"] for doc in docs if doc["ref"] in pending_refs]
+    targets, _ = document_migration.partition_documents(docs, unavailable)
     task_id = uuid4().hex
     with sessions().begin() as db:
         db.add(

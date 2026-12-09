@@ -409,6 +409,10 @@ def test_api_runs_batch_and_keeps_obligations_out_of_generation_snapshot(
         ).status_code
         == 409
     )
+    status_for_admission = ctx.client.get(
+        f"/api/v1/migrations/{snapshot_id}/status", headers=ctx.admin
+    )
+    assert status_for_admission.status_code == 409
     obligations = ctx.client.get(
         f"/api/v1/migrations/{snapshot_id}/obligations", headers=ctx.admin
     )
@@ -583,3 +587,104 @@ def test_restart_marks_task_incomplete_and_abandons_unfinished_snapshot(
     assert status["error"] == "Document migration interrupted by application restart"
     with sessions()() as db:
         assert db.get(MigrationManifest, "interrupted").state == "abandoned"
+
+
+def test_skipped_root_does_not_start_its_own_reference_walk(migration_api_client):
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    ctx.docs[RETURNS] = _doc(
+        RETURNS,
+        "[[missing.md]]",
+        knowledge=[{"ref": "knowledge:returns"}],
+    )
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS, RETURNS]}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["skipped"] == [RETURNS]
+    assert len(ctx.graph_calls) == 3  # two roots and one catalog query
+    assert ctx.model_calls[0]["linked_context"] == []
+
+
+def test_task_snapshot_cannot_create_project_wide_ruling(migration_api_client):
+    from semantica_dataagent.migration_obligations import obligation_key
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+    ruling = ctx.client.post(
+        f"/api/v1/migrations/{task_id}/adjudications",
+        headers=ctx.admin,
+        json={
+            "category": "sales",
+            "kind": "non_semantic",
+            "doc_ref": ORDERS,
+            "obligation_key": obligation_key(ORDERS, RULE),
+            "reason": "Example ruling",
+        },
+    )
+    assert ruling.status_code == 409, ruling.text
+
+
+def test_target_suffix_and_matched_field_reach_model(migration_api_client):
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, ("Example context.\n" * 800) + FIELD_BASED_RULE)
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 200, response.text
+    assert len(ctx.model_calls) == 2
+    assert ctx.model_calls[-1]["target"]["content"].endswith(FIELD_BASED_RULE)
+    assert ctx.model_calls[-1]["tables"][0]["fields"] == ["customer_id"]
+
+
+def test_project_deletion_removes_task_snapshot_and_observations(migration_api_client):
+    from semantica_dataagent import project_deletion
+    from semantica_dataagent.db import (
+        DiscoveryRun,
+        MigrationManifest,
+        MigrationObligation,
+        MigrationUnit,
+        sessions,
+    )
+    from sqlalchemy import select
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+    with sessions()() as db:
+        assert db.get(MigrationManifest, task_id).state == "scanned"
+        assert db.scalars(
+            select(MigrationObligation).filter_by(snapshot_id=task_id)
+        ).one()
+    project_deletion._delete_database("default", {})
+    with sessions()() as db:
+        assert db.get(DiscoveryRun, task_id) is None
+        assert db.get(MigrationManifest, task_id) is None
+        assert (
+            db.scalars(select(MigrationUnit).filter_by(snapshot_id=task_id)).all() == []
+        )
+        assert (
+            db.scalars(select(MigrationObligation).filter_by(snapshot_id=task_id)).all()
+            == []
+        )
+
+
+def test_markdown_reference_links_resolve_without_code_examples():
+    doc = _doc(
+        ORDERS,
+        "[Refunds][refunds] [Annual](returns_(2025).md) `[[inline.md]]`\n\n"
+        "[refunds]: returns.md\n\n```md\n[[fenced.md]]\n```",
+    )
+    assert list(document_migration._linked_refs(doc)) == [
+        RETURNS,
+        "document:sales/returns_%282025%29.md",
+    ]

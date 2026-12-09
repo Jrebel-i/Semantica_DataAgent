@@ -12,6 +12,7 @@ dependencies = [
     "pymilvus>=2.5,<3",
     "httpx>=0.28",
     "jsonschema>=4",
+    "markdown-it-py>=4,<5",
     "openpyxl>=3",
     "semantica[graph-neo4j,vectorstore-milvus]==0.7.0",
     "mcp>=1,<2",
