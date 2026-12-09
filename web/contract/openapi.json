@@ -2905,6 +2905,18 @@
             "title": "Accepted Entries",
             "type": "array"
           },
+          "generation": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Generation"
+          },
           "source_commit": {
             "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$",
             "title": "Source Commit",
@@ -2997,6 +3009,17 @@
               }
             ],
             "title": "Reviewed Source Commit"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
           },
           "source_commit": {
             "anyOf": [

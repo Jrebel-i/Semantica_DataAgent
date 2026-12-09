@@ -113,6 +113,7 @@ class _CategoryFreezeStore(BaseModel):
 
 class CategoryFreezeView(BaseModel):
     category: str
+    snapshot_id: str | None = None
     state: FreezeState
     write_locked: bool
     source_commit: str | None = None
@@ -139,6 +140,7 @@ class CategoryFreezeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     source_commit: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
+    generation: str | None = Field(default=None, min_length=1)
     accepted_entries: list[str] = Field(default_factory=list, max_length=1000)
 
     @field_validator("accepted_entries")
@@ -559,11 +561,24 @@ def freeze_category(
         project = read_db.get(Project, project_id)
         warehouse = project is not None and project.type == "warehouse"
     units = []
+    snapshot_id = None
+    target_generation = request.generation or build_snapshot.generation
     if warehouse:
         from .migration_snapshots import read_generation_units
 
+        if request.generation is not None:
+            with sessions()() as db:
+                if not project_context._generation_is_readable(
+                    db,
+                    project_id,
+                    target_generation,
+                    allow_candidate=True,
+                    allow_legacy=True,
+                ):
+                    raise HTTPException(409, "Knowledge generation is not readable")
         try:
-            units = read_generation_units(project_id, build_snapshot.generation)
+            with project_context.bind_generation(project_id, target_generation):
+                units = read_generation_units(project_id, target_generation)
         except (StorageUnavailable, ValueError) as exc:
             raise HTTPException(503, "Migration inventory unavailable") from exc
     with consistent_read(source) as root:
@@ -649,21 +664,38 @@ def freeze_category(
                     if pointer
                     else project_context.DEFAULT_PROJECT_ID
                 )
-                if current_generation != build_snapshot.generation:
+                if (
+                    request.generation is None
+                    and current_generation != build_snapshot.generation
+                ):
                     raise HTTPException(
                         409, "Knowledge generation changed during freeze"
                     )
+                if (
+                    request.generation is not None
+                    and not project_context._generation_is_readable(
+                        db,
+                        project_id,
+                        target_generation,
+                        allow_candidate=True,
+                        allow_legacy=True,
+                    )
+                ):
+                    raise HTTPException(409, "Knowledge generation is not readable")
                 categories = sorted(store.categories)
-                freeze_snapshot(
+                snapshot = freeze_snapshot(
                     db,
                     project_id,
-                    current_generation,
+                    target_generation,
                     categories,
                     [],
                     [unit for unit in units if unit["category"] in categories],
                     actor,
                 )
-    return _view(project_id, category, record, _build_boundary(project_id))
+                snapshot_id = snapshot.snapshot_id
+    view = _view(project_id, category, record, _build_boundary(project_id))
+    view.snapshot_id = snapshot_id
+    return view
 
 
 def unfreeze_category(
