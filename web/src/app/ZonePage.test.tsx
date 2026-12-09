@@ -174,13 +174,12 @@ describe("ontology graph integration", () => {
         String(input).includes("/api/v1/ontology-graph?"),
       ),
     ).toBe(true);
-    fireEvent.click(
-      screen.getByRole("button", { name: /列\s*表/ }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: /列\s*表/ }));
     expect(await screen.findByText(/dw\.one/)).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: /列\s*表/ }),
-    ).toHaveProperty("ariaPressed", "true");
+    expect(screen.getByRole("button", { name: /列\s*表/ })).toHaveProperty(
+      "ariaPressed",
+      "true",
+    );
   });
 
   test("datasource without an instance shows the physical graph, source link, and table list", async () => {
@@ -869,3 +868,64 @@ test.each([false, true])(
     }
   },
 );
+
+test("文档树多选只包含可迁移文档，三个区不显示常驻检查器", async () => {
+  const rows = [
+    { ref: "document:policy/a.md", path: "a.md" },
+    { ref: "document:policy/b.md", path: "b.md" },
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/categories")
+        return Response.json([
+          {
+            ref: "category:policy",
+            name: "Policy",
+            description: "",
+            documents: rows,
+          },
+        ]);
+      if (url.pathname.endsWith("/category-freezes"))
+        return Response.json({ categories: [] });
+      if (url.pathname === "/api/v1/document") {
+        const ref = url.searchParams.get("doc_id");
+        return Response.json({
+          ref,
+          path: ref?.endsWith("a.md") ? "a.md" : "b.md",
+          category: "policy",
+          content: "正文",
+          generated: false,
+          state: ref?.endsWith("b.md") ? { lifecycle: "retired" } : null,
+        });
+      }
+      return Response.json([]);
+    }),
+  );
+  const view = renderZone("documents", "token");
+  const pending = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 a.md",
+  });
+  await waitFor(() => expect(pending.disabled).toBe(false));
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 b.md" })
+      .disabled,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: "全选 Policy" }));
+  expect(pending.checked).toBe(true);
+  expect(screen.getByText("已选 1 篇")).toBeTruthy();
+  expect(
+    screen.queryByRole("complementary", { name: messages.inspector }),
+  ).toBeNull();
+  view.unmount();
+  for (const zone of ["datasource", "model"] as const) {
+    const next = renderZone(zone, "token");
+    expect(
+      screen.queryByRole("complementary", { name: messages.inspector }),
+    ).toBeNull();
+    next.unmount();
+  }
+});

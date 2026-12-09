@@ -1,14 +1,7 @@
 import { UploadDialog } from "../source/UploadDialog";
 import { EffectivePage } from "./EffectivePage";
 import { ModelObjectDetail } from "./ModelObjectDetail";
-import {
-  Fragment,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Modal, Tag } from "antd";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
 import {
@@ -31,7 +24,7 @@ import { markdownWriteLockMessage } from "../httpErrors";
 import type { components } from "../api";
 import type { Category, Document } from "../knowledge/types";
 import { ListState, type ListStateKind } from "./ListState";
-import { InspectorPanel, type InspectorSelection } from "./InspectorPanel";
+import type { InspectorSelection } from "./InspectorPanel";
 import { OntologyGraph } from "./OntologyGraph";
 import { PhysicalHierarchyGraph } from "./PhysicalHierarchyGraph";
 import type { OntologyGraphNode } from "./ontologyGraphModel";
@@ -131,7 +124,9 @@ function ZoneHeader({
   title,
   hint,
   total,
+  children,
 }: {
+  children?: React.ReactNode;
   title: string;
   hint: string;
   total?: number;
@@ -143,6 +138,7 @@ function ZoneHeader({
         <p className="muted">{hint}</p>
       </div>
       {total !== undefined && <span className="zone-total">{total}</span>}
+      {children}
     </header>
   );
 }
@@ -356,6 +352,9 @@ export function ZonePage({
     selection?.kind === "table" ? (selection.table ?? null) : null;
   const conceptRef = selection?.kind === "concept" ? selection.ref : null;
   const [categories, setCategories] = useState<Category[]>([]);
+  const [documentStates, setDocumentStates] = useState<
+    Record<string, Document | null>
+  >({});
   const selectedCategory =
     selection?.kind === "category"
       ? (categories.find((item) => item.ref === selection.ref) ??
@@ -417,6 +416,7 @@ export function ZonePage({
     documentTarget.current = null;
     tableTarget.current = null;
     setCategories([]);
+    setDocumentStates({});
     setCategoriesFailed(false);
     setCategoriesForbidden(false);
     setFreezes(null);
@@ -697,6 +697,39 @@ export function ZonePage({
     });
   }
 
+  // Category summaries omit lifecycle and generated status. Fetch existing document
+  // details with bounded concurrency before enabling migration selection.
+  useEffect(() => {
+    if (zone !== "documents" || !categories.length) return;
+    const controller = new AbortController();
+    const rows = categories.flatMap((category) => category.documents);
+    let next = 0;
+    async function load() {
+      while (next < rows.length && !controller.signal.aborted) {
+        const row = rows[next++];
+        const params = new URLSearchParams({ doc_id: row.ref, project });
+        try {
+          const response = await fetch(`/api/v1/document?${params}`, {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          });
+          if (!response.ok) throw new Error("document state unavailable");
+          const detail = (await response.json()) as Document;
+          if (!controller.signal.aborted)
+            setDocumentStates((previous) => ({
+              ...previous,
+              [row.ref]: detail,
+            }));
+        } catch {
+          if (!controller.signal.aborted)
+            setDocumentStates((previous) => ({ ...previous, [row.ref]: null }));
+        }
+      }
+    }
+    for (let i = 0; i < Math.min(6, rows.length); i++) void load();
+    return () => controller.abort();
+  }, [categories, project, token, zone]);
+
   const filteredCategories = useMemo(() => {
     const needle = search.trim().toLowerCase();
     if (!needle) return categories;
@@ -718,13 +751,6 @@ export function ZonePage({
           hint={zone === "model" ? t.zoneModelHint : t.zoneDatasourceHint}
         />
         <Alert type="warning" title={t.zoneDocumentProjectUnavailable} />
-        <InspectorPanel
-          token={token}
-          messages={t}
-          selection={null}
-          project={project}
-          onNavigate={navigate}
-        />
       </div>
     );
   }
@@ -991,8 +1017,7 @@ export function ZonePage({
                     0,
                   )
         }
-      />
-      <div className="zone-toolbar">
+      >
         <ProjectSelector
           token={token}
           value={project}
@@ -1004,18 +1029,11 @@ export function ZonePage({
           messages={t}
           includeMemberProjects
         />
-        <Input
-          allowClear
-          aria-label={t.searchKnowledge}
-          data-zone-search="true"
-          placeholder={t.searchKnowledge}
-          value={search}
-          onChange={(event) => setSearch(event.target.value)}
-        />
-      </div>
-
+      </ZoneHeader>
       <div className="zone-workspace">
-        <div className="zone-main">
+        <div
+          className={`zone-main${zone === "documents" ? " zone-documents" : ""}`}
+        >
           {zone === "model" && section === "tables" && (
             <>
               <div className="zone-l0a-actions">
@@ -1439,8 +1457,19 @@ export function ZonePage({
 
           {zone === "documents" && (
             <>
-              {canEditKnowledge && (
-                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <div className="documents-uploader">
+                <span>
+                  全部业务 md 文档（含已迁移），上传写入源目录 knowledge/
+                </span>
+                {canEditKnowledge && (
+                  <Button
+                    disabled={documentProject}
+                    onClick={() => setUploadOpen(true)}
+                  >
+                    新增分类
+                  </Button>
+                )}
+                {canEditKnowledge && (
                   <span
                     title={
                       documentProject
@@ -1449,14 +1478,15 @@ export function ZonePage({
                     }
                   >
                     <Button
+                      type="primary"
                       disabled={documentProject}
                       onClick={() => setUploadOpen(true)}
                     >
                       上传文档
                     </Button>
                   </span>
-                </div>
-              )}
+                )}
+              </div>
               {uploadOpen && (
                 <UploadDialog
                   projectId={project}
@@ -1475,384 +1505,402 @@ export function ZonePage({
                   }}
                 />
               )}
-              {categoriesFailed && listState("first-error")}
-              {categoriesForbidden && listState("forbidden")}
-              {categoriesLoading && listState("loading")}
-              {!categoriesLoading &&
-                !categoriesFailed &&
-                !categoriesForbidden &&
-                filteredCategories.length === 0 &&
-                listState("empty")}
-              <ul
-                className="zone-category-list"
-                role="listbox"
-                aria-label={t.navigationDocuments}
-              >
-                {filteredCategories.map((category) => {
-                  const freeze = freezesForCategory(freezes ?? [], category);
-                  return (
-                    <li key={category.ref}>
-                      <button
-                        type="button"
-                        role="option"
-                        aria-selected={selectedCategory?.ref === category.ref}
-                        className="zone-option zone-category"
-                        onKeyDown={(event) => focusAdjacentOption(event)}
-                        onClick={() => selectCategory(category)}
-                      >
-                        <span>{category.name}</span>
-                        <span className="muted">
-                          {category.documents.length} · {category.description}
-                        </span>
-                        {freeze?.write_locked && (
-                          <Tag color="orange">{t.migrationFrozen}</Tag>
-                        )}
-                        {category.documents.some(
-                          (row) => row.coexistence?.divergent === true,
-                        ) && <Tag color="orange">{t.documentDivergence}</Tag>}
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-              {selectedCategory && (
-                <section
-                  className="zone-detail"
-                  aria-label={selectedCategory.name}
-                >
-                  <h2>{selectedCategory.name}</h2>
-                  {!documentProject &&
-                    selectedCategory.documents.some(
-                      (row) => documentMigrationState(row) === "pending",
-                    ) &&
-                    (() => {
-                      const refs = selectedCategory.documents
+              <div className="documents-grid">
+                <div className="documents-tree">
+                  <Input
+                    allowClear
+                    aria-label={t.searchKnowledge}
+                    data-zone-search="true"
+                    placeholder="搜索文档"
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                  />
+                  {categoriesFailed && listState("first-error")}
+                  {categoriesForbidden && listState("forbidden")}
+                  {categoriesLoading && listState("loading")}
+                  {!categoriesLoading &&
+                    !categoriesFailed &&
+                    !categoriesForbidden &&
+                    filteredCategories.length === 0 &&
+                    listState("empty")}
+                  <ul
+                    className="zone-category-list"
+                    role="listbox"
+                    aria-label={t.navigationDocuments}
+                  >
+                    {filteredCategories.map((category) => {
+                      const refs = category.documents
                         .filter(
-                          (row) => documentMigrationState(row) === "pending",
+                          (row) =>
+                            documentStates[row.ref] &&
+                            !documentStates[row.ref]?.generated &&
+                            documentMigrationState(documentStates[row.ref]!) ===
+                              "pending",
                         )
                         .map((row) => row.ref);
+                      const needle = search.trim().toLowerCase();
+                      const categoryMatches =
+                        category.name.toLowerCase().includes(needle) ||
+                        category.ref.toLowerCase().includes(needle);
                       return (
-                        <label>
-                          <input
-                            type="checkbox"
-                            aria-label={`全选 ${selectedCategory.name}`}
-                            checked={refs.every((ref) =>
-                              migrationRefs.includes(ref),
-                            )}
-                            disabled={migrationBusy}
-                            onChange={(event) =>
-                              setMigrationRefs((previous) =>
-                                event.target.checked
-                                  ? Array.from(new Set([...previous, ...refs]))
-                                  : previous.filter(
-                                      (ref) => !refs.includes(ref),
-                                    ),
-                              )
-                            }
-                          />
-                          全选本分类
-                        </label>
-                      );
-                    })()}
-                  {selectedCategory.documents.map((row) => (
-                    <Fragment key={row.ref}>
-                      {!documentProject &&
-                        documentMigrationState(row) === "pending" && (
-                          <input
-                            type="checkbox"
-                            aria-label={`选择 ${row.path}`}
-                            checked={migrationRefs.includes(row.ref)}
-                            disabled={migrationBusy}
-                            onChange={(event) =>
-                              setMigrationRefs((previous) =>
-                                event.target.checked
-                                  ? [...previous, row.ref]
-                                  : previous.filter((ref) => ref !== row.ref),
-                              )
-                            }
-                          />
-                        )}
-                      <button
-                        type="button"
-                        className="zone-document-link"
-                        onClick={() => {
-                          const parsed = parseRef(row.ref);
-                          void openDocument(
-                            parsed?.id ?? row.path,
-                            parsed?.rev,
-                          );
-                        }}
-                      >
-                        {row.path}
-                        {row.coexistence?.divergent === true && (
-                          <Tag color="orange">{t.documentDivergence}</Tag>
-                        )}
-                      </button>
-                      <DocumentMigrationTag document={row} messages={t} />
-                    </Fragment>
-                  ))}
-                  {(() => {
-                    const freeze = freezesForCategory(
-                      freezes ?? [],
-                      selectedCategory,
-                    );
-                    return freeze?.write_locked ? (
-                      <p className="zone-frozen-reason">
-                        {markdownWriteLockMessage(
-                          {
-                            code: `category_${freeze.state}`,
-                            source_commit: freeze.source_commit,
-                          },
-                          t,
-                        )}
-                      </p>
-                    ) : null;
-                  })()}
-                </section>
-              )}
-              {migrationRefs.length > 0 && (
-                <div
-                  style={{
-                    position: "sticky",
-                    bottom: 0,
-                    background: "white",
-                    padding: 12,
-                    zIndex: 1,
-                  }}
-                >
-                  <span>已选 {migrationRefs.length} 篇 · </span>
-                  <Button
-                    type="primary"
-                    disabled={migrationBusy}
-                    onClick={() => setMigrationConfirm(true)}
-                  >
-                    迁移到语义层
-                  </Button>{" "}
-                  <Button onClick={() => setMigrationRefs([])}>取消选择</Button>
-                </div>
-              )}
-              <Modal
-                title="迁移到语义层"
-                open={migrationConfirm}
-                onOk={() => void startMigration()}
-                onCancel={() => setMigrationConfirm(false)}
-                okText="确认迁移"
-                cancelText="取消"
-              >
-                <p>引用闭包会自动包含，结果生成提案需审核后生效。</p>
-              </Modal>
-              {migrationError && <Alert type="error" title={migrationError} />}
-              {migrationSkipped.length > 0 && (
-                <Alert
-                  type="warning"
-                  title="跳过的文档"
-                  description={
-                    <ul>
-                      {migrationSkipped.map((item, index) => (
-                        <li key={index}>
-                          {typeof item === "string"
-                            ? `${item}：不符合迁移条件（已迁移、生成文档或分类不可用）`
-                            : JSON.stringify(item)}
-                        </li>
-                      ))}
-                    </ul>
-                  }
-                />
-              )}
-              {migrationTask && (
-                <p role="status">
-                  迁移状态：{migrationTask.status} ·{" "}
-                  {migrationTask.progress.processed}/
-                  {migrationTask.progress.total}
-                  {migrationTask.truncated ? " · 结果已截断" : ""}
-                  {migrationTask.snapshot_id
-                    ? ` · 快照 ${migrationTask.snapshot_id}`
-                    : ""}
-                </p>
-              )}
-              {migrationBusy && !migrationTask && (
-                <p role="status">正在提交迁移任务…</p>
-              )}
-              {documentLoading && <p className="muted">{t.listLoading}</p>}
-              {documentError && (
-                <Alert
-                  type="error"
-                  title={t.listFirstPageFailed}
-                  action={
-                    <Button
-                      size="small"
-                      onClick={() => {
-                        const target = documentTarget.current;
-                        if (target) void openDocument(target.path, target.rev);
-                      }}
-                    >
-                      {t.listRetry}
-                    </Button>
-                  }
-                />
-              )}
-              {document && (
-                <article className="zone-detail zone-document">
-                  <header className="zone-document-head">
-                    <h2>{document.path}</h2>
-                    <DocumentMigrationTag document={document} messages={t} />
-                    {document.generated && <Tag>{t.generatedReadOnly}</Tag>}
-                    {document.state?.lifecycle === "retired" && (
-                      <Tag>{t.documentRetired}</Tag>
-                    )}
-                  </header>
-                  {document.coexistence && (
-                    <>
-                      {document.coexistence.divergent !== false && (
-                        <Alert
-                          type="warning"
-                          title={
-                            document.coexistence.divergent
-                              ? t.documentDivergence
-                              : t.documentComparisonUnavailable
-                          }
-                        />
-                      )}
-                      <ul>
-                        {document.coexistence.entries.map((ref) => {
-                          const href = hrefFor(ref, { project });
-                          return (
-                            href && (
-                              <li key={ref}>
-                                <a href={href}>{ref}</a>
-                              </li>
+                        <li key={category.ref}>
+                          <div className="documents-category">
+                            <input
+                              type="checkbox"
+                              aria-label={`全选 ${category.name}`}
+                              disabled={
+                                documentProject ||
+                                migrationBusy ||
+                                refs.length === 0
+                              }
+                              checked={
+                                refs.length > 0 &&
+                                refs.every((ref) => migrationRefs.includes(ref))
+                              }
+                              onChange={(event) =>
+                                setMigrationRefs((previous) =>
+                                  event.target.checked
+                                    ? Array.from(
+                                        new Set([...previous, ...refs]),
+                                      )
+                                    : previous.filter(
+                                        (ref) => !refs.includes(ref),
+                                      ),
+                                )
+                              }
+                            />
+                            <button
+                              type="button"
+                              role="option"
+                              aria-selected={
+                                selectedCategory?.ref === category.ref
+                              }
+                              onKeyDown={focusAdjacentOption}
+                              onClick={() => selectCategory(category)}
+                            >
+                              {category.name}{" "}
+                              <span className="muted">
+                                {category.documents.length} 篇
+                              </span>
+                            </button>
+                          </div>
+                          {category.documents
+                            .filter(
+                              (row) =>
+                                !needle ||
+                                categoryMatches ||
+                                row.path.toLowerCase().includes(needle),
                             )
-                          );
-                        })}
-                      </ul>
-                    </>
-                  )}
-                  {!selection?.rev &&
-                    document.state?.lifecycle !== "retired" &&
-                    (() => {
-                      const category = categories.find(
-                        (row) =>
-                          row.name === document.category ||
-                          categoryKey(row) === document.category,
+                            .map((row) => (
+                              <div className="documents-row" key={row.ref}>
+                                <input
+                                  type="checkbox"
+                                  aria-label={`选择 ${row.path}`}
+                                  checked={migrationRefs.includes(row.ref)}
+                                  disabled={
+                                    documentProject ||
+                                    migrationBusy ||
+                                    !documentStates[row.ref] ||
+                                    documentStates[row.ref]?.generated ||
+                                    documentMigrationState(
+                                      documentStates[row.ref]!,
+                                    ) !== "pending"
+                                  }
+                                  onChange={(event) =>
+                                    setMigrationRefs((previous) =>
+                                      event.target.checked
+                                        ? [...previous, row.ref]
+                                        : previous.filter(
+                                            (ref) => ref !== row.ref,
+                                          ),
+                                    )
+                                  }
+                                />
+                                <button
+                                  type="button"
+                                  className="zone-document-link"
+                                  onClick={() => {
+                                    const parsed = parseRef(row.ref);
+                                    void openDocument(
+                                      parsed?.id ?? row.path,
+                                      parsed?.rev,
+                                    );
+                                  }}
+                                >
+                                  {row.path}
+                                  {row.coexistence?.divergent === true && (
+                                    <Tag color="orange">
+                                      {t.documentDivergence}
+                                    </Tag>
+                                  )}
+                                </button>
+                                <DocumentMigrationTag
+                                  document={row}
+                                  messages={t}
+                                />
+                              </div>
+                            ))}
+                        </li>
                       );
-                      const categoryId = parseRef(document.ref)?.id.split(
-                        "/",
-                      )[0];
-                      const freeze = category
-                        ? freezesForCategory(freezes ?? [], category)
-                        : freezes?.find(
-                            (row) =>
-                              row.category === document.category ||
-                              row.category === categoryId,
-                          );
-                      return freeze?.write_locked ? (
-                        <>
-                          <p className="zone-frozen-reason">
-                            {markdownWriteLockMessage(
-                              {
-                                code: `category_${freeze.state}`,
-                                source_commit: freeze.source_commit,
-                              },
-                              t,
-                            )}
-                          </p>
-                          <Button disabled title={t.frozenEntryDisabled}>
-                            {t.proposeCorrection}
-                          </Button>
-                        </>
-                      ) : document.coexistence ? (
-                        <>
-                          {document.coexistence.entries.length > 0 && (
-                            <p>{t.structuredDocumentReadOnly}</p>
-                          )}
-                          <Button
-                            disabled
-                            title={
-                              document.coexistence.entries.length > 0
-                                ? t.structuredDocumentReadOnly
-                                : t.documentComparisonUnavailable
-                            }
-                          >
-                            {t.proposeCorrection}
-                          </Button>
-                        </>
-                      ) : (
-                        <>
-                          {freezes === null && (
-                            <p className="muted">{t.freezeStatusUnavailable}</p>
-                          )}
-                          <Button
-                            disabled={freezes === null}
-                            onClick={() =>
-                              setCorrectionTarget({
-                                target:
-                                  document.ref || `document:${document.path}`,
-                                label: document.path,
-                                sourceGenerated: document.generated,
-                                category: "caliber",
-                              })
-                            }
-                          >
-                            {t.proposeCorrection}
-                          </Button>
-                        </>
-                      );
-                    })()}
-                  {selection?.rev && (
+                    })}
+                  </ul>
+                  <div className="documents-migrate">
+                    <span>已选 {migrationRefs.length} 篇</span>
                     <Button
-                      onClick={() => {
-                        const target = documentTarget.current;
-                        if (target) {
-                          const current = hrefFor(`document:${target.path}`, {
-                            project,
-                          });
-                          if (current) navigate(current);
-                        }
-                      }}
+                      type="primary"
+                      disabled={migrationBusy || migrationRefs.length === 0}
+                      onClick={() => setMigrationConfirm(true)}
                     >
-                      {t.documentCurrentRevision}
+                      迁移到本体语义
                     </Button>
+                    <small>基于数据源已冻结快照；结果出现在本体语义区</small>
+                  </div>
+                </div>
+                <div className="documents-reading">
+                  {selectedCategory && <h2>{selectedCategory.name}</h2>}
+                  <Modal
+                    title="迁移到语义层"
+                    open={migrationConfirm}
+                    onOk={() => void startMigration()}
+                    onCancel={() => setMigrationConfirm(false)}
+                    okText="确认迁移"
+                    cancelText="取消"
+                  >
+                    <p>引用闭包会自动包含，结果生成提案需审核后生效。</p>
+                  </Modal>
+                  {migrationError && (
+                    <Alert type="error" title={migrationError} />
                   )}
-                  {!selection?.rev &&
-                    parseRef(document.knowledge_ref ?? "")?.rev && (
-                      <Button
-                        onClick={() => {
-                          const revision = parseRef(
-                            document.knowledge_ref ?? "",
-                          )?.rev;
-                          const target = documentTarget.current;
-                          if (target && revision) {
-                            const href = hrefFor(`document:${target.path}`, {
-                              project,
-                              rev: revision,
-                            });
-                            if (href) navigate(href);
-                          }
-                        }}
-                      >
-                        {t.documentRestoreRevision}
-                      </Button>
-                    )}
-                  {document.content_sha256 && (
-                    <p className="muted">
-                      <code>{document.content_sha256}</code>
+                  {migrationSkipped.length > 0 && (
+                    <Alert
+                      type="warning"
+                      title="跳过的文档"
+                      description={
+                        <ul>
+                          {migrationSkipped.map((item, index) => (
+                            <li key={index}>
+                              {typeof item === "string"
+                                ? `${item}：不符合迁移条件（已迁移、生成文档或分类不可用）`
+                                : JSON.stringify(item)}
+                            </li>
+                          ))}
+                        </ul>
+                      }
+                    />
+                  )}
+                  {migrationTask && (
+                    <p role="status">
+                      迁移状态：{migrationTask.status} ·{" "}
+                      {migrationTask.progress.processed}/
+                      {migrationTask.progress.total}
+                      {migrationTask.truncated ? " · 结果已截断" : ""}
+                      {migrationTask.snapshot_id
+                        ? ` · 快照 ${migrationTask.snapshot_id}`
+                        : ""}
                     </p>
                   )}
-                  <div className="doc-content">
-                    <Markdown text={document.content} messages={t} />
-                  </div>
-                </article>
-              )}
+                  {migrationBusy && !migrationTask && (
+                    <p role="status">正在提交迁移任务…</p>
+                  )}
+                  {documentLoading && <p className="muted">{t.listLoading}</p>}
+                  {documentError && (
+                    <Alert
+                      type="error"
+                      title={t.listFirstPageFailed}
+                      action={
+                        <Button
+                          size="small"
+                          onClick={() => {
+                            const target = documentTarget.current;
+                            if (target)
+                              void openDocument(target.path, target.rev);
+                          }}
+                        >
+                          {t.listRetry}
+                        </Button>
+                      }
+                    />
+                  )}
+                  {document && (
+                    <article className="zone-detail zone-document">
+                      <header className="zone-document-head">
+                        <h2>{document.path}</h2>
+                        <DocumentMigrationTag
+                          document={document}
+                          messages={t}
+                        />
+                        {documentMigrationState(document) === "migrated" && (
+                          <a
+                            href="/model"
+                            onClick={(event) => {
+                              event.preventDefault();
+                              navigate("/model");
+                            }}
+                          >
+                            在本体语义中查看 ›
+                          </a>
+                        )}
+                        {document.generated && <Tag>{t.generatedReadOnly}</Tag>}
+                        {document.state?.lifecycle === "retired" && (
+                          <Tag>{t.documentRetired}</Tag>
+                        )}
+                      </header>
+                      {document.coexistence && (
+                        <>
+                          {document.coexistence.divergent !== false && (
+                            <Alert
+                              type="warning"
+                              title={
+                                document.coexistence.divergent
+                                  ? t.documentDivergence
+                                  : t.documentComparisonUnavailable
+                              }
+                            />
+                          )}
+                          <ul>
+                            {document.coexistence.entries.map((ref) => {
+                              const href = hrefFor(ref, { project });
+                              return (
+                                href && (
+                                  <li key={ref}>
+                                    <a href={href}>{ref}</a>
+                                  </li>
+                                )
+                              );
+                            })}
+                          </ul>
+                        </>
+                      )}
+                      {!selection?.rev &&
+                        document.state?.lifecycle !== "retired" &&
+                        (() => {
+                          const category = categories.find(
+                            (row) =>
+                              row.name === document.category ||
+                              categoryKey(row) === document.category,
+                          );
+                          const categoryId = parseRef(document.ref)?.id.split(
+                            "/",
+                          )[0];
+                          const freeze = category
+                            ? freezesForCategory(freezes ?? [], category)
+                            : freezes?.find(
+                                (row) =>
+                                  row.category === document.category ||
+                                  row.category === categoryId,
+                              );
+                          return freeze?.write_locked ? (
+                            <>
+                              <p className="zone-frozen-reason">
+                                {markdownWriteLockMessage(
+                                  {
+                                    code: `category_${freeze.state}`,
+                                    source_commit: freeze.source_commit,
+                                  },
+                                  t,
+                                )}
+                              </p>
+                              <Button disabled title={t.frozenEntryDisabled}>
+                                {t.proposeCorrection}
+                              </Button>
+                            </>
+                          ) : document.coexistence ? (
+                            <>
+                              {document.coexistence.entries.length > 0 && (
+                                <p>{t.structuredDocumentReadOnly}</p>
+                              )}
+                              <Button
+                                disabled
+                                title={
+                                  document.coexistence.entries.length > 0
+                                    ? t.structuredDocumentReadOnly
+                                    : t.documentComparisonUnavailable
+                                }
+                              >
+                                {t.proposeCorrection}
+                              </Button>
+                            </>
+                          ) : (
+                            <>
+                              {freezes === null && (
+                                <p className="muted">
+                                  {t.freezeStatusUnavailable}
+                                </p>
+                              )}
+                              <Button
+                                disabled={freezes === null}
+                                onClick={() =>
+                                  setCorrectionTarget({
+                                    target:
+                                      document.ref ||
+                                      `document:${document.path}`,
+                                    label: document.path,
+                                    sourceGenerated: document.generated,
+                                    category: "caliber",
+                                  })
+                                }
+                              >
+                                {t.proposeCorrection}
+                              </Button>
+                            </>
+                          );
+                        })()}
+                      {selection?.rev && (
+                        <Button
+                          onClick={() => {
+                            const target = documentTarget.current;
+                            if (target) {
+                              const current = hrefFor(
+                                `document:${target.path}`,
+                                {
+                                  project,
+                                },
+                              );
+                              if (current) navigate(current);
+                            }
+                          }}
+                        >
+                          {t.documentCurrentRevision}
+                        </Button>
+                      )}
+                      {!selection?.rev &&
+                        parseRef(document.knowledge_ref ?? "")?.rev && (
+                          <Button
+                            onClick={() => {
+                              const revision = parseRef(
+                                document.knowledge_ref ?? "",
+                              )?.rev;
+                              const target = documentTarget.current;
+                              if (target && revision) {
+                                const href = hrefFor(
+                                  `document:${target.path}`,
+                                  {
+                                    project,
+                                    rev: revision,
+                                  },
+                                );
+                                if (href) navigate(href);
+                              }
+                            }}
+                          >
+                            {t.documentRestoreRevision}
+                          </Button>
+                        )}
+                      {document.content_sha256 && (
+                        <p className="muted">
+                          <code>{document.content_sha256}</code>
+                        </p>
+                      )}
+                      <div className="doc-content">
+                        <Markdown text={document.content} messages={t} />
+                      </div>
+                    </article>
+                  )}
+                </div>
+              </div>
             </>
           )}
         </div>
-        <InspectorPanel
-          token={token}
-          messages={t}
-          selection={selection}
-          project={project}
-          onNavigate={navigate}
-        />
       </div>
       {!(zone === "model" && section === "tables") && (
         <CorrectionDraftDrawer
