@@ -1,6 +1,12 @@
 // @vitest-environment jsdom
 import { createElement, type ReactElement } from "react";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { getMessages } from "../i18n";
 import { hrefFor } from "../refs";
@@ -42,7 +48,7 @@ const tableRow = {
   name: "orders",
   comment: "交易订单",
   ref: "table:shop.orders",
-  field_count: 1,
+  field_count: 2,
   document_count: 0,
   has_partition: true,
   documents: [],
@@ -52,6 +58,32 @@ const tableRow = {
       type: "string",
       comment: "日期分区",
       partition: true,
+      provenance: {
+        attributes: {
+          name: {
+            origin: "dtb",
+            layer: "L0a",
+            verified: true,
+          },
+          type: {
+            origin: "dtb",
+            layer: "L0a",
+            verified: true,
+          },
+          comment: {
+            origin: "human",
+            layer: "L1",
+            verified: true,
+            evidence_refs: ["doc:metrics/sales.md#L3-L5"],
+          },
+        },
+      },
+    },
+    {
+      name: "amount",
+      type: "decimal(18,2)",
+      comment: "金额",
+      partition: false,
     },
   ],
 };
@@ -214,4 +246,56 @@ test("effective page opens a direct table ref inline without navigating", async 
   );
   expect(await screen.findByText("日期分区")).toBeTruthy();
   expect(navigate).not.toHaveBeenCalled();
+});
+
+test("effective field rows show provenance ticks, evidence and an unknown fallback", async () => {
+  captured.renderReal = true;
+  stubTableFetch();
+
+  const { container } = render(
+    <EffectivePage
+      token="token"
+      messages={messages}
+      project="default"
+      generation="gen-1"
+      onNavigate={() => {}}
+    />,
+  );
+
+  const dtButton = await screen.findByRole("button", { name: "dt" });
+  const dtRow = dtButton.closest("tr");
+  expect(dtRow).not.toBeNull();
+  const ticks = Array.from(
+    dtRow?.querySelectorAll<HTMLElement>(".sda-provenance__tick") ?? [],
+  ).map((tick) => tick.getAttribute("data-filled"));
+  expect(ticks).toEqual(["true", "true", "false"]);
+
+  const trigger = dtRow?.querySelector<HTMLElement>(".sda-provenance__trigger");
+  expect(trigger).not.toBeNull();
+  fireEvent.click(trigger as HTMLElement);
+  expect(
+    within(dtRow as HTMLElement).getByRole("region", {
+      name: messages.inspectorEvidence,
+    }).textContent,
+  ).toContain("doc:metrics/sales.md#L3-L5");
+
+  const amountRow = screen.getByText("金额").closest("tr");
+  expect(amountRow?.querySelector(".field-source")?.textContent).toBe(
+    "来源未知",
+  );
+  expect(amountRow?.querySelector(".sda-provenance")).toBeNull();
+
+  const table = container.querySelector(".knowledge-table-scroll table");
+  const headers = Array.from(table?.querySelectorAll("thead th") ?? []).map(
+    (header) => header.textContent?.trim(),
+  );
+  expect(headers).toEqual([
+    messages.field,
+    messages.dataType,
+    messages.comment,
+    messages.dimStatus,
+    messages.partition,
+    "来源",
+    messages.actions,
+  ]);
 });
