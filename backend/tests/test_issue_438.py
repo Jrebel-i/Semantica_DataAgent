@@ -3,7 +3,6 @@
 import math
 
 import pytest
-
 from semantica_dataagent import knowledge, table_api
 
 SALES = {"ref": "concept:sales__orders", "name": "销售订单", "synonyms": ["订单"]}
@@ -28,6 +27,8 @@ class Stores:
 
     def execute_query(self, query, params):
         self.queries.append((query, params))
+        if "RELATES_TO" in query:
+            return {"success": True, "records": []}
         if "db.index.fulltext.queryNodes" not in query:
             return {"success": True, "records": self.neighbors}
 
@@ -97,12 +98,9 @@ class Stores:
 
 
 @pytest.fixture
-def stores(monkeypatch):
+def stores(monkeypatch, register_readable_generation):
+    register_readable_generation("g")
     stores = Stores()
-    monkeypatch.setattr(knowledge, "settings", lambda: {"knowledge_generation": "g"})
-    monkeypatch.setattr(
-        knowledge.project_context, "generation_is_readable", lambda *_: True
-    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: stores)
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: stores)
     monkeypatch.setattr(knowledge, "embedding_embed", lambda *_: [[1.0, 0.0]])

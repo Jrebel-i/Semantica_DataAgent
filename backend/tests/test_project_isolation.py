@@ -121,13 +121,12 @@ def test_only_system_admins_can_create_or_see_other_projects(client):
         f"/api/v1/generations?project={project['id']}",
     ):
         assert c.get(path, headers=user_headers).status_code == 404, path
-    assert (
-        c.get(
-            f"/api/v1/search?query=x&project={project['id']}",
-            headers=headers(admin_token),
-        ).status_code
-        == 200
+    response = c.get(
+        f"/api/v1/search?query=x&project={project['id']}",
+        headers=headers(admin_token),
     )
+    assert response.status_code == 503, response.text
+    assert response.json()["code"] == "no_readable_generation"
     assert (
         c.get(
             "/api/v1/search?query=x&project=missing",
@@ -157,15 +156,15 @@ def test_only_system_admins_can_create_or_see_other_projects(client):
         assert response.status_code == 404, (path, response.text)
 
 
-def test_new_project_search_is_empty_before_any_build(client):
+def test_new_project_search_is_unavailable_before_any_build(client):
     c, token, _ = client
     project = create_project(c, token, "Empty Docs").json()
     response = c.get(
         f"/api/v1/search?query=anything&project={project['id']}",
         headers=headers(token),
     )
-    assert response.status_code == 200, response.text
-    assert response.json() == []
+    assert response.status_code == 503, response.text
+    assert response.json()["code"] == "no_readable_generation"
 
 
 def test_project_settings_overlay_keeps_default_values(client):

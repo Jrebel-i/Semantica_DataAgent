@@ -23,6 +23,10 @@ BUILD_QUEUE_NAMES = {"enqueue_build", "add_queued_build"}
 
 # Exact literals that contain the storage prefix but never name storage.
 ALLOWED_PREFIX_LITERALS = {
+    # Session cookie, session token and personal service-account token.
+    ("auth_api.py", "sda_session"),
+    ("auth_api.py", "sda_sess_"),
+    ("auth_api.py", "sda_sa_"),
     # sqlglot-only synthetic catalog; see task_stage._UNQUALIFIED_CATALOG_PREFIX.
     ("task_stage.py", "__sda_unqualified__"),
     # Dropped during the one-time constraint rename; never created under this name.
@@ -119,6 +123,12 @@ def test_guard_allows_only_the_known_non_storage_literals(tmp_path: Path):
     )
     assert _violations(allowed, 'prefix = "sda_reconciliation_backfill_key"\n')
     assert _violations(tmp_path / "other.py", 'prefix = "__sda_unqualified__"\n')
+
+    auth = tmp_path / "auth_api.py"
+    for literal in ("sda_session", "sda_sess_", "sda_sa_"):
+        assert not _violations(auth, f"prefix = {literal!r}")
+        assert _violations(auth, f"prefix = {literal + 'knowledge'!r}")
+        assert _violations(tmp_path / "other.py", f"prefix = {literal!r}")
 
 
 @pytest.mark.parametrize(
