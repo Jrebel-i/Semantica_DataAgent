@@ -23,3 +23,10 @@ def test_associate_catalog_matches_table_and_field_names(monkeypatch):
     ])
     result = document_migration.associate_catalog([{"content": "customer_id"}], "p")
     assert [x["name"] for x in result] == ["orders"]
+
+
+def test_candidate_selection_never_uses_pointer():
+    import pytest
+    with pytest.raises(ValueError, match="candidate"):
+        document_migration.select_candidate("active", ["active"])
+    assert document_migration.select_candidate("active", ["active", "candidate"]) == "candidate"

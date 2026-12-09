@@ -21,7 +21,8 @@ def execute_task(task_id):
     with sessions().begin() as db:
         task = db.get(DiscoveryRun, task_id)
         if task is not None:
-            task.status = "completed"
+            task.status = "failed"
+            task.error = "Document migration execution is not available: candidate-generation write isolation has not been established"
             task.finished_at = datetime.now(UTC)
 
 
@@ -71,3 +72,10 @@ def associate_catalog(docs, project_id):
     tokens = knowledge_synthesizer._tokens("\n".join(d.get("content", "") for d in docs))
     tables = knowledge.describe(summary=False, project_id=project_id)
     return [table for table in tables if str(table.get("name", "")).lower() in tokens or any(str(field.get("name", "")).lower() in tokens for field in table.get("fields", []))]
+
+
+def select_candidate(pointer, generations):
+    candidates = [generation for generation in generations if generation != pointer]
+    if len(candidates) != 1:
+        raise ValueError("Exactly one isolated candidate generation is required")
+    return candidates[0]
