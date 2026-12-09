@@ -171,15 +171,15 @@ test("工作台三栏壳层提供问答、三区、治理、项目和设置入�
   expect(container.querySelector(".workbench-topbar")).not.toBeNull();
 
   expect(screen.getByRole("link", { name: "对话" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "本体语义层" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "知识文档" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "本体语义" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "业务文档" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "数据源" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "合并视图" })).toBeNull();
   expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "项目" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "设置" })).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("link", { name: "本体语义层" }));
+  fireEvent.click(screen.getByRole("link", { name: "本体语义" }));
   const ontologyNav = await screen.findByRole("navigation", { name: "导航" });
   expect(
     within(ontologyNav)
@@ -338,11 +338,11 @@ test("窄屏下侧栏默认收起，顶部按钮打开覆盖式抽屉", async ()
   const sideNav = container.querySelector(".side-nav");
   expect(sideNav?.getAttribute("aria-hidden")).toBe("true");
   expect(sideNav?.className).not.toContain("expanded");
-  expect(screen.queryByRole("link", { name: "知识文档" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "业务文档" })).toBeNull();
 
   fireEvent.click(open);
 
-  expect(screen.getByRole("link", { name: "知识文档" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "业务文档" })).toBeTruthy();
   expect(container.querySelector(".sidebar-scrim")).not.toBeNull();
   expect(sideNav?.getAttribute("aria-hidden")).toBeNull();
   expect(sideNav?.className).toContain("expanded");
@@ -356,11 +356,11 @@ test("窄屏抽屉可点遮罩关闭，也可点页面入口关闭", async () =>
 
   fireEvent.click(await screen.findByRole("button", { name: "打开导航" }));
   fireEvent.click(screen.getByRole("button", { name: "关闭导航" }));
-  expect(screen.queryByRole("link", { name: "知识文档" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "业务文档" })).toBeNull();
 
   fireEvent.click(screen.getByRole("button", { name: "打开导航" }));
-  fireEvent.click(screen.getByRole("link", { name: "知识文档" }));
-  expect(screen.queryByRole("link", { name: "知识文档" })).toBeNull();
+  fireEvent.click(screen.getByRole("link", { name: "业务文档" }));
+  expect(screen.queryByRole("link", { name: "业务文档" })).toBeNull();
   expect(
     container.querySelector(".side-nav")?.getAttribute("aria-hidden"),
   ).toBe("true");
@@ -415,7 +415,7 @@ test("宽屏保持原有折叠状态与本地记忆", async () => {
   mockNarrowFetch();
   const { container } = render(<App />);
 
-  expect(await screen.findByRole("link", { name: "知识文档" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "业务文档" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "打开导航" })).toBeNull();
   expect(container.querySelector(".side-nav")?.className).toContain("expanded");
 
@@ -434,18 +434,18 @@ test("跨过断点拉宽窗口时抽屉自动关闭，恢复窄屏仍默认收�
   const { container } = render(<App />);
 
   fireEvent.click(await screen.findByRole("button", { name: "打开导航" }));
-  expect(screen.getByRole("link", { name: "知识文档" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "业务文档" })).toBeTruthy();
 
   act(() => viewport.setMatches(false));
 
   expect(screen.queryByRole("button", { name: "打开导航" })).toBeNull();
-  expect(screen.getByRole("link", { name: "知识文档" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "业务文档" })).toBeTruthy();
   expect(container.querySelector(".side-nav")?.className).toContain("expanded");
 
   act(() => viewport.setMatches(true));
 
   expect(screen.getByRole("button", { name: "打开导航" })).toBeTruthy();
-  expect(screen.queryByRole("link", { name: "知识文档" })).toBeNull();
+  expect(screen.queryByRole("link", { name: "业务文档" })).toBeNull();
 });
 
 test("项目管理员可通过侧栏进入治理构建、数据源与项目列表", async () => {
@@ -524,7 +524,7 @@ test("中屏(769-1024px)支持中栏收起与展开，顶部栏展示面包屑�
 
   expect(await screen.findByLabelText("当前项目")).toBeTruthy();
   expect(container.querySelector(".workbench-crumb")?.textContent).toContain(
-    "知识文档 / 文档分类",
+    "业务文档 / 文档分类",
   );
   expect(container.querySelector(".context-pane")?.className).toContain(
     "context-pane--collapsed",

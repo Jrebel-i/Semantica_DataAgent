@@ -238,7 +238,7 @@ test("browse ontology tables and view field details", async () => {
     }),
   );
   render(<App />);
-  fireEvent.click(await screen.findByRole("link", { name: "本体语义层" }));
+  fireEvent.click(await screen.findByRole("link", { name: "本体语义" }));
   fireEvent.click(await screen.findByRole("option", { name: /shop\.orders/ }));
   expect(await screen.findByText(/日期分区/)).toBeTruthy();
   expect(screen.getByText("string")).toBeTruthy();
@@ -1692,7 +1692,7 @@ test("C2 离开对话再返回时保留会话和新草稿，已消费的搜索�
 
   const draft = "把发运量按月汇总";
   fireEvent.change(screen.getByLabelText("问题"), { target: { value: draft } });
-  fireEvent.click(screen.getByRole("link", { name: "本体语义层" }));
+  fireEvent.click(screen.getByRole("link", { name: "本体语义" }));
   expect(await screen.findByRole("link", { name: "有效模型" })).toBeTruthy();
   expect(location.pathname).not.toMatch(/^\/chat/);
   act(() => window.history.back());
@@ -1971,8 +1971,8 @@ test("layer spine shows the three zones and the merged read-only view", async ()
     ]),
   );
   render(<App />);
-  expect(await screen.findByRole("link", { name: "本体语义层" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "知识文档" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "本体语义" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "业务文档" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "数据源" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "合并视图" })).toBeNull();
   expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
@@ -1994,19 +1994,19 @@ test("document projects disable ontology and datasource with a stated reason", a
     ]),
   );
   render(<App />);
-  const ontology = await screen.findByRole("link", { name: "本体语义层" });
+  const ontology = await screen.findByRole("link", { name: "本体语义" });
   await waitFor(() =>
     expect(ontology.getAttribute("aria-disabled")).toBe("true"),
   );
   expect(ontology.getAttribute("title")).toBe(
-    "当前是 document 型项目：数据源与本体语义层不可用。请切换到数仓型项目，或留在知识文档区。",
+    "当前是 document 型项目：数据源与本体语义不可用。请切换到数仓型项目，或留在业务文档区。",
   );
   expect(
     screen.getByRole("link", { name: "数据源" }).getAttribute("aria-disabled"),
   ).toBe("true");
   expect(
     screen
-      .getByRole("link", { name: "知识文档" })
+      .getByRole("link", { name: "业务文档" })
       .getAttribute("aria-disabled"),
   ).toBeNull();
 });
