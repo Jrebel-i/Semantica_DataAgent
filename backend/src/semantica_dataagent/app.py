@@ -1245,8 +1245,6 @@ def abandon_generation(
     requester: Annotated[Requester, Depends(current_requester)],
     body: AbandonGeneration | None = None,
 ):
-    from .corrections import discard_candidate_locks
-
     project_id = scope.project_id
     reason = body.reason if body else None
     with sessions().begin() as db:
@@ -1265,10 +1263,7 @@ def abandon_generation(
         state.abandoned_at = datetime.now(UTC)
         state.abandoned_by = requester.id
         state.abandon_reason = reason
-        build = project_context.successful_generation_build(db, row)
-        if build is not None and not build.go_live_settled:
-            discard_candidate_locks(db, build, requester.id)
-            upload_extraction.discard_candidate_jobs(db, build)
+        knowledge.discard_unpublished_generation(db, row, requester.id)
         record_project_audit(
             db,
             project_id=project_id,

@@ -22,6 +22,7 @@ from .db import (
     sessions,
 )
 from .project_context import ProjectContext, RetrievalMode
+from .storage_errors import StorageUnavailable
 
 KEY = "migration_category_state"
 CategoryState = Literal["pending", "adopted", "degraded"]
@@ -122,7 +123,12 @@ def eligible(
 
 
 def admitted_categories(
-    db: Session, project: ProjectContext, generation: str, *, admission_graph=None
+    db: Session,
+    project: ProjectContext,
+    generation: str,
+    *,
+    admission_graph=None,
+    require_known: bool = False,
 ) -> frozenset[str]:
     snapshot = db.scalar(
         select(MigrationManifest)
@@ -134,13 +140,17 @@ def admitted_categories(
     target = project_context.from_values(
         project_context.with_generation(project.values, generation), project.project_id
     )
-    return frozenset(
-        name
-        for name, detail in retrieval_gate.admission_detail(
-            db, snapshot, target, admission_graph=admission_graph
-        ).items()
-        if detail.admitted
+    details = retrieval_gate.admission_detail(
+        db, snapshot, target, admission_graph=admission_graph
     )
+    if require_known and any(
+        {"coverage_read_failed", "source_freeze_read_failed"}.intersection(
+            detail.blockers
+        )
+        for detail in details.values()
+    ):
+        raise StorageUnavailable("Could not determine admission for cleanup")
+    return frozenset(name for name, detail in details.items() if detail.admitted)
 
 
 def all_admitted(
@@ -150,12 +160,17 @@ def all_admitted(
     states: dict[str, dict[str, Any]],
     *,
     admitted: frozenset[str] | None = None,
+    require_known: bool = False,
 ) -> bool:
     adopted = {name for name, entry in states.items() if entry["state"] == "adopted"}
     if not adopted:
         return True
     if admitted is None:
-        admitted = admitted_categories(db, project, generation)
+        admitted = (
+            admitted_categories(db, project, generation, require_known=True)
+            if require_known
+            else admitted_categories(db, project, generation)
+        )
     return adopted <= admitted
 
 
