@@ -1,5 +1,5 @@
 import { ModelObjectDetail } from "./ModelObjectDetail";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Tag } from "antd";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
 import {
@@ -27,6 +27,7 @@ import { OntologyGraph } from "./OntologyGraph";
 import type { OntologyGraphNode } from "./ontologyGraphModel";
 import type { ModelSection } from "./routes";
 import { useTablePage } from "./useTablePage";
+import { documentMigrationState } from "./documentMigrationState";
 
 export type ZoneId = "model" | "documents" | "datasource";
 
@@ -86,6 +87,34 @@ function freezesForCategory(
     const frozenKey = row.category.toLowerCase();
     return frozenKey === key || frozenKey === category.name.toLowerCase();
   });
+}
+
+function DocumentMigrationTag({
+  document,
+  messages,
+}: {
+  document: Parameters<typeof documentMigrationState>[0];
+  messages: Messages;
+}) {
+  const state = documentMigrationState(document);
+  const labels = {
+    migrated: messages.documentMigrationMigrated,
+    pending: messages.documentMigrationPending,
+    retired: messages.documentMigrationRetired,
+  };
+  return (
+    <Tag
+      color={
+        state === "retired"
+          ? "warning"
+          : state === "migrated"
+            ? "success"
+            : undefined
+      }
+    >
+      {labels[state]}
+    </Tag>
+  );
 }
 
 function ZoneHeader({
@@ -1251,20 +1280,22 @@ export function ZonePage({
                 >
                   <h2>{selectedCategory.name}</h2>
                   {selectedCategory.documents.map((row) => (
-                    <button
-                      type="button"
-                      className="zone-document-link"
-                      key={row.ref}
-                      onClick={() => {
-                        const parsed = parseRef(row.ref);
-                        void openDocument(parsed?.id ?? row.path, parsed?.rev);
-                      }}
-                    >
-                      {row.path}
-                      {row.coexistence?.divergent === true && (
-                        <Tag color="orange">{t.documentDivergence}</Tag>
-                      )}
-                    </button>
+                    <Fragment key={row.ref}>
+                      <button
+                        type="button"
+                        className="zone-document-link"
+                        onClick={() => {
+                          const parsed = parseRef(row.ref);
+                          void openDocument(parsed?.id ?? row.path, parsed?.rev);
+                        }}
+                      >
+                        {row.path}
+                        {row.coexistence?.divergent === true && (
+                          <Tag color="orange">{t.documentDivergence}</Tag>
+                        )}
+                      </button>
+                      <DocumentMigrationTag document={row} messages={t} />
+                    </Fragment>
                   ))}
                   {(() => {
                     const freeze = freezesForCategory(
@@ -1307,6 +1338,7 @@ export function ZonePage({
                 <article className="zone-detail zone-document">
                   <header className="zone-document-head">
                     <h2>{document.path}</h2>
+                    <DocumentMigrationTag document={document} messages={t} />
                     {document.generated && <Tag>{t.generatedReadOnly}</Tag>}
                     {document.state?.lifecycle === "retired" && (
                       <Tag>{t.documentRetired}</Tag>
