@@ -10,6 +10,7 @@ import {
   within,
 } from "@testing-library/react";
 import { App } from "./App";
+import { getMessages } from "./i18n";
 import { clearTableDetailCache } from "./tableDetail";
 
 function conversationFixture(id: string, title: string, question: string) {
@@ -150,7 +151,11 @@ test("401 returns to login", async () => {
   render(<App />);
   expect(await screen.findByText("令牌无效")).toBeTruthy();
   await waitFor(() => expect(localStorage.getItem("token")).toBeNull());
-  expect(screen.getByRole("button", { name: /登\s*录/ })).toBeTruthy();
+  const zh = getMessages("zh");
+  expect(screen.getByLabelText(zh.adminPasswordLabel)).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: zh.adminLoginSubmit }),
+  ).toBeTruthy();
 });
 
 test("language selection persists", () => {
