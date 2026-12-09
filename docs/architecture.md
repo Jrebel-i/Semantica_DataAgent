@@ -2,7 +2,7 @@
 
 本文面向开发者和运维，讲清楚知识从进入系统到被召回的完整链路。不熟悉技术细节的读者请先看 [README](../README.md)。
 
-[整体架构](#整体架构) · [分层与模块](#分层与模块) · [部署拓扑](#部署拓扑) · [后台任务与故障恢复](#后台任务与故障恢复) · [代码结构](#代码结构) · [知识来源](#知识来源) · [存储](#存储) · [构建](#构建) · [召回](#召回) · [自动演化](#自动演化) · [扩展点](#扩展点)
+[整体架构](#整体架构) · [技术选型与理由](#技术选型与理由) · [分层与模块](#分层与模块) · [部署拓扑](#部署拓扑) · [后台任务与故障恢复](#后台任务与故障恢复) · [代码结构](#代码结构) · [知识来源](#知识来源) · [存储](#存储) · [构建](#构建) · [召回](#召回) · [自动演化](#自动演化) · [扩展点](#扩展点)
 
 ## 整体架构
 
@@ -63,6 +63,21 @@ flowchart LR
 | 应用数据 | SQLite（WAL） | 项目、用户、会话、提案、构建、代指针、审计等状态 |
 
 知识按**项目**隔离，项目之间互不可见、互不检索。**数仓型项目**支持表、字段、血缘、维度值、SQL 校验与取数；**文档型项目**只做文档检索、阅读和澄清。
+
+## 技术选型与理由
+
+| 决定 | 选择 | 理由 | 放弃的方案 | 记录 |
+| --- | --- | --- | --- | --- |
+| 知识正本放哪里 | 每个项目一个独立的 Git 仓库 | 天然具备版本、作者、Diff 与回滚；修正覆盖层与拉取产物分目录存放，不会被下一次拉取覆盖；检索存储可以完全重建 | 把修正存在应用数据库表里（无法统一回滚、不自包含） | [ADR-0004](adr/0004-corrections-via-approved-proposals.md)、[ADR-0009](adr/0009-git-backed-semantic-overrides-and-correction-policy.md) |
+| 检索存储 | Neo4j（结构、关系、全文）+ Milvus（向量），两者只用 ID 对应 | 图谱适合表、字段、血缘、概念映射的遍历；向量库负责语义召回。不做跨库事务，任一侧失败则整次构建失败、下次重跑 | Neo4j + Fuseki + Milvus 三库并做跨库原子发布（维护与延迟负担重） | [ADR-0002](adr/0002-neo4j-plus-milvus-without-cross-store-release.md) |
+| 构建不停服与回滚 | 知识代 + 单一服务指针 | Neo4j Community 只有一个库，用代标记隔离；Milvus 每代一个集合；切代和回滚只改指针。增量构建也写完整新代，避免原地修改失败后停在半更新状态 | 带 CAS 的多存储版本发布；增量原地先删后写 | [ADR-0003](adr/0003-knowledge-generations.md)、[ADR-0012](adr/0012-pluggable-pullers-and-entity-incremental-build.md) |
+| 应用数据库 | SQLite（WAL）+ Alembic | 单副本部署、无需额外数据库服务；并发写入用 `BEGIN IMMEDIATE` 事务保证状态机与认领的原子性；升级前自动备份 | — | [开发规范](code-standards.md) |
+| 知识接口 | 在 FastAPI 上自建 Streamable HTTP MCP | Semantica 自带的 MCP 只走 stdio、没有鉴权、连不上 Neo4j 和 Milvus，也没有表结构、SQL 校验等工具。Semantica 只作为库使用；在线 Agent 和外部客户端连同一个 MCP | 直接使用 semantica-mcp | [ADR-0001](adr/0001-own-mcp-server-over-semantica-mcp.md) |
+| 在线 Agent 安全 | 每轮一个临时容器或 Pod，只放行模型网关与 MCP | Agent 像本地使用一样不限工具次数和时长，安全由隔离保证：拿不到宿主机文件、源目录和密钥 | 设置调用次数与时长预算 | [ADR-0005](adr/0005-agent-isolation-instead-of-budgets.md) |
+| 数据接入 | 规范数据模型 + Python entry point 插件，参数用 JSON Schema 声明 | 核心不绑定公司业务，面向开源；前端按插件声明自动生成配置表单；每个项目可挂多个拉取实例 | 核心代码内置公司特有格式与任务解析 | [ADR-0006](adr/0006-pluggable-ingestion-for-open-source.md)、[ADR-0012](adr/0012-pluggable-pullers-and-entity-incremental-build.md) |
+| 语义模型交换 | Apache Ossie 作为导入导出标准，不改变存储边界 | 与其他语义工具互通；计算字段渲染为派生文档，避免被当作物理列写进 SQL；导出不调用大模型猜测 | 引入新的语义查询引擎 | [ADR-0007](adr/0007-ossie-semantic-interchange.md) |
+| 知识演化 | 五类来源统一为纠错提案；L1 静态校验 + 分级路由 + 事后复核 | 一套管线承载审批、审计与回滚；低风险新增自动生效以减少审批噪音，修改已有定义有更严格的门禁与 7 天复核 | 本地轨迹表 + 重型候选代自动合入（1,800+ 表规模下耗时过高）；一律人工审批 | [ADR-0013](adr/0013-unified-llm-knowledge-evolution-and-trace-source.md)、[ADR-0015](adr/0015-tiered-approval-and-ontology-auto-apply.md)、[ADR-0016](adr/0016-automatic-application-decision-table.md) |
+| 运行时知识源 | 数仓型项目逐分类迁移到结构化知识，接管后只读结构化数据 | 同一口径只有一份、可机器校验、可精确回滚 | 文档与结构化长期并存 | [文档迁移设计](specs/document-migration-structured-only.md) |
 
 ## 分层与模块
 

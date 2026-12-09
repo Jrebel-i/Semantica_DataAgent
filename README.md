@@ -4,7 +4,7 @@
 
 Semantica DataAgent 是一个面向数据团队的智能问数助手。业务同学不用懂 SQL、不用知道数据在哪张表，直接问「上周支付销售额多少」「退款怎么算」，它会告诉你该用哪个口径、数据在哪里，给出带出处的解释，需要时还能在你确认后帮你把数取出来。
 
-[一分钟了解](#一分钟了解) · [为什么需要它](#为什么需要它) · [它是怎么工作的](#它是怎么工作的) · [系统架构一览](#系统架构一览) · [为什么不直接让 AI 读文档](#为什么不直接让-ai-读文档) · [越用越准](#越用越准) · [谁能用能做什么](#谁能用能做什么) · [怎么开始](#怎么开始) · [常见问题](#常见问题) · [术语小词典](#术语小词典)
+[一分钟了解](#一分钟了解) · [为什么需要它](#为什么需要它) · [它是怎么工作的](#它是怎么工作的) · [系统架构一览](#系统架构一览) · [技术架构](#技术架构) · [为什么不直接让 AI 读文档](#为什么不直接让-ai-读文档) · [越用越准](#越用越准) · [谁能用能做什么](#谁能用能做什么) · [怎么开始](#怎么开始) · [常见问题](#常见问题) · [术语小词典](#术语小词典)
 
 ## 一分钟了解
 
@@ -209,6 +209,101 @@ sequenceDiagram
 ```
 
 技术选型、模块划分和部署拓扑见 [技术架构](docs/architecture.md)。
+
+## 技术架构
+
+> 本节面向技术读者，把上面的五层架构对应到具体技术。只关心产品用法可以跳过。
+
+```mermaid
+flowchart TB
+    subgraph FE["前端与客户端"]
+        WEB["Web 工作台<br/>React 19 + antd 6 + Vite"]
+        EXT["外部 AI 客户端<br/>Claude Code / Codex"]
+    end
+
+    subgraph SBX["Agent 沙箱（每轮对话一个）"]
+        RUN["pi / Claude Code / Codex<br/>Docker 容器或 K8s Pod"]
+    end
+
+    subgraph BE["后端：Python 3.12 + FastAPI 单进程"]
+        API["REST API<br/>OpenAPI 契约"]
+        MCP["Streamable HTTP MCP<br/>/mcp/，20 个工具"]
+        SVC["融合检索 RRF · sqlglot SQL 校验<br/>计划门禁 · 纠错与演化 · 文档迁移"]
+        BLD["构建流水线<br/>源适配器 → 规范数据模型 → 分阶段写入"]
+        JOB["后台任务<br/>构建队列 · 拉取 / 演化 / 发现调度"]
+        PLG["插件（Python entry points）<br/>拉取器 · 适配器 · 解析器 · 执行器 · Runner · 追踪源"]
+    end
+
+    subgraph ST["存储"]
+        GIT[("Git 源目录<br/>知识正本")]
+        NEO[("Neo4j 5<br/>图谱 + CJK 全文索引")]
+        MIL[("Milvus 2.5<br/>向量，每代一个集合")]
+        SQL[("SQLite + Alembic<br/>应用状态")]
+    end
+
+    subgraph OUT["外部服务"]
+        EMB["Embedding / Rerank<br/>OpenAI 兼容接口，如 infinity + bge-m3"]
+        LLM["大模型<br/>Anthropic / OpenAI 兼容"]
+        DTB["数据平台网关<br/>元数据拉取 · 只读查询"]
+        LF["Langfuse<br/>对话追踪"]
+        DD["钉钉 OAuth2"]
+    end
+
+    WEB --> API
+    EXT --> MCP
+    API --> RUN
+    RUN --> MCP
+    RUN --> LLM
+    API --> SVC
+    MCP --> SVC
+    SVC --> NEO
+    SVC --> MIL
+    SVC --> SQL
+    SVC --> DTB
+    BLD --> GIT
+    BLD --> NEO
+    BLD --> MIL
+    BLD --> EMB
+    SVC --> EMB
+    JOB --> BLD
+    JOB --> DTB
+    JOB --> LF
+    SVC --> LLM
+    API --> DD
+    PLG -.-> BLD
+    PLG -.-> SVC
+```
+
+### 技术栈
+
+| 层次 | 技术 | 用途 |
+| --- | --- | --- |
+| 前端 | React 19、antd 6、TypeScript、Vite、Vitest | Web 工作台；前端类型由后端 OpenAPI 契约生成 |
+| 后端 | Python 3.12、FastAPI、Uvicorn、SQLAlchemy 2、Alembic、uv | REST API、后台任务、数据库迁移 |
+| 协议 | MCP（Streamable HTTP） | 在线 Agent 与外部 AI 客户端的统一知识接口 |
+| SQL 处理 | sqlglot | 任务血缘解析、SQL 校验、查询历史脱敏与聚类、变更对比 |
+| 知识库 | [Semantica](https://pypi.org/project/semantica/) 0.7（作为库使用）、Neo4j 5、Milvus 2.5 | 图谱、全文与向量检索 |
+| 知识正本 | Git、YAML / JSON Schema、[Apache Ossie](docs/adr/0007-ossie-semantic-interchange.md) | 版本化存储、格式校验、语义模型交换 |
+| 应用数据 | SQLite（WAL） | 用户、项目、会话、提案、构建、代指针、审计 |
+| 模型服务 | OpenAI 兼容 Embedding / Rerank（部署示例：infinity + bge-m3 / bge-reranker-v2-m3）；Anthropic、OpenAI 兼容大模型 | 向量化、重排、对话与归纳 |
+| Agent 运行 | pi、Claude Code、Codex；Docker 或 Kubernetes 沙箱 | 每轮对话隔离运行 |
+| 可观测 | Langfuse | 对话追踪，也作为对话回顾的数据源 |
+| 部署 | Docker、Kubernetes（Kustomize） | 应用、会话沙箱、检索与模型服务 |
+
+### 关键技术设计
+
+| 设计 | 做法 | 解决什么问题 |
+| --- | --- | --- |
+| **Git 作为知识正本** | 上传、拉取、纠错都是 Git 提交；本体语义层按聚合根分文件存 YAML，带不可变修订链 | 可追溯、可回滚；检索存储随时可以重建 |
+| **规范数据模型 + 插件** | 所有来源先转成统一的规范数据模型，拉取器、适配器、解析器、执行器都是 entry point 插件 | 核心不绑定任何数据平台，接入新来源不改核心代码 |
+| **知识代** | 每次构建写出完整新代（Neo4j 节点带代标记、Milvus 每代一个集合），用一个指针切换服务代 | 构建不停服、失败不污染、秒级回滚；一次请求只读一代 |
+| **五路融合检索** | 精确、别名、全文、向量、图展开五路召回，加权 RRF 融合，可选模型重排 | 兼顾名称精确命中与语义相近，给出可解释的置信度 |
+| **可校验的取数** | sqlglot 校验表字段、JOIN 证据、分区；计划绑定指标版本；执行前事务内复核并 CAS 认领 | AI 写的 SQL 有据可查，口径变化后不会执行过期计划 |
+| **Agent 隔离而非限额** | 每轮对话一个临时容器或 Pod，只能访问 MCP 和模型服务，凭据锁定到轮次和项目 | Agent 可以不受限地工作，又拿不到密钥、源目录和内网 |
+| **统一提案管线** | 五类演化来源都产出纠错提案，走同一套 L1 校验、分级路由、Git 提交与结构化回滚 | 自动演化可控、可审计 |
+| **崩溃可恢复** | 构建、审批、回滚、拉取等多步操作都有持久化状态或 journal，启动时自动补完或回滚 | 进程在任意步骤被杀都不会留下半成品 |
+
+模块划分、部署拓扑、技术选型理由和各环节实现细节见 [技术架构](docs/architecture.md)。
 
 ## 为什么不直接让 AI 读文档
 
