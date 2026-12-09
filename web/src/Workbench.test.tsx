@@ -185,7 +185,7 @@ test("工作台三栏壳层提供问答、三区、治理、项目和设置入�
     within(ontologyNav)
       .getAllByRole("link")
       .map((link) => link.textContent),
-  ).toEqual(["表与字段", "概念", "指标", "覆盖", "知识"]);
+  ).toEqual(["表与字段", "概念", "指标", "覆盖", "知识", "有效模型"]);
   expect(
     within(ontologyNav)
       .getByRole("link", { name: "表与字段" })
@@ -614,4 +614,22 @@ test("顶部全局项目选择器可切换并同步当前页面项目", async ()
     ),
   );
   expect(localStorage.getItem("dataagent.project")).toBe("beta");
+});
+
+
+test.each(["/effective", "/model/effective"])("%s 在本体语义区显示只读合并视图", async (path) => {
+  history.replaceState(null, "", path);
+  localStorage.setItem("token", "admin");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/v1/me") return Response.json({ role: "admin" });
+    if (url === "/api/v1/generations") return Response.json({ generations: [] });
+    if (url === "/api/v1/settings" || url === "/healthz") return Response.json({});
+    return Response.json([]);
+  }));
+  const { container } = render(<App />);
+  expect(await screen.findByText("三层叠加结果 · 不可编辑")).toBeTruthy();
+  expect(within(container.querySelector(".primary-rail") as HTMLElement).queryByRole("link", { name: "有效模型" })).toBeNull();
+  const link = screen.getByRole("link", { name: "有效模型" });
+  expect(link.getAttribute("href")).toBe("/model/effective");
+  expect(link.getAttribute("aria-current")).toBe("page");
 });
