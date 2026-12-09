@@ -296,6 +296,10 @@ def test_datasets_emit_concepts_linked_to_canonical_fields(tmp_path):
         "source": "ossie",
         "maps_to": [],
         "references": ["document:ossie/ops.md"],
+        "evidence": [{"attribute": "name", "doc_ref": "document:ossie/ops.md"}],
+        "class": 3,
+        "origin": "dtb",
+        "verified_by_human": False,
     }
     orders = concepts[1]
     assert orders.source_file == "ossie/sales.yaml"
@@ -316,6 +320,12 @@ def test_datasets_emit_concepts_linked_to_canonical_fields(tmp_path):
         "description": "订单；汇总；按日",
         "synonyms": ["订单量", "交易"],
         "references": ["document:ossie/sales.md"],
+        "evidence": [
+            {"attribute": "description", "doc_ref": "document:ossie/sales.md"}
+        ],
+        "class": 3,
+        "origin": "dtb",
+        "verified_by_human": False,
         "source": "ossie",
         "maps_to": [
             {"ref": physical["amount"]},
@@ -562,13 +572,32 @@ def test_tpcds_legacy_records_and_hashes_match_archived_baseline(tmp_path):
     shutil.copyfile(fixture, models / fixture.name)
     result = ossie_source.OssieAdapter().read(tmp_path, {})
 
+    structural_provenance = {
+        "class": 1,
+        "origin": "dtb",
+        "verified_by_human": False,
+    }
+
+    def legacy_payload(record):
+        payload = asdict(record)
+        if record.kind in {"table", "field", "relationship"}:
+            assert {
+                key: record.data.get(key) for key in structural_provenance
+            } == structural_provenance
+            payload["data"] = {
+                key: value
+                for key, value in payload["data"].items()
+                if key not in structural_provenance
+            }
+        return payload
+
     def digest(value):
         payload = json.dumps(value, sort_keys=True, ensure_ascii=False).encode()
         return hashlib.sha256(payload).hexdigest()
 
     for kind, expected_digest in expected.items():
         assert (
-            digest([asdict(record) for record in _records(result, kind)])
+            digest([legacy_payload(record) for record in _records(result, kind)])
             == expected_digest
         ), kind
     assert (
