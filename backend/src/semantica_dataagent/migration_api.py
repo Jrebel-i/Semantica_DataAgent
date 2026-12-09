@@ -971,10 +971,11 @@ def migrate_documents(
     scope = _resolve_project_context(project_id, requester, allow_frozen=True)
     require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True)
     try:
-        docs = [document_api.read_document(ref, project_id=scope.project_id) for ref in dict.fromkeys(body.document_refs)]
+        docs, _ = document_migration.resolve_closure(body.document_refs, scope.project_id)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    accepted, skipped = document_migration.partition_documents(docs)
+    requested = set(body.document_refs)
+    accepted, skipped = document_migration.partition_documents([doc for doc in docs if doc["ref"] in requested])
     task_id = uuid4().hex
     with sessions().begin() as db:
         db.add(DiscoveryRun(id=task_id, project_id=scope.project_id, status="running", mine_query_history=False, probe_relationships=False, seed_eval_drafts=False, trigger_type="document_migration", config_snapshot=json.dumps({"document_refs": accepted})))

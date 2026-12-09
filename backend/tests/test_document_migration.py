@@ -4,3 +4,13 @@ from semantica_dataagent import document_migration
 def test_partition_documents_skips_existing_structured_entries():
     docs = [{"ref": "document:a/x.md"}, {"ref": "document:a/y.md", "coexistence": {"entries": ["knowledge:x"]}}]
     assert document_migration.partition_documents(docs) == (["document:a/x.md"], ["document:a/y.md"])
+
+
+def test_closure_depth_and_limit(monkeypatch):
+    def read(ref, **kwargs):
+        n = int(ref.split('/')[-1].split('.')[0])
+        return {"ref": ref, "category": "a", "path": f"{n}.md", "content": f"[[{n + 1}.md]]"}
+    monkeypatch.setattr(document_migration.document_api, "read_document", read)
+    docs, truncated = document_migration.resolve_closure(["document:a/0.md"], "p")
+    assert len(docs) == 6
+    assert truncated
