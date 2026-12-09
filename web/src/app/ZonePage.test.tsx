@@ -136,9 +136,10 @@ describe("ontology graph integration", () => {
     renderZone("model", "graph-token", { modelSection: "tables" });
 
     expect(await screen.findByText(/dw\.one/)).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: /列\s*表/ }),
-    ).toHaveProperty("ariaPressed", "true");
+    expect(screen.getByRole("button", { name: /列\s*表/ })).toHaveProperty(
+      "ariaPressed",
+      "true",
+    );
     fireEvent.click(
       screen.getByRole("button", { name: messages.ontologyGraphGraph }),
     );
@@ -150,6 +151,29 @@ describe("ontology graph integration", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/dw\.one/)).toBeNull();
+    const checkbox = screen.getByRole("checkbox", { name: "只显示已映射表" });
+    expect((checkbox as HTMLInputElement).checked).toBe(true);
+    expect(
+      fetcher.mock.calls.some(
+        ([input]) =>
+          new URL(String(input), "http://localhost").searchParams.get(
+            "mapped",
+          ) === "only",
+      ),
+    ).toBe(true);
+    fireEvent.click(checkbox);
+    await waitFor(() =>
+      expect(
+        fetcher.mock.calls.some(([input]) => {
+          const url = new URL(String(input), "http://localhost");
+          return (
+            url.pathname === "/api/v1/ontology-graph" &&
+            !url.searchParams.has("mapped")
+          );
+        }),
+      ).toBe(true),
+    );
+
     expect(
       fetcher.mock.calls.some(([input]) =>
         String(input).includes("/api/v1/ontology-graph?"),

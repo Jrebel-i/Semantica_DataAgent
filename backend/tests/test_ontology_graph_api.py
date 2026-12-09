@@ -111,6 +111,25 @@ class FakeGraph:
                 if self._kind(node) in {"table", "concept", "metric"}
                 and node_labels.intersection(node["labels"])
             ]
+            if "WHERE EXISTS {" in query:
+                mapped_targets = {
+                    row["target"]
+                    for row in self.relationships
+                    if row["type"] == "MAPS_TO"
+                    and row["source"] in by_ref
+                    and self._kind(by_ref[row["source"]]) == "concept"
+                }
+                mapped_tables = mapped_targets | {
+                    row["source"]
+                    for row in self.relationships
+                    if row["type"] == "HAS_FIELD" and row["target"] in mapped_targets
+                }
+                overview = [
+                    node
+                    for node in overview
+                    if self._kind(node) != "table"
+                    or node["props"]["ref"] in mapped_tables
+                ]
             if "ORDER BY degree DESC, n.ref ASC" in query:
                 overview.sort(
                     key=lambda node: (
@@ -171,6 +190,7 @@ class FakeGraph:
                         "source": row["source"],
                         "target": row["target"],
                         "type": row["type"],
+                        "target_labels": by_ref[row["target"]]["labels"],
                         "properties": row.get("properties") or {},
                     }
                     for row in self.relationships
@@ -777,3 +797,67 @@ def test_project_member_without_knowledge_read_is_forbidden(graph_client):
     )
     assert allowed.status_code == 200, allowed.text
     assert allowed.json() == _default_response()
+
+
+def test_mapped_overview_filters_before_limit_and_suppresses_hidden_fields(
+    client, monkeypatch
+):
+    c, headers = client
+    graph = FakeGraph(
+        [
+            _node("concept:one", "concept", "one"),
+            _node("table:shop.orders", "table", "orders"),
+            _node("table:shop.unmapped", "table", "unmapped"),
+            _node("field:shop.orders.id", "field", "id"),
+        ],
+        [
+            _relationship("concept:one", "field:shop.orders.id", "MAPS_TO"),
+            _relationship("table:shop.orders", "field:shop.orders.id", "HAS_FIELD"),
+        ],
+    )
+    _install_graph(monkeypatch, graph)
+    response = c.get(
+        "/api/v1/ontology-graph", params={"mapped": "only"}, headers=headers
+    )
+    assert response.status_code == 200
+    query = next(q for q in graph.queries if "degree DESC" in q)
+    assert "WHERE EXISTS {" in query and "HAS_FIELD" in query
+    assert (
+        query.index("WHERE EXISTS {") < query.index("ORDER BY") < query.index("LIMIT")
+    )
+    assert response.json()["hidden_edges"] == 0
+    assert response.json()["total_nodes"] == 4
+    assert {n["ref"] for n in response.json()["nodes"]} == {
+        "concept:one",
+        "table:shop.orders",
+    }
+    expanded = c.get(
+        "/api/v1/ontology-graph",
+        params={"mapped": "only", "expand": "table:shop.orders"},
+        headers=headers,
+    ).json()
+    assert any(e["kind"] == "maps_to" for e in expanded["edges"])
+    focused = c.get(
+        "/api/v1/ontology-graph",
+        params={"mapped": "only", "focus": "table:shop.unmapped"},
+        headers=headers,
+    ).json()
+    assert focused["focus_found"] is True
+
+
+def test_default_overview_query_unchanged(client, monkeypatch):
+    c, headers = client
+    graph = FakeGraph([])
+    _install_graph(monkeypatch, graph)
+    assert c.get("/api/v1/ontology-graph", headers=headers).status_code == 200
+    query = next(q for q in graph.queries if "degree DESC" in q)
+    assert query == (
+        "CALL () { MATCH (n:SDATable {generation:$generation}) RETURN n "
+        "UNION ALL MATCH (n:SDAConcept {generation:$generation}) RETURN n "
+        "UNION ALL MATCH (n:SDAMetricDefinition {generation:$generation}) RETURN n } "
+        "OPTIONAL MATCH (n)-[r:MAPS_TO|HAS_METRIC|DEPENDS_ON|RELATES_TO]-"
+        "(m:SDAEntity {generation:$generation}) WITH n, count(r) AS degree "
+        "WHERE any(label IN labels(n) WHERE label IN $node_labels) "
+        "RETURN labels(n) AS labels, properties(n) AS node, degree "
+        "ORDER BY degree DESC, n.ref ASC LIMIT $limit"
+    )

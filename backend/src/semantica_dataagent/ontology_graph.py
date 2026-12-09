@@ -1,9 +1,10 @@
 """Read the active generation's ontology graph.
 
 ``total_nodes`` counts every table, field, concept and metric in the active
-generation before kind, focus or limit filtering. The overview orders default
+generation before kind, focus, mapped or limit filtering. The overview orders default
 nodes by their relationship degree, then ref. ``hidden_edges`` counts edges
-with exactly one endpoint in the returned node set. ``truncated`` is true when
+with exactly one endpoint in the returned node set. In mapped=only overview,
+concept-to-field MAPS_TO edges whose field is absent are excluded. ``truncated`` is true when
 the filtered default node set exceeds ``limit``, an expanded table exceeds the
 300-field cap, or any edge is hidden.
 """
@@ -131,6 +132,7 @@ def _field_table_key(props: dict) -> tuple[str, str, str]:
 
 
 def _load_node_counts(graph, params: dict) -> tuple[dict[str, int], int]:
+    """Count all nodes; overview filtering affects only the returned set."""
     rows = knowledge.execute(
         graph,
         "MATCH (n:SDAEntity {generation:$generation}) "
@@ -168,15 +170,22 @@ def _load_base_nodes(graph, params: dict) -> tuple[dict[str, dict], dict[str, di
 
 
 def _load_overview_nodes(
-    graph, params: dict, kinds: frozenset[str], limit: int
+    graph, params: dict, kinds: frozenset[str], limit: int, mapped_only: bool = False
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     labels = sorted(_KIND_LABELS[kind] for kind in kinds if kind in _KIND_LABELS)
     if not labels:
         return {}, {}
+    table_filter = (
+        "WHERE EXISTS { MATCH (:SDAConcept {generation:$generation})-[:MAPS_TO]->(n) } "
+        "OR EXISTS { MATCH (n)-[:HAS_FIELD]->(f:SDAField {generation:$generation}) "
+        "MATCH (:SDAConcept {generation:$generation})-[:MAPS_TO]->(f) } "
+        if mapped_only
+        else ""
+    )
     rows = knowledge.execute(
         graph,
         "CALL () { "
-        "MATCH (n:SDATable {generation:$generation}) RETURN n "
+        "MATCH (n:SDATable {generation:$generation}) " + table_filter + "RETURN n "
         "UNION ALL MATCH (n:SDAConcept {generation:$generation}) RETURN n "
         "UNION ALL MATCH (n:SDAMetricDefinition {generation:$generation}) RETURN n "
         "} "
@@ -313,7 +322,7 @@ def _load_edges(
         "-[r:MAPS_TO|HAS_METRIC|DEPENDS_ON|RELATES_TO]->"
         "(b:SDAEntity {generation:$generation}) "
         "WHERE a.ref IS NOT NULL AND b.ref IS NOT NULL "
-        "RETURN a.ref AS source, b.ref AS target, type(r) AS type, "
+        "RETURN a.ref AS source, b.ref AS target, type(r) AS type, labels(b) AS target_labels, "
         "properties(r) AS properties",
         params,
     )
@@ -325,7 +334,10 @@ def _load_edges(
                 kind,
                 row["source"],
                 row["target"],
-                row.get("properties") or {},
+                {
+                    **(row.get("properties") or {}),
+                    "_target_field": "SDAField" in row.get("target_labels", []),
+                },
             )
 
     if lineage_rows is None:
@@ -402,6 +414,7 @@ def ontology_graph(
     kinds: str | None = None,
     expand: str | None = None,
     limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    mapped: str | None = None,
 ):
     requested_kinds = _parse_kinds(kinds)
     expanded_refs = _parse_expand(expand)
@@ -429,7 +442,17 @@ def ontology_graph(
     if focus is None:
         default_kinds = requested_kinds & DEFAULT_KINDS
         node_truncated = sum(counts.get(kind, 0) for kind in default_kinds) > limit
-        nodes, props_by_ref = _load_overview_nodes(graph, params, default_kinds, limit)
+        mapped_only = mapped == "only"
+        nodes, props_by_ref = _load_overview_nodes(
+            graph,
+            params,
+            default_kinds,
+            limit + 1 if mapped_only else limit,
+            mapped_only,
+        )
+        if mapped_only:
+            node_truncated = len(nodes) > limit
+            nodes = dict(list(nodes.items())[:limit])
         table_props = _load_table_props(graph, params, expanded_refs)
         field_nodes, field_props, field_cap_hit = _load_expanded_fields(
             graph, params, table_props, expanded_refs
@@ -484,7 +507,16 @@ def ontology_graph(
         1
         for edge in all_edges
         if (edge["source"] in selected) != (edge["target"] in selected)
+        and not (
+            focus is None
+            and mapped == "only"
+            and edge["kind"] == "maps_to"
+            and edge.get("_target_field")
+            and edge["target"] not in selected
+        )
     )
+    for edge in returned_edges:
+        edge.pop("_target_field", None)
     result.update(
         nodes=[nodes[ref] for ref in ordered_refs],
         edges=returned_edges,
