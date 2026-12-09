@@ -24,14 +24,14 @@ export function EffectivePage({
 }) {
   const parsedRef = initialRef ? parseRef(initialRef) : null;
   const refKind = parsedRef?.kind.toLowerCase();
-  const tableRefHref =
-    initialRef && (refKind === "table" || refKind === "field")
+  const fieldRefHref =
+    initialRef && refKind === "field"
       ? hrefFor(initialRef, { project: project ?? "" })
       : null;
 
   useEffect(() => {
-    if (tableRefHref) onNavigate(tableRefHref);
-  }, [onNavigate, tableRefHref]);
+    if (fieldRefHref) onNavigate(fieldRefHref);
+  }, [onNavigate, fieldRefHref]);
 
   return (
     <div className="effective-page">

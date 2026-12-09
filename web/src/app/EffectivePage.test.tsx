@@ -56,6 +56,28 @@ const tableRow = {
   ],
 };
 
+function stubTableFetch() {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/v1/projects") return Response.json([project]);
+      if (url.startsWith("/api/v1/categories")) return Response.json([]);
+      if (url.startsWith("/api/v1/concepts"))
+        return Response.json({ items: [], total: 0 });
+      if (url.startsWith("/api/v1/tables/shop/orders"))
+        return Response.json(tableRow);
+      if (url.startsWith("/api/v1/tables?"))
+        return Response.json({ items: [tableRow], total: 1 });
+      if (url.startsWith("/api/v1/table-lineage"))
+        return Response.json({ upstream: [], downstream: [], tasks: [] });
+      if (url.startsWith("/api/v1/column-lineage"))
+        return Response.json({ upstream: [], downstream: [] });
+      return Response.json([]);
+    }),
+  );
+}
+
 beforeEach(() => {
   localStorage.clear();
   vi.stubGlobal(
@@ -116,28 +138,10 @@ test("effective page is a read-only three-layer overlay with an explicit banner"
   expect(captured.props[0].showTables ?? true).toBe(true);
 });
 
-test("effective page keeps the table group and resolves table refs to the L0a route", async () => {
+test("effective page keeps the table group and opens table details inline", async () => {
   captured.renderReal = true;
   const navigate = vi.fn();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url === "/api/v1/projects") return Response.json([project]);
-      if (url.startsWith("/api/v1/categories")) return Response.json([]);
-      if (url.startsWith("/api/v1/concepts"))
-        return Response.json({ items: [], total: 0 });
-      if (url.startsWith("/api/v1/tables/shop/orders"))
-        return Response.json(tableRow);
-      if (url.startsWith("/api/v1/tables?"))
-        return Response.json({ items: [tableRow], total: 1 });
-      if (url.startsWith("/api/v1/table-lineage"))
-        return Response.json({ upstream: [], downstream: [], tasks: [] });
-      if (url.startsWith("/api/v1/column-lineage"))
-        return Response.json({ upstream: [], downstream: [] });
-      return Response.json([]);
-    }),
-  );
+  stubTableFetch();
 
   render(
     <EffectivePage
@@ -162,13 +166,17 @@ test("effective page keeps the table group and resolves table refs to the L0a ro
 });
 
 test.each([
-  ["table:shop.orders", "/model/tables/shop/orders?project=default"],
+  ["table:shop.orders", null],
   [
     "field:shop.orders.amount",
     "/model/tables/shop/orders?project=default&field=amount",
   ],
-])("effective page routes %s to the L0a location", (ref, expected) => {
+])("effective page handles %s deep links", async (ref, expected) => {
   const navigate = vi.fn();
+  if (ref.startsWith("table:")) {
+    captured.renderReal = true;
+    stubTableFetch();
+  }
   render(
     <EffectivePage
       token="token"
@@ -178,10 +186,32 @@ test.each([
       onNavigate={navigate}
     />,
   );
-  expect(navigate).toHaveBeenCalledWith(expected);
+  if (expected) {
+    expect(navigate).toHaveBeenCalledWith(expected);
+  } else {
+    expect(await screen.findByText("日期分区")).toBeTruthy();
+    expect(navigate).not.toHaveBeenCalled();
+  }
   expect(
     navigate.mock.calls.every(
       ([path]) => !String(path).startsWith("/datasource"),
     ),
   ).toBe(true);
+});
+
+test("effective page opens a direct table ref inline without navigating", async () => {
+  captured.renderReal = true;
+  stubTableFetch();
+  const navigate = vi.fn();
+  render(
+    <EffectivePage
+      token="token"
+      messages={messages}
+      project="default"
+      initialRef="table:shop.orders"
+      onNavigate={navigate}
+    />,
+  );
+  expect(await screen.findByText("日期分区")).toBeTruthy();
+  expect(navigate).not.toHaveBeenCalled();
 });
