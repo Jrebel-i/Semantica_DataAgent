@@ -1,3 +1,4 @@
+import { EffectivePage } from "./EffectivePage";
 import { ModelObjectDetail } from "./ModelObjectDetail";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Input, Tag } from "antd";
@@ -163,6 +164,8 @@ export function ZonePage({
   canTriggerPull,
   generation,
   modelSection = "concepts",
+  originHref,
+  onReturnToOrigin,
   navigate,
 }: {
   zone: ZoneId;
@@ -178,6 +181,8 @@ export function ZonePage({
   canTriggerPull?: boolean;
   generation?: string;
   modelSection?: ModelSection;
+  originHref?: string;
+  onReturnToOrigin?: () => void;
   navigate: (path: string) => void;
 }) {
   const { projects, loaded } = useProjects(token);
@@ -568,6 +573,21 @@ export function ZonePage({
           onNavigate={navigate}
         />
       </div>
+    );
+  }
+
+  if (zone === "model" && section === "effective") {
+    return (
+      <EffectivePage
+        token={token}
+        messages={t}
+        project={project}
+        initialRef={initialRef}
+        generation={generation}
+        originHref={originHref}
+        onReturnToOrigin={onReturnToOrigin}
+        onNavigate={navigate}
+      />
     );
   }
 

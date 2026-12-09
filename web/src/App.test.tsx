@@ -1915,7 +1915,7 @@ test.each([
       expect(screen.queryByRole("button", { name: action })).toBeNull();
       return;
     }
-    expect(window.location.pathname).toBe("/effective");
+    expect(window.location.pathname).toBe("/model/effective");
     expect(new URLSearchParams(window.location.search).get("ref")).toBe(ref);
     expect(new URLSearchParams(window.location.search).get("project")).toBe(
       "retail",

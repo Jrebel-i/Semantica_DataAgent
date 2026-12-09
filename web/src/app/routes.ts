@@ -1,8 +1,9 @@
 import { parseRef, zoneOf } from "../refs";
 
-export type AppZone = "effective" | "model" | "documents" | "datasource";
+export type AppZone = "model" | "documents" | "datasource";
 
 export type ModelSection =
+  | "effective"
   | "tables"
   | "concepts"
   | "metrics"
@@ -50,8 +51,8 @@ const ROUTES: Array<AppRoute & { matches: (path: string) => boolean }> = [
     matches: (p) => p === "/chat" || p.startsWith("/chat/"),
   },
   {
-    id: "effective",
-    zone: "effective",
+    id: "model",
+    zone: "model",
     fill: true,
     matches: (p) => p === "/effective",
   },
@@ -196,6 +197,7 @@ export function isFillRoute(route: AppRoute): boolean {
 }
 
 export function modelSectionForPath(path: string): ModelSection {
+  if (path === "/effective" || path === "/model/effective") return "effective";
   if (path === "/model/tables" || path.startsWith("/model/tables/"))
     return "tables";
   if (path.startsWith("/model/metric")) return "metrics";
@@ -232,6 +234,15 @@ export function refFromRoute(
       ...(field ? { field } : {}),
     };
   };
+
+  if (
+    path === "/effective" ||
+    path === "/model/effective" ||
+    path === "/knowledge"
+  ) {
+    const ref = params.get("ref");
+    return ref ? parsedHref(parseRef(ref)?.rev ? ref : withRev(ref)) : null;
+  }
 
   if (path.startsWith("/model/")) {
     if (path.startsWith("/model/tables/")) {
@@ -272,11 +283,6 @@ export function refFromRoute(
         `document:${decoded.map((part) => encodeURIComponent(part!)).join("/")}`,
       ),
     );
-  }
-
-  if (path === "/effective" || path === "/knowledge") {
-    const ref = params.get("ref");
-    return ref ? parsedHref(parseRef(ref)?.rev ? ref : withRev(ref)) : null;
   }
 
   const table = path.match(/^\/datasource\/tables\/([^/]+)\/([^/]+)$/);

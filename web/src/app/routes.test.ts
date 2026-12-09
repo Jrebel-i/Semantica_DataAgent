@@ -94,8 +94,12 @@ test("deep-link routes reconstruct refs without trusting malformed IDs", () => {
     project: "p",
     field: "amount",
   });
-  expect(refFromRoute("/model/effective", "?ref=concept%3Aorders&project=p")).toEqual({
-    kind: "concept", id: "concept:orders", project: "p",
+  expect(
+    refFromRoute("/model/effective", "?ref=concept%3Aorders&project=p"),
+  ).toEqual({
+    kind: "concept",
+    id: "concept:orders",
+    project: "p",
   });
   expect(refFromRoute("/model/concept/%ZZ", "")).toBeNull();
 });
