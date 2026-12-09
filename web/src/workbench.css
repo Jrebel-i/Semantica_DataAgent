@@ -6779,3 +6779,42 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 .documents-reading { min-width: 0; }
 .zone-document-head a { margin-left: auto; }
 @media (max-width: 700px) { .documents-grid { grid-template-columns: 1fr; } .documents-uploader { flex-wrap: wrap; } }
+
+.datasource-stats {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+  flex-wrap: wrap;
+  padding: 16px;
+}
+.datasource-stats span {
+  display: grid;
+  gap: 4px;
+}
+.datasource-stats button {
+  margin-left: auto;
+}
+.datasource-cards {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+.datasource-cards section {
+  padding: 16px;
+}
+.datasource-cards h3 {
+  margin-top: 0;
+}
+.datasource-cards small,
+.datasource-note {
+  color: #667085;
+}
+.zone-instance-graph-head .ant-input {
+  width: 180px;
+  margin-left: auto;
+}
+@media (max-width: 700px) {
+  .datasource-cards {
+    grid-template-columns: 1fr;
+  }
+}

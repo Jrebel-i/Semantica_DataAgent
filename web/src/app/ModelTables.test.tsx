@@ -13,6 +13,18 @@ import { getMessages } from "../i18n";
 import type { TableSummary } from "../tableDetail";
 import { ZonePage } from "./ZonePage";
 
+vi.mock("./PhysicalHierarchyGraph", () => ({
+  PhysicalHierarchyGraph: ({
+    onTableClick,
+  }: {
+    onTableClick?: (table: { database: string; name: string }) => void;
+  }) => (
+    <button onClick={() => onTableClick?.({ database: "dw", name: "orders" })}>
+      物理表 orders
+    </button>
+  ),
+}));
+
 const messages = getMessages("zh");
 const emptyOntologyGraph: components["schemas"]["OntologyGraphView"] = {
   generation: "gen-1",
@@ -228,9 +240,17 @@ describe("ontology L0a tables", () => {
     renderModelTables("token", {
       zone: "datasource",
       project: "p",
-      initialRef: "table:dw.orders",
     });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "物理表 orders" }),
+    );
     expect(await screen.findByText("amount")).toBeTruthy();
+    expect(screen.getByRole("complementary", { name: "详情" })).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: "查看语义映射（本体语义）" })
+        .getAttribute("href"),
+    ).toBe("/model?project=p&focus=table%3Adw.orders");
     fireEvent.click(
       screen.getByRole("button", { name: messages.proposeCorrection }),
     );

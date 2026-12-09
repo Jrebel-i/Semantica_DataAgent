@@ -27,6 +27,8 @@ import { ListState, type ListStateKind } from "./ListState";
 import type { InspectorSelection } from "./InspectorPanel";
 import { OntologyGraph } from "./OntologyGraph";
 import { PhysicalHierarchyGraph } from "./PhysicalHierarchyGraph";
+import { DetailDrawer } from "./DetailDrawer";
+import { DatasourceSummary } from "./DatasourceSummary";
 import type { OntologyGraphNode } from "./ontologyGraphModel";
 import type { ModelSection } from "./routes";
 import { useTablePage } from "./useTablePage";
@@ -335,10 +337,12 @@ export function ZonePage({
       : identity?.role === "admin" || projectRow?.my_role === "admin";
   const section = zone === "model" ? modelSection : null;
   const showsTables =
-    zone === "datasource"
-      ? !instanceId
-      : zone === "model" && section === "tables";
+    zone === "datasource" ? true : zone === "model" && section === "tables";
   const [search, setSearch] = useState("");
+  const [graphSearch, setGraphSearch] = useState("");
+  const [expandAll, setExpandAll] = useState(0);
+  const [pullsOpen, setPullsOpen] = useState(false);
+  const [drawerOpen, setDrawerOpen] = useState(false);
   const [selection, setSelection] = useState<ZoneSelection | null>(null);
   const setKnowledgeRef = useCallback(
     (modelRef: string, knowledgeRef: string) => {
@@ -407,6 +411,9 @@ export function ZonePage({
     documentRequest.current += 1;
     tableRequest.current += 1;
     setSearch("");
+    setGraphSearch("");
+    setPullsOpen(false);
+    setDrawerOpen(false);
     setUploadMode(null);
     setSelection(null);
     setTableView("graph");
@@ -618,6 +625,7 @@ export function ZonePage({
   ) {
     const scope = projectGeneration.current;
     const request = ++tableRequest.current;
+    if (zone === "datasource") setDrawerOpen(true);
     tableTarget.current = [database, name, catalog, summary];
     setTableDetail(null);
     setSelection(
@@ -1231,218 +1239,201 @@ export function ZonePage({
 
           {zone === "datasource" && loaded && (
             <>
+              <DatasourceSummary
+                token={token}
+                project={project}
+                total={
+                  tablePage.firstPageFailed ||
+                  tablePage.forbidden ||
+                  tablePage.loading
+                    ? undefined
+                    : tablePage.total
+                }
+                canTriggerPull={canTriggerPull}
+                onShowPulls={() => setPullsOpen(true)}
+              />
+              {pullsOpen && (
+                <PullsPanel
+                  token={token}
+                  project={project}
+                  messages={t}
+                  instanceId={instanceId}
+                  canTriggerPull={canTriggerPull}
+                  onOpenInstance={(id) =>
+                    navigate(
+                      `/datasource/${encodeURIComponent(id)}?${new URLSearchParams({ project })}`,
+                    )
+                  }
+                />
+              )}
               <section className="zone-instance-graph">
                 <div className="zone-instance-graph-head">
-                  <div>
-                    <h2>物理层次图</h2>
-                  </div>
-                  <a
-                    href={`/source?${new URLSearchParams(instanceId ? { project, instance: instanceId } : { project })}`}
-                    onClick={(event) => {
-                      event.preventDefault();
-                      navigate(
-                        `/source?${new URLSearchParams(instanceId ? { project, instance: instanceId } : { project })}`,
-                      );
-                    }}
-                  >
-                    {t.viewSourceFiles}
-                  </a>
+                  <h2>物理层次图</h2>
+                  <span>实例 → 数据库 → 表 → 字段</span>
+                  <Input
+                    placeholder="定位表名"
+                    value={graphSearch}
+                    onChange={(event) => setGraphSearch(event.target.value)}
+                  />
+                  <Button onClick={() => setExpandAll((value) => value + 1)}>
+                    全部展开
+                  </Button>
                 </div>
                 <PhysicalHierarchyGraph
                   token={token}
                   project={project}
                   generation={generation}
-                />
-              </section>
-              <PullsPanel
-                token={token}
-                project={project}
-                messages={t}
-                instanceId={instanceId}
-                canTriggerPull={canTriggerPull}
-                onOpenInstance={
-                  instanceId
-                    ? undefined
-                    : (id) =>
-                        navigate(
-                          `/datasource/${encodeURIComponent(id)}?${new URLSearchParams({ project })}`,
-                        )
-                }
-              />
-            </>
-          )}
-          {zone === "datasource" && !instanceId && (
-            <>
-              {(tablePage.firstPageFailed || tablePage.moreFailed) &&
-                listState(
-                  tablePage.firstPageFailed ? "first-error" : "more-error",
-                )}
-              {tablePage.forbidden && listState("forbidden")}
-              {!tablePage.firstPageFailed &&
-                !tablePage.forbidden &&
-                tablePage.loading &&
-                tablePage.items.length === 0 &&
-                listState("loading")}
-              {!tablePage.firstPageFailed &&
-                !tablePage.forbidden &&
-                !tablePage.loading &&
-                tablePage.items.length === 0 &&
-                listState("empty")}
-              <ul
-                className="zone-option-list"
-                role="listbox"
-                aria-label={t.navigationDatasource}
-              >
-                {tablePage.items.map((row) => (
-                  <li key={row.ref}>
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={selectedTable?.ref === row.ref}
-                      className="zone-option"
-                      onKeyDown={(event) => focusAdjacentOption(event)}
-                      onClick={() =>
-                        void openTable(
-                          row.database,
-                          row.name,
-                          row.catalog ?? undefined,
-                          row,
-                        )
-                      }
-                    >
-                      <span>
-                        {row.catalog ? `${row.catalog}.` : ""}
-                        {row.database}.{row.name}
-                      </span>
-                      <span className="muted">{row.comment}</span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              {tablePage.nextCursor && (
-                <Button
-                  className="zone-load-more"
-                  loading={tablePage.loadingMore}
-                  onClick={tablePage.loadMore}
-                >
-                  {t.loadMore}
-                </Button>
-              )}
-              {tableDetailLoading && (
-                <p role="status" className="muted">
-                  {t.loadingTable}
-                </p>
-              )}
-              {tableDetailError && (
-                <Alert
-                  type="error"
-                  title={t.tableDetailError}
-                  action={
-                    <Button
-                      size="small"
-                      onClick={() => {
-                        if (tableTarget.current)
-                          void openTable(...tableTarget.current);
-                      }}
-                    >
-                      {t.retry}
-                    </Button>
+                  instanceId={instanceId}
+                  search={graphSearch}
+                  expandAll={expandAll}
+                  onTableClick={(table) =>
+                    void openTable(
+                      table.database,
+                      table.name,
+                      table.catalog ?? undefined,
+                    )
                   }
                 />
-              )}
-              {selectedTable && (
-                <section className="zone-detail" aria-label={t.fields}>
-                  <h2>
-                    {selectedTable.catalog ? `${selectedTable.catalog}.` : ""}
-                    {selectedTable.database}.{selectedTable.name}
-                  </h2>
-                  <Button
-                    onClick={() =>
-                      setCorrectionTarget({
-                        target: selectedTable.ref,
-                        label: `${selectedTable.database}.${selectedTable.name}`,
-                        category: "metadata",
-                      })
+              </section>
+              <p className="datasource-note">
+                每天随 DTB
+                拉取自动更新，属于事实数据；表的语义映射在本体语义区查看。
+              </p>
+              <DetailDrawer
+                open={drawerOpen}
+                project={project}
+                zone={zone}
+                onClose={() => setDrawerOpen(false)}
+              >
+                {tableDetailLoading && (
+                  <p role="status" className="muted">
+                    {t.loadingTable}
+                  </p>
+                )}
+                {tableDetailError && (
+                  <Alert
+                    type="error"
+                    title={t.tableDetailError}
+                    action={
+                      <Button
+                        size="small"
+                        onClick={() => {
+                          if (tableTarget.current)
+                            void openTable(...tableTarget.current);
+                        }}
+                      >
+                        {t.retry}
+                      </Button>
                     }
-                  >
-                    {t.proposeCorrection}
-                  </Button>
-                  {proposalStatus && (
-                    <Alert type="success" title={proposalStatus} />
-                  )}
-                  {!!tableDetail?.relationships?.length && (
-                    <ul aria-label={t.foreignKeys}>
-                      {tableDetail.relationships.map((relation) => (
-                        <li key={relation.ref}>
-                          <a
-                            href={
-                              datasourceHrefFor(relation.ref, {
-                                project,
-                                from: tableDetail.ref,
-                              }) ?? undefined
-                            }
-                          >
-                            {relation.name || relation.ref}
-                          </a>
-                        </li>
-                      ))}
-                    </ul>
-                  )}
-                  {(tableDetail?.fields ?? []).length > 0 && (
-                    <div className="zone-table-scroll">
-                      <table className="zone-field-table">
-                        <thead>
-                          <tr>
-                            <th>{t.field}</th>
-                            <th>{t.dataType}</th>
-                            <th>{t.comment}</th>
-                            <th>{t.proposeCorrection}</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {(tableDetail?.fields ?? []).map((field) => (
-                            <tr
-                              key={field.name}
-                              ref={
-                                field.name === initialField &&
-                                selectedTable.ref.split("@")[0] ===
-                                  initialRef?.split("@")[0]
-                                  ? deepLinkedField
-                                  : undefined
-                              }
-                              tabIndex={
-                                field.name === initialField ? -1 : undefined
+                  />
+                )}
+                {selectedTable && (
+                  <section className="zone-detail" aria-label={t.fields}>
+                    <h2>
+                      {selectedTable.catalog ? `${selectedTable.catalog}.` : ""}
+                      {selectedTable.database}.{selectedTable.name}
+                    </h2>
+                    <Button
+                      onClick={() =>
+                        setCorrectionTarget({
+                          target: selectedTable.ref,
+                          label: `${selectedTable.database}.${selectedTable.name}`,
+                          category: "metadata",
+                        })
+                      }
+                    >
+                      {t.proposeCorrection}
+                    </Button>
+                    {proposalStatus && (
+                      <Alert type="success" title={proposalStatus} />
+                    )}
+                    {!!tableDetail?.relationships?.length && (
+                      <ul aria-label={t.foreignKeys}>
+                        {tableDetail.relationships.map((relation) => (
+                          <li key={relation.ref}>
+                            <a
+                              href={
+                                datasourceHrefFor(relation.ref, {
+                                  project,
+                                  from: tableDetail.ref,
+                                }) ?? undefined
                               }
                             >
-                              <td>{field.name}</td>
-                              <td>{field.type}</td>
-                              <td>
-                                {field.comment}
-                                {field.partition ? ` · ${t.partition}` : ""}
-                              </td>
-                              <td>
-                                <Button
-                                  size="small"
-                                  aria-label={`${t.proposeCorrection} ${field.name}`}
-                                  onClick={() =>
-                                    setCorrectionTarget({
-                                      target: `field:${selectedTable.catalog ? `${selectedTable.catalog}.` : ""}${selectedTable.database}.${selectedTable.name}.${field.name}`,
-                                      label: field.name,
-                                      category: "metadata",
-                                    })
-                                  }
-                                >
-                                  {t.proposeCorrectionShort}
-                                </Button>
-                              </td>
+                              {relation.name || relation.ref}
+                            </a>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    {(tableDetail?.fields ?? []).length > 0 && (
+                      <div className="zone-table-scroll">
+                        <table className="zone-field-table">
+                          <thead>
+                            <tr>
+                              <th>{t.field}</th>
+                              <th>{t.dataType}</th>
+                              <th>{t.comment}</th>
+                              <th>{t.proposeCorrection}</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
-                    </div>
-                  )}
-                </section>
-              )}
+                          </thead>
+                          <tbody>
+                            {(tableDetail?.fields ?? []).map((field) => (
+                              <tr
+                                key={field.name}
+                                ref={
+                                  field.name === initialField &&
+                                  selectedTable.ref.split("@")[0] ===
+                                    initialRef?.split("@")[0]
+                                    ? deepLinkedField
+                                    : undefined
+                                }
+                                tabIndex={
+                                  field.name === initialField ? -1 : undefined
+                                }
+                              >
+                                <td>{field.name}</td>
+                                <td>{field.type}</td>
+                                <td>
+                                  {field.comment}
+                                  {field.partition ? ` · ${t.partition}` : ""}
+                                </td>
+                                <td>
+                                  <Button
+                                    size="small"
+                                    aria-label={`${t.proposeCorrection} ${field.name}`}
+                                    onClick={() =>
+                                      setCorrectionTarget({
+                                        target: `field:${selectedTable.catalog ? `${selectedTable.catalog}.` : ""}${selectedTable.database}.${selectedTable.name}.${field.name}`,
+                                        label: field.name,
+                                        category: "metadata",
+                                      })
+                                    }
+                                  >
+                                    {t.proposeCorrectionShort}
+                                  </Button>
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </section>
+                )}
+                {selectedTable && (
+                  <a
+                    href={`/model?${new URLSearchParams({ project, focus: selectedTable.ref })}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      navigate(
+                        `/model?${new URLSearchParams({ project, focus: selectedTable.ref })}`,
+                      );
+                    }}
+                  >
+                    查看语义映射（本体语义）
+                  </a>
+                )}
+              </DetailDrawer>
             </>
           )}
 
