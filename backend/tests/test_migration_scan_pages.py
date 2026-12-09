@@ -727,3 +727,85 @@ def test_review_uses_only_published_noop_and_keeps_ruling_on_rescan(scan_api, tm
     assert response.status_code == 200, response.text
     assert status()["adjudications"]["terminal"] == 1
     assert _obligations(snapshot)[verified][:2] == ("adjudicated", binding)
+
+
+@pytest.fixture
+def snapshot_generations(scan_api):
+    from semantica_dataagent.db import GenerationPointer, KnowledgeGeneration
+
+    client, headers, *_ = scan_api
+    with sessions().begin() as db:
+        db.merge(GenerationPointer(project_id="default", generation="scan_generation"))
+        db.add_all(
+            [
+                KnowledgeGeneration(name="candidate", project_id="default", build_id=0),
+                KnowledgeGeneration(name="empty", project_id="default", build_id=0),
+                KnowledgeGeneration(
+                    name="deleting", project_id="default", build_id=0, deleting=True
+                ),
+                KnowledgeGeneration(
+                    name="unreadable", project_id="default", build_id=None
+                ),
+            ]
+        )
+    serving, _ = _freeze("scan_generation")
+    candidate, _ = _freeze("candidate")
+    return client, headers, serving, candidate
+
+
+def test_active_snapshot_defaults_to_pointer_generation(snapshot_generations):
+    client, headers, serving, _ = snapshot_generations
+    response = client.get(
+        "/api/v1/projects/default/migration-snapshot", headers=headers
+    )
+    assert response.status_code == 200
+    assert response.json() == {"snapshot_id": serving}
+
+
+def test_active_snapshot_selects_candidate_without_moving_pointer(snapshot_generations):
+    from semantica_dataagent.db import generation_pointer
+
+    client, headers, _, candidate = snapshot_generations
+    response = client.get(
+        "/api/v1/projects/default/migration-snapshot",
+        headers=headers,
+        params={"generation": "candidate"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"snapshot_id": candidate}
+    with sessions()() as db:
+        assert generation_pointer(db, "default").generation == "scan_generation"
+
+
+@pytest.mark.parametrize("generation", ["missing", "deleting", "unreadable"])
+def test_active_snapshot_rejects_unreadable_generation(
+    snapshot_generations, generation
+):
+    client, headers, *_ = snapshot_generations
+    response = client.get(
+        "/api/v1/projects/default/migration-snapshot",
+        headers=headers,
+        params={"generation": generation},
+    )
+    assert response.status_code == 409
+    assert response.json() == {"detail": "Knowledge generation is not readable"}
+
+
+@pytest.mark.parametrize("state", ["no_manifest", "superseded", "abandoned"])
+def test_active_snapshot_returns_null_without_active_manifest(
+    snapshot_generations, state
+):
+    from semantica_dataagent.db import MigrationManifest
+
+    client, headers, *_ = snapshot_generations
+    if state != "no_manifest":
+        snapshot, _ = _freeze("empty")
+        with sessions().begin() as db:
+            db.get(MigrationManifest, snapshot).state = state
+    response = client.get(
+        "/api/v1/projects/default/migration-snapshot",
+        headers=headers,
+        params={"generation": "empty"},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"snapshot_id": None}

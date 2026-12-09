@@ -13178,7 +13178,9 @@ export interface operations {
     };
     active_snapshot_api_v1_projects__project_id__migration_snapshot_get: {
         parameters: {
-            query?: never;
+            query?: {
+                generation?: string | null;
+            };
             header?: never;
             path: {
                 project_id: string;
