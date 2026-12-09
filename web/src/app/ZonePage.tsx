@@ -33,6 +33,7 @@ import type { Category, Document } from "../knowledge/types";
 import { ListState, type ListStateKind } from "./ListState";
 import { InspectorPanel, type InspectorSelection } from "./InspectorPanel";
 import { OntologyGraph } from "./OntologyGraph";
+import { PhysicalHierarchyGraph } from "./PhysicalHierarchyGraph";
 import type { OntologyGraphNode } from "./ontologyGraphModel";
 import type { ModelSection } from "./routes";
 import { useTablePage } from "./useTablePage";
@@ -1111,8 +1112,7 @@ export function ZonePage({
                 <section className="zone-instance-graph">
                   <div className="zone-instance-graph-head">
                     <div>
-                      <h2>{t.ontologyGraph}</h2>
-                      <p className="muted">{t.ontologyGraphNodeHint}</p>
+                      <h2>物理层次图</h2>
                     </div>
                     <a
                       href={`/source?${new URLSearchParams({ project, instance: instanceId })}`}
@@ -1126,31 +1126,28 @@ export function ZonePage({
                       {t.viewSourceFiles}
                     </a>
                   </div>
-                  <OntologyGraph
+                  <PhysicalHierarchyGraph
                     token={token}
                     project={project}
-                    messages={t}
                     generation={generation}
-                    kinds="table"
-                    onSelect={selectGraphNode}
                   />
                 </section>
               )}
-            <PullsPanel
-              token={token}
-              project={project}
-              messages={t}
-              instanceId={instanceId}
-              canTriggerPull={canTriggerPull}
-              onOpenInstance={
-                instanceId
-                  ? undefined
-                  : (id) =>
-                      navigate(
-                        `/datasource/${encodeURIComponent(id)}?${new URLSearchParams({ project })}`,
-                      )
-              }
-            />
+              <PullsPanel
+                token={token}
+                project={project}
+                messages={t}
+                instanceId={instanceId}
+                canTriggerPull={canTriggerPull}
+                onOpenInstance={
+                  instanceId
+                    ? undefined
+                    : (id) =>
+                        navigate(
+                          `/datasource/${encodeURIComponent(id)}?${new URLSearchParams({ project })}`,
+                        )
+                }
+              />
             </>
           )}
           {zone === "datasource" && !instanceId && (

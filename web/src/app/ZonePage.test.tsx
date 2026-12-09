@@ -181,40 +181,37 @@ describe("ontology graph integration", () => {
     ).toBe(true);
   });
 
-  test("Ossie instance pages show the graph and a secondary source entry", async () => {
+  test("Ossie instance pages show the physical graph and source entry", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname === "/api/v1/projects")
         return Response.json([project("warehouse")]);
-      if (url.pathname === "/api/v1/ontology-graph")
-        return Response.json(graphReply);
+      if (url.pathname === "/api/v1/datasource-graph")
+        return Response.json({
+          instances: [],
+          total_tables: 0,
+          truncated: false,
+        });
       return Response.json([]);
     });
     vi.stubGlobal("fetch", fetcher);
     renderZone("datasource", "instance-token", { instanceId: "ossie_shop" });
-
+    expect(await screen.findByText("暂无物理层次数据")).toBeTruthy();
     expect(
-      await screen.findByText(
-        messages.ontologyGraphSummary
-          .replace("{nodes}", "1")
-          .replace("{edges}", "0"),
-      ),
-    ).toBeTruthy();
-    const source = screen.getByRole("link", {
-      name: messages.viewSourceFiles,
-    });
-    expect(source.getAttribute("href")).toBe(
-      "/source?project=default&instance=ossie_shop",
-    );
-    const graphCall = fetcher.mock.calls.find(([input]) =>
-      String(input).includes("/api/v1/ontology-graph?"),
-    );
-    expect(graphCall).toBeTruthy();
+      screen
+        .getByRole("link", { name: messages.viewSourceFiles })
+        .getAttribute("href"),
+    ).toBe("/source?project=default&instance=ossie_shop");
     expect(
-      new URL(String(graphCall?.[0]), "http://localhost").searchParams.get(
-        "kinds",
+      fetcher.mock.calls.some(([input]) =>
+        String(input).includes("/api/v1/datasource-graph?"),
       ),
-    ).toBe("table");
+    ).toBe(true);
+    expect(
+      fetcher.mock.calls.some(([input]) =>
+        String(input).includes("/api/v1/ontology-graph?"),
+      ),
+    ).toBe(false);
   });
 });
 

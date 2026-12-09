@@ -22,7 +22,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def test_authentication(client):
     c, token = client
-    for path in ("/api/v1/me", "/api/v1/settings"):
+    for path in ("/api/v1/me", "/api/v1/settings", "/api/v1/datasource-graph"):
         assert c.get(path).status_code == 401
         assert c.get(path, headers={"Authorization": "Basic wrong"}).status_code == 401
         assert c.get(path, headers={"Authorization": "Bearer wrong"}).status_code == 401

@@ -1448,7 +1448,10 @@ from .ontology_graph import router as ontology_graph_router
 
 app.include_router(query_router)
 app.include_router(personal_settings_router)
+from .datasource_graph import router as datasource_graph_router
+
 app.include_router(table_router)
+app.include_router(datasource_graph_router)
 app.include_router(concept_router)
 app.include_router(task_router)
 app.include_router(ontology_graph_router)
