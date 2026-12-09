@@ -172,3 +172,39 @@ test.each(["项目", "代"])("%s切换后忽略迟到的旧字段", async (chang
   fireEvent.click(screen.getByText("orders"));
   expect(await screen.findByText("新字段")).toBeTruthy();
 });
+
+test("点击表和字段通知所属表，定位与实例过滤生效", async () => {
+  const onTableClick = vi.fn();
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) =>
+      String(input).includes("datasource-graph")
+        ? graphResponse("i")
+        : Response.json({ fields: [{ name: "id" }] }),
+    ),
+  );
+  const { rerender } = render(
+    <PhysicalHierarchyGraph
+      token="click"
+      project="p"
+      instanceId="i"
+      search="ord"
+      onTableClick={onTableClick}
+    />,
+  );
+  fireEvent.click(await screen.findByText("orders"));
+  expect(onTableClick).toHaveBeenCalledWith(
+    expect.objectContaining({ ref: "table:db.orders" }),
+  );
+  fireEvent.click(await screen.findByText("id"));
+  expect(onTableClick).toHaveBeenCalledTimes(2);
+  rerender(
+    <PhysicalHierarchyGraph
+      token="click"
+      project="p"
+      instanceId="other"
+      onTableClick={onTableClick}
+    />,
+  );
+  expect(screen.queryByText("orders")).toBeNull();
+});

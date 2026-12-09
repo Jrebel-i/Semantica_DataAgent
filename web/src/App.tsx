@@ -728,7 +728,6 @@ export function App() {
           title: t.zoneDatasource,
           items: [
             { path: "/datasource", label: t.navigationDatasource },
-            ...(canEditKnowledge ? [{ path: "/source", label: t.source }] : []),
           ],
         },
       ];

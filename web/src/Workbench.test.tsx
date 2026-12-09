@@ -489,7 +489,8 @@ test("项目管理员可通过侧栏进入治理构建、数据源与项目列�
     await screen.findByRole("heading", { level: 1, name: "构建记录" }),
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("link", { name: "数据源" }));
-  expect(await screen.findByRole("link", { name: "源文件" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "浏览源文件" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "源文件" })).toBeNull();
 });
 
 test("中屏(769-1024px)支持中栏收起与展开，顶部栏展示面包屑与全局项目选择", async () => {

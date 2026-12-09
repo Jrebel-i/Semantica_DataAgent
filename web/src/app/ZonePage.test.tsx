@@ -182,7 +182,7 @@ describe("ontology graph integration", () => {
     );
   });
 
-  test("datasource without an instance shows the physical graph, source link, and table list", async () => {
+  test("datasource shows the graph and summary without a table list", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname === "/api/v1/projects")
@@ -205,11 +205,13 @@ describe("ontology graph integration", () => {
     renderZone("datasource", "graph-token");
     expect(await screen.findByText("暂无物理层次数据")).toBeTruthy();
     expect(
-      screen
-        .getByRole("link", { name: messages.viewSourceFiles })
-        .getAttribute("href"),
+      screen.getByRole("link", { name: "浏览源文件" }).getAttribute("href"),
     ).toBe("/source?project=default");
-    expect(await screen.findByRole("option", { name: /dw\.one/ })).toBeTruthy();
+    expect(
+      screen.queryByRole("listbox", { name: messages.navigationDatasource }),
+    ).toBeNull();
+    expect(screen.getByText("拉取历史")).toBeTruthy();
+    expect(screen.getByPlaceholderText("定位表名")).toBeTruthy();
     expect(
       fetcher.mock.calls.some(([input]) =>
         String(input).includes("/api/v1/datasource-graph?"),
@@ -234,10 +236,8 @@ describe("ontology graph integration", () => {
     renderZone("datasource", "instance-token", { instanceId: "ossie_shop" });
     expect(await screen.findByText("暂无物理层次数据")).toBeTruthy();
     expect(
-      screen
-        .getByRole("link", { name: messages.viewSourceFiles })
-        .getAttribute("href"),
-    ).toBe("/source?project=default&instance=ossie_shop");
+      screen.getByRole("link", { name: "浏览源文件" }).getAttribute("href"),
+    ).toBe("/source?project=default");
     expect(
       fetcher.mock.calls.some(([input]) =>
         String(input).includes("/api/v1/datasource-graph?"),
@@ -444,7 +444,11 @@ describe("datasource list states", () => {
       }),
     );
     const view = renderZone("datasource", "fail-token");
-    expect(await screen.findByText(messages.listFirstPageFailed)).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(".datasource-stats")?.textContent,
+      ).toContain("— 表"),
+    );
     expect(view.container.querySelector(".zone-total")).toBeNull();
   });
 
@@ -461,34 +465,48 @@ describe("datasource list states", () => {
       }),
     );
     const view = renderZone("datasource", "forbidden-token");
-    expect(await screen.findByText(messages.listNoPermission)).toBeTruthy();
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(".datasource-stats")?.textContent,
+      ).toContain("— 表"),
+    );
     expect(view.container.querySelector(".zone-total")).toBeNull();
   });
 
-  test("next page failure keeps the loaded rows on screen", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://localhost");
-        if (url.pathname === "/api/v1/projects")
-          return Response.json([project("warehouse")]);
-        if (url.pathname === "/api/v1/tables") {
-          if (url.searchParams.get("cursor"))
-            return new Response("boom", { status: 500 });
-          return Response.json({
-            items: [tableRow("one")],
-            total: 2,
-            next_cursor: "1",
-          });
-        }
-        return Response.json([]);
-      }),
+  test("table total does not require loading the remaining pages", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/tables")
+        return Response.json({
+          items: [tableRow("one")],
+          total: 2,
+          next_cursor: "1",
+        });
+      if (url.pathname === "/api/v1/datasource-graph")
+        return Response.json({
+          instances: [],
+          total_tables: 0,
+          truncated: false,
+        });
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const view = renderZone("datasource", "more-token");
+    await waitFor(() =>
+      expect(
+        view.container.querySelector(".datasource-stats")?.textContent,
+      ).toContain("2 表"),
     );
-    renderZone("datasource", "more-token");
-    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: messages.loadMore }));
-    expect(await screen.findByText(messages.listMoreFailed)).toBeTruthy();
-    expect(screen.getByText(/dw\.one/)).toBeTruthy();
+    expect(
+      screen.queryByRole("button", { name: messages.loadMore }),
+    ).toBeNull();
+    expect(
+      fetcher.mock.calls.filter(([input]) =>
+        String(input).includes("/api/v1/tables?"),
+      ).length,
+    ).toBe(1);
   });
 
   test("empty datasource list has no shared search or clear action", async () => {
@@ -504,7 +522,9 @@ describe("datasource list states", () => {
       }),
     );
     renderZone("datasource", "empty-token");
-    expect(await screen.findByText(messages.listEmpty)).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByPlaceholderText("定位表名")).toBeTruthy(),
+    );
     expect(screen.queryByLabelText(messages.searchKnowledge)).toBeNull();
     expect(
       screen.queryByRole("button", { name: messages.clearSearch }),

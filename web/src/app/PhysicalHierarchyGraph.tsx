@@ -11,9 +11,25 @@ import { loadTableDetail } from "../tableDetail";
 
 type Graph = components["schemas"]["DatasourceGraph"];
 type Table = components["schemas"]["PhysicalTable"];
-type Props = { token: string; project: string; generation?: string };
+type Props = {
+  token: string;
+  project: string;
+  generation?: string;
+  instanceId?: string;
+  search?: string;
+  expandAll?: number;
+  onTableClick?: (table: Table) => void;
+};
 
-export function PhysicalHierarchyGraph({ token, project, generation }: Props) {
+export function PhysicalHierarchyGraph({
+  token,
+  project,
+  generation,
+  instanceId,
+  search = "",
+  expandAll = 0,
+  onTableClick,
+}: Props) {
   const [graph, setGraph] = useState<Graph | null>(null);
   const [error, setError] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, string[]>>({});
@@ -63,12 +79,18 @@ export function PhysicalHierarchyGraph({ token, project, generation }: Props) {
         edges.push({ id: `${parent}-${id}`, source: parent, target: id });
     };
     for (const [i, instance] of (graph?.instances ?? []).entries()) {
-      const instanceId = `i:${i}`;
+      if (instanceId && instance.id !== instanceId) continue;
+      const instanceNodeId = `i:${i}`;
       const start = y;
       for (const [j, db] of instance.databases.entries()) {
-        const dbId = `${instanceId}:d:${j}`;
+        const dbId = `${instanceNodeId}:d:${j}`;
         const dbStart = y;
         for (const [k, table] of db.tables.entries()) {
+          if (
+            search &&
+            !table.name.toLowerCase().includes(search.toLowerCase())
+          )
+            continue;
           const id = `${dbId}:t:${k}`;
           const tableStart = y;
           tables.set(id, table);
@@ -86,19 +108,56 @@ export function PhysicalHierarchyGraph({ token, project, generation }: Props) {
           add(id, table.name, 600, tableStart, {}, dbId);
         }
         if (y === dbStart) y++;
-        add(dbId, db.name, 300, dbStart, { background: "#f3f6fa" }, instanceId);
+        add(
+          dbId,
+          db.name,
+          300,
+          dbStart,
+          { background: "#f3f6fa" },
+          instanceNodeId,
+        );
       }
       if (y === start) y++;
-      add(instanceId, instance.display_name, 0, start, {
+      add(instanceNodeId, instance.display_name, 0, start, {
         border: "2px solid #1677ff",
         fontWeight: 600,
       });
     }
     return { nodes, edges, tables };
-  }, [graph, expanded]);
+  }, [graph, expanded, instanceId, search]);
+  useEffect(() => {
+    if (!expandAll || !graph) return;
+    const expectedScope = scope.current;
+    for (const [id, table] of tables) {
+      if (expanded[id]) continue;
+      void loadTableDetail(
+        token,
+        table.database,
+        table.name,
+        project,
+        table.catalog ?? undefined,
+        generation,
+      )
+        .then((detail) => {
+          if (scope.current === expectedScope)
+            setExpanded((prev) => ({
+              ...prev,
+              [id]: detail.fields.map((field) => field.name),
+            }));
+        })
+        .catch(() => {
+          if (scope.current === expectedScope) setError(true);
+        });
+    }
+    // Expand is an explicit user action; do not repeat as results arrive.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [expandAll]);
   const onNodeClick = (_event: unknown, node: Node) => {
-    const table = tables.get(node.id);
+    const tableId = node.id.replace(/:f:\d+$/, "");
+    const table = tables.get(tableId);
     if (!table) return;
+    onTableClick?.(table);
+    if (tableId !== node.id) return;
     if (expanded[node.id]) {
       setExpanded((prev) => {
         const next = { ...prev };
