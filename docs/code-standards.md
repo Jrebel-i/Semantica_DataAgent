@@ -203,6 +203,9 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_api.py::test_search_route_requires_auth_and_returns_fusion_hits` | `assert 200 == 422`（期望未授权 422 实际 200）；`4b24873` 双侧复现（含 #716 钉钉登录，auth 相关票合并时须复验） | #727 |
 | `backend/tests/test_project_isolation.py::test_only_system_admins_can_create_or_see_other_projects` | `assert 503 == 200`（管理员检索刚建且未构建的项目时读代不可用）；`b753288` 归档副本复现 | #789 |
 | `backend/tests/test_project_context_guard.py::test_project_level_reads_only_use_the_context_entry` | `auth_api.py` 的会话与服务账号令牌前缀被识别为存储前缀；`b753288` 归档副本复现 | #790 |
+| `backend/tests/test_permission_matrix_guard.py::test_every_rest_route_is_declared_in_permission_manifest` | `GET /api/v1/knowledge-citations` 未登记权限清单，#772 在 `61f78b81` 复现 | #776 |
+| `backend/tests/test_graph_query_generation_guard.py::test_every_cypher_branch_is_generation_scoped` | `61f78b81` 报 7 条分支，涉及准入拼接查询和 chunk 创建；需核对实际查询与静态提取结果 | #797 |
+| `backend/tests/test_generation_ownership_guard.py` 的 13 项失败 | `61f78b81` 上原有空列表 / 200 预期与 D12 的不可读代 503 契约存在差异，旧代及评测候选 fixture 待分类 | #798 |
 
 ## 从 LESSONS 升级的规则
 
