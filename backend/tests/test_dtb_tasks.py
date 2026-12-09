@@ -124,8 +124,9 @@ def test_installed_entry_points_register_dtb_plugins():
     from semantica_dataagent.plugins import discover
 
     found = discover()
-    assert ("source", "dtb") in found
     assert ("parser", "dtb") in found
+    assert ("puller", "dtb_ai_gateway") in found
+    assert ("executor", "dtb_ai_gateway") in found
 
 
 def test_shell_with_large_catalog_finishes_promptly():
