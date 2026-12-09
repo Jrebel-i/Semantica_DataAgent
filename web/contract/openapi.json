@@ -6050,6 +6050,154 @@
         "title": "DocumentLink",
         "type": "object"
       },
+      "DocumentMigrationProgress": {
+        "properties": {
+          "processed": {
+            "title": "Processed",
+            "type": "integer"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "processed",
+          "total"
+        ],
+        "title": "DocumentMigrationProgress",
+        "type": "object"
+      },
+      "DocumentMigrationRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "document_refs": {
+            "items": {
+              "pattern": "^document:[^/\\s]+/[^\\s]+$",
+              "type": "string"
+            },
+            "maxItems": 50,
+            "minItems": 1,
+            "title": "Document Refs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "document_refs"
+        ],
+        "title": "DocumentMigrationRequest",
+        "type": "object"
+      },
+      "DocumentMigrationResponse": {
+        "properties": {
+          "accepted": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Accepted",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "task_id",
+          "accepted",
+          "skipped"
+        ],
+        "title": "DocumentMigrationResponse",
+        "type": "object"
+      },
+      "DocumentMigrationTask": {
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "obligations_created": {
+            "title": "Obligations Created",
+            "type": "integer"
+          },
+          "progress": {
+            "$ref": "#/components/schemas/DocumentMigrationProgress"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "started_at": {
+            "format": "date-time",
+            "title": "Started At",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "running",
+              "completed",
+              "failed",
+              "incomplete"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "task_id",
+          "snapshot_id",
+          "status",
+          "progress",
+          "obligations_created",
+          "truncated",
+          "error",
+          "started_at",
+          "finished_at"
+        ],
+        "title": "DocumentMigrationTask",
+        "type": "object"
+      },
       "DocumentSummary": {
         "properties": {
           "coexistence": {
@@ -23702,6 +23850,125 @@
           }
         ],
         "summary": "Put Project Member"
+      }
+    },
+    "/api/v1/projects/{project_id}/migrate-documents": {
+      "post": {
+        "operationId": "migrate_documents_api_v1_projects__project_id__migrate_documents_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentMigrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentMigrationResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Migration permission required"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "Storage unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Migrate Documents"
+      }
+    },
+    "/api/v1/projects/{project_id}/migrate-documents/{task_id}": {
+      "get": {
+        "operationId": "get_document_migration_task_api_v1_projects__project_id__migrate_documents__task_id__get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentMigrationTask"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "403": {
+            "description": "Migration permission required"
+          },
+          "404": {
+            "description": "Document migration task not found"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Document Migration Task"
       }
     },
     "/api/v1/projects/{project_id}/migration-snapshot": {

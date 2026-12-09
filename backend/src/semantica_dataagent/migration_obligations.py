@@ -73,7 +73,10 @@ def inherit_obligations(db, snapshot, units):
             MigrationManifest,
             MigrationManifest.snapshot_id == MigrationObligation.snapshot_id,
         )
-        .where(MigrationObligation.project_id == project_id)
+        .where(
+            MigrationObligation.project_id == project_id,
+            MigrationManifest.source_type.is_(None),
+        )
         .order_by(MigrationManifest.snapshot_at_ns, MigrationObligation.snapshot_id)
     )
     # Older rows did not record ownership. Recover it from retained inventories
@@ -169,7 +172,10 @@ def obligation_can_be_collected(
     newer = (
         select(MigrationManifest.snapshot_id)
         .filter_by(project_id=obligation.project_id)
-        .where(MigrationManifest.snapshot_at_ns > source.snapshot_at_ns)
+        .where(
+            MigrationManifest.source_type.is_(None),
+            MigrationManifest.snapshot_at_ns > source.snapshot_at_ns,
+        )
     )
     window = max(retention, DEFAULT_OBLIGATION_RETENTION)
     if len(db.scalars(newer.limit(window)).all()) < window:

@@ -1,0 +1,690 @@
+import pytest
+from semantica_dataagent import document_migration
+
+
+def test_partition_documents_skips_existing_structured_entries():
+    docs = [
+        {"ref": "document:a/x.md"},
+        {"ref": "document:a/y.md", "coexistence": {"entries": ["knowledge:x"]}},
+    ]
+    assert document_migration.partition_documents(docs) == (
+        ["document:a/x.md"],
+        ["document:a/y.md"],
+    )
+
+
+def test_closure_depth_and_limit(monkeypatch):
+    def read(ref, **kwargs):
+        n = int(ref.split("/")[-1].split(".")[0])
+        return {
+            "ref": ref,
+            "category": "a",
+            "path": f"{n}.md",
+            "content": f"[[{n + 1}.md]]",
+        }
+
+    monkeypatch.setattr(document_migration.document_api, "read_document", read)
+    docs, truncated = document_migration.resolve_closure(["document:a/0.md"], "p")
+    assert len(docs) == 6
+    assert truncated
+
+
+def test_associate_catalog_matches_table_and_field_names(monkeypatch):
+    monkeypatch.setattr(
+        document_migration.knowledge,
+        "describe",
+        lambda **kw: [
+            {
+                "ref": "table:db.orders",
+                "name": "orders",
+                "fields": [{"name": "customer_id"}],
+            },
+            {"ref": "table:db.other", "name": "other", "fields": []},
+        ],
+    )
+    result = document_migration.associate_catalog([{"content": "customer_id"}], "p")
+    assert [x["name"] for x in result] == ["orders"]
+
+
+def test_model_observations_require_quotes_from_target(monkeypatch):
+    monkeypatch.setattr(
+        document_migration.knowledge_synthesizer,
+        "invoke_llm_json",
+        lambda *args: {"statements": ["Orders exclude test accounts."]},
+    )
+    target = {
+        "ref": "document:a/x.md",
+        "category": "a",
+        "content": "Orders exclude test accounts.",
+    }
+    unit = document_migration.extract_observations(target, [], [], {})
+    assert unit.observations[0]["evidence"]["statement"] == target["content"]
+    assert unit.observations[0]["disposition"] == "deferred"
+
+
+def test_task_inserts_obligations_into_its_own_snapshot(tmp_path, monkeypatch):
+    import json
+
+    from semantica_dataagent import coverage
+    from semantica_dataagent.db import (
+        Base,
+        DiscoveryRun,
+        GenerationPointer,
+        MigrationManifest,
+        MigrationObligation,
+        sessions,
+    )
+    from semantica_dataagent.migration_snapshots import freeze_snapshot
+    from sqlalchemy import select, text
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "task.db"))
+    Base.metadata.create_all(sessions().kw["bind"])
+
+    def unexpected_coverage_write(*args, **kwargs):
+        pytest.fail("A document migration task wrote to generation coverage")
+
+    monkeypatch.setattr(coverage, "record_unit", unexpected_coverage_write)
+    monkeypatch.setattr(
+        document_migration, "authorize_background_initiator", lambda *a, **kw: None
+    )
+    doc = {
+        "ref": "document:sales/orders.md",
+        "category": "sales",
+        "content": "Use paid amount.",
+    }
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        generation_snapshot = freeze_snapshot(
+            db, "default", "active", ["sales"], [], [], "u"
+        )
+        generation_snapshot_id = generation_snapshot.snapshot_id
+        db.add(GenerationPointer(project_id="default", generation="active"))
+        db.add(
+            DiscoveryRun(
+                id="task",
+                trigger_type="document_migration",
+                created_by="u",
+                config_snapshot=json.dumps({"targets": [doc["ref"]]}),
+            )
+        )
+
+    monkeypatch.setattr(document_migration.knowledge, "describe", lambda **kw: [])
+    monkeypatch.setattr(
+        document_migration.knowledge_synthesizer,
+        "resolve_llm_provider",
+        lambda *a, **kw: {},
+    )
+    monkeypatch.setattr(
+        document_migration.knowledge_synthesizer,
+        "invoke_llm_json",
+        lambda *a: {"statements": [doc["content"]]},
+    )
+    document_migration.execute_task("task", [doc], "active")
+    with sessions()() as db:
+        snapshot = db.get(MigrationManifest, "task")
+        assert (snapshot.source_type, snapshot.run_id, snapshot.state) == (
+            "document_migration",
+            "task",
+            "scanned",
+        )
+        assert db.get(MigrationManifest, generation_snapshot_id).state == "frozen"
+        obligation = db.scalars(select(MigrationObligation)).one()
+        assert (
+            obligation.snapshot_id,
+            obligation.origin_snapshot,
+            obligation.status,
+        ) == ("task", "task", "unsettled")
+
+
+def test_task_status_is_project_scoped(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from semantica_dataagent import migration_api
+    from semantica_dataagent.db import Base, DiscoveryRun, sessions
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "status.db"))
+    Base.metadata.create_all(sessions().kw["bind"])
+    monkeypatch.setattr(
+        migration_api,
+        "_resolve_project_context",
+        lambda project_id, *a, **kw: SimpleNamespace(project_id=project_id),
+    )
+    monkeypatch.setattr(
+        migration_api, "require_project_permission", lambda *a, **kw: None
+    )
+    app = FastAPI()
+    app.include_router(migration_api.router)
+    app.dependency_overrides[migration_api.read_only_requester] = lambda: None
+    with sessions().begin() as db:
+        db.add(
+            DiscoveryRun(
+                id="test",
+                project_id="p",
+                trigger_type="document_migration",
+                candidates_recalled=3,
+                candidates_passed=1,
+            )
+        )
+        db.add(DiscoveryRun(id="discovery", project_id="p"))
+    client = TestClient(app)
+
+    response = client.get("/api/v1/projects/p/migrate-documents/test")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "running"
+    assert response.json()["progress"] == {"processed": 1, "total": 3}
+    assert (
+        client.get("/api/v1/projects/other/migrate-documents/test").status_code == 404
+    )
+    assert (
+        client.get("/api/v1/projects/p/migrate-documents/discovery").status_code == 404
+    )
+
+
+ROOT = "/api/v1/projects/default/migrate-documents"
+ORDERS = "document:sales/orders.md"
+RETURNS = "document:sales/returns.md"
+RULE = "Use paid amount for orders."
+FIELD_BASED_RULE = "Keep customer_id for refunds."
+
+
+@pytest.fixture
+def migration_api_client(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from cryptography.fernet import Fernet
+    from fastapi.testclient import TestClient
+    from semantica_dataagent import knowledge, knowledge_synthesizer
+    from semantica_dataagent.app import app
+    from semantica_dataagent.auth import digest
+    from semantica_dataagent.cli import initialize
+    from semantica_dataagent.db import (
+        Build,
+        GenerationPointer,
+        KnowledgeGeneration,
+        PlatformRoleBinding,
+        ProjectRoleBinding,
+        Role,
+        User,
+        sessions,
+    )
+    from sqlalchemy import select
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "migration.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
+    token = initialize()
+    with sessions().begin() as db:
+        reader = User(name="Reader", credential_digest=digest("reader-token"))
+        build = Build(
+            project_id="default",
+            status="succeeded",
+            generation="pointer",
+            started_at="2026-12-09T00:00:00Z",
+            counts="{}",
+        )
+        db.add_all([reader, build])
+        db.flush()
+        admin = db.scalar(select(User).where(User.role == "admin"))
+        db.merge(PlatformRoleBinding(user_id=admin.id, role_id="platform_admin"))
+        db.add_all(
+            [
+                Role(
+                    id="read_only",
+                    name="Read only",
+                    scope="project",
+                    permissions='["project.read"]',
+                ),
+                ProjectRoleBinding(
+                    project_id="default", user_id=reader.id, role_id="read_only"
+                ),
+                KnowledgeGeneration(name="pointer", build_id=build.id),
+            ]
+        )
+        pointer = db.get(GenerationPointer, 1)
+        if pointer is None:
+            db.add(GenerationPointer(project_id="default", generation="pointer"))
+        else:
+            pointer.generation = "pointer"
+
+    docs = {}
+    graph_calls = []
+    model_calls = []
+
+    class Graph:
+        def execute_query(self, query, parameters):
+            assert parameters["generation"] == "pointer"
+            graph_calls.append(query)
+            if "properties(d) AS doc" in query:
+                doc = docs.get(parameters["ref"])
+                records = [{"doc": doc, "sections": []}] if doc else []
+            else:
+                assert "t:SDATable" in query and "f:SDAField" in query
+                records = [
+                    {
+                        "table": {
+                            "name": "warehouse_fact",
+                            "ref": "table:db.warehouse_fact",
+                        },
+                        "fields": [{"name": "customer_id"}],
+                    },
+                    {
+                        "table": {"name": "unrelated", "ref": "table:db.unrelated"},
+                        "fields": [{"name": "unused_field"}],
+                    },
+                ]
+            return {"success": True, "records": records}
+
+    def invoke(provider, prompt, payload):
+        model_calls.append(payload)
+        statement = payload["target"]["content"].splitlines()[0]
+        return {"statements": [statement] if statement else []}
+
+    monkeypatch.setattr(knowledge, "_read_graph", lambda _: Graph())
+    monkeypatch.setattr(
+        knowledge_synthesizer, "resolve_llm_provider", lambda *a, **kw: {}
+    )
+    monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", invoke)
+    return SimpleNamespace(
+        client=TestClient(app),
+        admin={"Authorization": f"Bearer {token}"},
+        reader={"Authorization": "Bearer reader-token"},
+        docs=docs,
+        graph_calls=graph_calls,
+        model_calls=model_calls,
+    )
+
+
+def _doc(ref, content, **properties):
+    category, _, path = ref.removeprefix("document:").partition("/")
+    return {
+        "category": category,
+        "path": path,
+        "ref": ref,
+        "content": content,
+        **properties,
+    }
+
+
+def test_api_runs_batch_and_keeps_obligations_out_of_generation_snapshot(
+    migration_api_client,
+):
+    from semantica_dataagent import coverage, discovery_doc_source
+    from semantica_dataagent.db import (
+        CoverageScan,
+        MigrationManifest,
+        MigrationObligation,
+        sessions,
+    )
+    from semantica_dataagent.migration_snapshots import freeze_snapshot
+    from sqlalchemy import select, text
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE + "\n[Refunds](returns.md#details)")
+    ctx.docs[RETURNS] = _doc(RETURNS, FIELD_BASED_RULE)
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        active = freeze_snapshot(
+            db, "default", "pointer", ["sales"], [], [], "reviewer"
+        )
+        active_id = active.snapshot_id
+        db.add(
+            CoverageScan(
+                project_id="default",
+                generation="pointer",
+                doc_ref=ORDERS,
+                unit_ref=ORDERS,
+                complete=True,
+                observed_at_ns=17,
+            )
+        )
+
+    from unittest.mock import patch
+
+    with (
+        patch.object(
+            coverage, "record_unit", side_effect=AssertionError("coverage write")
+        ) as coverage_write,
+        patch.object(
+            discovery_doc_source,
+            "run_document_source",
+            side_effect=AssertionError("discovery write"),
+        ) as discovery_run,
+    ):
+        response = ctx.client.post(
+            ROOT, headers=ctx.admin, json={"document_refs": [ORDERS, RETURNS]}
+        )
+    coverage_write.assert_not_called()
+    discovery_run.assert_not_called()
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+    assert response.json() == {
+        "task_id": task_id,
+        "accepted": [ORDERS, RETURNS],
+        "skipped": [],
+    }
+    status = ctx.client.get(f"{ROOT}/{task_id}", headers=ctx.admin)
+    assert status.status_code == 200, status.text
+    assert status.json()["status"] == "completed"
+    assert status.json()["error"] is None
+    assert status.json()["progress"] == {"processed": 2, "total": 2}
+    assert status.json()["obligations_created"] == 2
+    snapshot_id = status.json()["snapshot_id"]
+    assert snapshot_id == task_id
+    with sessions()() as db:
+        active = db.get(MigrationManifest, active_id)
+        snapshot = db.get(MigrationManifest, snapshot_id)
+        assert (active.state, active.observation_watermarks) == (
+            "frozen",
+            {"sales": active.snapshot_at_ns},
+        )
+        assert (snapshot.source_type, snapshot.run_id, snapshot.state) == (
+            "document_migration",
+            task_id,
+            "scanned",
+        )
+        rows = db.scalars(select(MigrationObligation)).all()
+        assert {
+            (row.snapshot_id, row.origin_snapshot, row.doc_ref) for row in rows
+        } == {(snapshot_id, snapshot_id, ORDERS), (snapshot_id, snapshot_id, RETURNS)}
+        assert db.scalars(select(CoverageScan.observed_at_ns)).all() == [17]
+
+    assert ctx.model_calls[0]["tables"] == [
+        {"ref": "table:db.warehouse_fact", "fields": ["customer_id"]}
+    ]
+    assert ctx.model_calls[0]["linked_context"] == [
+        {"ref": RETURNS, "content": FIELD_BASED_RULE}
+    ]
+    assert ctx.client.get(
+        "/api/v1/projects/default/migration-snapshot", headers=ctx.admin
+    ).json() == {
+        "snapshot_id": active_id,
+    }
+    assert (
+        ctx.client.post(
+            f"/api/v1/migrations/{snapshot_id}/scan",
+            headers=ctx.admin,
+            json={"run_id": task_id, "page": 0},
+        ).status_code
+        == 409
+    )
+    status_for_admission = ctx.client.get(
+        f"/api/v1/migrations/{snapshot_id}/status", headers=ctx.admin
+    )
+    assert status_for_admission.status_code == 409
+    obligations = ctx.client.get(
+        f"/api/v1/migrations/{snapshot_id}/obligations", headers=ctx.admin
+    )
+    assert obligations.status_code == 200, obligations.text
+    assert {row["statement"] for row in obligations.json()} == {RULE, FIELD_BASED_RULE}
+    first = obligations.json()[0]
+    review = ctx.client.post(
+        f"/api/v1/migrations/{snapshot_id}/reviews",
+        headers=ctx.admin,
+        json={
+            "doc_ref": first["doc_ref"],
+            "obligation_key": first["obligation_key"],
+            "conclusion": "rejected",
+            "evidence": "Needs further review",
+        },
+    )
+    assert review.status_code == 200, review.text
+
+
+def test_api_skips_migrated_roots_but_uses_them_as_context(migration_api_client):
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE + "\n[[returns]]")
+    ctx.docs[RETURNS] = _doc(
+        RETURNS,
+        FIELD_BASED_RULE,
+        knowledge=[{"ref": "knowledge:returns"}],
+        knowledge_ref="knowledge:returns",
+    )
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS, RETURNS]}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["accepted"] == [ORDERS]
+    assert response.json()["skipped"] == [RETURNS]
+    assert [payload["target"]["ref"] for payload in ctx.model_calls] == [ORDERS]
+    assert ctx.model_calls[0]["linked_context"][0]["ref"] == RETURNS
+
+
+def test_api_rejects_closure_over_fifty_without_creating_task(migration_api_client):
+    from semantica_dataagent.db import DiscoveryRun, sessions
+    from sqlalchemy import select
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, "\n".join(f"[[link-{i}.md]]" for i in range(50)))
+    for i in range(50):
+        ref = f"document:sales/link-{i}.md"
+        ctx.docs[ref] = _doc(ref, "")
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 422, response.text
+    assert response.json()["detail"] == "Document closure exceeds 50 documents"
+    assert ctx.model_calls == []
+    with sessions()() as db:
+        assert db.scalars(select(DiscoveryRun)).all() == []
+
+
+def test_api_reports_depth_truncation(migration_api_client):
+    ctx = migration_api_client
+    for i in range(7):
+        ref = f"document:sales/{i}.md"
+        ctx.docs[ref] = _doc(ref, f"Rule {i}.\n[[{i + 1}]]")
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": ["document:sales/0.md"]}
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+    status = ctx.client.get(f"{ROOT}/{task_id}", headers=ctx.admin).json()
+    assert status["truncated"] is True
+    assert status["status"] == "completed"
+    assert status["progress"] == {"processed": 6, "total": 6}
+    assert [payload["target"]["ref"] for payload in ctx.model_calls] == [
+        f"document:sales/{i}.md" for i in range(6)
+    ]
+
+
+def test_api_denies_reader_and_handles_empty_storage(migration_api_client):
+    ctx = migration_api_client
+    forbidden = ctx.client.post(
+        ROOT, headers=ctx.reader, json={"document_refs": [ORDERS]}
+    )
+    assert forbidden.status_code == 403, forbidden.text
+    assert ctx.client.get(f"{ROOT}/missing", headers=ctx.reader).status_code == 403
+    assert ctx.graph_calls == []
+    empty = ctx.client.post(ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]})
+    assert empty.status_code == 422, empty.text
+    assert empty.json()["detail"] == "Document not found"
+    assert len(ctx.graph_calls) == 1
+    assert ctx.model_calls == []
+
+
+def test_invalid_model_output_fails_without_partial_obligations(
+    migration_api_client, monkeypatch
+):
+    from semantica_dataagent.db import MigrationManifest, MigrationObligation, sessions
+    from sqlalchemy import select
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    ctx.docs[RETURNS] = _doc(RETURNS, FIELD_BASED_RULE)
+    model_results = iter([{"statements": [RULE]}, {"statements": ["fabricated quote"]}])
+    monkeypatch.setattr(
+        document_migration.knowledge_synthesizer,
+        "invoke_llm_json",
+        lambda *args: next(model_results),
+    )
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS, RETURNS]}
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+    status = ctx.client.get(f"{ROOT}/{task_id}", headers=ctx.admin).json()
+    assert status["status"] == "failed"
+    assert status["progress"] == {"processed": 1, "total": 2}
+    assert status["error"] == "Document migration model returned invalid statements"
+    with sessions()() as db:
+        assert db.get(MigrationManifest, task_id).state == "abandoned"
+        assert db.scalars(select(MigrationObligation)).all() == []
+
+
+def test_structured_authority_document_is_only_context(
+    migration_api_client, monkeypatch
+):
+    from semantica_dataagent import source_freeze
+
+    ctx = migration_api_client
+    retired = "document:billing/retired.md"
+    ctx.docs[ORDERS] = _doc(ORDERS, f"{RULE}\n[[{retired}]]")
+    ctx.docs[retired] = _doc(retired, "Old billing rule.")
+    monkeypatch.setattr(
+        source_freeze,
+        "admission_freeze_states",
+        lambda *_: {"billing": "structured_authority"},
+    )
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS, retired]}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["skipped"] == [retired]
+    assert [payload["target"]["ref"] for payload in ctx.model_calls] == [ORDERS]
+    assert ctx.model_calls[0]["linked_context"] == [
+        {"ref": retired, "content": "Old billing rule."}
+    ]
+
+
+def test_restart_marks_task_incomplete_and_abandons_unfinished_snapshot(
+    migration_api_client,
+):
+    import json
+
+    from semantica_dataagent import discovery_runner
+    from semantica_dataagent.db import DiscoveryRun, MigrationManifest, User, sessions
+    from sqlalchemy import select
+
+    ctx = migration_api_client
+    doc = _doc(ORDERS, RULE)
+    with sessions().begin() as db:
+        owner = db.scalar(select(User).filter_by(role="admin"))
+        db.add(
+            DiscoveryRun(
+                id="interrupted",
+                project_id="default",
+                trigger_type="document_migration",
+                created_by=owner.id,
+                config_snapshot=json.dumps({"targets": [ORDERS]}),
+            )
+        )
+    assert document_migration._start_task("interrupted", [doc], "pointer") is not None
+    assert discovery_runner.recover_interrupted_discovery_runs() == 1
+    status = ctx.client.get(f"{ROOT}/interrupted", headers=ctx.admin).json()
+    assert status["status"] == "incomplete"
+    assert status["error"] == "Document migration interrupted by application restart"
+    with sessions()() as db:
+        assert db.get(MigrationManifest, "interrupted").state == "abandoned"
+
+
+def test_skipped_root_does_not_start_its_own_reference_walk(migration_api_client):
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    ctx.docs[RETURNS] = _doc(
+        RETURNS,
+        "[[missing.md]]",
+        knowledge=[{"ref": "knowledge:returns"}],
+    )
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS, RETURNS]}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["skipped"] == [RETURNS]
+    assert len(ctx.graph_calls) == 3  # two roots and one catalog query
+    assert ctx.model_calls[0]["linked_context"] == []
+
+
+def test_task_snapshot_cannot_create_project_wide_ruling(migration_api_client):
+    from semantica_dataagent.migration_obligations import obligation_key
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+    ruling = ctx.client.post(
+        f"/api/v1/migrations/{task_id}/adjudications",
+        headers=ctx.admin,
+        json={
+            "category": "sales",
+            "kind": "non_semantic",
+            "doc_ref": ORDERS,
+            "obligation_key": obligation_key(ORDERS, RULE),
+            "reason": "Example ruling",
+        },
+    )
+    assert ruling.status_code == 409, ruling.text
+
+
+def test_target_suffix_and_matched_field_reach_model(migration_api_client):
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, ("Example context.\n" * 800) + FIELD_BASED_RULE)
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 200, response.text
+    assert len(ctx.model_calls) == 2
+    assert ctx.model_calls[-1]["target"]["content"].endswith(FIELD_BASED_RULE)
+    assert ctx.model_calls[-1]["tables"][0]["fields"] == ["customer_id"]
+
+
+def test_project_deletion_removes_task_snapshot_and_observations(migration_api_client):
+    from semantica_dataagent import project_deletion
+    from semantica_dataagent.db import (
+        DiscoveryRun,
+        MigrationManifest,
+        MigrationObligation,
+        MigrationUnit,
+        sessions,
+    )
+    from sqlalchemy import select
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 200, response.text
+    task_id = response.json()["task_id"]
+    with sessions()() as db:
+        assert db.get(MigrationManifest, task_id).state == "scanned"
+        assert db.scalars(
+            select(MigrationObligation).filter_by(snapshot_id=task_id)
+        ).one()
+    project_deletion._delete_database("default", {})
+    with sessions()() as db:
+        assert db.get(DiscoveryRun, task_id) is None
+        assert db.get(MigrationManifest, task_id) is None
+        assert (
+            db.scalars(select(MigrationUnit).filter_by(snapshot_id=task_id)).all() == []
+        )
+        assert (
+            db.scalars(select(MigrationObligation).filter_by(snapshot_id=task_id)).all()
+            == []
+        )
+
+
+def test_markdown_reference_links_resolve_without_code_examples():
+    doc = _doc(
+        ORDERS,
+        "[Refunds][refunds] [Annual](returns_(2025).md) `[[inline.md]]`\n\n"
+        "[refunds]: returns.md\n\n```md\n[[fenced.md]]\n```",
+    )
+    assert list(document_migration._linked_refs(doc)) == [
+        RETURNS,
+        "document:sales/returns_%282025%29.md",
+    ]

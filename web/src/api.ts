@@ -2042,6 +2042,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/migrate-documents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Migrate Documents */
+        post: operations["migrate_documents_api_v1_projects__project_id__migrate_documents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/migrate-documents/{task_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Document Migration Task */
+        get: operations["get_document_migration_task_api_v1_projects__project_id__migrate_documents__task_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/migration-snapshot": {
         parameters: {
             query?: never;
@@ -5003,6 +5037,53 @@ export interface components {
             path: string;
             /** Ref */
             ref: string;
+        };
+        /** DocumentMigrationProgress */
+        DocumentMigrationProgress: {
+            /** Processed */
+            processed: number;
+            /** Total */
+            total: number;
+        };
+        /** DocumentMigrationRequest */
+        DocumentMigrationRequest: {
+            /** Document Refs */
+            document_refs: string[];
+        };
+        /** DocumentMigrationResponse */
+        DocumentMigrationResponse: {
+            /** Accepted */
+            accepted: string[];
+            /** Skipped */
+            skipped: string[];
+            /** Task Id */
+            task_id: string;
+        };
+        /** DocumentMigrationTask */
+        DocumentMigrationTask: {
+            /** Error */
+            error: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Obligations Created */
+            obligations_created: number;
+            progress: components["schemas"]["DocumentMigrationProgress"];
+            /** Snapshot Id */
+            snapshot_id: string | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "completed" | "failed" | "incomplete";
+            /** Task Id */
+            task_id: string;
+            /** Truncated */
+            truncated: boolean;
         };
         /** DocumentSummary */
         DocumentSummary: {
@@ -13161,6 +13242,101 @@ export interface operations {
         responses: {
             /** @description Successful Response */
             204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    migrate_documents_api_v1_projects__project_id__migrate_documents_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentMigrationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentMigrationResponse"];
+                };
+            };
+            /** @description Migration permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Storage unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_document_migration_task_api_v1_projects__project_id__migrate_documents__task_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                task_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentMigrationTask"];
+                };
+            };
+            /** @description Migration permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Document migration task not found */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

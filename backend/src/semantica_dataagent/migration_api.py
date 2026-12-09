@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select, text
@@ -14,6 +14,7 @@ from sqlalchemy.exc import OperationalError
 
 from . import (
     adoption_preview,
+    document_migration,
     knowledge,
     migration_category_state,
     migration_scan,
@@ -21,8 +22,11 @@ from . import (
     retrieval_gate,
     source_freeze,
 )
+from .api_time import UtcDatetime
 from .auth import Requester, bearer, current_requester, read_only_requester
 from .db import (
+    DOCUMENT_MIGRATION_SOURCE,
+    DiscoveryRun,
     KnowledgeGeneration,
     MigrationAdjudication,
     MigrationGenerationState,
@@ -205,7 +209,10 @@ def active_snapshot(
             snapshot_id=db.scalar(
                 select(MigrationManifest.snapshot_id)
                 .filter_by(project_id=scope.project_id, generation=generation)
-                .where(MigrationManifest.state.not_in(("superseded", "abandoned")))
+                .where(
+                    MigrationManifest.source_type.is_(None),
+                    MigrationManifest.state.not_in(("superseded", "abandoned")),
+                )
             )
         )
 
@@ -220,6 +227,8 @@ def migration_status(
         db.execute(text("BEGIN"))
         snapshot = db.get(MigrationManifest, snapshot_id)
         _authorize(snapshot, requester, allow_frozen=True)
+        if snapshot.source_type == DOCUMENT_MIGRATION_SOURCE:
+            raise HTTPException(409, "Use the document migration task status")
         progress = migration_scan.scan_progress(db, snapshot)
         with project_context.bind_generation(snapshot.project_id, snapshot.generation):
             project = project_context.current_project(snapshot.project_id)
@@ -407,11 +416,16 @@ def preview_adopt(
             states = migration_category_state.category_states(db, project_id)
             if states.get(category, {}).get("state", "pending") != "pending":
                 raise HTTPException(409, "Preview requires a pending category")
-            if snapshot.state in (
-                "superseded",
-                "abandoned",
-            ) or not migration_category_state.eligible(
-                db, project_id, generation, exclusive=True
+            if (
+                snapshot.source_type is not None
+                or snapshot.state
+                in (
+                    "superseded",
+                    "abandoned",
+                )
+                or not migration_category_state.eligible(
+                    db, project_id, generation, exclusive=True
+                )
             ):
                 raise HTTPException(
                     409, "Preview requires an eligible D1-marked generation"
@@ -475,11 +489,16 @@ def adopt_category(
             category = body.category
             states = migration_category_state.category_states(db, project_id)
             managed = migration_category_state.managed_categories(states)
-            if snapshot.state in (
-                "superseded",
-                "abandoned",
-            ) or not migration_category_state.eligible(
-                db, project_id, generation, exclusive=True
+            if (
+                snapshot.source_type is not None
+                or snapshot.state
+                in (
+                    "superseded",
+                    "abandoned",
+                )
+                or not migration_category_state.eligible(
+                    db, project_id, generation, exclusive=True
+                )
             ):
                 raise HTTPException(
                     409, "Adopt requires an eligible D1-marked generation"
@@ -801,6 +820,10 @@ def create_adjudication(
                 or body.category not in snapshot.categories
             ):
                 raise HTTPException(409, "Snapshot or category is not active")
+            if terminal and snapshot.source_type == DOCUMENT_MIGRATION_SOURCE:
+                raise HTTPException(
+                    409, "Project rulings require a generation snapshot"
+                )
             if terminal and db.scalar(
                 active_terminal_adjudications(snapshot.project_id).where(
                     MigrationAdjudication.doc_ref == body.doc_ref,
@@ -886,6 +909,12 @@ def reopen_adjudication(
             row = db.get(MigrationAdjudication, adjudication_id)
             if row is None or row.project_id != snapshot.project_id:
                 raise HTTPException(404, "Adjudication not found")
+            if snapshot.source_type == DOCUMENT_MIGRATION_SOURCE and (
+                row.scope == "project" or row.snapshot_id != snapshot_id
+            ):
+                raise HTTPException(
+                    409, "Ruling is outside the document migration snapshot"
+                )
             if not row.active:
                 raise HTTPException(409, "Adjudication already reopened")
             row.active = False
@@ -947,3 +976,142 @@ def list_adjudications(
                 )
             )
         ]
+
+
+class DocumentMigrationRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    document_refs: list[Annotated[str, Field(pattern=r"^document:[^/\s]+/[^\s]+$")]] = (
+        Field(min_length=1, max_length=document_migration.MAX_DOCUMENTS)
+    )
+
+
+class DocumentMigrationResponse(BaseModel):
+    task_id: str
+    accepted: list[str]
+    skipped: list[str]
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/migrate-documents",
+    response_model=DocumentMigrationResponse,
+    responses={
+        403: {"description": "Migration permission required"},
+        503: {"description": "Storage unavailable"},
+    },
+)
+def migrate_documents(
+    project_id: str,
+    body: DocumentMigrationRequest,
+    background_tasks: BackgroundTasks,
+    requester: Annotated[Requester, Depends(_write_requester)],
+):
+    scope = _resolve_project_context(project_id, requester)
+    require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION)
+    try:
+        with sessions()() as db:
+            pointer = generation_pointer(db, scope.project_id)
+            if pointer is None:
+                raise migration_category_state.NoReadableGeneration()
+            generation = pointer.generation
+            unavailable = document_migration.unavailable_categories(
+                db, scope.project_id
+            )
+        with project_context.bind_generation(scope.project_id, generation):
+            roots = document_migration.read_roots(
+                body.document_refs, scope.project_id, unavailable
+            )
+            accepted, skipped = document_migration.partition_documents(
+                roots.values(), unavailable
+            )
+            docs, truncated = document_migration.resolve_closure(
+                accepted, scope.project_id, roots=roots
+            )
+    except (ValueError, migration_category_state.NoReadableGeneration) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (StorageUnavailable, source_freeze.CategoryFreezeRecordError) as exc:
+        raise HTTPException(503, "Document migration source is unavailable") from exc
+
+    targets, _ = document_migration.partition_documents(docs, unavailable)
+    task_id = uuid4().hex
+    with sessions().begin() as db:
+        db.add(
+            DiscoveryRun(
+                id=task_id,
+                project_id=scope.project_id,
+                status="running",
+                mine_query_history=False,
+                probe_relationships=False,
+                seed_eval_drafts=False,
+                trigger_type=DOCUMENT_MIGRATION_SOURCE,
+                created_by=requester.id,
+                candidates_recalled=len(targets),
+                config_snapshot=json.dumps(
+                    {"targets": targets, "truncated": truncated}
+                ),
+            )
+        )
+    background_tasks.add_task(
+        document_migration.execute_task, task_id, docs, generation
+    )
+    return DocumentMigrationResponse(
+        task_id=task_id, accepted=accepted, skipped=skipped
+    )
+
+
+class DocumentMigrationProgress(BaseModel):
+    processed: int
+    total: int
+
+
+class DocumentMigrationTask(BaseModel):
+    task_id: str
+    snapshot_id: str | None
+    status: Literal["running", "completed", "failed", "incomplete"]
+    progress: DocumentMigrationProgress
+    obligations_created: int
+    truncated: bool
+    error: str | None
+    started_at: UtcDatetime
+    finished_at: UtcDatetime | None
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/migrate-documents/{task_id}",
+    response_model=DocumentMigrationTask,
+    responses={
+        403: {"description": "Migration permission required"},
+        404: {"description": "Document migration task not found"},
+    },
+)
+def get_document_migration_task(
+    project_id: str,
+    task_id: str,
+    requester: Annotated[Requester, Depends(read_only_requester)],
+):
+    scope = _resolve_project_context(project_id, requester, allow_frozen=True)
+    require_project_permission(
+        scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True
+    )
+    with sessions()() as db:
+        task = db.get(DiscoveryRun, task_id)
+        if (
+            task is None
+            or task.project_id != scope.project_id
+            or task.trigger_type != DOCUMENT_MIGRATION_SOURCE
+        ):
+            raise HTTPException(404, "Document migration task not found")
+        snapshot = db.get(MigrationManifest, task_id)
+        return DocumentMigrationTask(
+            task_id=task.id,
+            snapshot_id=snapshot.snapshot_id if snapshot is not None else None,
+            status=task.status,
+            progress=DocumentMigrationProgress(
+                processed=task.candidates_passed, total=task.candidates_recalled
+            ),
+            obligations_created=task.proposals_created,
+            truncated=json.loads(task.config_snapshot).get("truncated", False),
+            error=task.error,
+            started_at=task.started_at,
+            finished_at=task.finished_at,
+        )

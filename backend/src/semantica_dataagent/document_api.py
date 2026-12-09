@@ -133,6 +133,10 @@ def list_categories(project_id=None, *, include_coexistence: bool = True) -> lis
     return result
 
 
+class DocumentNotFound(ValueError):
+    """The requested document does not exist in the readable generation."""
+
+
 def read_document(
     doc_id: str,
     section: str | None = None,
@@ -143,6 +147,7 @@ def read_document(
     evidence_token: str | None = None,
     subject: str | None = None,
     include_coexistence: bool = True,
+    persist_policy: bool = True,
     expected_purpose: project_context.ReadPurpose = "runtime",
 ) -> dict:
     """Read a document by its legacy ``document:`` ref or structured ref."""
@@ -154,7 +159,9 @@ def read_document(
         else knowledge.settings(project_id)
     )
     project = project_context.from_values(values)
-    decision = migration_category_state.read_policy(project, category=None)
+    decision = migration_category_state.read_policy(
+        project, category=None, persist=persist_policy
+    )
     if decision.generation is None:
         raise migration_category_state.NoReadableGeneration()
     if project.generation != decision.generation:
@@ -243,7 +250,7 @@ def read_document(
                 return render_document_view(historical)
         if structured:
             raise project_context.RetrievalForbidden("A signed section is required")
-        raise ValueError("Document not found")
+        raise DocumentNotFound("Document not found")
     doc = rows[0]["doc"]
     sections = rows[0].get("sections", [])
     if section is not None:

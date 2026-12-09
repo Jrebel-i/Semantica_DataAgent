@@ -1108,6 +1108,9 @@ class EvolutionRound(Base):
     finished_at: Mapped[datetime | None]
 
 
+DOCUMENT_MIGRATION_SOURCE = "document_migration"
+
+
 class DiscoveryRun(Base):
     """Offline cold-start knowledge discovery run state and aggregate metrics (#304)."""
 
@@ -1226,13 +1229,16 @@ class MigrationManifest(Base):
             "project_id",
             "generation",
             unique=True,
-            sqlite_where=text("state NOT IN ('superseded', 'abandoned')"),
+            sqlite_where=text(
+                "source_type IS NULL AND state NOT IN ('superseded', 'abandoned')"
+            ),
         ),
     )
 
     snapshot_id: Mapped[str] = mapped_column(primary_key=True)
     project_id: Mapped[str]
     generation: Mapped[str]
+    source_type: Mapped[str | None]
     snapshot_hash: Mapped[str]
     parent_snapshot: Mapped[str | None]
     snapshot_at_ns: Mapped[int]

@@ -20,6 +20,7 @@ from . import (
 from .api_time import UtcDatetime
 from .auth import Requester, current_requester
 from .db import (
+    DOCUMENT_MIGRATION_SOURCE,
     DiscoveryCandidate,
     DiscoveryRun,
     Project,
@@ -793,7 +794,10 @@ def _list_discovery_runs_for_scope(scope: ProjectContext) -> list[DiscoveryRunVi
     with sessions()() as db:
         runs = (
             db.query(DiscoveryRun)
-            .filter(DiscoveryRun.project_id == scope.project_id)
+            .filter(
+                DiscoveryRun.project_id == scope.project_id,
+                DiscoveryRun.trigger_type != DOCUMENT_MIGRATION_SOURCE,
+            )
             .order_by(DiscoveryRun.created_at.desc(), DiscoveryRun.id.desc())
             .all()
         )
@@ -808,7 +812,11 @@ def _get_discovery_run_for_scope(
 ) -> DiscoveryRunDetailView:
     with sessions()() as db:
         run = db.get(DiscoveryRun, run_id)
-        if run is None or run.project_id != scope.project_id:
+        if (
+            run is None
+            or run.project_id != scope.project_id
+            or run.trigger_type == DOCUMENT_MIGRATION_SOURCE
+        ):
             raise HTTPException(status_code=404, detail="Discovery run not found")
         candidates = (
             db.query(DiscoveryCandidate)
