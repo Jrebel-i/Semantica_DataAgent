@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select, text
@@ -14,6 +14,8 @@ from sqlalchemy.exc import OperationalError
 
 from . import (
     adoption_preview,
+    document_api,
+    document_migration,
     knowledge,
     migration_category_state,
     migration_scan,
@@ -947,3 +949,34 @@ def list_adjudications(
                 )
             )
         ]
+
+
+class DocumentMigrationRequest(BaseModel):
+    document_refs: list[str] = Field(min_length=1, max_length=50)
+
+
+class DocumentMigrationResponse(BaseModel):
+    task_id: str
+    accepted: list[str]
+    skipped: list[str]
+
+
+@router.post("/api/v1/projects/{project_id}/migrate-documents", response_model=DocumentMigrationResponse)
+def migrate_documents(
+    project_id: str,
+    body: DocumentMigrationRequest,
+    background_tasks: BackgroundTasks,
+    requester: Annotated[Requester, Depends(current_requester)],
+):
+    scope = _resolve_project_context(project_id, requester, allow_frozen=True)
+    require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True)
+    try:
+        docs = [document_api.read_document(ref, project_id=scope.project_id) for ref in dict.fromkeys(body.document_refs)]
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    accepted, skipped = document_migration.partition_documents(docs)
+    task_id = uuid4().hex
+    with sessions().begin() as db:
+        db.add(DiscoveryRun(id=task_id, project_id=scope.project_id, status="running", mine_query_history=False, probe_relationships=False, seed_eval_drafts=False, trigger_type="document_migration", config_snapshot=json.dumps({"document_refs": accepted})))
+    background_tasks.add_task(document_migration.execute_task, task_id)
+    return DocumentMigrationResponse(task_id=task_id, accepted=accepted, skipped=skipped)
