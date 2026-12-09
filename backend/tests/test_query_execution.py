@@ -341,7 +341,7 @@ def _seed_published_generation():
     from semantica_dataagent.db import GenerationPointer, sessions
 
     with sessions().begin() as db:
-        db.add(GenerationPointer(project_id="default", generation="published-orders"))
+        db.add(GenerationPointer(project_id="default", generation="published_orders"))
 
 
 def _publish_orders(monkeypatch):
