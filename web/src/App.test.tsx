@@ -1692,7 +1692,7 @@ test("C2 离开对话再返回时保留会话和新草稿，已消费的搜索�
 
   const draft = "把发运量按月汇总";
   fireEvent.change(screen.getByLabelText("问题"), { target: { value: draft } });
-  fireEvent.click(screen.getByRole("link", { name: "合并视图" }));
+  fireEvent.click(screen.getByRole("link", { name: "本体语义层" }));
   expect(await screen.findByRole("link", { name: "有效模型" })).toBeTruthy();
   expect(location.pathname).not.toMatch(/^\/chat/);
   act(() => window.history.back());
@@ -1743,8 +1743,8 @@ const knowledgeRouteTerm = {
   metrics: [],
 };
 
-test("从带 ref 的知识库网址直接打开术语详情", async () => {
-  history.replaceState(null, "", "/knowledge?ref=concept%3Aretail-orders");
+test("从带 ref 的合并视图网址直接打开术语详情", async () => {
+  history.replaceState(null, "", "/model/effective?ref=concept%3Aretail-orders");
   localStorage.setItem("token", "token");
   const fetcher = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
@@ -1781,8 +1781,8 @@ test("从带 ref 的知识库网址直接打开术语详情", async () => {
   }
 });
 
-test("知识库网址的非法 ref 安全回退到普通知识页", async () => {
-  history.replaceState(null, "", "/knowledge?ref=javascript%3Aalert(1)");
+test("合并视图网址的非法 ref 安全回退到普通视图", async () => {
+  history.replaceState(null, "", "/model/effective?ref=javascript%3Aalert(1)");
   localStorage.setItem("token", "token");
   const fetcher = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
@@ -1974,7 +1974,7 @@ test("layer spine shows the three zones and the merged read-only view", async ()
   expect(await screen.findByRole("link", { name: "本体语义层" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "知识文档" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "数据源" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "合并视图" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "合并视图" })).toBeNull();
   expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
 });
 
@@ -2025,7 +2025,7 @@ test("g chords switch zones and slash focuses the zone search", async () => {
   expect(document.activeElement).toBe(search);
 });
 
-test("the workbench root opens the read-only effective view", async () => {
+test("the workbench root opens the documents zone", async () => {
   history.replaceState(null, "", "/");
   localStorage.setItem("token", "root-test");
   vi.stubGlobal(
@@ -2036,5 +2036,5 @@ test("the workbench root opens the read-only effective view", async () => {
     }),
   );
   render(<App />);
-  expect(await screen.findByText("三层叠加结果 · 不可编辑")).toBeTruthy();
+  await waitFor(() => expect(window.location.pathname).toBe("/documents"));
 });
