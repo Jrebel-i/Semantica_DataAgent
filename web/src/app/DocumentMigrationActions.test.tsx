@@ -1,0 +1,216 @@
+// @vitest-environment jsdom
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { getMessages } from "../i18n";
+import { ZonePage } from "./ZonePage";
+
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+const rows = [
+  { ref: "document:policy/a.md", path: "a.md" },
+  { ref: "document:policy/b.md", path: "b.md" },
+  {
+    ref: "document:policy/c.md",
+    path: "c.md",
+    coexistence: { entries: [], divergent: false },
+  },
+];
+function setup(
+  handler: (url: string, init?: RequestInit) => Promise<Response>,
+  project = "default",
+) {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  Object.defineProperty(window, "matchMedia", {
+    writable: true,
+    value: () => ({
+      matches: false,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  });
+  const fetchMock = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path.includes("migrate-documents")) return handler(path, init);
+      if (path === "/api/v1/projects")
+        return Response.json([
+          {
+            id: "default",
+            name: "default",
+            type: "warehouse",
+            status: "active",
+          },
+          { id: "other", name: "other", type: "warehouse", status: "active" },
+        ]);
+      if (path === "/api/v1/categories")
+        return Response.json([
+          {
+            ref: "category:policy",
+            name: "Policy",
+            description: "",
+            documents: rows,
+          },
+        ]);
+      if (path.endsWith("/category-freezes"))
+        return Response.json({ categories: [] });
+      return Response.json([]);
+    },
+  );
+  vi.stubGlobal("fetch", fetchMock);
+  const props = {
+    zone: "documents" as const,
+    token: "token",
+    messages: getMessages("zh"),
+    project,
+    onProjectChange: () => {},
+    navigate: () => {},
+  };
+  return { ...render(<ZonePage {...props} />), props, fetchMock };
+}
+async function selectAll() {
+  fireEvent.click(await screen.findByRole("option", { name: /Policy/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "全选 Policy" }));
+}
+async function confirm() {
+  fireEvent.click(screen.getByRole("button", { name: "迁移到语义层" }));
+  fireEvent.click(await screen.findByRole("button", { name: "确认迁移" }));
+}
+const task = (status: string) => ({
+  task_id: "task",
+  status,
+  progress: { processed: 1, total: 2 },
+  error: status === "failed" ? "处理失败" : null,
+  truncated: false,
+  snapshot_id: null,
+});
+
+test("selects only pending documents and clears the action bar", async () => {
+  setup(async () => Response.json({}));
+  await selectAll();
+  expect(screen.getByRole("checkbox", { name: "选择 a.md" })).toHaveProperty(
+    "checked",
+    true,
+  );
+  expect(screen.queryByRole("checkbox", { name: "选择 c.md" })).toBeNull();
+  expect(screen.getByText(/已选 2 篇/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "取消选择" }));
+  expect(screen.queryByText(/已选 2 篇/)).toBeNull();
+});
+
+test("posts selected refs, shows skipped and refreshes after completion", async () => {
+  let polls = 0;
+  const { fetchMock } = setup(async (_path, init) =>
+    init?.method === "POST"
+      ? Response.json({
+          task_id: "task",
+          accepted: [rows[0].ref],
+          skipped: [rows[1].ref],
+        })
+      : Response.json(task(++polls === 1 ? "running" : "completed")),
+  );
+  await selectAll();
+  await confirm();
+  await screen.findByText(/跳过的文档/);
+  expect(screen.getByText(/document:policy\/b.md：/)).toBeTruthy();
+  const post = fetchMock.mock.calls.find(
+    ([, init]) => init?.method === "POST",
+  )!;
+  expect(JSON.parse(String(post[1]?.body))).toEqual({
+    document_refs: [rows[0].ref, rows[1].ref],
+  });
+  await waitFor(
+    () => expect(screen.getByRole("status").textContent).toContain("completed"),
+    { timeout: 6000 },
+  );
+  expect(polls).toBe(2);
+  await waitFor(() =>
+    expect(
+      fetchMock.mock.calls.filter(([url]) =>
+        String(url).startsWith("/api/v1/categories?"),
+      ).length,
+    ).toBeGreaterThan(1),
+  );
+});
+
+test("shows 422 and task errors", async () => {
+  let failure = false;
+  setup(async (_path, init) =>
+    init?.method === "POST"
+      ? failure
+        ? Response.json({ task_id: "task", accepted: [], skipped: [] })
+        : new Response("", { status: 422 })
+      : Response.json(task("failed")),
+  );
+  await selectAll();
+  await confirm();
+  expect(await screen.findByText("请缩小选择范围")).toBeTruthy();
+  failure = true;
+  await confirm();
+  expect(await screen.findByText("处理失败")).toBeTruthy();
+});
+
+test("ignores old project responses and stops after unmount", async () => {
+  let resolve!: (response: Response) => void;
+  const { rerender, props, unmount, fetchMock } = setup(async (_path, init) =>
+    init?.method === "POST"
+      ? Response.json({ task_id: "task", accepted: [], skipped: [] })
+      : new Promise<Response>((r) => {
+          resolve = r;
+        }),
+  );
+  await selectAll();
+  await confirm();
+  await waitFor(() => expect(resolve).toBeDefined());
+  rerender(<ZonePage {...props} project="other" />);
+  await act(async () => resolve(Response.json(task("failed"))));
+  expect(screen.queryByText("处理失败")).toBeNull();
+  unmount();
+  await new Promise((r) => setTimeout(r, 3100));
+  expect(
+    fetchMock.mock.calls.filter(([url]) =>
+      String(url).endsWith("/migrate-documents/task"),
+    ),
+  ).toHaveLength(1);
+});
+
+test("clears the scheduled poll on unmount", async () => {
+  const { unmount, fetchMock } = setup(async (_path, init) =>
+    init?.method === "POST"
+      ? Response.json({ task_id: "task", accepted: [], skipped: [] })
+      : Response.json(task("running")),
+  );
+  await selectAll();
+  fireEvent.click(screen.getByRole("button", { name: "迁移到语义层" }));
+  const button = await screen.findByRole("button", { name: "确认迁移" });
+  vi.useFakeTimers();
+  await act(async () => { fireEvent.click(button); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+  expect(screen.getByRole("status").textContent).toContain("running");
+  unmount();
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(6000);
+  });
+  expect(
+    fetchMock.mock.calls.filter(([url]) =>
+      String(url).endsWith("/migrate-documents/task"),
+    ),
+  ).toHaveLength(1);
+});

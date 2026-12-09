@@ -9,7 +9,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Alert, Button, Input, Tag } from "antd";
+import { Alert, Button, Input, Modal, Tag } from "antd";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
 import {
   KnowledgeConceptDetail,
@@ -202,6 +202,120 @@ export function ZonePage({
     role?: string;
   } | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [migrationRefs, setMigrationRefs] = useState<string[]>([]);
+  const [migrationConfirm, setMigrationConfirm] = useState(false);
+  const [migrationBusy, setMigrationBusy] = useState(false);
+  const [migrationTask, setMigrationTask] = useState<
+    components["schemas"]["DocumentMigrationTask"] | null
+  >(null);
+  const [migrationError, setMigrationError] = useState("");
+  const [migrationSkipped, setMigrationSkipped] = useState<string[]>([]);
+  const migrationScope = useRef({ project, zone, token });
+  migrationScope.current = { project, zone, token };
+  const migrationGeneration = useRef(0);
+  const migrationTimer = useRef<number | undefined>(undefined);
+  const migrationDeadline = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    const generation = ++migrationGeneration.current;
+    setMigrationRefs([]);
+    setMigrationConfirm(false);
+    setMigrationBusy(false);
+    setMigrationTask(null);
+    setMigrationError("");
+    setMigrationSkipped([]);
+    return () => {
+      window.clearTimeout(migrationTimer.current);
+      window.clearTimeout(migrationDeadline.current);
+      if (migrationGeneration.current === generation)
+        migrationGeneration.current++;
+    };
+  }, [project, zone, token]);
+  const startMigration = async () => {
+    const generation = migrationGeneration.current;
+    const scope = { project, zone, token };
+    const valid = () =>
+      generation === migrationGeneration.current &&
+      migrationScope.current.project === scope.project &&
+      migrationScope.current.zone === scope.zone &&
+      migrationScope.current.token === scope.token;
+    const base = `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents`;
+    setMigrationConfirm(false);
+    setMigrationBusy(true);
+    setMigrationError("");
+    setMigrationSkipped([]);
+    setMigrationTask(null);
+    try {
+      const response = await fetch(base, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ document_refs: migrationRefs }),
+      });
+      if (!valid()) return;
+      if (!response.ok)
+        throw new Error(
+          response.status === 422
+            ? "请缩小选择范围"
+            : `迁移提交失败 (${response.status})`,
+        );
+      const result: components["schemas"]["DocumentMigrationResponse"] =
+        await response.json();
+      if (!valid()) return;
+      setMigrationSkipped(result.skipped);
+      setMigrationRefs([]);
+      let expired = false;
+      migrationDeadline.current = window.setTimeout(() => {
+        if (!valid()) return;
+        expired = true;
+        window.clearTimeout(migrationTimer.current);
+        setMigrationError("迁移任务轮询超时，请稍后查看结果");
+        setMigrationBusy(false);
+        setCategoriesRetry((value) => value + 1);
+      }, 600000);
+      const poll = async () => {
+        if (!valid() || expired) return;
+        try {
+          const status = await fetch(
+            `${base}/${encodeURIComponent(result.task_id)}`,
+            { headers: { Authorization: `Bearer ${token}` } },
+          );
+          if (!status.ok)
+            throw new Error(`任务状态查询失败 (${status.status})`);
+          const task: components["schemas"]["DocumentMigrationTask"] =
+            await status.json();
+          if (!valid() || expired) return;
+          setMigrationTask(task);
+          if (task.status !== "running") {
+            window.clearTimeout(migrationDeadline.current);
+            setMigrationBusy(false);
+            if (task.status !== "completed")
+              setMigrationError(task.error || "迁移未完成");
+            setCategoriesRetry((value) => value + 1);
+            return;
+          }
+          migrationTimer.current = window.setTimeout(poll, 3000);
+        } catch (error) {
+          if (!valid() || expired) return;
+          window.clearTimeout(migrationDeadline.current);
+          setMigrationError(
+            error instanceof Error ? error.message : "任务状态查询失败",
+          );
+          setMigrationBusy(false);
+          setCategoriesRetry((value) => value + 1);
+        }
+      };
+      void poll();
+    } catch (error) {
+      if (!valid()) return;
+      setMigrationError(
+        error instanceof Error ? error.message : "迁移提交失败",
+      );
+      setMigrationBusy(false);
+    }
+  };
+
   useEffect(() => {
     if (zone !== "documents") return;
     let active = true;
@@ -1379,8 +1493,57 @@ export function ZonePage({
                   aria-label={selectedCategory.name}
                 >
                   <h2>{selectedCategory.name}</h2>
+                  {!documentProject &&
+                    selectedCategory.documents.some(
+                      (row) => documentMigrationState(row) === "pending",
+                    ) &&
+                    (() => {
+                      const refs = selectedCategory.documents
+                        .filter(
+                          (row) => documentMigrationState(row) === "pending",
+                        )
+                        .map((row) => row.ref);
+                      return (
+                        <label>
+                          <input
+                            type="checkbox"
+                            aria-label={`全选 ${selectedCategory.name}`}
+                            checked={refs.every((ref) =>
+                              migrationRefs.includes(ref),
+                            )}
+                            disabled={migrationBusy}
+                            onChange={(event) =>
+                              setMigrationRefs((previous) =>
+                                event.target.checked
+                                  ? Array.from(new Set([...previous, ...refs]))
+                                  : previous.filter(
+                                      (ref) => !refs.includes(ref),
+                                    ),
+                              )
+                            }
+                          />
+                          全选本分类
+                        </label>
+                      );
+                    })()}
                   {selectedCategory.documents.map((row) => (
                     <Fragment key={row.ref}>
+                      {!documentProject &&
+                        documentMigrationState(row) === "pending" && (
+                          <input
+                            type="checkbox"
+                            aria-label={`选择 ${row.path}`}
+                            checked={migrationRefs.includes(row.ref)}
+                            disabled={migrationBusy}
+                            onChange={(event) =>
+                              setMigrationRefs((previous) =>
+                                event.target.checked
+                                  ? [...previous, row.ref]
+                                  : previous.filter((ref) => ref !== row.ref),
+                              )
+                            }
+                          />
+                        )}
                       <button
                         type="button"
                         className="zone-document-link"
@@ -1418,6 +1581,69 @@ export function ZonePage({
                     ) : null;
                   })()}
                 </section>
+              )}
+              {migrationRefs.length > 0 && (
+                <div
+                  style={{
+                    position: "sticky",
+                    bottom: 0,
+                    background: "white",
+                    padding: 12,
+                    zIndex: 1,
+                  }}
+                >
+                  <span>已选 {migrationRefs.length} 篇 · </span>
+                  <Button
+                    type="primary"
+                    disabled={migrationBusy}
+                    onClick={() => setMigrationConfirm(true)}
+                  >
+                    迁移到语义层
+                  </Button>{" "}
+                  <Button onClick={() => setMigrationRefs([])}>取消选择</Button>
+                </div>
+              )}
+              <Modal
+                title="迁移到语义层"
+                open={migrationConfirm}
+                onOk={() => void startMigration()}
+                onCancel={() => setMigrationConfirm(false)}
+                okText="确认迁移"
+                cancelText="取消"
+              >
+                <p>引用闭包会自动包含，结果生成提案需审核后生效。</p>
+              </Modal>
+              {migrationError && <Alert type="error" title={migrationError} />}
+              {migrationSkipped.length > 0 && (
+                <Alert
+                  type="warning"
+                  title="跳过的文档"
+                  description={
+                    <ul>
+                      {migrationSkipped.map((item, index) => (
+                        <li key={index}>
+                          {typeof item === "string"
+                            ? `${item}：不符合迁移条件（已迁移、生成文档或分类不可用）`
+                            : JSON.stringify(item)}
+                        </li>
+                      ))}
+                    </ul>
+                  }
+                />
+              )}
+              {migrationTask && (
+                <p role="status">
+                  迁移状态：{migrationTask.status} ·{" "}
+                  {migrationTask.progress.processed}/
+                  {migrationTask.progress.total}
+                  {migrationTask.truncated ? " · 结果已截断" : ""}
+                  {migrationTask.snapshot_id
+                    ? ` · 快照 ${migrationTask.snapshot_id}`
+                    : ""}
+                </p>
+              )}
+              {migrationBusy && !migrationTask && (
+                <p role="status">正在提交迁移任务…</p>
               )}
               {documentLoading && <p className="muted">{t.listLoading}</p>}
               {documentError && (
