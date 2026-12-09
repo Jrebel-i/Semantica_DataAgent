@@ -337,13 +337,57 @@ export function ZonePage({
       : identity?.role === "admin" || projectRow?.my_role === "admin";
   const section = zone === "model" ? modelSection : null;
   const showsTables =
-    zone === "datasource" ? true : zone === "model" && section === "tables";
+    zone === "datasource"
+      ? true
+      : zone === "model" && (section === "tables" || section === "graph");
   const [search, setSearch] = useState("");
   const [graphSearch, setGraphSearch] = useState("");
   const [expandAll, setExpandAll] = useState(0);
   const [pullsOpen, setPullsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [selection, setSelection] = useState<ZoneSelection | null>(null);
+  const metricRef = selection?.kind === "metric" ? selection.ref : undefined;
+  const [metricConcept, setMetricConcept] = useState<string>();
+  useEffect(() => {
+    setMetricConcept(undefined);
+    if (!metricRef || !drawerOpen || zone !== "model") return;
+    const controller = new AbortController();
+    const query = new URLSearchParams({
+      project,
+      focus: metricRef,
+      depth: "1",
+    });
+    void fetch(`/api/v1/ontology-graph?${query}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error();
+        return response.json();
+      })
+      .then((graph) => {
+        if (
+          !controller.signal.aborted &&
+          Array.isArray(graph.nodes) &&
+          Array.isArray(graph.edges)
+        ) {
+          const concepts = new Set(
+            graph.nodes
+              .filter((node: OntologyGraphNode) => node.kind === "concept")
+              .map((node: OntologyGraphNode) => node.ref),
+          );
+          const edge = graph.edges.find(
+            (item: { kind: string; source: string; target: string }) =>
+              item.kind === "depends_on" &&
+              item.target === metricRef &&
+              concepts.has(item.source),
+          );
+          if (edge) setMetricConcept(edge.source);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [metricRef, drawerOpen, zone, token, project, generation]);
   const setKnowledgeRef = useCallback(
     (modelRef: string, knowledgeRef: string) => {
       setSelection((previous) =>
@@ -369,6 +413,44 @@ export function ZonePage({
       : null;
   const document =
     selection?.kind === "document" ? (selection.document ?? null) : null;
+  const [graphCounts, setGraphCounts] = useState<{
+    concepts: number;
+    tables: number;
+    truncated: boolean;
+  } | null>(null);
+  useEffect(() => {
+    if (zone !== "model" || (section !== "graph" && section !== "tables"))
+      return;
+    const controller = new AbortController();
+    setGraphCounts(null);
+    const query = new URLSearchParams({
+      project,
+      mapped: "only",
+      limit: "500",
+    });
+    void fetch(`/api/v1/ontology-graph?${query}`, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
+    })
+      .then((response) => {
+        if (!response.ok) throw new Error();
+        return response.json();
+      })
+      .then((graph) => {
+        if (!controller.signal.aborted && Array.isArray(graph.nodes))
+          setGraphCounts({
+            concepts: graph.nodes.filter(
+              (node: OntologyGraphNode) => node.kind === "concept",
+            ).length,
+            tables: graph.nodes.filter(
+              (node: OntologyGraphNode) => node.kind === "table",
+            ).length,
+            truncated: graph.truncated,
+          });
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [zone, section, project, token, generation]);
   const [onlyMapped, setOnlyMapped] = useState(true);
   const [tableView, setTableView] = useState<"list" | "graph">("graph");
   const documentTarget = useRef<{ path: string; rev?: string } | null>(null);
@@ -519,7 +601,7 @@ export function ZonePage({
     if (!parsed) return;
     const kind = parsed.kind.toLowerCase();
     if (zone === "model") {
-      if (section === "tables") {
+      if (section === "tables" || section === "graph") {
         const parts = tablePartsFromRef(initialRef);
         if (parts) void openTable(parts.database, parts.name, parts.catalog);
         return;
@@ -780,8 +862,8 @@ export function ZonePage({
   }
 
   const modelTitle =
-    section === "tables"
-      ? t.modelTables
+    section === "tables" || section === "graph"
+      ? "概念映射图"
       : section === "concepts"
         ? t.modelConcepts
         : section === "metrics"
@@ -789,7 +871,10 @@ export function ZonePage({
           : section === "overrides"
             ? t.modelOverrides
             : t.modelKnowledge;
-  const modelHint = section === "tables" ? t.modelTablesHint : t.zoneModelHint;
+  const modelHint =
+    section === "tables" || section === "graph"
+      ? t.modelTablesHint
+      : t.zoneModelHint;
   const initialKind = initialRef
     ? parseRef(initialRef)?.kind.toLowerCase()
     : undefined;
@@ -808,6 +893,13 @@ export function ZonePage({
       kind !== "metric"
     )
       return;
+    if (kind === "table") {
+      setDrawerOpen(true);
+      const parts = tablePartsFromRef(node.ref);
+      if (parts) void openTable(parts.database, parts.name, parts.catalog);
+      return;
+    }
+    setDrawerOpen(true);
     setSelection({
       ref: node.ref,
       label: node.name,
@@ -826,7 +918,7 @@ export function ZonePage({
             ? tablePage.loadMore
             : tablePage.retryFirstPage
           : zone === "model"
-            ? section === "tables"
+            ? section === "tables" || section === "graph"
               ? kind === "more-error"
                 ? tablePage.loadMore
                 : tablePage.retryFirstPage
@@ -917,6 +1009,29 @@ export function ZonePage({
       )}
       {selectedTable && (
         <section className="zone-detail" aria-label={t.fields}>
+          {readOnly && (
+            <>
+              <Tag>{t.l0aReadonlyBadge}</Tag>{" "}
+              <a
+                href={datasourceTableHref(selectedTable, project)}
+                onClick={(event) => {
+                  event.preventDefault();
+                  navigate(datasourceTableHref(selectedTable, project));
+                }}
+              >
+                {t.goToDatasourceObjection}
+              </a>{" "}
+              <a
+                href={tablePullHistoryHref(selectedTable, project)}
+                onClick={(event) => {
+                  event.preventDefault();
+                  navigate(tablePullHistoryHref(selectedTable, project));
+                }}
+              >
+                {t.viewPullHistory}
+              </a>
+            </>
+          )}
           <h2>
             {selectedTable.catalog ? `${selectedTable.catalog}.` : ""}
             {selectedTable.database}.{selectedTable.name}
@@ -1006,7 +1121,7 @@ export function ZonePage({
                 ? undefined
                 : tablePage.total
             : zone === "model"
-              ? section === "tables"
+              ? section === "tables" || section === "graph"
                 ? tablePage.firstPageFailed ||
                   tablePage.forbidden ||
                   (tablePage.loading && tablePage.items.length === 0)
@@ -1033,82 +1148,285 @@ export function ZonePage({
         <div
           className={`zone-main${zone === "documents" ? " zone-documents" : ""}`}
         >
-          {zone === "model" && section === "tables" && (
-            <>
-              <div className="zone-l0a-actions">
-                <Tag>{t.l0aReadonlyBadge}</Tag>
-                <a
-                  href={
-                    selectedTable
-                      ? datasourceTableHref(selectedTable, project)
-                      : `/datasource?${new URLSearchParams({ project })}`
-                  }
-                  onClick={(event) => {
-                    event.preventDefault();
-                    navigate(
-                      selectedTable
-                        ? datasourceTableHref(selectedTable, project)
-                        : `/datasource?${new URLSearchParams({ project })}`,
-                    );
-                  }}
-                >
-                  {t.goToDatasourceObjection}
-                </a>
-                <a
-                  href={tablePullHistoryHref(selectedTable, project)}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    navigate(tablePullHistoryHref(selectedTable, project));
-                  }}
-                >
-                  {t.viewPullHistory}
-                </a>
-                <div
-                  className="zone-view-switch"
-                  role="group"
-                  aria-label={`${t.modelTables} · ${t.ontologyGraph}`}
-                >
-                  <Button
-                    size="small"
-                    type={tableView === "list" ? "primary" : "default"}
-                    aria-pressed={tableView === "list"}
-                    onClick={() => setTableView("list")}
+          {zone === "model" &&
+            (section === "tables" || section === "graph") && (
+              <>
+                <div className="zone-l0a-actions">
+                  <div
+                    className="zone-view-switch"
+                    role="group"
+                    aria-label={`${t.modelTables} · ${t.ontologyGraph}`}
                   >
-                    {t.ontologyGraphList}
-                  </Button>
-                  <Button
-                    size="small"
-                    type={tableView === "graph" ? "primary" : "default"}
-                    aria-pressed={tableView === "graph"}
-                    onClick={() => setTableView("graph")}
-                  >
-                    {t.ontologyGraphGraph}
-                  </Button>
+                    <Button
+                      size="small"
+                      type={tableView === "list" ? "primary" : "default"}
+                      aria-pressed={tableView === "list"}
+                      onClick={() => setTableView("list")}
+                    >
+                      {t.ontologyGraphList}
+                    </Button>
+                    <Button
+                      size="small"
+                      type={tableView === "graph" ? "primary" : "default"}
+                      aria-pressed={tableView === "graph"}
+                      onClick={() => setTableView("graph")}
+                    >
+                      {t.ontologyGraphGraph}
+                    </Button>
+                  </div>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={onlyMapped}
+                      onChange={(event) => setOnlyMapped(event.target.checked)}
+                    />
+                    只显示已映射表
+                  </label>
+                  <label title="接口未提供来源文档关系">
+                    <input type="checkbox" disabled /> 显示来源文档
+                  </label>
+                  {graphCounts && (
+                    <span className="zone-graph-count">
+                      {graphCounts.truncated ? "当前显示" : "共"}{" "}
+                      {graphCounts.concepts} 概念 · {graphCounts.tables} 映射表
+                    </span>
+                  )}
                 </div>
-                <label>
-                  <input
-                    type="checkbox"
-                    checked={onlyMapped}
-                    onChange={(event) => setOnlyMapped(event.target.checked)}
-                  />
-                  只显示已映射表
-                </label>
-              </div>
-              {tableView === "list" ? (
-                tableBrowser(true)
-              ) : (
-                <OntologyGraph
-                  token={token}
+                <DetailDrawer
+                  open={drawerOpen}
                   project={project}
-                  messages={t}
-                  generation={generation}
-                  focus={graphFocus}
-                  onlyMapped={onlyMapped}
-                  onSelect={selectGraphNode}
-                />
-              )}
-            </>
-          )}
+                  zone={zone}
+                  onClose={() => setDrawerOpen(false)}
+                >
+                  {drawerOpen && (
+                    <>
+                      {selection?.kind === "concept" && (
+                        <KnowledgeConceptDetail
+                          conceptRef={selection.ref}
+                          token={token}
+                          project={project}
+                          tables={[]}
+                          messages={t}
+                          onSelectTable={(table) => {
+                            const href = hrefFor(table.ref, { project });
+                            if (href) navigate(href);
+                          }}
+                          onOpenMetric={(ref) => {
+                            const href = hrefFor(ref, { project });
+                            if (href) navigate(href);
+                          }}
+                          onOpenDocument={(ref) => {
+                            const href = hrefFor(ref, { project });
+                            if (href) navigate(href);
+                          }}
+                          onProposeCorrection={(target, label) =>
+                            setCorrectionTarget({
+                              target,
+                              label,
+                              category: "caliber",
+                            })
+                          }
+                        />
+                      )}
+                      {selection?.kind === "metric" && (
+                        <>
+                          <ModelObjectDetail
+                            token={token}
+                            project={project}
+                            modelRef={selection.ref}
+                            from={metricConcept}
+                            messages={t}
+                            onKnowledgeRef={setKnowledgeRef}
+                          />
+                          {metricConcept && (
+                            <KnowledgeConceptDetail
+                              conceptRef={metricConcept}
+                              token={token}
+                              project={project}
+                              tables={[]}
+                              messages={t}
+                              onSelectTable={(table) => {
+                                const href = hrefFor(table.ref, { project });
+                                if (href) navigate(href);
+                              }}
+                              onOpenDocument={(ref) => {
+                                const href = hrefFor(ref, { project });
+                                if (href) navigate(href);
+                              }}
+                              onProposeCorrection={(target, label) =>
+                                setCorrectionTarget({
+                                  target,
+                                  label,
+                                  category: "caliber",
+                                })
+                              }
+                            />
+                          )}
+                          <Button
+                            onClick={() =>
+                              setCorrectionTarget({
+                                target: selection.ref,
+                                label: selection.label,
+                                category: "caliber",
+                              })
+                            }
+                          >
+                            {t.proposeCorrection}
+                          </Button>
+                        </>
+                      )}
+                      {tableDetailLoading && (
+                        <p role="status" className="muted">
+                          {t.loadingTable}
+                        </p>
+                      )}
+                      {tableDetailError && (
+                        <Alert
+                          type="error"
+                          title={t.tableDetailError}
+                          action={
+                            <Button
+                              size="small"
+                              onClick={() => {
+                                if (tableTarget.current)
+                                  void openTable(...tableTarget.current);
+                              }}
+                            >
+                              {t.retry}
+                            </Button>
+                          }
+                        />
+                      )}
+                      {selectedTable && (
+                        <section className="zone-detail" aria-label={t.fields}>
+                          <h2>
+                            {selectedTable.catalog
+                              ? `${selectedTable.catalog}.`
+                              : ""}
+                            {selectedTable.database}.{selectedTable.name}
+                          </h2>
+                          <Button
+                            onClick={() =>
+                              setCorrectionTarget({
+                                target: selectedTable.ref,
+                                label: `${selectedTable.database}.${selectedTable.name}`,
+                                category: "metadata",
+                              })
+                            }
+                          >
+                            {t.proposeCorrection}
+                          </Button>
+                          {proposalStatus && (
+                            <Alert type="success" title={proposalStatus} />
+                          )}
+                          {!!tableDetail?.relationships?.length && (
+                            <ul aria-label={t.foreignKeys}>
+                              {tableDetail.relationships.map((relation) => (
+                                <li key={relation.ref}>
+                                  <a
+                                    href={
+                                      datasourceHrefFor(relation.ref, {
+                                        project,
+                                        from: tableDetail.ref,
+                                      }) ?? undefined
+                                    }
+                                  >
+                                    {relation.name || relation.ref}
+                                  </a>
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                          {(tableDetail?.fields ?? []).length > 0 && (
+                            <div className="zone-table-scroll">
+                              <table className="zone-field-table">
+                                <thead>
+                                  <tr>
+                                    <th>{t.field}</th>
+                                    <th>{t.dataType}</th>
+                                    <th>{t.comment}</th>
+                                    <th>{t.proposeCorrection}</th>
+                                  </tr>
+                                </thead>
+                                <tbody>
+                                  {(tableDetail?.fields ?? []).map((field) => (
+                                    <tr
+                                      key={field.name}
+                                      ref={
+                                        field.name === initialField &&
+                                        selectedTable.ref.split("@")[0] ===
+                                          initialRef?.split("@")[0]
+                                          ? deepLinkedField
+                                          : undefined
+                                      }
+                                      tabIndex={
+                                        field.name === initialField
+                                          ? -1
+                                          : undefined
+                                      }
+                                    >
+                                      <td>{field.name}</td>
+                                      <td>{field.type}</td>
+                                      <td>
+                                        {field.comment}
+                                        {field.partition
+                                          ? ` · ${t.partition}`
+                                          : ""}
+                                      </td>
+                                      <td>
+                                        <Button
+                                          size="small"
+                                          aria-label={`${t.proposeCorrection} ${field.name}`}
+                                          onClick={() =>
+                                            setCorrectionTarget({
+                                              target: `field:${selectedTable.catalog ? `${selectedTable.catalog}.` : ""}${selectedTable.database}.${selectedTable.name}.${field.name}`,
+                                              label: field.name,
+                                              category: "metadata",
+                                            })
+                                          }
+                                        >
+                                          {t.proposeCorrectionShort}
+                                        </Button>
+                                      </td>
+                                    </tr>
+                                  ))}
+                                </tbody>
+                              </table>
+                            </div>
+                          )}
+                        </section>
+                      )}
+                      {selectedTable && (
+                        <a
+                          href={`/datasource?${new URLSearchParams({ project })}`}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            navigate(
+                              `/datasource?${new URLSearchParams({ project })}`,
+                            );
+                          }}
+                        >
+                          在数据源中查看
+                        </a>
+                      )}
+                    </>
+                  )}
+                </DetailDrawer>
+                {tableView === "list" ? (
+                  tableBrowser(true)
+                ) : (
+                  <OntologyGraph
+                    token={token}
+                    project={project}
+                    messages={t}
+                    generation={generation}
+                    focus={graphFocus}
+                    onlyMapped={onlyMapped}
+                    onSelect={selectGraphNode}
+                  />
+                )}
+              </>
+            )}
 
           {zone === "model" && section === "concepts" && (
             <>
@@ -1913,24 +2231,22 @@ export function ZonePage({
           )}
         </div>
       </div>
-      {!(zone === "model" && section === "tables") && (
-        <CorrectionDraftDrawer
-          open={correctionTarget !== null}
-          token={token}
-          project={project}
-          messages={t}
-          target={correctionTarget?.target}
-          targetLabel={correctionTarget?.label}
-          sourceGenerated={Boolean(correctionTarget?.sourceGenerated)}
-          defaultCategory={correctionTarget?.category || "caliber"}
-          allowDirectEdit={!correctionTarget?.target.startsWith("concept:")}
-          onClose={() => setCorrectionTarget(null)}
-          onSubmitted={() => {
-            setProposalStatus(t.correctionSubmitted);
-            setCorrectionTarget(null);
-          }}
-        />
-      )}
+      <CorrectionDraftDrawer
+        open={correctionTarget !== null}
+        token={token}
+        project={project}
+        messages={t}
+        target={correctionTarget?.target}
+        targetLabel={correctionTarget?.label}
+        sourceGenerated={Boolean(correctionTarget?.sourceGenerated)}
+        defaultCategory={correctionTarget?.category || "caliber"}
+        allowDirectEdit={!correctionTarget?.target.startsWith("concept:")}
+        onClose={() => setCorrectionTarget(null)}
+        onSubmitted={() => {
+          setProposalStatus(t.correctionSubmitted);
+          setCorrectionTarget(null);
+        }}
+      />
     </div>
   );
 }

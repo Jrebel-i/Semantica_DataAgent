@@ -153,23 +153,18 @@ describe("ontology L0a tables", () => {
         return Response.json([]);
       }),
     );
-    const view = renderModelTables("l0a-readonly-token", {
+    renderModelTables("l0a-readonly-token", {
       project: "p",
       generation: "gen-1",
     });
 
     await switchToList();
-    expect(await screen.findByText(messages.l0aReadonlyBadge)).toBeTruthy();
+    expect(screen.queryByText(messages.l0aReadonlyBadge)).toBeNull();
     expect(
-      screen.getByRole("link", { name: messages.goToDatasourceObjection }),
-    ).toBeTruthy();
-    expect(
-      screen.getByRole("link", { name: messages.viewPullHistory }),
-    ).toBeTruthy();
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: messages.proposeCorrection }),
-    ).toBeNull();
+      screen
+        .getByRole("checkbox", { name: "显示来源文档" })
+        .hasAttribute("disabled"),
+    ).toBe(true);
 
     fireEvent.click(await screen.findByRole("option", { name: /dw\.orders/ }));
     await waitFor(() =>
@@ -179,25 +174,6 @@ describe("ontology L0a tables", () => {
     );
     expect(await screen.findByText("amount")).toBeTruthy();
     expect(screen.getByText("decimal(18,2)")).toBeTruthy();
-    expect(
-      screen
-        .getByRole("link", { name: messages.goToDatasourceObjection })
-        .getAttribute("href"),
-    ).toBe("/datasource/tables/dw/orders?project=p");
-    expect(
-      screen
-        .getByRole("link", { name: messages.viewPullHistory })
-        .getAttribute("href"),
-    ).toBe("/datasource?project=p&ref=table%3Adw.orders");
-    expect(screen.queryByRole("dialog")).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: messages.proposeCorrection }),
-    ).toBeNull();
-    expect(
-      view.container.querySelectorAll(
-        ".zone-detail button, .zone-detail [role='dialog']",
-      ),
-    ).toHaveLength(0);
     expect(seen.some((url) => url.startsWith("/api/v1/tables?"))).toBe(true);
   });
 

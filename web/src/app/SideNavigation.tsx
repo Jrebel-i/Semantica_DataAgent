@@ -228,40 +228,55 @@ export function SideNavigation({
           />
           {!isChat && (
             <nav className="context-subnav" aria-label={t.navigation}>
-              {middleGroups.map((group, groupIndex) => (
-                <div
-                  key={group.title ?? groupIndex}
-                  className="context-nav-group"
-                >
-                  {group.title && (
-                    <div className="context-group-label">{group.title}</div>
-                  )}
-                  {group.items.map((item) => {
-                    const active =
-                      pathMatches(path, item.path) ||
-                      Boolean(item.exactPaths?.includes(path)) ||
-                      Boolean(
-                        item.matchPaths?.some((match) =>
-                          pathMatches(path, match),
-                        ),
-                      );
-                    return (
-                      <a
-                        key={item.path}
-                        href={item.path}
-                        className="context-nav-link"
-                        aria-current={active ? "page" : undefined}
-                        onClick={(event) => {
-                          event.preventDefault();
-                          onNavigate(item.path);
-                        }}
-                      >
-                        {item.label}
-                      </a>
-                    );
-                  })}
-                </div>
-              ))}
+              {middleGroups.map((group, groupIndex) => {
+                const Wrapper = group.collapsible ? "details" : "div";
+                return (
+                  <div
+                    key={group.title ?? groupIndex}
+                    className="context-nav-group"
+                  >
+                    <Wrapper>
+                      {group.collapsible ? (
+                        <summary className="context-group-label">
+                          {group.title}
+                        </summary>
+                      ) : (
+                        group.title && (
+                          <div className="context-group-label">
+                            {group.title}
+                          </div>
+                        )
+                      )}
+                      {group.items.map((item) => {
+                        const active =
+                          (item.path === "/model"
+                            ? path === "/model"
+                            : pathMatches(path, item.path)) ||
+                          Boolean(item.exactPaths?.includes(path)) ||
+                          Boolean(
+                            item.matchPaths?.some((match) =>
+                              pathMatches(path, match),
+                            ),
+                          );
+                        return (
+                          <a
+                            key={item.path}
+                            href={item.path}
+                            className="context-nav-link"
+                            aria-current={active ? "page" : undefined}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              onNavigate(item.path);
+                            }}
+                          >
+                            {item.label}
+                          </a>
+                        );
+                      })}
+                    </Wrapper>
+                  </div>
+                );
+              })}
             </nav>
           )}
         </div>

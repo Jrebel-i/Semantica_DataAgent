@@ -6,6 +6,7 @@ import {
   render,
   screen,
   within,
+  waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
@@ -185,10 +186,14 @@ test("工作台三栏壳层提供问答、三区、治理、项目和设置入�
     within(ontologyNav)
       .getAllByRole("link")
       .map((link) => link.textContent),
-  ).toEqual(["表与字段", "概念", "指标", "覆盖", "知识", "有效模型"]);
+  ).toEqual(["概念映射图", "概念", "指标", "覆盖", "知识", "有效模型"]);
+  const more = within(ontologyNav).getByText("更多");
+  expect(more.closest("details")?.open).toBe(false);
+  fireEvent.click(more);
+  expect(more.closest("details")?.open).toBe(true);
   expect(
     within(ontologyNav)
-      .getByRole("link", { name: "表与字段" })
+      .getByRole("link", { name: "概念映射图" })
       .getAttribute("aria-current"),
   ).toBe("page");
 
@@ -645,3 +650,25 @@ test.each(["/effective", "/model/effective"])(
     expect(link.getAttribute("aria-current")).toBe("page");
   },
 );
+
+test("旧表入口重定向并保留项目与焦点", async () => {
+  history.replaceState(
+    null,
+    "",
+    "/model/tables?project=alpha&focus=concept%3Aorders",
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValue(
+        new Response("[]", {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        }),
+      ),
+  );
+  render(<App />);
+  await waitFor(() => expect(window.location.pathname).toBe("/model"));
+  expect(window.location.search).toBe("?project=alpha&focus=concept%3Aorders");
+});

@@ -4,6 +4,7 @@ export type AppZone = "model" | "documents" | "datasource";
 
 export type ModelSection =
   | "effective"
+  | "graph"
   | "tables"
   | "concepts"
   | "metrics"
@@ -204,7 +205,7 @@ export function modelSectionForPath(path: string): ModelSection {
   if (path.startsWith("/model/override")) return "overrides";
   if (path === "/model/knowledge" || path.startsWith("/model/knowledge/"))
     return "knowledge";
-  if (path === "/model") return "tables";
+  if (path === "/model") return "graph";
   return "concepts";
 }
 
