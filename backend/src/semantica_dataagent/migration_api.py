@@ -182,7 +182,9 @@ class ActiveSnapshot(BaseModel):
     "/api/v1/projects/{project_id}/migration-snapshot", response_model=ActiveSnapshot
 )
 def active_snapshot(
-    project_id: str, requester: Annotated[Requester, Depends(current_requester)]
+    project_id: str,
+    requester: Annotated[Requester, Depends(current_requester)],
+    generation: str | None = None,
 ):
     scope = _resolve_project_context(project_id, requester, allow_frozen=True)
     require_project_permission(
@@ -190,10 +192,15 @@ def active_snapshot(
     )
     with sessions()() as db, db.begin():
         db.execute(text("BEGIN"))
-        pointer = generation_pointer(db, scope.project_id)
-        generation = (
-            pointer.generation if pointer else project_context.DEFAULT_PROJECT_ID
-        )
+        if generation is None:
+            pointer = generation_pointer(db, scope.project_id)
+            generation = (
+                pointer.generation if pointer else project_context.DEFAULT_PROJECT_ID
+            )
+        elif not project_context._generation_is_readable(
+            db, scope.project_id, generation, allow_candidate=True, allow_legacy=True
+        ):
+            raise HTTPException(409, "Knowledge generation is not readable")
         return ActiveSnapshot(
             snapshot_id=db.scalar(
                 select(MigrationManifest.snapshot_id)
