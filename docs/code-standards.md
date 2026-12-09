@@ -207,7 +207,7 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_generation_ownership_guard.py` 的不可读代用例 | #798 已清结：REST 与 MCP 检索检查 503/`no_readable_generation`；legacy 无构建记录的默认代继续可读，评测候选仅评测凭据可读 | #798 |
 | `backend/tests/test_graph_query_generation_guard.py::test_every_cypher_branch_is_generation_scoped` | #797 已清结（#804）：守护展开 `_read_admission_graph` 拼接查询逐分支审计代约束（6 条），识别批处理字符串判断并审计 `document_stage.py` 实际 chunk 写入的显式代绑定；7 种移除代约束变异均变红 | #797 |
 (守护: 审计准入拼接查询与 chunk 写入的代约束 (#804))
-| `web/src/App.test.tsx::401 returns to login` | `getByRole("button", {name:/登\s*录/})` 找不到登录按钮（`App.test.tsx:153`）；干净基线 `5fc4286` 独立 worktree 复跑 `1 failed`，确认存量 | #812 |
+| `web/src/App.test.tsx::401 returns to login` | #812 已清结：断言陈旧——#747 把登录页改为管理员账号密码表单，「登录」按钮已不存在；改为断言管理员密码输入框与「管理员进入」按钮，文案取 `getMessages("zh")`；生产代码零改动；agy 复验两个变异均变红 | #812 |
 | `backend/tests/test_evidence.py::test_detail_preserves_missing_concept_and_metric_evidence` | `AttributeError: 'str' object has no attribute 'credential_type'`；`34dba98` 逐文件复跑确认存量，疑测试替身过时 | #734 |
 | `backend/tests/test_plan_gate.py::test_answer_warns_only_for_stale_retrieval_citations`（3 个参数组合） | 用例需要个人大模型 SK；`34dba98` 逐文件复跑确认存量 | #743 |
 
