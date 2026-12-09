@@ -36,35 +36,42 @@ afterEach(() => {
   clearTableDetailCache();
   vi.unstubAllGlobals();
 });
-test("展开和折叠字段", async () => {
+test("生产量级仅渲染实例和数据库节点，点击数据库", async () => {
+  const onDatabaseClick = vi.fn();
+  const tables = Array.from({ length: 1816 }, (_, index) => ({
+    ...table,
+    name: `table_${index}`,
+    ref: `table:db.table_${index}`,
+    field_count: index < 1100 ? 26 : 25,
+  }));
   vi.stubGlobal(
     "fetch",
-    vi
-      .fn()
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({
-          instances: [
-            {
-              id: "i",
-              display_name: "实例",
-              databases: [{ name: "db", tables: [table] }],
-            },
-          ],
-          truncated: false,
-          total_tables: 1,
-        }),
-      })
-      .mockResolvedValueOnce({
-        ok: true,
-        json: async () => ({ fields: [{ name: "id" }] }),
+    vi.fn().mockResolvedValue(
+      Response.json({
+        instances: [
+          {
+            id: "i",
+            display_name: "实例",
+            databases: [{ name: "db", tables }],
+          },
+        ],
+        truncated: false,
+        total_tables: 1816,
       }),
+    ),
   );
-  render(<PhysicalHierarchyGraph token="t" project="p" />);
-  fireEvent.click(await screen.findByText("orders"));
-  expect(await screen.findByText("id")).toBeTruthy();
-  fireEvent.click(screen.getByText("orders"));
-  await waitFor(() => expect(screen.queryByText("id")).toBeNull());
+  render(
+    <PhysicalHierarchyGraph
+      token="t"
+      project="p"
+      onDatabaseClick={onDatabaseClick}
+    />,
+  );
+  fireEvent.click(await screen.findByText("db (1816)"));
+  expect(screen.getAllByRole("button")).toHaveLength(2);
+  expect(onDatabaseClick).toHaveBeenCalledWith(
+    expect.objectContaining({ name: "db", tables }),
+  );
 });
 test("空数据", async () => {
   vi.stubGlobal(
@@ -140,71 +147,61 @@ test("项目切换后忽略迟到的旧图", async () => {
   expect(screen.getByText("新项目实例")).toBeTruthy();
 });
 
-test.each(["项目", "代"])("%s切换后忽略迟到的旧字段", async (change) => {
-  const oldDetail = deferredResponse();
-  const fetcher = vi
-    .fn()
-    .mockResolvedValueOnce(graphResponse("旧实例"))
-    .mockReturnValueOnce(oldDetail.promise)
-    .mockResolvedValueOnce(graphResponse("新实例"))
-    .mockResolvedValueOnce(Response.json({ fields: [{ name: "新字段" }] }));
-  vi.stubGlobal("fetch", fetcher);
-  const token = `race-${change}`;
+test("跨库表名搜索打开匹配库", async () => {
+  const onDatabaseClick = vi.fn();
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(graphResponse("i")));
   const { rerender } = render(
-    <PhysicalHierarchyGraph token={token} project="p" generation="old" />,
-  );
-  fireEvent.click(await screen.findByText("orders"));
-  expect(fetcher.mock.calls[1][0]).toContain("/api/v1/tables/db/orders");
-  rerender(
     <PhysicalHierarchyGraph
-      token={token}
-      project={change === "项目" ? "new-project" : "p"}
-      generation={change === "代" ? "new" : "old"}
+      token="t"
+      project="p"
+      onDatabaseClick={onDatabaseClick}
     />,
   );
-  expect(await screen.findByText("新实例")).toBeTruthy();
-
-  await act(async () => {
-    oldDetail.resolve(Response.json({ fields: [{ name: "旧字段" }] }));
-  });
-
-  expect(screen.queryByText("旧字段")).toBeNull();
-  fireEvent.click(screen.getByText("orders"));
-  expect(await screen.findByText("新字段")).toBeTruthy();
+  await screen.findByText("db (1)");
+  rerender(
+    <PhysicalHierarchyGraph
+      token="t"
+      project="p"
+      search="ord"
+      onDatabaseClick={onDatabaseClick}
+    />,
+  );
+  expect(onDatabaseClick).toHaveBeenCalledWith(
+    expect.objectContaining({ name: "db" }),
+    "ord",
+  );
 });
 
-test("点击表和字段通知所属表，定位与实例过滤生效", async () => {
-  const onTableClick = vi.fn();
+test("未归属分组可打开表列表", async () => {
+  const onDatabaseClick = vi.fn();
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: RequestInfo | URL) =>
-      String(input).includes("datasource-graph")
-        ? graphResponse("i")
-        : Response.json({ fields: [{ name: "id" }] }),
-    ),
+    vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({
+          instances: [
+            {
+              id: null,
+              display_name: "未归属",
+              databases: [{ name: "db", tables: [table] }],
+            },
+          ],
+          total_tables: 1,
+          truncated: false,
+        }),
+      ),
   );
-  const { rerender } = render(
+  render(
     <PhysicalHierarchyGraph
-      token="click"
+      token="t"
       project="p"
-      instanceId="i"
-      search="ord"
-      onTableClick={onTableClick}
+      onDatabaseClick={onDatabaseClick}
     />,
   );
-  fireEvent.click(await screen.findByText("orders"));
-  expect(onTableClick).toHaveBeenCalledWith(
-    expect.objectContaining({ ref: "table:db.orders" }),
+  expect(await screen.findByText("未归属")).toBeTruthy();
+  fireEvent.click(screen.getByText("db (1)"));
+  expect(onDatabaseClick).toHaveBeenCalledWith(
+    expect.objectContaining({ name: "db", tables: [table] }),
   );
-  fireEvent.click(await screen.findByText("id"));
-  expect(onTableClick).toHaveBeenCalledTimes(2);
-  rerender(
-    <PhysicalHierarchyGraph
-      token="click"
-      project="p"
-      instanceId="other"
-      onTableClick={onTableClick}
-    />,
-  );
-  expect(screen.queryByText("orders")).toBeNull();
 });

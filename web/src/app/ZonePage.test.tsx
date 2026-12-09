@@ -219,6 +219,55 @@ describe("ontology graph integration", () => {
     ).toBe(true);
   });
 
+  test("库节点打开表抽屉，过滤后打开字段详情", async () => {
+    const row = tableRow("one");
+    const tables = Array.from({ length: 1816 }, (_, index) => ({
+      ...row,
+      name: index ? `table_${index}` : "one",
+      ref: index ? `table:dw.table_${index}` : row.ref,
+      field_count: index < 1100 ? 26 : 25,
+      catalog: null,
+    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/datasource-graph")
+          return Response.json({
+            instances: [
+              {
+                id: "i",
+                display_name: "实例",
+                databases: [{ name: "dw", tables }],
+              },
+            ],
+            total_tables: 1816,
+            truncated: false,
+          });
+        if (url.pathname === "/api/v1/tables")
+          return Response.json({ items: [row], total: 1, next_cursor: null });
+        if (url.pathname === "/api/v1/tables/dw/one")
+          return Response.json({
+            ...row,
+            fields: [{ name: "field_id", type: "int" }],
+            documents: [],
+            relationships: [],
+          });
+        return Response.json([]);
+      }),
+    );
+    const { container } = renderZone("datasource", "drawer-integration");
+    fireEvent.click(await screen.findByText("dw (1816)"));
+    expect(container.querySelectorAll(".react-flow__node")).toHaveLength(2);
+    const filter = await screen.findByLabelText("过滤表名");
+    fireEvent.change(filter, { target: { value: "one" } });
+    fireEvent.click(await screen.findByRole("button", { name: "one" }));
+    expect(await screen.findByText("field_id")).toBeTruthy();
+    expect(screen.queryByLabelText("过滤表名")).toBeNull();
+  });
+
   test("Ossie instance pages show the physical graph and source entry", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "http://localhost");
