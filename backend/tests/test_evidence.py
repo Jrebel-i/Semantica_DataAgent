@@ -76,9 +76,9 @@ def test_evidence_schema(kind, record, section):
 
 
 def test_detail_preserves_missing_concept_and_metric_evidence(client, monkeypatch):  # noqa: F811
-    from types import SimpleNamespace
-
     from semantica_dataagent import concept_api, knowledge
+    from semantica_dataagent.auth import Requester
+    from semantica_dataagent.project_context import from_values
 
     concept = {"ref": "concept:orders", "name": "Orders"}
     metric = {
@@ -119,7 +119,9 @@ def test_detail_preserves_missing_concept_and_metric_evidence(client, monkeypatc
         ],
     )
     detail = concept_api.concept_detail(
-        "user", SimpleNamespace(values={}, generation="current"), concept["ref"]
+        Requester(id="user", role="user", token="test"),
+        from_values({"knowledge_generation": "current"}),
+        concept["ref"],
     ).model_dump()
     assert detail["evidence"] == [concept_evidence]
     assert detail["metrics"][0]["evidence"] == [metric_evidence]
