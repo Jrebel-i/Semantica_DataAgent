@@ -23,6 +23,8 @@ import type { components } from "../api";
 import type { Category, Document } from "../knowledge/types";
 import { ListState, type ListStateKind } from "./ListState";
 import { InspectorPanel, type InspectorSelection } from "./InspectorPanel";
+import { OntologyGraph } from "./OntologyGraph";
+import type { OntologyGraphNode } from "./ontologyGraphModel";
 import type { ModelSection } from "./routes";
 import { useTablePage } from "./useTablePage";
 
@@ -30,6 +32,16 @@ export type ZoneId = "model" | "documents" | "datasource";
 
 type FreezeView = components["schemas"]["CategoryFreezeView"];
 type FreezeMatrix = components["schemas"]["CategoryFreezeMatrix"];
+
+type ZoneSelection = InspectorSelection &
+  (
+    | { kind: "table"; table?: TableSummary }
+    | { kind: "concept" }
+    | { kind: "field" }
+    | { kind: "metric" }
+    | { kind: "category"; category: Category }
+    | { kind: "document"; document: Document }
+  );
 
 interface CorrectionTarget {
   target: string;
@@ -148,16 +160,7 @@ export function ZonePage({
       ? !instanceId
       : zone === "model" && section === "tables";
   const [search, setSearch] = useState("");
-  const [selection, setSelection] = useState<
-    | (InspectorSelection &
-        (
-          | { kind: "table"; table: TableSummary }
-          | { kind: "concept" }
-          | { kind: "category"; category: Category }
-          | { kind: "document"; document: Document }
-        ))
-    | null
-  >(null);
+  const [selection, setSelection] = useState<ZoneSelection | null>(null);
   const setKnowledgeRef = useCallback(
     (modelRef: string, knowledgeRef: string) => {
       setSelection((previous) =>
@@ -168,11 +171,14 @@ export function ZonePage({
     },
     [],
   );
-  const selectedTable = selection?.kind === "table" ? selection.table : null;
+  const selectedTable =
+    selection?.kind === "table" ? (selection.table ?? null) : null;
   const conceptRef = selection?.kind === "concept" ? selection.ref : null;
   const selectedCategory =
-    selection?.kind === "category" ? selection.category : null;
-  const document = selection?.kind === "document" ? selection.document : null;
+    selection?.kind === "category" ? (selection.category ?? null) : null;
+  const document =
+    selection?.kind === "document" ? (selection.document ?? null) : null;
+  const [tableView, setTableView] = useState<"list" | "graph">("list");
   const documentTarget = useRef<{ path: string; rev?: string } | null>(null);
   const [correctionTarget, setCorrectionTarget] =
     useState<CorrectionTarget | null>(null);
@@ -216,6 +222,7 @@ export function ZonePage({
     tableRequest.current += 1;
     setSearch("");
     setSelection(null);
+    setTableView("list");
     setTableDetail(null);
     setTableDetailLoading(false);
     setTableDetailError(false);
@@ -546,6 +553,31 @@ export function ZonePage({
             ? t.modelOverrides
             : t.modelKnowledge;
   const modelHint = section === "tables" ? t.modelTablesHint : t.zoneModelHint;
+  const initialKind = initialRef
+    ? parseRef(initialRef)?.kind.toLowerCase()
+    : undefined;
+  const graphFocus =
+    initialRef &&
+    initialKind &&
+    ["table", "field", "concept", "metric"].includes(initialKind)
+      ? initialRef
+      : undefined;
+  const selectGraphNode = (node: OntologyGraphNode) => {
+    const kind = node.kind;
+    if (
+      kind !== "table" &&
+      kind !== "field" &&
+      kind !== "concept" &&
+      kind !== "metric"
+    )
+      return;
+    setSelection({
+      ref: node.ref,
+      label: node.name,
+      kind,
+      generation,
+    });
+  };
 
   const listState = (kind: ListStateKind) => (
     <ListState
@@ -812,8 +844,41 @@ export function ZonePage({
                 >
                   {t.viewPullHistory}
                 </a>
+                <div
+                  className="zone-view-switch"
+                  role="group"
+                  aria-label={`${t.modelTables} · ${t.ontologyGraph}`}
+                >
+                  <Button
+                    size="small"
+                    type={tableView === "list" ? "primary" : "default"}
+                    aria-pressed={tableView === "list"}
+                    onClick={() => setTableView("list")}
+                  >
+                    {t.ontologyGraphList}
+                  </Button>
+                  <Button
+                    size="small"
+                    type={tableView === "graph" ? "primary" : "default"}
+                    aria-pressed={tableView === "graph"}
+                    onClick={() => setTableView("graph")}
+                  >
+                    {t.ontologyGraphGraph}
+                  </Button>
+                </div>
               </div>
-              {tableBrowser(true)}
+              {tableView === "list" ? (
+                tableBrowser(true)
+              ) : (
+                <OntologyGraph
+                  token={token}
+                  project={project}
+                  messages={t}
+                  generation={generation}
+                  focus={graphFocus}
+                  onSelect={selectGraphNode}
+                />
+              )}
             </>
           )}
 
@@ -945,6 +1010,36 @@ export function ZonePage({
             )}
 
           {zone === "datasource" && loaded && (
+            <>
+              {instanceId && (
+                <section className="zone-instance-graph">
+                  <div className="zone-instance-graph-head">
+                    <div>
+                      <h2>{t.ontologyGraph}</h2>
+                      <p className="muted">{t.ontologyGraphNodeHint}</p>
+                    </div>
+                    <a
+                      href={`/source?${new URLSearchParams({ project, instance: instanceId })}`}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        navigate(
+                          `/source?${new URLSearchParams({ project, instance: instanceId })}`,
+                        );
+                      }}
+                    >
+                      {t.viewSourceFiles}
+                    </a>
+                  </div>
+                  <OntologyGraph
+                    token={token}
+                    project={project}
+                    messages={t}
+                    generation={generation}
+                    kinds="table"
+                    onSelect={selectGraphNode}
+                  />
+                </section>
+              )}
             <PullsPanel
               token={token}
               project={project}
@@ -960,6 +1055,7 @@ export function ZonePage({
                       )
               }
             />
+            </>
           )}
           {zone === "datasource" && !instanceId && (
             <>

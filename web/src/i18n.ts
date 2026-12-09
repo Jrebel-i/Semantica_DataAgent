@@ -85,6 +85,32 @@ const messages = {
     l0aReadonlyBadge: "物理事实 · 来自拉取器 · 只读",
     goToDatasourceObjection: "去数据源区提异议",
     viewPullHistory: "查看拉取历史",
+    viewSourceFiles: "查看源文件",
+    ontologyGraph: "本体图",
+    ontologyGraphList: "列表",
+    ontologyGraphGraph: "图",
+    ontologyGraphLoading: "正在加载本体图",
+    ontologyGraphLoadFailed: "本体图加载失败",
+    ontologyGraphRetry: "重新加载图",
+    ontologyGraphEmpty: "该代暂无本体数据，先发起构建。",
+    ontologyGraphFocusMissing: "未找到聚焦节点，图为空。请返回列表选择一个当前代中的条目。",
+    ontologyGraphTruncated:
+      "仅显示前 {shown} 个节点（全量 {total} 个）。可缩小节点类型范围、减少已展开的表，或聚焦到具体表/概念查看邻域。",
+    ontologyGraphHiddenEdges: "另有 {count} 条边因端点未显示而隐藏。",
+    ontologyGraphExpandedTruncated:
+      "字段达到单表 300 个上限，已显示前 300 个字段。折叠其他表或聚焦单表可减少范围。",
+    ontologyGraphExpandFailed: "字段展开失败，已保留当前图。",
+    ontologyGraphExpanding: "正在展开字段",
+    ontologyGraphNodeHint: "单击打开检查器；双击表展开字段。",
+    ontologyGraphSummary: "{nodes} 个节点 · {edges} 条边",
+    ontologyGraphSuppressedEdge: "该关联已被 L1 抑制，仅作推断参考。",
+    ontologyEdgeHasField: "字段",
+    ontologyEdgeMapsTo: "映射",
+    ontologyEdgeDependsOn: "依赖",
+    ontologyEdgeLineage: "血缘",
+    ontologyEdgeJoin: "关联",
+    ontologyGraphCardinality: "基数",
+    sourceInstanceScope: "实例 {instance} 的源文件",
     modelSectionNotWired:
       "该类别列表接口尚未接线，可从引用打开条目或使用检索。",
     zoneObjectUnavailable: "当前服务未提供此条目类型的详情。",
@@ -1741,6 +1767,38 @@ const messages = {
     l0aReadonlyBadge: "Physical facts · pulled · read-only",
     goToDatasourceObjection: "Raise an objection in Data sources",
     viewPullHistory: "View pull history",
+    viewSourceFiles: "View source files",
+    ontologyGraph: "Ontology graph",
+    ontologyGraphList: "List",
+    ontologyGraphGraph: "Graph",
+    ontologyGraphLoading: "Loading ontology graph",
+    ontologyGraphLoadFailed: "Could not load the ontology graph",
+    ontologyGraphRetry: "Reload graph",
+    ontologyGraphEmpty:
+      "This generation has no ontology data yet. Start a build first.",
+    ontologyGraphFocusMissing:
+      "The focused node was not found, so the graph is empty. Return to the list and choose an entry in the current generation.",
+    ontologyGraphTruncated:
+      "Showing the first {shown} of {total} nodes. Narrow the node kinds, collapse expanded tables, or focus a table/concept to inspect its neighborhood.",
+    ontologyGraphHiddenEdges:
+      "{count} additional edges are hidden because an endpoint is not displayed.",
+    ontologyGraphExpandedTruncated:
+      "This table reached the 300-field cap, so only the first 300 fields are shown. Collapse other tables or focus one table to narrow the range.",
+    ontologyGraphExpandFailed:
+      "Could not expand fields. The current graph is preserved.",
+    ontologyGraphExpanding: "Expanding fields",
+    ontologyGraphNodeHint:
+      "Click to open the inspector; double-click a table to expand fields.",
+    ontologyGraphSummary: "{nodes} nodes · {edges} edges",
+    ontologyGraphSuppressedEdge:
+      "This relationship is suppressed by L1 and is shown as inference only.",
+    ontologyEdgeHasField: "Field",
+    ontologyEdgeMapsTo: "Maps to",
+    ontologyEdgeDependsOn: "Depends on",
+    ontologyEdgeLineage: "Lineage",
+    ontologyEdgeJoin: "Join",
+    ontologyGraphCardinality: "Cardinality",
+    sourceInstanceScope: "Source files for instance {instance}",
     modelSectionNotWired:
       "This category list is not wired yet; open entries by ref or use search.",
     zoneObjectUnavailable: "Details for this entry type are unavailable.",
