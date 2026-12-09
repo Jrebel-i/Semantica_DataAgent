@@ -20,6 +20,12 @@ import { TaskLineage, type TableLineage } from "../TaskLineage";
 import type { TableCandidate, TableDetail, TableSummary } from "../tableDetail";
 import type { Category, Document, LayerId, ProjectBound } from "./types";
 import { InspectorPanel } from "../app/InspectorPanel";
+import { PROVENANCE_TICK_AXES, ProvenanceTicks } from "../theme";
+import {
+  fieldProvenanceEvidence,
+  fieldProvenanceStatus,
+  fieldProvenanceTicks,
+} from "./fieldProvenance";
 
 export interface TableCorrectionTarget {
   target: string;
@@ -421,85 +427,134 @@ export function KnowledgePageView(props: KnowledgePageViewProps) {
                             <th className="field-partition">
                               {messages.partition}
                             </th>
+                            <th className="field-source">
+                              {messages.inspectorSource}
+                            </th>
                             <th className="field-actions">
                               {messages.actions}
                             </th>
                           </tr>
                         </thead>
                         <tbody>
-                          {detail.fields.map((field) => (
-                            <Fragment key={field.name}>
-                              <tr>
-                                <td className="field-name">
-                                  <button
-                                    type="button"
-                                    aria-expanded={
-                                      expandedColumn ===
-                                      `${selected.database}.${selected.name}.${field.name}`
-                                    }
-                                    onClick={() => {
-                                      const key = `${selected.database}.${selected.name}.${field.name}`;
-                                      setExpandedColumn(
-                                        expandedColumn === key ? "" : key,
-                                      );
-                                    }}
-                                  >
-                                    {field.name}
-                                  </button>
-                                </td>
-                                <td className="field-type">{field.type}</td>
-                                <td className="field-comment">
-                                  {field.comment}
-                                </td>
-                                <td className="field-dimension">
-                                  <DimensionStatus
-                                    count={field.dimension_count}
-                                    tooMany={field.dimension_too_many}
-                                    messages={messages}
-                                  />
-                                  {field.dimension_samples?.length ? (
-                                    <span className="subtle">
-                                      {" "}
-                                      {field.dimension_samples.join(", ")}
-                                    </span>
-                                  ) : null}
-                                </td>
-                                <td className="field-partition">
-                                  {field.partition ? messages.yes : messages.no}
-                                </td>
-                                <td className="field-actions">
-                                  {!readOnly && (
-                                    <Button
-                                      size="small"
-                                      aria-label={`${messages.proposeCorrection} ${field.name}`}
-                                      onClick={() =>
-                                        setCorrectionTarget({
-                                          target: `field:${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}.${field.name}`,
-                                          label: `${selected.database}.${selected.name}.${field.name}`,
-                                          category: "metadata",
-                                        })
-                                      }
-                                    >
-                                      {messages.proposeCorrectionShort}
-                                    </Button>
-                                  )}
-                                </td>
-                              </tr>
-                              {expandedColumn ===
-                                `${selected.database}.${selected.name}.${field.name}` && (
+                          {detail.fields.map((field) => {
+                            const ticks = fieldProvenanceTicks(
+                              field.provenance?.attributes,
+                            );
+                            const provenanceStatus = fieldProvenanceStatus(
+                              field.provenance?.attributes,
+                            );
+                            const evidenceRefs = fieldProvenanceEvidence(
+                              field.provenance?.attributes,
+                            );
+                            const statusLabel =
+                              provenanceStatus === "verified"
+                                ? messages.inspectorStatusVerified
+                                : messages.inspectorStatusInferred;
+                            return (
+                              <Fragment key={field.name}>
                                 <tr>
-                                  <td colSpan={6}>
-                                    <ColumnLineage
-                                      table={`${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}`}
-                                      column={field.name}
-                                      token={token}
-                                      project={project}
+                                  <td className="field-name">
+                                    <button
+                                      type="button"
+                                      aria-expanded={
+                                        expandedColumn ===
+                                        `${selected.database}.${selected.name}.${field.name}`
+                                      }
+                                      onClick={() => {
+                                        const key = `${selected.database}.${selected.name}.${field.name}`;
+                                        setExpandedColumn(
+                                          expandedColumn === key ? "" : key,
+                                        );
+                                      }}
+                                    >
+                                      {field.name}
+                                    </button>
+                                  </td>
+                                  <td className="field-type">{field.type}</td>
+                                  <td className="field-comment">
+                                    {field.comment}
+                                  </td>
+                                  <td className="field-dimension">
+                                    <DimensionStatus
+                                      count={field.dimension_count}
+                                      tooMany={field.dimension_too_many}
+                                      messages={messages}
                                     />
+                                    {field.dimension_samples?.length ? (
+                                      <span className="subtle">
+                                        {" "}
+                                        {field.dimension_samples.join(", ")}
+                                      </span>
+                                    ) : null}
+                                  </td>
+                                  <td className="field-partition">
+                                    {field.partition
+                                      ? messages.yes
+                                      : messages.no}
+                                  </td>
+                                  <td className="field-source">
+                                    {ticks ? (
+                                      <ProvenanceTicks
+                                        ariaLabel={`${messages.inspectorSource} · ${field.name} · ${PROVENANCE_TICK_AXES.filter((_, index) => ticks[index]).join(", ")}`}
+                                        emptyEvidenceLabel={
+                                          messages.inspectorNoEvidence
+                                        }
+                                        evidence={
+                                          evidenceRefs.length ? (
+                                            <ul>
+                                              {evidenceRefs.map((ref) => (
+                                                <li key={ref}>{ref}</li>
+                                              ))}
+                                            </ul>
+                                          ) : undefined
+                                        }
+                                        evidenceLabel={
+                                          messages.inspectorEvidence
+                                        }
+                                        status={provenanceStatus}
+                                        statusLabel={statusLabel}
+                                        ticks={ticks}
+                                      />
+                                    ) : (
+                                      <span className="muted">
+                                        {messages.fieldSourceUnknown}
+                                      </span>
+                                    )}
+                                  </td>
+                                  <td className="field-actions">
+                                    {!readOnly && (
+                                      <Button
+                                        size="small"
+                                        aria-label={`${messages.proposeCorrection} ${field.name}`}
+                                        onClick={() =>
+                                          setCorrectionTarget({
+                                            target: `field:${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}.${field.name}`,
+                                            label: `${selected.database}.${selected.name}.${field.name}`,
+                                            category: "metadata",
+                                          })
+                                        }
+                                      >
+                                        {messages.proposeCorrectionShort}
+                                      </Button>
+                                    )}
                                   </td>
                                 </tr>
-                              )}
-                            </Fragment>
-                          ))}
+                                {expandedColumn ===
+                                  `${selected.database}.${selected.name}.${field.name}` && (
+                                  <tr>
+                                    <td colSpan={7}>
+                                      <ColumnLineage
+                                        table={`${selected.catalog ? `${selected.catalog}.` : ""}${selected.database}.${selected.name}`}
+                                        column={field.name}
+                                        token={token}
+                                        project={project}
+                                      />
+                                    </td>
+                                  </tr>
+                                )}
+                              </Fragment>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>
