@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 import posixpath
 import re
 
-from . import document_api
+from . import document_api, knowledge, knowledge_synthesizer
 from .markdown import doc_ref
 
 from .db import DiscoveryRun, sessions
@@ -64,3 +64,10 @@ def resolve_closure(refs, project_id):
                 else:
                     queue.append((linked, depth + 1))
     return docs, truncated
+
+
+def associate_catalog(docs, project_id):
+    """Select pointer-generation tables whose names or fields occur in the text."""
+    tokens = knowledge_synthesizer._tokens("\n".join(d.get("content", "") for d in docs))
+    tables = knowledge.describe(summary=False, project_id=project_id)
+    return [table for table in tables if str(table.get("name", "")).lower() in tokens or any(str(field.get("name", "")).lower() in tokens for field in table.get("fields", []))]

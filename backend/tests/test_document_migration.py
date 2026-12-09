@@ -14,3 +14,12 @@ def test_closure_depth_and_limit(monkeypatch):
     docs, truncated = document_migration.resolve_closure(["document:a/0.md"], "p")
     assert len(docs) == 6
     assert truncated
+
+
+def test_associate_catalog_matches_table_and_field_names(monkeypatch):
+    monkeypatch.setattr(document_migration.knowledge, "describe", lambda **kw: [
+        {"ref": "table:db.orders", "name": "orders", "fields": [{"name": "customer_id"}]},
+        {"ref": "table:db.other", "name": "other", "fields": []},
+    ])
+    result = document_migration.associate_catalog([{"content": "customer_id"}], "p")
+    assert [x["name"] for x in result] == ["orders"]
