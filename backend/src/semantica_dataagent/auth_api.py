@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import secrets
+import time
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 from urllib.parse import urlencode
@@ -51,6 +52,48 @@ DEFAULT_DINGTALK_API_BASE_URL = "https://api.dingtalk.com"
 DEFAULT_SESSION_TTL_SECONDS = 604800  # 7 days
 OAUTH_STATE_TTL_SECONDS = 600  # 10 minutes
 DINGTALK_HTTP_TIMEOUT_SECONDS = 15.0
+DINGTALK_HTTP_RETRY_DELAYS = (0.3, 0.8)
+
+
+def _dingtalk_request_json(
+    method: str,
+    url: str,
+    *,
+    json_body: dict | None = None,
+    headers: dict[str, str] | None = None,
+    operation: str,
+) -> dict:
+    last_exc: Exception | None = None
+    total_attempts = 1 + len(DINGTALK_HTTP_RETRY_DELAYS)
+    for attempt in range(total_attempts):
+        try:
+            with httpx.Client(timeout=DINGTALK_HTTP_TIMEOUT_SECONDS) as client:
+                response = client.request(method, url, json=json_body, headers=headers)
+                response.raise_for_status()
+                return response.json()
+        except httpx.TransportError as exc:
+            last_exc = exc
+            if attempt < len(DINGTALK_HTTP_RETRY_DELAYS):
+                delay = DINGTALK_HTTP_RETRY_DELAYS[attempt]
+                logger.warning(
+                    "DingTalk %s transport error (attempt %d/%d), retrying in %.1fs: %s",
+                    operation,
+                    attempt + 1,
+                    total_attempts,
+                    delay,
+                    exc,
+                )
+                time.sleep(delay)
+                continue
+            logger.warning("DingTalk %s failed: %s", operation, exc)
+            raise HTTPException(status_code=502, detail="钉钉认证失败") from exc
+        except Exception as exc:
+            logger.warning("DingTalk %s failed: %s", operation, exc)
+            raise HTTPException(status_code=502, detail="钉钉认证失败") from exc
+    logger.warning("DingTalk %s failed: %s", operation, last_exc)
+    raise HTTPException(status_code=502, detail="钉钉认证失败") from last_exc
+
+
 SESSION_COOKIE_NAME = "sda_session"
 _DUMMY_PASSWORD_HASH = hash_password("dummy-password-for-constant-time-check")
 
@@ -193,14 +236,12 @@ def _exchange_dingtalk_access_token(config: DingtalkConfig, auth_code: str) -> s
         "code": auth_code,
         "grantType": "authorization_code",
     }
-    try:
-        with httpx.Client(timeout=DINGTALK_HTTP_TIMEOUT_SECONDS) as client:
-            response = client.post(url, json=payload)
-            response.raise_for_status()
-            data = response.json()
-    except Exception as exc:
-        logger.warning("DingTalk userAccessToken exchange failed: %s", exc)
-        raise HTTPException(status_code=502, detail="钉钉认证失败") from exc
+    data = _dingtalk_request_json(
+        "POST",
+        url,
+        json_body=payload,
+        operation="userAccessToken exchange",
+    )
     access_token = data.get("accessToken") if isinstance(data, dict) else None
     if not isinstance(access_token, str) or not access_token.strip():
         logger.warning("DingTalk userAccessToken response missing accessToken")
@@ -211,14 +252,12 @@ def _exchange_dingtalk_access_token(config: DingtalkConfig, auth_code: str) -> s
 def _fetch_dingtalk_profile(config: DingtalkConfig, access_token: str) -> dict:
     url = f"{config.api_base_url}/v1.0/contact/users/me"
     headers = {"x-acs-dingtalk-access-token": access_token}
-    try:
-        with httpx.Client(timeout=DINGTALK_HTTP_TIMEOUT_SECONDS) as client:
-            response = client.get(url, headers=headers)
-            response.raise_for_status()
-            data = response.json()
-    except Exception as exc:
-        logger.warning("DingTalk user profile fetch failed: %s", exc)
-        raise HTTPException(status_code=502, detail="钉钉认证失败") from exc
+    data = _dingtalk_request_json(
+        "GET",
+        url,
+        headers=headers,
+        operation="user profile fetch",
+    )
     if not isinstance(data, dict) or not isinstance(data.get("unionId"), str):
         logger.warning("DingTalk user profile missing unionId")
         raise HTTPException(status_code=502, detail="钉钉认证失败")

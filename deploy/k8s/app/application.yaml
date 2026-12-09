@@ -41,6 +41,16 @@ spec:
         app: dataagent
     spec:
       serviceAccountName: dataagent
+      dnsPolicy: ClusterFirst
+      dnsConfig:
+        nameservers:
+          - 223.5.5.5
+        options:
+          - name: single-request-reopen
+          - name: timeout
+            value: "2"
+          - name: attempts
+            value: "3"
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000

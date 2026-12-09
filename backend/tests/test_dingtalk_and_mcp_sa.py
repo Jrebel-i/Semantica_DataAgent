@@ -295,3 +295,69 @@ def test_expired_oauth_state_is_rejected(env_client, monkeypatch):
         json={"auth_code": "code-1", "state": "expired-state"},
     )
     assert r.status_code == 400
+
+
+def test_dingtalk_http_retries_transient_dns_error_but_not_4xx(monkeypatch):
+    import httpx
+    from fastapi import HTTPException
+
+    from semantica_dataagent import auth_api
+
+    monkeypatch.setattr(auth_api, "DINGTALK_HTTP_RETRY_DELAYS", (0.0, 0.0))
+
+    # 1. Transient DNS/connect error succeeds on retry.
+    attempts = {"count": 0}
+
+    class FlakyClient:
+        def __init__(self, timeout):
+            self.timeout = timeout
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def request(self, method, url, json=None, headers=None):
+            attempts["count"] += 1
+            if attempts["count"] < 3:
+                raise httpx.ConnectError(
+                    "[Errno -3] Temporary failure in name resolution"
+                )
+            return httpx.Response(
+                200,
+                json={"accessToken": "tok-ok"},
+                request=httpx.Request(method, url),
+            )
+
+    monkeypatch.setattr(auth_api.httpx, "Client", FlakyClient)
+    data = auth_api._dingtalk_request_json(
+        "POST",
+        "https://api.dingtalk.com/v1.0/oauth2/userAccessToken",
+        json_body={"code": "abc"},
+        operation="userAccessToken exchange",
+    )
+    assert data == {"accessToken": "tok-ok"}
+    assert attempts["count"] == 3
+
+    # 2. HTTP 403 is not retried.
+    forbidden_attempts = {"count": 0}
+
+    class ForbiddenClient(FlakyClient):
+        def request(self, method, url, json=None, headers=None):
+            forbidden_attempts["count"] += 1
+            return httpx.Response(
+                403,
+                json={"code": "Forbidden"},
+                request=httpx.Request(method, url),
+            )
+
+    monkeypatch.setattr(auth_api.httpx, "Client", ForbiddenClient)
+    with pytest.raises(HTTPException) as exc_info:
+        auth_api._dingtalk_request_json(
+            "GET",
+            "https://api.dingtalk.com/v1.0/contact/users/me",
+            operation="user profile fetch",
+        )
+    assert exc_info.value.status_code == 502
+    assert forbidden_attempts["count"] == 1
