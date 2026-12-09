@@ -366,6 +366,62 @@ def test_unknown_expand_table_is_ignored(graph_client):
     assert response.json() == _default_response()
 
 
+def test_expanding_field_target_restores_maps_to_edge(graph_client):
+    c, headers, _ = graph_client
+    response = c.get(
+        "/api/v1/ontology-graph",
+        params={"expand": "table:shop.customers"},
+        headers=headers,
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "generation": CURRENT,
+        "nodes": [
+            _view("table:shop.customers", "table", "customers"),
+            _view("table:shop.orders", "table", "orders"),
+            _view("table:shop.products", "table", "products"),
+            _view("concept:customer_name", "concept", "客户名"),
+            _view("concept:sales", "concept", "销售"),
+            _view("metric:gmv", "metric", "GMV"),
+            _view("field:shop.customers.id", "field", "id"),
+            _view("field:shop.customers.name", "field", "name"),
+        ],
+        "edges": [
+            {
+                "kind": "has_field",
+                "source": "table:shop.customers",
+                "target": "field:shop.customers.id",
+                "ref": (
+                    "edge:has_field:table%3Ashop.customers:field%3Ashop.customers.id"
+                ),
+            },
+            {
+                "kind": "has_field",
+                "source": "table:shop.customers",
+                "target": "field:shop.customers.name",
+                "ref": (
+                    "edge:has_field:table%3Ashop.customers:field%3Ashop.customers.name"
+                ),
+            },
+            {
+                "kind": "maps_to",
+                "source": "concept:customer_name",
+                "target": "field:shop.customers.name",
+                "ref": (
+                    "edge:maps_to:concept%3Acustomer_name:field%3Ashop.customers.name"
+                ),
+            },
+            _maps_edge(),
+            _metric_edge(),
+            _join_edge(),
+        ],
+        "truncated": True,
+        "total_nodes": 12,
+        "hidden_edges": 1,
+        "focus_found": True,
+    }
+
+
 def test_unknown_focus_returns_empty_graph_but_full_total(graph_client):
     c, headers, _ = graph_client
     response = c.get(
