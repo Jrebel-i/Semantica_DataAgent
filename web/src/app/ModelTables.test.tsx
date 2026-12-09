@@ -172,6 +172,66 @@ describe("ontology L0a tables", () => {
     expect(seen.some((url) => url.startsWith("/api/v1/tables?"))).toBe(true);
   });
 
+  test("data source table and field objections open the drawer with their targets", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse", "p")]);
+        if (url.pathname === "/api/v1/tables")
+          return Response.json({
+            items: [tableRow("dw", "orders")],
+            total: 1,
+            next_cursor: null,
+          });
+        if (url.pathname === "/api/v1/tables/dw/orders")
+          return Response.json({
+            ...tableRow("dw", "orders"),
+            fields: [
+              {
+                name: "amount",
+                type: "decimal",
+                comment: "",
+                partition: false,
+              },
+            ],
+            relationships: [],
+            documents: [],
+          });
+        return Response.json([]);
+      }),
+    );
+    renderModelTables("token", {
+      zone: "datasource",
+      project: "p",
+      initialRef: "table:dw.orders",
+    });
+    expect(await screen.findByText("amount")).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: messages.proposeCorrection }),
+    );
+    expect(
+      (
+        (await screen.findByLabelText(
+          messages.draftTargetLabel,
+        )) as HTMLInputElement
+      ).value,
+    ).toBe("table:dw.orders");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: `${messages.proposeCorrection} amount`,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(messages.draftTargetLabel) as HTMLInputElement)
+          .value,
+      ).toBe("field:dw.orders.amount"),
+    );
+  });
+
   test("options are keyboard reachable and Enter opens table detail", async () => {
     vi.stubGlobal(
       "fetch",
