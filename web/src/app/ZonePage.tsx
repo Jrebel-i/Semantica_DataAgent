@@ -212,6 +212,7 @@ export function ZonePage({
     selection?.kind === "category" ? (selection.category ?? null) : null;
   const document =
     selection?.kind === "document" ? (selection.document ?? null) : null;
+  const [onlyMapped, setOnlyMapped] = useState(true);
   const [tableView, setTableView] = useState<"list" | "graph">("list");
   const documentTarget = useRef<{ path: string; rev?: string } | null>(null);
   const [correctionTarget, setCorrectionTarget] =
@@ -915,6 +916,14 @@ export function ZonePage({
                     {t.ontologyGraphGraph}
                   </Button>
                 </div>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={onlyMapped}
+                    onChange={(event) => setOnlyMapped(event.target.checked)}
+                  />
+                  只显示已映射表
+                </label>
               </div>
               {tableView === "list" ? (
                 tableBrowser(true)
@@ -925,6 +934,7 @@ export function ZonePage({
                   messages={t}
                   generation={generation}
                   focus={graphFocus}
+                  onlyMapped={onlyMapped}
                   onSelect={selectGraphNode}
                 />
               )}

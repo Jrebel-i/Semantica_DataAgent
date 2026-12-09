@@ -41,6 +41,7 @@ type Props = {
   depth?: number;
   kinds?: string;
   limit?: number;
+  onlyMapped?: boolean;
   onlyRenderVisibleElements?: boolean;
   className?: string;
   onSelect?: (node: OntologyGraphNode) => void;
@@ -53,6 +54,7 @@ function graphUrl({
   kinds,
   limit,
   expand,
+  onlyMapped,
 }: {
   project: string;
   focus?: string;
@@ -60,6 +62,7 @@ function graphUrl({
   kinds?: string;
   limit: number;
   expand: string[];
+  onlyMapped?: boolean;
 }) {
   const params = new URLSearchParams();
   if (project) params.set("project", project);
@@ -68,6 +71,7 @@ function graphUrl({
     params.set("depth", String(depth));
   }
   if (kinds) params.set("kinds", kinds);
+  if (onlyMapped) params.set("mapped", "only");
   if (expand.length) params.set("expand", expand.join(","));
   params.set("limit", String(limit));
   return `/api/v1/ontology-graph?${params}`;
@@ -172,6 +176,7 @@ export function OntologyGraph({
   depth = 1,
   kinds,
   limit = 200,
+  onlyMapped = false,
   onlyRenderVisibleElements = true,
   className,
   onSelect,
@@ -204,6 +209,7 @@ export function OntologyGraph({
       kinds,
       limit,
       expand: [],
+      onlyMapped,
     });
     void fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
@@ -230,7 +236,17 @@ export function OntologyGraph({
       controller.abort();
       expandController.current?.abort();
     };
-  }, [depth, focus, generation, kinds, limit, project, retry, token]);
+  }, [
+    depth,
+    focus,
+    generation,
+    kinds,
+    limit,
+    onlyMapped,
+    project,
+    retry,
+    token,
+  ]);
 
   const openNode = useCallback(
     (node: OntologyGraphNode) => {
@@ -257,6 +273,7 @@ export function OntologyGraph({
         kinds,
         limit,
         expand: [...nextExpanded].sort(),
+        onlyMapped,
       });
       void fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
@@ -283,7 +300,7 @@ export function OntologyGraph({
           if (scope.current === expectedScope) setExpandingTable(null);
         });
     },
-    [depth, expandedTables, focus, kinds, limit, project, token],
+    [depth, expandedTables, focus, kinds, limit, onlyMapped, project, token],
   );
 
   const labels = useMemo(

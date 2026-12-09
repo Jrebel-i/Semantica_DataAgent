@@ -11993,6 +11993,7 @@ export interface operations {
                 kinds?: string | null;
                 expand?: string | null;
                 limit?: number;
+                mapped?: string | null;
                 project?: string | null;
             };
             header?: never;
