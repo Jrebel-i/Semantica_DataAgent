@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   Controls,
@@ -17,26 +17,32 @@ export function PhysicalHierarchyGraph({ token, project, generation }: Props) {
   const [graph, setGraph] = useState<Graph | null>(null);
   const [error, setError] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, string[]>>({});
+  const scope = useRef(0);
   useEffect(() => {
-    let active = true;
+    const expectedScope = ++scope.current;
+    const controller = new AbortController();
     setGraph(null);
     setError(false);
     setExpanded({});
-    fetch(`/api/v1/datasource-graph?${new URLSearchParams({ project })}`, {
+    void fetch(`/api/v1/datasource-graph?${new URLSearchParams({ project })}`, {
       headers: { Authorization: `Bearer ${token}` },
+      signal: controller.signal,
     })
       .then((response) => {
         if (!response.ok) throw new Error("graph");
         return response.json() as Promise<Graph>;
       })
       .then((data) => {
-        if (active) setGraph(data);
+        if (scope.current !== expectedScope) return;
+        setGraph(data);
       })
       .catch(() => {
-        if (active) setError(true);
+        if (scope.current !== expectedScope) return;
+        setError(true);
       });
     return () => {
-      active = false;
+      ++scope.current;
+      controller.abort();
     };
   }, [token, project, generation]);
   const { nodes, edges, tables } = useMemo(() => {
@@ -101,7 +107,8 @@ export function PhysicalHierarchyGraph({ token, project, generation }: Props) {
       });
       return;
     }
-    loadTableDetail(
+    const expectedScope = scope.current;
+    void loadTableDetail(
       token,
       table.database,
       table.name,
@@ -109,13 +116,17 @@ export function PhysicalHierarchyGraph({ token, project, generation }: Props) {
       table.catalog ?? undefined,
       generation,
     )
-      .then((detail) =>
+      .then((detail) => {
+        if (scope.current !== expectedScope) return;
         setExpanded((prev) => ({
           ...prev,
           [node.id]: detail.fields.map((field) => field.name),
-        })),
-      )
-      .catch(() => setError(true));
+        }));
+      })
+      .catch(() => {
+        if (scope.current !== expectedScope) return;
+        setError(true);
+      });
   };
   return (
     <div>
