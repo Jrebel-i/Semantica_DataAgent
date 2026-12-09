@@ -176,7 +176,7 @@ test("admin navigation offers user management instead of a separate token page",
   expect(screen.queryByRole("link", { name: "令牌管理" })).toBeNull();
 });
 
-test("browse tables and view field details", async () => {
+test("browse ontology tables and view field details", async () => {
   localStorage.setItem("token", "token");
   vi.stubGlobal(
     "fetch",
@@ -233,16 +233,10 @@ test("browse tables and view field details", async () => {
     }),
   );
   render(<App />);
-  fireEvent.click(await screen.findByRole("link", { name: "合并视图" }));
-  fireEvent.click(await screen.findByText("orders"));
-  expect(await screen.findByText("日期分区")).toBeTruthy();
+  fireEvent.click(await screen.findByRole("link", { name: "本体语义层" }));
+  fireEvent.click(await screen.findByRole("option", { name: /shop\.orders/ }));
+  expect(await screen.findByText(/日期分区/)).toBeTruthy();
   expect(screen.getByText("string")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "dt" }));
-  expect(await screen.findByText(/暂无字段级血缘.*未能解析/)).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "dt" }));
-  expect(screen.queryByText(/暂无字段级血缘/)).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "sales.md" }));
-  expect(await screen.findByText("订单定义")).toBeTruthy();
 });
 
 test("search debug is accessible from navigation", async () => {
@@ -512,7 +506,9 @@ test("a rejected stored token does not load a deep link before the login retry",
   );
 
   render(<App />);
-  expect(await screen.findByRole("button", { name: /管理员进入/ })).toBeTruthy();
+  expect(
+    await screen.findByRole("button", { name: /管理员进入/ }),
+  ).toBeTruthy();
   expect(detailTokens).toEqual([]);
 
   fireEvent.change(screen.getByLabelText("管理员密码"), {
@@ -1905,6 +1901,15 @@ test.each([
     fireEvent.click(
       await screen.findByRole("button", { name: "打开知识详情" }),
     );
+    if (ref.startsWith("field:")) {
+      await waitFor(() =>
+        expect(window.location.pathname).toBe("/model/tables/dw/orders"),
+      );
+      expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
+      expect(screen.getByText("id")).toBeTruthy();
+      expect(screen.queryByRole("button", { name: action })).toBeNull();
+      return;
+    }
     expect(window.location.pathname).toBe("/effective");
     expect(new URLSearchParams(window.location.search).get("ref")).toBe(ref);
     expect(new URLSearchParams(window.location.search).get("project")).toBe(
@@ -1926,12 +1931,6 @@ test.each([
       await screen.findByRole("button", { name: "打开知识详情" }),
     );
     expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
-    if (ref.startsWith("field:"))
-      expect(
-        screen
-          .getByRole("button", { name: "id" })
-          .getAttribute("aria-expanded"),
-      ).toBe("true");
     expect(screen.queryByRole("button", { name: action })).toBeNull();
   } finally {
     history.replaceState(null, "", "/chat");

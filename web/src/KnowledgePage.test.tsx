@@ -2456,3 +2456,63 @@ test.each([
     await within(screen.getByRole("main")).findByText(expected),
   ).toBeTruthy();
 });
+
+test("effective knowledge tree omits tables while keeping the document group", async () => {
+  const requests: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => {
+      requests.push(url);
+      if (url === "/api/v1/projects") return Response.json(projects);
+      if (url.startsWith("/api/v1/categories"))
+        return Response.json([
+          {
+            ref: "category:rules",
+            name: "规则",
+            description: "",
+            documents: [{ ref: "document:rules/policy.md", path: "policy.md" }],
+          },
+        ]);
+      if (url.startsWith("/api/v1/concepts"))
+        return Response.json({ items: [], total: 0 });
+      if (url.startsWith("/api/v1/tables?"))
+        return Response.json({ items: [table("shop", "orders")], total: 1 });
+      return Response.json({});
+    }),
+  );
+  const messages = getMessages("zh");
+  render(
+    <KnowledgePage
+      token="effective-tree"
+      messages={messages}
+      initialProject="default"
+      readOnly
+      showTables={false}
+    />,
+  );
+  await expandKnowledgeGroup("知识文档 (1)");
+  expect(screen.getByText("知识文档 (1)")).toBeTruthy();
+  expect(screen.queryByText(/数据表/)).toBeNull();
+  expect(requests.some((url) => url.startsWith("/api/v1/tables?"))).toBe(false);
+});
+
+test("an old table ref on the effective page redirects to the L0a location", async () => {
+  installFetch([]);
+  const navigate = vi.fn();
+  render(
+    <KnowledgePage
+      token="effective-table-ref"
+      messages={getMessages("zh")}
+      initialProject="default"
+      initialRef="table:shop.orders"
+      readOnly
+      showTables={false}
+      onNavigate={navigate}
+    />,
+  );
+  await waitFor(() =>
+    expect(navigate).toHaveBeenCalledWith(
+      "/model/tables/shop/orders?project=default",
+    ),
+  );
+});

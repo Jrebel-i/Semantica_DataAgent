@@ -1,5 +1,7 @@
+import { useEffect } from "react";
 import { KnowledgePage } from "../KnowledgePage";
 import type { Messages } from "../i18n";
+import { hrefFor, parseRef } from "../refs";
 
 export function EffectivePage({
   token,
@@ -20,6 +22,17 @@ export function EffectivePage({
   onReturnToOrigin?: () => void;
   onNavigate: (path: string) => void;
 }) {
+  const parsedRef = initialRef ? parseRef(initialRef) : null;
+  const refKind = parsedRef?.kind.toLowerCase();
+  const fieldRefHref =
+    initialRef && refKind === "field"
+      ? hrefFor(initialRef, { project: project ?? "" })
+      : null;
+
+  useEffect(() => {
+    if (fieldRefHref) onNavigate(fieldRefHref);
+  }, [onNavigate, fieldRefHref]);
+
   return (
     <div className="effective-page">
       <header className="effective-banner">

@@ -239,7 +239,12 @@ export function SideNavigation({
                   {group.items.map((item) => {
                     const active =
                       pathMatches(path, item.path) ||
-                      Boolean(item.matchPaths?.includes(path));
+                      Boolean(item.exactPaths?.includes(path)) ||
+                      Boolean(
+                        item.matchPaths?.some((match) =>
+                          pathMatches(path, match),
+                        ),
+                      );
                     return (
                       <a
                         key={item.path}

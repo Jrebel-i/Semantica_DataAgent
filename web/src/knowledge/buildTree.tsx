@@ -38,6 +38,7 @@ export function buildKnowledgeTree({
   project,
   selectConcept,
   warehouse,
+  showTables,
 }: {
   messages: Messages;
   visibleTables: TableSummary[];
@@ -73,6 +74,7 @@ export function buildKnowledgeTree({
   project: string;
   selectConcept: (ref: string) => void;
   warehouse: boolean;
+  showTables: boolean;
 }) {
   const tableChildren = tableLayers.map((layer) => ({
     key: `layer:${layer.id}`,
@@ -190,7 +192,7 @@ export function buildKnowledgeTree({
       children: docChildren,
     },
   ];
-  if (warehouse) {
+  if (showTables) {
     groups.push({
       key: "group:tables",
       title: `${messages.dataTables} (${visibleTables.length + tableRemaining})`,

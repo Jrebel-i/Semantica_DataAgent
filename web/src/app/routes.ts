@@ -2,6 +2,13 @@ import { parseRef, zoneOf } from "../refs";
 
 export type AppZone = "effective" | "model" | "documents" | "datasource";
 
+export type ModelSection =
+  | "tables"
+  | "concepts"
+  | "metrics"
+  | "overrides"
+  | "knowledge";
+
 export type RouteId =
   | "chat"
   | "effective"
@@ -187,6 +194,17 @@ export function isFillRoute(route: AppRoute): boolean {
   return route.fill;
 }
 
+export function modelSectionForPath(path: string): ModelSection {
+  if (path === "/model/tables" || path.startsWith("/model/tables/"))
+    return "tables";
+  if (path.startsWith("/model/metric")) return "metrics";
+  if (path.startsWith("/model/override")) return "overrides";
+  if (path === "/model/knowledge" || path.startsWith("/model/knowledge/"))
+    return "knowledge";
+  if (path === "/model") return "tables";
+  return "concepts";
+}
+
 function decode(value: string): string | null {
   try {
     return decodeURIComponent(value);
@@ -215,6 +233,19 @@ export function refFromRoute(
   };
 
   if (path.startsWith("/model/")) {
+    if (path.startsWith("/model/tables/")) {
+      const parts = path.slice("/model/tables/".length).split("/");
+      if (parts.length < 2) return null;
+      const database = decode(parts[0]);
+      const name = decode(parts.slice(1).join("/"));
+      if (!database || !name) return null;
+      const field = params.get("field") ?? undefined;
+      const catalog = params.get("catalog");
+      const nameParts = (
+        catalog ? [catalog, database, name] : [database, name]
+      ).map((part) => encodeURIComponent(part).replaceAll(".", "%2E"));
+      return parsedHref(withRev(`table:${nameParts.join(".")}`), field);
+    }
     const parts = path.slice("/model/".length).split("/");
     if (parts.length < 2) return null;
     const kind = decode(parts[0]);

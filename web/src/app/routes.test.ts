@@ -1,5 +1,11 @@
 import { describe, expect, test } from "vitest";
-import { isFillRoute, refFromRoute, routeForPath, zoneForPath } from "./routes";
+import {
+  isFillRoute,
+  modelSectionForPath,
+  refFromRoute,
+  routeForPath,
+  zoneForPath,
+} from "./routes";
 
 describe("routeForPath", () => {
   test.each([
@@ -76,7 +82,34 @@ test("deep-link routes reconstruct refs without trusting malformed IDs", () => {
     project: "p",
     field: "amount",
   });
+  expect(
+    refFromRoute(
+      "/model/tables/shop/orders",
+      "?project=p&field=amount&catalog=hive",
+    ),
+  ).toEqual({
+    kind: "table",
+    id: "table:hive.shop.orders",
+    project: "p",
+    field: "amount",
+  });
   expect(refFromRoute("/model/concept/%ZZ", "")).toBeNull();
+});
+
+test.each([
+  ["/model", "tables"],
+  ["/model/tables", "tables"],
+  ["/model/tables/shop/orders", "tables"],
+  ["/model/concepts", "concepts"],
+  ["/model/concept/retail-orders", "concepts"],
+  ["/model/metrics", "metrics"],
+  ["/model/metric/revenue", "metrics"],
+  ["/model/overrides", "overrides"],
+  ["/model/override/metrics%2Frevenue", "overrides"],
+  ["/model/knowledge", "knowledge"],
+  ["/model/knowledge/orders/policy", "knowledge"],
+] as const)("modelSectionForPath(%s) is %s", (path, section) => {
+  expect(modelSectionForPath(path)).toBe(section);
 });
 
 test.each([

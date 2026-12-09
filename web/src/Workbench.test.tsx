@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "./App";
@@ -167,6 +168,19 @@ test("工作台三栏壳层提供问答、三区、合并视图、治理、项�
   expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "项目" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "设置" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("link", { name: "本体语义层" }));
+  const ontologyNav = await screen.findByRole("navigation", { name: "导航" });
+  expect(
+    within(ontologyNav)
+      .getAllByRole("link")
+      .map((link) => link.textContent),
+  ).toEqual(["表与字段", "概念", "指标", "覆盖", "知识"]);
+  expect(
+    within(ontologyNav)
+      .getByRole("link", { name: "表与字段" })
+      .getAttribute("aria-current"),
+  ).toBe("page");
 
   fireEvent.click(screen.getByRole("link", { name: "治理队列" }));
   expect(
