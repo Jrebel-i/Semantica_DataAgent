@@ -608,12 +608,15 @@ def test_third_party_plugin_validation_and_next_build(client, tmp_path, monkeypa
         "STAGES",
         [lambda records, generation, values: seen.extend(records) or StageResult()],
     )
-    with sessions().begin() as db:
-        row = Build(status="running", started_at="now", counts="{}")
-        db.add(row)
-        db.flush()
-        build_id = row.id
-    knowledge.run_build(build_id)
+
+    def start_build():
+        with sessions().begin() as db:
+            row = Build(status="running", started_at="now", counts="{}")
+            db.add(row)
+            db.flush()
+            return row.id
+
+    knowledge.run_build(start_build())
     assert [r.data["name"] for r in seen] == ["abc"]
     assert (
         c.put(
@@ -624,7 +627,7 @@ def test_third_party_plugin_validation_and_next_build(client, tmp_path, monkeypa
         == 200
     )
     seen.clear()
-    knowledge.run_build(build_id)
+    knowledge.run_build(start_build())
     assert [r.data["name"] for r in seen] == ["changed"]
     assert (
         c.put(
@@ -635,7 +638,7 @@ def test_third_party_plugin_validation_and_next_build(client, tmp_path, monkeypa
         == 200
     )
     seen.clear()
-    knowledge.run_build(build_id)
+    knowledge.run_build(start_build())
     assert seen == []
 
 
@@ -714,15 +717,17 @@ def test_search_route_requires_auth_and_returns_fusion_hits(client, monkeypatch)
             "table_ref": "table:shop.orders",
         }
     ]
-    monkeypatch.setattr(
-        knowledge,
-        "search",
-        lambda query, scope, top_k, category: (
+
+    def search(query, scope, top_k, category):
+        if category is not None and scope not in ("docs", "all"):
+            raise ValueError("category requires docs or all scope")
+        return (
             expected
             if (query, scope, top_k, category) == ("orders", "all", 5, "metrics")
             else []
-        ),
-    )
+        )
+
+    monkeypatch.setattr(knowledge, "search", search)
     assert (
         c.get("/api/v1/search", params={"query": "orders", "scope": "all"}).status_code
         == 401
