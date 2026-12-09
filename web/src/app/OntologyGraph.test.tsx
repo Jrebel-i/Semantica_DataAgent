@@ -248,6 +248,30 @@ test("renders nodes, edges and layer labels from the payload", async () => {
   );
 });
 
+test("disables node animation when reduced motion is preferred", async () => {
+  Object.defineProperty(window, "matchMedia", {
+    configurable: true,
+    value: () => ({
+      matches: true,
+      addListener() {},
+      removeListener() {},
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => reply(overview)),
+  );
+  const { container } = renderGraph();
+  expect(await screen.findByText("orders")).toBeTruthy();
+  expect(
+    container
+      .querySelector(".ontology-graph")
+      ?.classList.contains("ontology-graph--reduced-motion"),
+  ).toBe(true);
+});
+
 test("click opens the inspector and double-click expands fields incrementally", async () => {
   const collapsed: OntologyGraphView = {
     ...overview,
@@ -331,6 +355,7 @@ test("discards a late response after the project or generation changes", async (
       project="default"
       messages={messages}
       generation="g2"
+      onlyRenderVisibleElements={false}
     />,
   );
   await waitFor(() => expect(pending).toHaveLength(2));
@@ -359,6 +384,7 @@ test("discards a late response after the project or generation changes", async (
       project="next"
       messages={messages}
       generation="g3"
+      onlyRenderVisibleElements={false}
     />,
   );
   await waitFor(() => expect(projectPending).toHaveLength(1));
