@@ -37,6 +37,7 @@ QUERY_PROVENANCE_PERMISSION = "history.read_own"
 DOCUMENT_EXTRACTION_VIEW_PERMISSION = "knowledge.read"
 DOCUMENT_EXTRACTION_RECOVER_PERMISSION = "knowledge.publish"
 RELATIONSHIP_CARDINALITY_PERMISSION = "knowledge.publish"
+MIGRATION_MANAGE_PERMISSION = "discovery.manage"
 
 MCP_TOOL_PERMISSIONS: dict[str, str] = {
     "describe_tables": "knowledge.read",

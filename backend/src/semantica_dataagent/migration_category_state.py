@@ -162,7 +162,7 @@ def all_admitted(
     admitted: frozenset[str] | None = None,
     require_known: bool = False,
 ) -> bool:
-    adopted = {name for name, entry in states.items() if entry["state"] == "adopted"}
+    adopted = _adopted_categories(states)
     if not adopted:
         return True
     if admitted is None:
@@ -172,6 +172,10 @@ def all_admitted(
             else admitted_categories(db, project, generation)
         )
     return adopted <= admitted
+
+
+def _adopted_categories(states: dict[str, dict[str, Any]]) -> set[str]:
+    return {name for name, entry in states.items() if entry["state"] == "adopted"}
 
 
 @dataclass(frozen=True)
@@ -283,9 +287,7 @@ def read_policy(
             allow_bound_candidate=generation
             == project_context.bound_generation(project_id),
         )
-        adopted = {
-            name for name, entry in states.items() if entry["state"] == "adopted"
-        }
+        adopted = _adopted_categories(states)
         admitted = (
             admitted_categories(
                 db, project, generation, admission_graph=admission_graph
@@ -293,7 +295,6 @@ def read_policy(
             if readable and adopted
             else frozenset()
         )
-        hidden = frozenset(adopted & admitted)
 
     if category is not None and readable:
         adopted.intersection_update((category,))
@@ -316,6 +317,25 @@ def read_policy(
             sorted(lost),
         )
 
+    return decision_for_states(
+        project, category, requested, generation, states, admitted, readable=readable
+    )
+
+
+def decision_for_states(
+    project: ProjectContext,
+    category: str | None,
+    requested: RetrievalMode | None,
+    generation: str | None,
+    states: dict[str, dict[str, Any]],
+    admitted: frozenset[str],
+    *,
+    readable: bool,
+) -> ReadDecision:
+    """Apply visibility to a snapshot of category state and admission."""
+    adopted = _adopted_categories(states)
+    hidden = frozenset(adopted & admitted)
+    exclusive = bool(managed_categories(states))
     state = (
         states.get(category, {}).get("state", "pending")
         if category is not None
@@ -334,7 +354,10 @@ def read_policy(
     if (
         category is None
         and readable
-        and (lost or any(entry["state"] == "degraded" for entry in states.values()))
+        and (
+            adopted - admitted
+            or any(entry["state"] == "degraded" for entry in states.values())
+        )
     ):
         return ReadDecision(generation, "hybrid", True, "admission_lost", None, hidden)
     return replace(decision, hidden_categories=hidden)

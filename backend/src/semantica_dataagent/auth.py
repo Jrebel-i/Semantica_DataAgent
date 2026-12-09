@@ -37,6 +37,8 @@ class Requester:
 
 def _authenticated(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    *,
+    track_usage: bool = True,
 ) -> Requester:
     if credentials is None or credentials.scheme.lower() != "bearer":
         raise HTTPException(
@@ -55,8 +57,9 @@ def _authenticated(
                     detail="Invalid token",
                     headers={"WWW-Authenticate": "Bearer"},
                 )
-            if user.last_used_at is None or user.last_used_at < now - timedelta(
-                minutes=1
+            if track_usage and (
+                user.last_used_at is None
+                or user.last_used_at < now - timedelta(minutes=1)
             ):
                 user.last_used_at = now
             return Requester(
@@ -87,11 +90,14 @@ def _authenticated(
                 detail="Invalid token",
                 headers={"WWW-Authenticate": "Bearer"},
             )
-        if session.last_used_at is None or session.last_used_at < now - timedelta(
-            minutes=1
+        if track_usage and (
+            session.last_used_at is None
+            or session.last_used_at < now - timedelta(minutes=1)
         ):
             session.last_used_at = now
-        if user.last_used_at is None or user.last_used_at < now - timedelta(minutes=1):
+        if track_usage and (
+            user.last_used_at is None or user.last_used_at < now - timedelta(minutes=1)
+        ):
             user.last_used_at = now
         return Requester(
             id=user.id,
@@ -265,6 +271,12 @@ def current_requester(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
 ) -> Requester:
     return _authenticated(credentials)
+
+
+def read_only_requester(
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+) -> Requester:
+    return _authenticated(credentials, track_usage=False)
 
 
 def admin(requester: Annotated[Requester, Depends(current_requester)]) -> str:
