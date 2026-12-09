@@ -44,7 +44,6 @@ import {
   InboxOutlined,
   MenuFoldOutlined,
   MenuUnfoldOutlined,
-  MergeCellsOutlined,
   SettingOutlined,
 } from "@ant-design/icons";
 
@@ -283,6 +282,16 @@ export function App() {
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
+
+  useEffect(() => {
+    if (path !== "/" || window.location.pathname !== "/") return;
+    history.replaceState(
+      null,
+      "",
+      `/documents${window.location.search}${window.location.hash}`,
+    );
+    setPath("/documents");
+  }, [path]);
 
   useEffect(() => {
     const linkedProject = new URLSearchParams(routeQuery).get("project");
@@ -628,13 +637,6 @@ export function App() {
       disabledReason: unavailableReason,
       tone: "layer",
     },
-    {
-      id: "effective",
-      path: "/effective",
-      label: t.zoneEffective,
-      icon: <MergeCellsOutlined />,
-      tone: "merged",
-    },
   ];
 
   const settingsItem: RailItem = {
@@ -671,20 +673,6 @@ export function App() {
   ];
 
   const middleGroups: SubNavGroup[] = (() => {
-    if (activeGroup === "effective") {
-      return [
-        {
-          title: t.zoneEffective,
-          items: [
-            {
-              path: "/effective",
-              label: t.navigationEffective,
-              matchPaths: ["/knowledge"],
-            },
-          ],
-        },
-      ];
-    }
     if (activeGroup === "model") {
       return [
         {
@@ -720,7 +708,13 @@ export function App() {
       return [
         {
           title: t.zoneDocuments,
-          items: [{ path: "/documents", label: t.navigationDocuments }],
+          items: [
+            {
+              path: "/documents",
+              label: t.navigationDocuments,
+              matchPaths: ["/knowledge"],
+            },
+          ],
         },
       ];
     }

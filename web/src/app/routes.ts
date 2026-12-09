@@ -42,7 +42,7 @@ export interface AppRoute {
 }
 
 const ROUTES: Array<AppRoute & { matches: (path: string) => boolean }> = [
-  { id: "effective", zone: "effective", fill: true, matches: (p) => p === "/" },
+  { id: "documents", zone: "documents", fill: true, matches: (p) => p === "/" },
   {
     id: "chat",
     zone: null,
@@ -53,7 +53,7 @@ const ROUTES: Array<AppRoute & { matches: (path: string) => boolean }> = [
     id: "effective",
     zone: "effective",
     fill: true,
-    matches: (p) => p === "/effective" || p === "/knowledge",
+    matches: (p) => p === "/effective",
   },
   {
     id: "model",
@@ -65,7 +65,8 @@ const ROUTES: Array<AppRoute & { matches: (path: string) => boolean }> = [
     id: "documents",
     zone: "documents",
     fill: true,
-    matches: (p) => p === "/documents" || p.startsWith("/documents/"),
+    matches: (p) =>
+      p === "/knowledge" || p === "/documents" || p.startsWith("/documents/"),
   },
   {
     id: "datasource",

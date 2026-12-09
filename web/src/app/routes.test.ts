@@ -9,11 +9,11 @@ import {
 
 describe("routeForPath", () => {
   test.each([
-    ["/", "effective"],
+    ["/", "documents"],
     ["/chat", "chat"],
     ["/chat/conversation-1", "chat"],
     ["/effective", "effective"],
-    ["/knowledge", "effective"],
+    ["/knowledge", "documents"],
     ["/model", "model"],
     ["/model/concept/retail-orders", "model"],
     ["/documents", "documents"],
