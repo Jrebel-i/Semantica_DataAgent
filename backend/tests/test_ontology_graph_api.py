@@ -28,15 +28,24 @@ def test_empty_generation_returns_empty_graph(client):
         "edges": [],
         "truncated": False,
         "total_nodes": 0,
+        "hidden_edges": 0,
+        "focus_found": True,
     }
 
 
-@pytest.mark.parametrize(
-    "params", [{"depth": 0}, {"depth": 4}]
-)
+@pytest.mark.parametrize("params", [{"depth": 0}, {"depth": 4}])
 def test_rejects_invalid_parameters(client, params):
     c, headers = client
     assert (
         c.get("/api/v1/ontology-graph", params=params, headers=headers).status_code
         == 422
     )
+
+
+def test_rejects_invalid_kinds_and_limit(client):
+    c, headers = client
+    for params in ({"kinds": "table,unknown"}, {"limit": 501}):
+        assert (
+            c.get("/api/v1/ontology-graph", params=params, headers=headers).status_code
+            == 422
+        )

@@ -48,7 +48,7 @@
 
 - 参数：`focus`（ref，可空）、`depth`（1–3，默认 1）、`kinds`（节点类型过滤）、`expand`（需展开字段的表 ref 列表）、`limit`（默认 200，上限 500）
 - 无 `focus` 时返回概览：按度数取前 `limit` 个表 + 全部概念/指标中与之相连者
-- 返回：`{ generation, nodes[], edges[], truncated: bool, total_nodes }`；截断必须显式返回，前端提示「仅显示前 N 个」
+- 返回：`{ generation, nodes[], edges[], truncated: bool, total_nodes, hidden_edges, focus_found }`。`total_nodes` 是 kind/focus/limit 过滤前的全量节点数；`hidden_edges` 统计只有一个端点在返回节点里的边；`truncated` 在节点超过 `limit`、单表字段超过 300、或 `hidden_edges > 0` 时为 true；前端提示「仅显示前 N 个」。`focus` 未命中时返回空图且 `focus_found=false`，`depth` 只在有 `focus` 时生效
 - 约束：所有 Cypher 带 `generation`（`test_graph_query_generation_guard` 覆盖）；`knowledge.read`；声明进权限清单；OpenAPI 快照同步
 
 ## 5. 前端（票 G2、G3）
