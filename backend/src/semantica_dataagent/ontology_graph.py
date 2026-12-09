@@ -24,6 +24,13 @@ NODE_KINDS = ("table", "concept", "metric", "field")
 DEFAULT_KINDS = frozenset(("table", "concept", "metric"))
 FIELD_LIMIT = 300
 _KIND_ORDER = {kind: index for index, kind in enumerate(NODE_KINDS)}
+_EDGE_ORDER = {
+    "has_field": 0,
+    "maps_to": 1,
+    "depends_on": 2,
+    "lineage": 3,
+    "join": 4,
+}
 _EDGE_KINDS = {
     "MAPS_TO": "maps_to",
     "HAS_METRIC": "depends_on",
@@ -264,7 +271,7 @@ def _load_edges(
     return sorted(
         edges.values(),
         key=lambda edge: (
-            _KIND_ORDER.get(edge["kind"], len(_KIND_ORDER)),
+            _EDGE_ORDER.get(edge["kind"], len(_EDGE_ORDER)),
             edge["kind"],
             edge["source"],
             edge["target"],
@@ -281,7 +288,7 @@ def _focus_nodes(nodes: dict[str, dict], edges: list[dict], focus: str, depth: i
             adjacency[source].add(target)
             adjacency[target].add(source)
     distances = {focus: 0}
-    queue = deque((focus, 0))
+    queue = deque([(focus, 0)])
     while queue:
         ref, distance = queue.popleft()
         if distance >= depth:
@@ -350,7 +357,11 @@ def ontology_graph(
         distances = _focus_nodes(nodes, all_edges, focus, depth)
         selected &= distances.keys()
         result["focus_found"] = True
-    selected = {ref for ref in selected if nodes[ref]["kind"] in requested_kinds}
+    selected = {
+        ref
+        for ref in selected
+        if nodes[ref]["kind"] in requested_kinds or ref in field_nodes
+    }
 
     def sort_key(ref: str):
         distance = distances[ref] if distances is not None else 0
