@@ -1349,6 +1349,20 @@ export function ZonePage({
                     {selectedTable.catalog ? `${selectedTable.catalog}.` : ""}
                     {selectedTable.database}.{selectedTable.name}
                   </h2>
+                  <Button
+                    onClick={() =>
+                      setCorrectionTarget({
+                        target: selectedTable.ref,
+                        label: `${selectedTable.database}.${selectedTable.name}`,
+                        category: "metadata",
+                      })
+                    }
+                  >
+                    {t.proposeCorrection}
+                  </Button>
+                  {proposalStatus && (
+                    <Alert type="success" title={proposalStatus} />
+                  )}
                   {!!tableDetail?.relationships?.length && (
                     <ul aria-label={t.foreignKeys}>
                       {tableDetail.relationships.map((relation) => (
@@ -1375,6 +1389,7 @@ export function ZonePage({
                             <th>{t.field}</th>
                             <th>{t.dataType}</th>
                             <th>{t.comment}</th>
+                            <th>{t.proposeCorrection}</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -1397,6 +1412,21 @@ export function ZonePage({
                               <td>
                                 {field.comment}
                                 {field.partition ? ` · ${t.partition}` : ""}
+                              </td>
+                              <td>
+                                <Button
+                                  size="small"
+                                  aria-label={`${t.proposeCorrection} ${field.name}`}
+                                  onClick={() =>
+                                    setCorrectionTarget({
+                                      target: `field:${selectedTable.catalog ? `${selectedTable.catalog}.` : ""}${selectedTable.database}.${selectedTable.name}.${field.name}`,
+                                      label: field.name,
+                                      category: "metadata",
+                                    })
+                                  }
+                                >
+                                  {t.proposeCorrectionShort}
+                                </Button>
                               </td>
                             </tr>
                           ))}

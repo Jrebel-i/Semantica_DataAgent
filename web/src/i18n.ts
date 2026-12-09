@@ -83,7 +83,7 @@ const messages = {
     modelTablesHint:
       "物理事实 · 来自拉取器 · 只读。写入与拉取历史仍在数据源区。",
     l0aReadonlyBadge: "物理事实 · 来自拉取器 · 只读",
-    goToDatasourceObjection: "去数据源区提异议",
+    goToDatasourceObjection: "去数据源区对表提异议",
     viewPullHistory: "查看拉取历史",
     viewSourceFiles: "查看源文件",
     ontologyGraph: "本体图",
@@ -1771,7 +1771,7 @@ const messages = {
     modelTablesHint:
       "Physical facts · pulled · read-only. Writes and pull history remain in Data sources.",
     l0aReadonlyBadge: "Physical facts · pulled · read-only",
-    goToDatasourceObjection: "Raise an objection in Data sources",
+    goToDatasourceObjection: "Raise a table objection in Data sources",
     viewPullHistory: "View pull history",
     viewSourceFiles: "View source files",
     ontologyGraph: "Ontology graph",
