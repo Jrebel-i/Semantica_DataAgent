@@ -74,11 +74,124 @@ beforeEach(() => {
       removeEventListener() {},
     }),
   });
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+    configurable: true,
+    get: () => 210,
+  });
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get: () => 82,
+  });
+  vi.stubGlobal(
+    "DOMMatrixReadOnly",
+    class {
+      m22 = 1;
+      constructor(_transform?: string) {}
+    },
+  );
 });
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  delete (HTMLElement.prototype as { offsetWidth?: number }).offsetWidth;
+  delete (HTMLElement.prototype as { offsetHeight?: number }).offsetHeight;
+});
+
+const graphReply = {
+  generation: "g1",
+  nodes: [
+    {
+      ref: "table:dw.one",
+      kind: "table",
+      name: "one",
+      layer: "L0a",
+      status: "active",
+    },
+  ],
+  edges: [],
+  truncated: false,
+  total_nodes: 1,
+  hidden_edges: 0,
+  focus_found: true,
+};
+
+describe("ontology graph integration", () => {
+  test("model tables default to the list and switch to the graph view", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/tables")
+        return Response.json({
+          items: [tableRow("one")],
+          total: 1,
+          next_cursor: null,
+        });
+      if (url.pathname === "/api/v1/ontology-graph")
+        return Response.json(graphReply);
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderZone("model", "graph-token", { modelSection: "tables" });
+
+    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /列\s*表/ }),
+    ).toHaveProperty("ariaPressed", "true");
+    fireEvent.click(
+      screen.getByRole("button", { name: messages.ontologyGraphGraph }),
+    );
+    expect(
+      await screen.findByText(
+        messages.ontologyGraphSummary
+          .replace("{nodes}", "1")
+          .replace("{edges}", "0"),
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/dw\.one/)).toBeNull();
+    expect(
+      fetcher.mock.calls.some(([input]) =>
+        String(input).includes("/api/v1/ontology-graph?"),
+      ),
+    ).toBe(true);
+  });
+
+  test("Ossie instance pages show the graph and a secondary source entry", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/ontology-graph")
+        return Response.json(graphReply);
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderZone("datasource", "instance-token", { instanceId: "ossie_shop" });
+
+    expect(
+      await screen.findByText(
+        messages.ontologyGraphSummary
+          .replace("{nodes}", "1")
+          .replace("{edges}", "0"),
+      ),
+    ).toBeTruthy();
+    const source = screen.getByRole("link", {
+      name: messages.viewSourceFiles,
+    });
+    expect(source.getAttribute("href")).toBe(
+      "/source?project=default&instance=ossie_shop",
+    );
+    const graphCall = fetcher.mock.calls.find(([input]) =>
+      String(input).includes("/api/v1/ontology-graph?"),
+    );
+    expect(graphCall).toBeTruthy();
+    expect(
+      new URL(String(graphCall?.[0]), "http://localhost").searchParams.get(
+        "kinds",
+      ),
+    ).toBe("table");
+  });
 });
 
 describe("document projects", () => {

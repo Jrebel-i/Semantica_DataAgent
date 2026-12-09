@@ -220,6 +220,7 @@ export function SourcePage({
   onNavigateBuilds?: () => void;
 }) {
   const params = new URLSearchParams(window.location.search);
+  const instance = params.get("instance")?.trim() || undefined;
   const [project, setProject] = useState(
     () => params.get("project") || storedProject(),
   );
@@ -242,6 +243,7 @@ export function SourcePage({
       token={token}
       messages={t}
       onNavigateBuilds={onNavigateBuilds}
+      instance={instance}
       uploadOpen={uploadOpen}
       setUploadOpen={setUploadOpen}
     />
@@ -319,6 +321,7 @@ function ProjectSourcePage({
   onNavigateBuilds,
   appendOnly = false,
   gapId,
+  instance,
   uploadOpen: controlledUploadOpen,
   setUploadOpen: setControlledUploadOpen,
 }: {
@@ -329,6 +332,7 @@ function ProjectSourcePage({
   onNavigateBuilds?: () => void;
   appendOnly?: boolean;
   gapId?: string;
+  instance?: string;
   uploadOpen?: boolean;
   setUploadOpen?: (open: boolean) => void;
 }) {
@@ -654,7 +658,11 @@ function ProjectSourcePage({
       <div className="page-header">
         <div>
           <h1 className="page-title">{t.source}</h1>
-          <p className="page-subtitle">{t.sourceHint}</p>
+          <p className="page-subtitle">
+            {instance
+              ? t.sourceInstanceScope.replace("{instance}", instance)
+              : t.sourceHint}
+          </p>
         </div>
         <div className="page-actions">
           {!appendOnly && (

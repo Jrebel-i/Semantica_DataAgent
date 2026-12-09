@@ -85,6 +85,24 @@ test("gap upload refuses inaccessible project without falling back", async () =>
   ).toBe(false);
 });
 
+test("shows the Ossie instance scope from the query string", async () => {
+  history.replaceState(
+    null,
+    "",
+    "/source?project=default&instance=ossie_shop",
+  );
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects") return Response.json(projects);
+      return Response.json([]);
+    }),
+  );
+  render(<SourcePage token="t" messages={getMessages("zh")} />);
+  expect(await screen.findByText("实例 ossie_shop 的源文件")).toBeTruthy();
+});
+
 test("gap upload refuses a gap belonging to another project", async () => {
   history.replaceState(null, "", "/source?project=docs&gap=gap1");
   vi.stubGlobal(
