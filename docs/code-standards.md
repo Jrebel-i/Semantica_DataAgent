@@ -205,7 +205,8 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_project_isolation.py::test_only_system_admins_can_create_or_see_other_projects`、`::test_new_project_search_is_unavailable_before_any_build` | #789 已清结：新建未构建项目检索断言 503/`no_readable_generation`，保留跨项目 404 守卫 | #789 |
 | `backend/tests/test_project_context_guard.py::test_project_level_reads_only_use_the_context_entry` | #790 已清结：守护白名单加入认证会话及服务账号的 `sda_session`/`sda_sess_`/`sda_sa_` 精确字面量 | #790 |
 | `backend/tests/test_generation_ownership_guard.py` 的不可读代用例 | #798 已清结：REST 与 MCP 检索检查 503/`no_readable_generation`；legacy 无构建记录的默认代继续可读，评测候选仅评测凭据可读 | #798 |
-| `backend/tests/test_graph_query_generation_guard.py::test_every_cypher_branch_is_generation_scoped` | `61f78b81` 报 7 条分支，涉及准入拼接查询和 chunk 创建；需核对实际查询与静态提取结果 | #797 |
+| `backend/tests/test_graph_query_generation_guard.py::test_every_cypher_branch_is_generation_scoped` | #797 已清结（#804）：守护展开 `_read_admission_graph` 拼接查询逐分支审计代约束（6 条），识别批处理字符串判断并审计 `document_stage.py` 实际 chunk 写入的显式代绑定；7 种移除代约束变异均变红 | #797 |
+(守护: 审计准入拼接查询与 chunk 写入的代约束 (#804))
 
 ## 从 LESSONS 升级的规则
 

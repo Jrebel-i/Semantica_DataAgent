@@ -87,15 +87,15 @@ WHITELIST = (
         ),
     ),
     Exemption(
-        query="MATCH (route:{} {name:$knowledge_v2})",
+        query="MATCH (route:SDAKnowledgeIndex {name:$knowledge_v2})",
         reason="全文索引读指针按索引名全局共享，与知识代无关。",
     ),
     Exemption(
-        query="MATCH (route:{} {name:$knowledge_v3}) REMOVE route.drain_pending",
+        query="MATCH (route:SDAKnowledgeIndex {name:$knowledge_v3}) REMOVE route.drain_pending",
         reason="共享全文索引切读后的排空标记，与知识代无关。",
     ),
     Exemption(
-        query="MERGE (route:{} {name:$index})",
+        query="MERGE (route:SDAKnowledgeIndex {name:$index})",
         reason="全文索引升级发布全局读指针，与知识代无关。",
     ),
     Exemption(
@@ -132,25 +132,30 @@ def _has_generation(text: str) -> bool:
     return any(pattern.search(text) for pattern in _GENERATION)
 
 
-def _render(node: ast.AST) -> str | None:
+def _render(node: ast.AST, constants: dict[str, str]) -> str | None:
     """尽力把字符串表达式还原成 Cypher 文本，动态部分用 ``{}`` 占位。"""
 
     if isinstance(node, ast.Constant):
         return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        return constants.get(node.id)
     if isinstance(node, ast.JoinedStr):
         parts = []
         for value in node.values:
             if isinstance(value, ast.Constant):
                 parts.append(str(value.value))
+            elif value.conversion == -1 and value.format_spec is None:
+                rendered = _render(value.value, constants)
+                parts.append(rendered if rendered is not None else "{}")
             else:
                 parts.append("{}")
         return "".join(parts)
     if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Mod)):
-        left = _render(node.left)
-        right = _render(node.right)
+        left = _render(node.left, constants)
         if isinstance(node.op, ast.Mod):
             template = left if left is not None else "{}"
             return re.sub(r"%[sd]", "{}", template)
+        right = _render(node.right, constants)
         return (left if left is not None else "{}") + (
             right if right is not None else "{}"
         )
@@ -159,28 +164,53 @@ def _render(node: ast.AST) -> str | None:
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "replace"
     ):
-        return _render(node.func.value)
+        return _render(node.func.value, constants)
     return None
 
 
-def _walk_queries(node: ast.AST, func: str = "<module>"):
+def _module_constants(tree: ast.Module) -> dict[str, str]:
+    """解析模块按顺序定义的 Cypher 字符串常量。"""
+
+    constants = {}
+    for statement in tree.body:
+        if not isinstance(statement, ast.Assign) or len(statement.targets) != 1:
+            continue
+        target = statement.targets[0]
+        if isinstance(target, ast.Name) and target.id.isupper():
+            rendered = _render(statement.value, constants)
+            if rendered is not None:
+                constants[target.id] = rendered
+            else:
+                constants.pop(target.id, None)
+    return constants
+
+
+def _walk_queries(node: ast.AST, constants: dict[str, str], func: str = "<module>"):
     """遍历 AST，产出 ``(函数名, 行号, Cypher 文本)``，不重复下探已提取的字符串。"""
 
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
         for child in ast.iter_child_nodes(node):
-            yield from _walk_queries(child, node.name)
+            yield from _walk_queries(child, constants, node.name)
         return
     if isinstance(node, (ast.Constant, ast.JoinedStr, ast.BinOp)) or (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
         and node.func.attr == "replace"
     ):
-        text = _render(node)
+        text = _render(node, constants)
         if text is not None and _CYPHER.search(text):
             yield func, getattr(node, "lineno", 0), text
             return
     for child in ast.iter_child_nodes(node):
-        yield from _walk_queries(child, func)
+        # Membership checks can use Cypher text as a literal search needle.
+        if (
+            isinstance(node, ast.Compare)
+            and isinstance(node.ops[0], (ast.In, ast.NotIn))
+            and child is node.left
+            and isinstance(child, ast.Constant)
+        ):
+            continue
+        yield from _walk_queries(child, constants, func)
 
 
 def _branches(text: str) -> list[str]:
@@ -218,7 +248,7 @@ def _source_queries():
         if "migrations" in path.parts:
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        for func, line, text in _walk_queries(tree):
+        for func, line, text in _walk_queries(tree, _module_constants(tree)):
             queries.append((path.name, func, line, text))
     return queries
 
@@ -272,6 +302,49 @@ def test_every_cypher_branch_is_generation_scoped():
     unregistered = [v for v in violations if not _matching(v, registered)]
     assert not unregistered, "发现未登记的 generation 缺口:\n" + "\n".join(
         _format(v) for v in unregistered
+    )
+
+
+def test_admission_graph_matches_use_requested_generation():
+    queries = [
+        text
+        for name, func, _, text in _source_queries()
+        if (name, func) == ("coverage.py", "_read_admission_graph")
+    ]
+    assert len(queries) == 1
+    branches = _branches(queries[0])
+    assert len(branches) == 3
+    for branch, (kind, expected_labels) in zip(
+        branches,
+        (
+            ("inventory", ["SDADocument", "SDAChunk", "SDASection"]),
+            ("evidence", ["SDAEvidence"]),
+            ("owners", ["SDAEntity", "SDAEvidence"]),
+        ),
+        strict=True,
+    ):
+        assert f"RETURN '{kind}' AS kind" in branch
+        bodies = _call_bodies(branch)
+        assert len(bodies) == 1
+        nodes = re.findall(r"\(\w+:(SDA\w+)\b([^)]*)\)", bodies[0])
+        assert [label for label, _ in nodes] == expected_labels, kind
+        for label, pattern in nodes:
+            assert re.search(r"\bgeneration\s*:\s*\$generation\s*[,}]", pattern), (
+                f"{kind} 的 {label} 未使用请求的 generation"
+            )
+
+
+def test_document_chunk_create_assigns_requested_generation():
+    queries = [
+        text
+        for name, func, _, text in _source_queries()
+        if (name, func) == ("document_stage.py", "write")
+        and "CREATE (p:SDAEntity:SDAChunk)" in text
+    ]
+    assert len(queries) == 1
+    assert re.search(
+        r"\bSET\s+p\s*=\s*row\s*,\s*p\.generation\s*=\s*\$generation\s+CREATE\b",
+        queries[0],
     )
 
 
