@@ -117,7 +117,7 @@ const graphReply = {
 };
 
 describe("ontology graph integration", () => {
-  test("model tables default to the list and switch to the graph view", async () => {
+  test("model tables default to the graph and switch to the list view", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname === "/api/v1/projects")
@@ -135,14 +135,9 @@ describe("ontology graph integration", () => {
     vi.stubGlobal("fetch", fetcher);
     renderZone("model", "graph-token", { modelSection: "tables" });
 
-    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /列\s*表/ })).toHaveProperty(
-      "ariaPressed",
-      "true",
-    );
-    fireEvent.click(
+    expect(
       screen.getByRole("button", { name: messages.ontologyGraphGraph }),
-    );
+    ).toHaveProperty("ariaPressed", "true");
     expect(
       await screen.findByText(
         messages.ontologyGraphSummary
@@ -177,6 +172,48 @@ describe("ontology graph integration", () => {
     expect(
       fetcher.mock.calls.some(([input]) =>
         String(input).includes("/api/v1/ontology-graph?"),
+      ),
+    ).toBe(true);
+    fireEvent.click(
+      screen.getByRole("button", { name: /列\s*表/ }),
+    );
+    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: /列\s*表/ }),
+    ).toHaveProperty("ariaPressed", "true");
+  });
+
+  test("datasource without an instance shows the physical graph, source link, and table list", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/datasource-graph")
+        return Response.json({
+          instances: [],
+          total_tables: 0,
+          truncated: false,
+        });
+      if (url.pathname === "/api/v1/tables")
+        return Response.json({
+          items: [tableRow("one")],
+          total: 1,
+          next_cursor: null,
+        });
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderZone("datasource", "graph-token");
+    expect(await screen.findByText("暂无物理层次数据")).toBeTruthy();
+    expect(
+      screen
+        .getByRole("link", { name: messages.viewSourceFiles })
+        .getAttribute("href"),
+    ).toBe("/source?project=default");
+    expect(await screen.findByRole("option", { name: /dw\.one/ })).toBeTruthy();
+    expect(
+      fetcher.mock.calls.some(([input]) =>
+        String(input).includes("/api/v1/datasource-graph?"),
       ),
     ).toBe(true);
   });
