@@ -1693,7 +1693,7 @@ test("C2 离开对话再返回时保留会话和新草稿，已消费的搜索�
   const draft = "把发运量按月汇总";
   fireEvent.change(screen.getByLabelText("问题"), { target: { value: draft } });
   fireEvent.click(screen.getByRole("link", { name: "本体语义" }));
-  expect(await screen.findByRole("link", { name: "有效模型" })).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "合并视图" })).toBeTruthy();
   expect(location.pathname).not.toMatch(/^\/chat/);
   act(() => window.history.back());
 

@@ -1,17 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Alert, Button, Modal, Switch, Tag } from "antd";
 import type { components } from "./api";
 import { DiffViewer } from "./DiffViewer";
 import { readErrorDetail } from "./httpErrors";
-import { UploadDialog } from "./source/UploadDialog";
 import type { Messages } from "./i18n";
 import { Markdown } from "./Markdown";
 import { safeDecodePath } from "./paths";
-import { ProjectSelector, storedProject, useProjects } from "./ProjectSelector";
-import { UploadProgress } from "./UploadProgress";
+import { ProjectSelector, storedProject } from "./ProjectSelector";
 
 type Version = components["schemas"]["SourceHistory"];
-type SourceCommit = components["schemas"]["SourceCommit"];
 type SourceStatus = components["schemas"]["ProjectSourceStatus"];
 type AutoBuildView = components["schemas"]["AutoBuildView"];
 type Tree = { directories: Record<string, Tree>; files: string[] };
@@ -147,17 +144,6 @@ export function SourcePage({
   const [project, setProject] = useState(
     () => params.get("project") || storedProject(),
   );
-  const [uploadOpen, setUploadOpen] = useState(false);
-  if (params.has("gap")) {
-    return (
-      <GapSourcePage
-        project={params.get("project") || ""}
-        gapId={params.get("gap") || ""}
-        token={token}
-        messages={t}
-      />
-    );
-  }
   return (
     <ProjectSourcePage
       key={project}
@@ -167,71 +153,6 @@ export function SourcePage({
       messages={t}
       onNavigateBuilds={onNavigateBuilds}
       instance={instance}
-      uploadOpen={uploadOpen}
-      setUploadOpen={setUploadOpen}
-    />
-  );
-}
-
-function GapSourcePage({
-  project,
-  gapId,
-  token,
-  messages: t,
-}: {
-  project: string;
-  gapId: string;
-  token: string;
-  messages: Messages;
-}) {
-  const { projects, loaded } = useProjects(token);
-  const [validGap, setValidGap] = useState<boolean | null>(null);
-  useEffect(() => {
-    let active = true;
-    setValidGap(null);
-    if (!project || !gapId) {
-      setValidGap(false);
-      return;
-    }
-    void fetch(
-      `/api/v1/knowledge-gaps?project=${encodeURIComponent(project)}`,
-      { headers: { Authorization: `Bearer ${token}` } },
-    )
-      .then((response) => (response.ok ? response.json() : Promise.reject()))
-      .then((rows: { id: string; status: string }[]) => {
-        if (active)
-          setValidGap(
-            rows.some((row) => row.id === gapId && row.status === "confirmed"),
-          );
-      })
-      .catch(() => {
-        if (active) setValidGap(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [project, gapId, token]);
-  if (!loaded) return null;
-  if (
-    !project ||
-    !gapId ||
-    validGap === false ||
-    !projects.some(
-      (p) => p.id === project && p.status === "active" && p.my_role === "admin",
-    )
-  ) {
-    return <Alert type="error" title={t.gapSourceUnavailable} />;
-  }
-  if (validGap === null) return null;
-  return (
-    <ProjectSourcePage
-      key={project}
-      project={project}
-      setProject={() => {}}
-      token={token}
-      messages={t}
-      appendOnly
-      gapId={gapId}
     />
   );
 }
@@ -242,27 +163,16 @@ function ProjectSourcePage({
   token,
   messages: t,
   onNavigateBuilds,
-  appendOnly = false,
-  gapId,
   instance,
-  uploadOpen: controlledUploadOpen,
-  setUploadOpen: setControlledUploadOpen,
 }: {
   project: string;
   setProject: (project: string) => void;
   token: string;
   messages: Messages;
   onNavigateBuilds?: () => void;
-  appendOnly?: boolean;
-  gapId?: string;
   instance?: string;
-  uploadOpen?: boolean;
-  setUploadOpen?: (open: boolean) => void;
 }) {
   const [paths, setPaths] = useState<string[]>([]);
-  const [localUploadOpen, setLocalUploadOpen] = useState(appendOnly);
-  const uploadOpen = controlledUploadOpen ?? localUploadOpen;
-  const setUploadOpen = setControlledUploadOpen ?? setLocalUploadOpen;
   const [historyOpen, setHistoryOpen] = useState(false);
   const [viewMode, setViewMode] = useState<"read" | "raw">("read");
   const [fileFilter, setFileFilter] = useState("");
@@ -276,18 +186,10 @@ function ProjectSourcePage({
   const [after, setAfter] = useState("");
   const [diff, setDiff] = useState("");
   const [error, setError] = useState("");
-  const [uploadResult, setUploadResult] = useState<SourceCommit | null>(null);
-  const [documentUpload, setDocumentUpload] = useState<{
-    paths: string[];
-    truncated: boolean;
-  } | null>(null);
-  const [uploadSequence, setUploadSequence] = useState(0);
   const [buildNotice, setBuildNotice] = useState("");
   const [status, setStatus] = useState<SourceStatus | null>(null);
   const [autoBuild, setAutoBuild] = useState<boolean | null>(null);
   const [statusRefresh, setStatusRefresh] = useState(0);
-  const [projectUnavailable, setProjectUnavailable] = useState(false);
-  const unavailable = useRef(false);
   const request = useCallback(
     async (url: string, init?: RequestInit) => {
       const separator = url.includes("?") ? "&" : "?";
@@ -306,19 +208,11 @@ function ProjectSourcePage({
           response.status === 409
             ? await readErrorDetail(response, t.sourceError, t)
             : t.sourceError;
-        if (
-          appendOnly &&
-          ([401, 403, 404].includes(response.status) ||
-            (response.status === 409 && message === t.sourceError))
-        ) {
-          unavailable.current = true;
-          setProjectUnavailable(true);
-        }
         throw new Error(message);
       }
       return response.json();
     },
-    [project, token, appendOnly, t],
+    [project, token, t],
   );
   const refresh = useCallback(async () => {
     setPaths((await request("/api/v1/source/files")) as string[]);
@@ -435,21 +329,12 @@ function ProjectSourcePage({
           </p>
         </div>
         <div className="page-actions">
-          {!appendOnly && (
-            <ProjectSelector
-              token={token}
-              value={project}
-              onChange={setProject}
-              messages={t}
-            />
-          )}
-          <Button
-            type="primary"
-            disabled={projectUnavailable}
-            onClick={() => setUploadOpen(true)}
-          >
-            {t.sourceOpenUpload}
-          </Button>
+          <ProjectSelector
+            token={token}
+            value={project}
+            onChange={setProject}
+            messages={t}
+          />
         </div>
       </div>
 
@@ -522,30 +407,8 @@ function ProjectSourcePage({
         </div>
       </section>
 
-      {projectUnavailable && (
-        <Alert type="error" title={t.gapSourceUnavailable} />
-      )}
-      {error && !uploadOpen && <Alert type="error" title={error} />}
+      {error && <Alert type="error" title={error} />}
       {buildNotice && <Alert type="success" title={buildNotice} />}
-      {uploadResult?.message && (
-        <Alert type="info" title={uploadResult.message} />
-      )}
-      {uploadResult?.commit && (
-        <Alert type="success" title={`${t.uploaded}: ${uploadResult.commit}`} />
-      )}
-      {uploadResult?.commit && documentUpload && (
-        <UploadProgress
-          key={uploadSequence}
-          commit={uploadResult.commit}
-          paths={documentUpload.paths}
-          truncated={documentUpload.truncated}
-          project={project}
-          token={token}
-          status={status}
-          autoBuild={autoBuild}
-          t={t}
-        />
-      )}
 
       <div className="source-layout">
         <section className="card section-card source-tree-card">
@@ -682,27 +545,6 @@ function ProjectSourcePage({
           )}
         </div>
       </div>
-
-      {uploadOpen && (
-        <UploadDialog
-          projectId={project}
-          token={token}
-          messages={t}
-          appendOnly={appendOnly}
-          gapId={gapId}
-          onCancel={() => setUploadOpen(false)}
-          onUnavailable={() => setProjectUnavailable(true)}
-          onSuccess={(result, documents) => {
-            setError("");
-            setDocumentUpload(documents);
-            setUploadSequence((value) => value + 1);
-            setUploadResult(result);
-            setUploadOpen(false);
-            void refresh().catch(() => setError(t.sourceError));
-            setStatusRefresh((value) => value + 1);
-          }}
-        />
-      )}
 
       <Modal
         open={historyOpen}

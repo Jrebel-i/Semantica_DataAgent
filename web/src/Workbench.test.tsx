@@ -186,7 +186,7 @@ test("工作台三栏壳层提供问答、三区、治理、项目和设置入�
     within(ontologyNav)
       .getAllByRole("link")
       .map((link) => link.textContent),
-  ).toEqual(["概念映射图", "概念", "指标", "覆盖", "知识", "有效模型"]);
+  ).toEqual(["概念映射图", "概念", "指标", "覆盖", "知识", "合并视图"]);
   const more = within(ontologyNav).getByText("更多");
   expect(more.closest("details")?.open).toBe(false);
   fireEvent.click(more);
@@ -495,7 +495,8 @@ test("项目管理员可通过侧栏进入治理构建、数据源与项目列�
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("link", { name: "数据源" }));
   expect(await screen.findByRole("link", { name: "浏览源文件" })).toBeTruthy();
-  expect(screen.queryByRole("link", { name: "源文件" })).toBeNull();
+  expect(screen.getByRole("link", { name: "源文件" }).getAttribute("href")).toBe("/source");
+  expect(screen.getByRole("navigation", { name: "面包屑导航" }).textContent).toBe("数据源 / 实例与表");
 });
 
 test("中屏(769-1024px)支持中栏收起与展开，顶部栏展示面包屑与全局项目选择", async () => {
@@ -643,9 +644,9 @@ test.each(["/effective", "/model/effective"])(
     expect(
       within(
         container.querySelector(".primary-rail") as HTMLElement,
-      ).queryByRole("link", { name: "有效模型" }),
+      ).queryByRole("link", { name: "合并视图" }),
     ).toBeNull();
-    const link = screen.getByRole("link", { name: "有效模型" });
+    const link = screen.getByRole("link", { name: "合并视图" });
     expect(link.getAttribute("href")).toBe("/model/effective");
     expect(link.getAttribute("aria-current")).toBe("page");
   },

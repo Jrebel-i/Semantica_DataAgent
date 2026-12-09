@@ -745,7 +745,10 @@ export function App() {
       return [
         {
           title: t.zoneDatasource,
-          items: [{ path: "/datasource", label: t.navigationDatasource }],
+          items: [
+            { path: "/datasource", label: t.navigationDatasource },
+            { path: "/source", label: t.source },
+          ],
         },
       ];
     }
@@ -839,6 +842,8 @@ export function App() {
     )?.label ?? settingsItem.label;
   const activePageLabel = (() => {
     if (isChat) return t.chat;
+    if (activeGroup === "datasource" && path !== "/source")
+      return t.navigationDatasource;
     for (const group of middleGroups) {
       for (const item of group.items) {
         if (
