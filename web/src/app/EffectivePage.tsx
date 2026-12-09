@@ -47,6 +47,7 @@ export function EffectivePage({
         originHref={originHref}
         onReturnToOrigin={onReturnToOrigin}
         readOnly
+        showTables={false}
         generation={generation}
         onNavigate={onNavigate}
       />

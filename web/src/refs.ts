@@ -144,6 +144,36 @@ function queryString(values: Array<[string, string | undefined]>): string {
   return params.toString();
 }
 
+function tableHref(
+  ref: string,
+  parsed: ParsedRef,
+  options: { project: string; rev?: string; from?: string },
+  base: "/datasource/tables" | "/model/tables",
+): string | null {
+  const project = options.project.trim();
+  const rev = options.rev ?? parsed.rev;
+  const parts = tablePartsFromRef(ref);
+  if (!parts) return null;
+  const kind = parsed.kind.toLowerCase();
+  const field =
+    kind === "field"
+      ? decodeSegment(
+          parsed.id
+            .split(".")
+            .slice(parts.catalog ? 3 : 2)
+            .join("."),
+        )
+      : undefined;
+  const params = queryString([
+    ["project", project],
+    ["rev", rev],
+    ["from", options.from],
+    ["field", field],
+    ["catalog", parts.catalog],
+  ]);
+  return `${base}/${encodeURIComponent(parts.database)}/${encodeURIComponent(parts.name)}?${params}`;
+}
+
 export function hrefFor(
   ref: string,
   options: { project: string; rev?: string; from?: string },
@@ -185,22 +215,28 @@ export function hrefFor(
     ]);
     return `/datasource?${params}`;
   }
+  return tableHref(ref, parsed, { ...options, project }, "/model/tables");
+}
 
-  const parts = tablePartsFromRef(ref);
-  if (!parts) return null;
-  const field =
-    kind === "field"
-      ? decodeSegment(
-          parsed.id
-            .split(".")
-            .slice(parts.catalog ? 3 : 2)
-            .join("."),
-        )
-      : undefined;
-  const params = queryString([
-    ...common,
-    ["field", field],
-    ["catalog", parts.catalog],
-  ]);
-  return `/datasource/tables/${encodeURIComponent(parts.database)}/${encodeURIComponent(parts.name)}?${params}`;
+export function datasourceHrefFor(
+  ref: string,
+  options: { project: string; rev?: string; from?: string },
+): string | null {
+  const project = options.project?.trim();
+  if (!project) return null;
+  const parsed = parseRef(ref);
+  if (!parsed) return null;
+  const kind = parsed.kind.toLowerCase();
+  if (kind === "dataset") {
+    const rev = options.rev ?? parsed.rev;
+    const params = queryString([
+      ["ref", refWithRev(parsed, rev)],
+      ["project", project],
+      ["rev", rev],
+      ["from", options.from],
+    ]);
+    return `/datasource?${params}`;
+  }
+  if (kind !== "table" && kind !== "field") return null;
+  return tableHref(ref, parsed, { ...options, project }, "/datasource/tables");
 }

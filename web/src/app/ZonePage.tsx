@@ -9,7 +9,7 @@ import {
 import { Markdown } from "../Markdown";
 import { PullsPanel } from "../PullsPanel";
 import { ProjectSelector, useProjects } from "../ProjectSelector";
-import { hrefFor, parseRef } from "../refs";
+import { datasourceHrefFor, hrefFor, parseRef } from "../refs";
 import {
   loadTableDetail,
   summaryFromDetail,
@@ -23,6 +23,7 @@ import type { components } from "../api";
 import type { Category, Document } from "../knowledge/types";
 import { ListState, type ListStateKind } from "./ListState";
 import { InspectorPanel, type InspectorSelection } from "./InspectorPanel";
+import type { ModelSection } from "./routes";
 import { useTablePage } from "./useTablePage";
 
 export type ZoneId = "model" | "documents" | "datasource";
@@ -95,6 +96,18 @@ function ZoneHeader({
   );
 }
 
+function datasourceTableHref(row: TableSummary, project: string) {
+  const params = new URLSearchParams({ project });
+  if (row.catalog) params.set("catalog", row.catalog);
+  return `/datasource/tables/${encodeURIComponent(row.database)}/${encodeURIComponent(row.name)}?${params}`;
+}
+
+function tablePullHistoryHref(row: TableSummary | null, project: string) {
+  const params = new URLSearchParams({ project });
+  if (row) params.set("ref", row.ref);
+  return `/datasource?${params}`;
+}
+
 export function ZonePage({
   zone,
   token,
@@ -108,6 +121,7 @@ export function ZonePage({
   initialCategory,
   canTriggerPull,
   generation,
+  modelSection = "concepts",
   navigate,
 }: {
   zone: ZoneId;
@@ -122,11 +136,17 @@ export function ZonePage({
   initialCategory?: string;
   canTriggerPull?: boolean;
   generation?: string;
+  modelSection?: ModelSection;
   navigate: (path: string) => void;
 }) {
   const { projects, loaded } = useProjects(token);
   const projectRow = projects.find((row) => row.id === project);
   const documentProject = projectRow?.type === "document";
+  const section = zone === "model" ? modelSection : null;
+  const showsTables =
+    zone === "datasource"
+      ? !instanceId
+      : zone === "model" && section === "tables";
   const [search, setSearch] = useState("");
   const [selection, setSelection] = useState<
     | (InspectorSelection &
@@ -178,14 +198,15 @@ export function ZonePage({
   const tablePage = useTablePage({
     token,
     project,
+    generation,
     search,
-    enabled: zone === "datasource" && loaded && !documentProject && !instanceId,
+    enabled: showsTables && loaded && !documentProject,
   });
   const concepts = useKnowledgeConcepts(
     token,
     project,
     search,
-    zone === "model" && loaded && !documentProject,
+    zone === "model" && section === "concepts" && loaded && !documentProject,
   );
 
   useEffect(() => {
@@ -196,11 +217,16 @@ export function ZonePage({
     setSearch("");
     setSelection(null);
     setTableDetail(null);
+    setTableDetailLoading(false);
+    setTableDetailError(false);
+    setCorrectionTarget(null);
+    documentTarget.current = null;
+    tableTarget.current = null;
     setCategories([]);
     setCategoriesFailed(false);
     setCategoriesForbidden(false);
     setFreezes(null);
-  }, [project]);
+  }, [generation, project]);
 
   useEffect(() => {
     if (zone !== "documents" || !loaded) return;
@@ -283,6 +309,11 @@ export function ZonePage({
     if (!parsed) return;
     const kind = parsed.kind.toLowerCase();
     if (zone === "model") {
+      if (section === "tables") {
+        const parts = tablePartsFromRef(initialRef);
+        if (parts) void openTable(parts.database, parts.name, parts.catalog);
+        return;
+      }
       setSelection({
         kind: "concept",
         ref: initialRef,
@@ -302,7 +333,15 @@ export function ZonePage({
     }
     // The initial ref is consumed once per project/route.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [documentProject, initialFrom, initialRef, loaded, project, zone]);
+  }, [
+    documentProject,
+    initialFrom,
+    initialRef,
+    loaded,
+    project,
+    section,
+    zone,
+  ]);
 
   useEffect(() => {
     if (deepLinkedField.current) {
@@ -422,7 +461,7 @@ export function ZonePage({
 
   useEffect(() => {
     if (selection || initialRef || search || documentTarget.current) return;
-    if (zone === "model" && concepts.items?.[0]) {
+    if (zone === "model" && section === "concepts" && concepts.items?.[0]) {
       const first = concepts.items[0];
       setSelection({
         kind: "concept",
@@ -444,6 +483,7 @@ export function ZonePage({
     generation,
     initialCategory,
     initialRef,
+    section,
     search,
     selection,
     zone,
@@ -495,6 +535,18 @@ export function ZonePage({
     );
   }
 
+  const modelTitle =
+    section === "tables"
+      ? t.modelTables
+      : section === "concepts"
+        ? t.modelConcepts
+        : section === "metrics"
+          ? t.modelMetrics
+          : section === "overrides"
+            ? t.modelOverrides
+            : t.modelKnowledge;
+  const modelHint = section === "tables" ? t.modelTablesHint : t.zoneModelHint;
+
   const listState = (kind: ListStateKind) => (
     <ListState
       kind={kind}
@@ -505,13 +557,157 @@ export function ZonePage({
             ? tablePage.loadMore
             : tablePage.retryFirstPage
           : zone === "model"
-            ? kind === "more-error"
-              ? concepts.showMore
-              : concepts.retryFirstPage
+            ? section === "tables"
+              ? kind === "more-error"
+                ? tablePage.loadMore
+                : tablePage.retryFirstPage
+              : kind === "more-error"
+                ? concepts.showMore
+                : concepts.retryFirstPage
             : () => setCategoriesRetry((value) => value + 1)
       }
       onClearSearch={search ? () => setSearch("") : undefined}
     />
+  );
+
+  const tableBrowser = (readOnly: boolean) => (
+    <>
+      {(tablePage.firstPageFailed || tablePage.moreFailed) &&
+        listState(tablePage.firstPageFailed ? "first-error" : "more-error")}
+      {tablePage.forbidden && listState("forbidden")}
+      {!tablePage.firstPageFailed &&
+        !tablePage.forbidden &&
+        tablePage.loading &&
+        tablePage.items.length === 0 &&
+        listState("loading")}
+      {!tablePage.firstPageFailed &&
+        !tablePage.forbidden &&
+        !tablePage.loading &&
+        tablePage.items.length === 0 &&
+        listState("empty")}
+      <ul
+        className="zone-option-list"
+        role="listbox"
+        aria-label={readOnly ? t.modelTables : t.navigationDatasource}
+      >
+        {tablePage.items.map((row) => (
+          <li key={row.ref}>
+            <button
+              type="button"
+              role="option"
+              aria-selected={selectedTable?.ref === row.ref}
+              className="zone-option"
+              onKeyDown={(event) => focusAdjacentOption(event)}
+              onClick={() =>
+                void openTable(
+                  row.database,
+                  row.name,
+                  row.catalog ?? undefined,
+                  row,
+                )
+              }
+            >
+              <span>
+                {row.catalog ? `${row.catalog}.` : ""}
+                {row.database}.{row.name}
+              </span>
+              <span className="muted">{row.comment}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      {tablePage.nextCursor && (
+        <Button
+          className="zone-load-more"
+          loading={tablePage.loadingMore}
+          onClick={tablePage.loadMore}
+        >
+          {t.loadMore}
+        </Button>
+      )}
+      {tableDetailLoading && (
+        <p role="status" className="muted">
+          {t.loadingTable}
+        </p>
+      )}
+      {tableDetailError && (
+        <Alert
+          type="error"
+          title={t.tableDetailError}
+          action={
+            <Button
+              size="small"
+              onClick={() => {
+                if (tableTarget.current) void openTable(...tableTarget.current);
+              }}
+            >
+              {t.retry}
+            </Button>
+          }
+        />
+      )}
+      {selectedTable && (
+        <section className="zone-detail" aria-label={t.fields}>
+          <h2>
+            {selectedTable.catalog ? `${selectedTable.catalog}.` : ""}
+            {selectedTable.database}.{selectedTable.name}
+          </h2>
+          {!!tableDetail?.relationships?.length && (
+            <ul aria-label={t.foreignKeys}>
+              {tableDetail.relationships.map((relation) => (
+                <li key={relation.ref}>
+                  <a
+                    href={
+                      hrefFor(relation.ref, {
+                        project,
+                        from: tableDetail.ref,
+                      }) ?? undefined
+                    }
+                  >
+                    {relation.name || relation.ref}
+                  </a>
+                </li>
+              ))}
+            </ul>
+          )}
+          {(tableDetail?.fields ?? []).length > 0 && (
+            <div className="zone-table-scroll">
+              <table className="zone-field-table">
+                <thead>
+                  <tr>
+                    <th>{t.field}</th>
+                    <th>{t.dataType}</th>
+                    <th>{t.comment}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {(tableDetail?.fields ?? []).map((field) => (
+                    <tr
+                      key={field.name}
+                      ref={
+                        field.name === initialField &&
+                        selectedTable.ref.split("@")[0] ===
+                          initialRef?.split("@")[0]
+                          ? deepLinkedField
+                          : undefined
+                      }
+                      tabIndex={field.name === initialField ? -1 : undefined}
+                    >
+                      <td>{field.name}</td>
+                      <td>{field.type}</td>
+                      <td>
+                        {field.comment}
+                        {field.partition ? ` · ${t.partition}` : ""}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      )}
+    </>
   );
 
   return (
@@ -519,14 +715,14 @@ export function ZonePage({
       <ZoneHeader
         title={
           zone === "model"
-            ? t.zoneModel
+            ? modelTitle
             : zone === "documents"
               ? t.zoneDocuments
               : t.zoneDatasource
         }
         hint={
           zone === "model"
-            ? t.zoneModelHint
+            ? modelHint
             : zone === "documents"
               ? t.zoneDocumentsHint
               : t.zoneDatasourceHint
@@ -541,11 +737,19 @@ export function ZonePage({
                 ? undefined
                 : tablePage.total
             : zone === "model"
-              ? concepts.firstPageFailed ||
-                concepts.forbidden ||
-                (concepts.loading && !concepts.items?.length)
-                ? undefined
-                : concepts.total
+              ? section === "tables"
+                ? tablePage.firstPageFailed ||
+                  tablePage.forbidden ||
+                  (tablePage.loading && tablePage.items.length === 0)
+                  ? undefined
+                  : tablePage.total
+                : section === "concepts"
+                  ? concepts.firstPageFailed ||
+                    concepts.forbidden ||
+                    (concepts.loading && !concepts.items?.length)
+                    ? undefined
+                    : concepts.total
+                  : undefined
               : categoriesLoading || categoriesFailed || categoriesForbidden
                 ? undefined
                 : filteredCategories.reduce(
@@ -578,7 +782,42 @@ export function ZonePage({
 
       <div className="zone-workspace">
         <div className="zone-main">
-          {zone === "model" && (
+          {zone === "model" && section === "tables" && (
+            <>
+              <div className="zone-l0a-actions">
+                <Tag>{t.l0aReadonlyBadge}</Tag>
+                <a
+                  href={
+                    selectedTable
+                      ? datasourceTableHref(selectedTable, project)
+                      : `/datasource?${new URLSearchParams({ project })}`
+                  }
+                  onClick={(event) => {
+                    event.preventDefault();
+                    navigate(
+                      selectedTable
+                        ? datasourceTableHref(selectedTable, project)
+                        : `/datasource?${new URLSearchParams({ project })}`,
+                    );
+                  }}
+                >
+                  {t.goToDatasourceObjection}
+                </a>
+                <a
+                  href={tablePullHistoryHref(selectedTable, project)}
+                  onClick={(event) => {
+                    event.preventDefault();
+                    navigate(tablePullHistoryHref(selectedTable, project));
+                  }}
+                >
+                  {t.viewPullHistory}
+                </a>
+              </div>
+              {tableBrowser(true)}
+            </>
+          )}
+
+          {zone === "model" && section === "concepts" && (
             <>
               {concepts.forbidden && listState("forbidden")}
               {concepts.firstPageFailed && listState("first-error")}
@@ -683,6 +922,27 @@ export function ZonePage({
                 )}
             </>
           )}
+
+          {zone === "model" &&
+            (section === "metrics" ||
+              section === "overrides" ||
+              section === "knowledge") && (
+              <>
+                {conceptRef ? (
+                  <ModelObjectDetail
+                    key={JSON.stringify([conceptRef, initialFrom])}
+                    from={initialFrom}
+                    token={token}
+                    project={project}
+                    modelRef={conceptRef}
+                    messages={t}
+                    onKnowledgeRef={setKnowledgeRef}
+                  />
+                ) : (
+                  <Alert type="info" title={t.modelSectionNotWired} />
+                )}
+              </>
+            )}
 
           {zone === "datasource" && loaded && (
             <PullsPanel
@@ -792,7 +1052,7 @@ export function ZonePage({
                         <li key={relation.ref}>
                           <a
                             href={
-                              hrefFor(relation.ref, {
+                              datasourceHrefFor(relation.ref, {
                                 project,
                                 from: tableDetail.ref,
                               }) ?? undefined
@@ -1109,22 +1369,24 @@ export function ZonePage({
           onNavigate={navigate}
         />
       </div>
-      <CorrectionDraftDrawer
-        open={correctionTarget !== null}
-        token={token}
-        project={project}
-        messages={t}
-        target={correctionTarget?.target}
-        targetLabel={correctionTarget?.label}
-        sourceGenerated={Boolean(correctionTarget?.sourceGenerated)}
-        defaultCategory={correctionTarget?.category || "caliber"}
-        allowDirectEdit={!correctionTarget?.target.startsWith("concept:")}
-        onClose={() => setCorrectionTarget(null)}
-        onSubmitted={() => {
-          setProposalStatus(t.correctionSubmitted);
-          setCorrectionTarget(null);
-        }}
-      />
+      {!(zone === "model" && section === "tables") && (
+        <CorrectionDraftDrawer
+          open={correctionTarget !== null}
+          token={token}
+          project={project}
+          messages={t}
+          target={correctionTarget?.target}
+          targetLabel={correctionTarget?.label}
+          sourceGenerated={Boolean(correctionTarget?.sourceGenerated)}
+          defaultCategory={correctionTarget?.category || "caliber"}
+          allowDirectEdit={!correctionTarget?.target.startsWith("concept:")}
+          onClose={() => setCorrectionTarget(null)}
+          onSubmitted={() => {
+            setProposalStatus(t.correctionSubmitted);
+            setCorrectionTarget(null);
+          }}
+        />
+      )}
     </div>
   );
 }

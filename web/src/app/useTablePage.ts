@@ -22,6 +22,7 @@ export interface TablePageState {
 export interface UseTablePageOptions {
   token: string;
   project: string;
+  generation?: string;
   search?: string;
   database?: string;
   exact?: boolean;
@@ -58,6 +59,7 @@ function parsePage(payload: TableRow[] | TablePage): {
 export function useTablePage({
   token,
   project,
+  generation = "",
   search = "",
   database = "",
   exact = false,
@@ -67,7 +69,14 @@ export function useTablePage({
   const [state, setState] = useState<TablePageState>(initialState);
   const [retryKey, setRetryKey] = useState(0);
   const requestId = useRef(0);
-  const scope = JSON.stringify([project, search, database, exact, enabled]);
+  const scope = JSON.stringify([
+    project,
+    generation,
+    search,
+    database,
+    exact,
+    enabled,
+  ]);
   const scopeRef = useRef(scope);
   scopeRef.current = scope;
 
@@ -149,6 +158,7 @@ export function useTablePage({
     database,
     enabled,
     exact,
+    generation,
     pageSize,
     project,
     retryKey,

@@ -1,4 +1,4 @@
-import { parseRef } from "./refs";
+import { hrefFor, parseRef } from "./refs";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TableLineage } from "./TaskLineage";
 import type { Messages } from "./i18n";
@@ -47,6 +47,7 @@ export function KnowledgePage({
   originHref,
   onReturnToOrigin,
   readOnly = false,
+  showTables = true,
   generation: knowledgeGeneration,
   onNavigate,
 }: {
@@ -57,6 +58,7 @@ export function KnowledgePage({
   originHref?: string;
   onReturnToOrigin?: () => void;
   readOnly?: boolean;
+  showTables?: boolean;
   generation?: string;
   onNavigate?: (path: string) => void;
 }) {
@@ -67,6 +69,7 @@ export function KnowledgePage({
   const { projects, loaded: projectsLoaded } = useProjects(token);
   const projectType = projects.find((row) => row.id === project)?.type;
   const warehouse = projectType !== "document";
+  const showTableTree = warehouse && showTables;
   const showConcepts = projectsLoaded && projectType === "warehouse";
   const [search, setSearch] = useState("");
   const changeProject = useCallback(
@@ -252,7 +255,7 @@ export function KnowledgePage({
 
   useEffect(() => {
     if (!projectsLoaded) return;
-    if (!warehouse) {
+    if (!showTableTree) {
       setTables([]);
       setTableTotal(0);
       setTableNextCursor(null);
@@ -328,7 +331,15 @@ export function KnowledgePage({
     return () => controller.abort();
     // The selection is intentionally read once when a result set arrives.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, project, database, search, projectsLoaded, warehouse, tableRetry]);
+  }, [
+    token,
+    project,
+    database,
+    search,
+    projectsLoaded,
+    showTableTree,
+    tableRetry,
+  ]);
 
   async function loadMoreTables() {
     if (!tableNextCursor || tableLoadingMore) return;
@@ -680,6 +691,9 @@ export function KnowledgePage({
     } else if (ref.startsWith("document:")) {
       const parsed = parseRef(ref);
       if (parsed) void openDocument(`document:${parsed.id}`);
+    } else if (!showTables && warehouse && tablePartsFromRef(ref)) {
+      const href = hrefFor(ref, { project });
+      if (href) onNavigate?.(href);
     } else if (warehouse) {
       const parts = tablePartsFromRef(ref);
       if (!parts) return;
@@ -702,6 +716,8 @@ export function KnowledgePage({
     projectsLoaded,
     projectType,
     showConcepts,
+    onNavigate,
+    showTables,
     warehouse,
   ]);
 
@@ -892,6 +908,7 @@ export function KnowledgePage({
         project,
         selectConcept,
         warehouse,
+        showTables: showTableTree,
       }),
     [
       conceptItems,
@@ -915,6 +932,7 @@ export function KnowledgePage({
       visibleCategories,
       visibleTables,
       warehouse,
+      showTableTree,
     ],
   );
 
@@ -943,16 +961,16 @@ export function KnowledgePage({
       search={search}
       setSearch={setSearch}
       warehouse={warehouse}
-      hasAnyTables={hasAnyTables}
-      tables={tables}
+      hasAnyTables={showTableTree && hasAnyTables}
+      tables={showTableTree ? tables : []}
       exportOssie={exportOssie}
       exportingOssie={exportingOssie}
       showConcepts={showConcepts}
       conceptFirstPageFailed={conceptFirstPageFailed}
       retryConcepts={retryConcepts}
-      tableFirstPageFailed={tableFirstPageFailed}
+      tableFirstPageFailed={showTableTree && tableFirstPageFailed}
       retryTables={() => setTableRetry((value) => value + 1)}
-      tableMoreFailed={tableMoreFailed}
+      tableMoreFailed={showTableTree && tableMoreFailed}
       retryMoreTables={() => void loadMoreTables()}
       treeScrollRef={treeScrollRef}
       expandedKeys={expandedKeys}
@@ -962,7 +980,7 @@ export function KnowledgePage({
       treeData={treeData}
       conceptRef={conceptRef}
       proposalStatus={proposalStatus}
-      unfilteredTables={unfilteredTables}
+      unfilteredTables={showTableTree ? unfilteredTables : null}
       selected={selected}
       setSelected={setSelected}
       detail={detail}

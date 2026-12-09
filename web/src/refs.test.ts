@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { hrefFor, parseRef, zoneOf } from "./refs";
+import { datasourceHrefFor, hrefFor, parseRef, zoneOf } from "./refs";
 
 test.each([
   [
@@ -75,17 +75,17 @@ test.each([
   [
     "table:shop.orders",
     { project: "p" },
-    "/datasource/tables/shop/orders?project=p",
+    "/model/tables/shop/orders?project=p",
   ],
   [
     "table:shop.orders@3",
     { project: "p" },
-    "/datasource/tables/shop/orders?project=p&rev=3",
+    "/model/tables/shop/orders?project=p&rev=3",
   ],
   [
     "field:hive.shop.orders.amount@4",
     { project: "p" },
-    "/datasource/tables/shop/orders?project=p&rev=4&field=amount&catalog=hive",
+    "/model/tables/shop/orders?project=p&rev=4&field=amount&catalog=hive",
   ],
   [
     "metric:refund-rate@abc",
@@ -130,6 +130,29 @@ test.each([
 ])("hrefFor(%j, %j) returns the matching route", (ref, options, expected) => {
   expect(hrefFor(ref, options)).toBe(expected);
 });
+
+test.each([
+  [
+    "table:shop.orders@3",
+    { project: "p" },
+    "/datasource/tables/shop/orders?project=p&rev=3",
+  ],
+  [
+    "field:hive.shop.orders.amount",
+    { project: "p" },
+    "/datasource/tables/shop/orders?project=p&field=amount&catalog=hive",
+  ],
+  [
+    "dataset:shop.orders",
+    { project: "p" },
+    "/datasource?ref=dataset%3Ashop.orders&project=p",
+  ],
+] as const)(
+  "datasourceHrefFor(%j, %j) keeps data-source deep links",
+  (ref, options, expected) => {
+    expect(datasourceHrefFor(ref, options)).toBe(expected);
+  },
+);
 
 test.each([
   ["unknown-kind:some/id", { project: "p" }],

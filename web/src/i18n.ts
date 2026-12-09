@@ -75,6 +75,18 @@ const messages = {
     zoneModelHint: "浏览条目、属性与版本链",
     zoneDocumentsHint: "按分类阅读派生文档",
     zoneDatasourceHint: "查看实例、表与字段的物理事实",
+    modelTables: "表与字段",
+    modelConcepts: "概念",
+    modelMetrics: "指标",
+    modelOverrides: "覆盖",
+    modelKnowledge: "知识",
+    modelTablesHint:
+      "物理事实 · 来自拉取器 · 只读。写入与拉取历史仍在数据源区。",
+    l0aReadonlyBadge: "物理事实 · 来自拉取器 · 只读",
+    goToDatasourceObjection: "去数据源区提异议",
+    viewPullHistory: "查看拉取历史",
+    modelSectionNotWired:
+      "该类别列表接口尚未接线，可从引用打开条目或使用检索。",
     zoneObjectUnavailable: "当前服务未提供此条目类型的详情。",
     documentRevisionUnwired: "历史版本未接线，以下为当前正文。",
     zoneEffectiveHint: "三层叠加后的有效模型",
@@ -1719,6 +1731,18 @@ const messages = {
     zoneModelHint: "Browse entries, attributes and revision chains",
     zoneDocumentsHint: "Read generated documents by category",
     zoneDatasourceHint: "Inspect instances, tables and physical fields",
+    modelTables: "Tables & fields",
+    modelConcepts: "Concepts",
+    modelMetrics: "Metrics",
+    modelOverrides: "Overrides",
+    modelKnowledge: "Knowledge",
+    modelTablesHint:
+      "Physical facts · pulled · read-only. Writes and pull history remain in Data sources.",
+    l0aReadonlyBadge: "Physical facts · pulled · read-only",
+    goToDatasourceObjection: "Raise an objection in Data sources",
+    viewPullHistory: "View pull history",
+    modelSectionNotWired:
+      "This category list is not wired yet; open entries by ref or use search.",
     zoneObjectUnavailable: "Details for this entry type are unavailable.",
     documentRevisionUnwired:
       "Historical revisions are unavailable. Showing the current document.",

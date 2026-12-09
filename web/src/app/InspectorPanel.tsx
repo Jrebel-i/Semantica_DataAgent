@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { Button } from "antd";
 import { copyText } from "../chat/sse";
 import type { Messages } from "../i18n";
-import { hrefFor, parseRef, zoneOf } from "../refs";
+import { datasourceHrefFor, hrefFor, parseRef, zoneOf } from "../refs";
 import {
   ProvenanceTicks,
   Stamp,
@@ -68,6 +68,15 @@ export function InspectorPanel({
         from: selection.contextRef,
       })
     : null;
+  const datasourceHref = selection
+    ? datasourceHrefFor(selection.ref, {
+        project,
+        rev: selection.rev,
+        from: selection.contextRef,
+      })
+    : null;
+  const copyHref =
+    zone === "datasource" && datasourceHref ? datasourceHref : href;
   const effectiveHref = selection
     ? `/effective?${new URLSearchParams({
         ref: selection.ref,
@@ -199,15 +208,15 @@ export function InspectorPanel({
                   {messages.zoneDocuments}
                 </Button>
               )}
-              {zone === "datasource" && href && (
-                <Button size="small" onClick={() => open(href)}>
+              {zone === "datasource" && datasourceHref && (
+                <Button size="small" onClick={() => open(datasourceHref)}>
                   {messages.inspectorOpenDatasource}
                 </Button>
               )}
               <Button
                 size="small"
                 onClick={() => {
-                  const target = href ?? effectiveHref;
+                  const target = copyHref ?? effectiveHref;
                   if (!target) return;
                   void copyText(target)
                     .then(() => {

@@ -41,6 +41,7 @@ test("effective page is a read-only three-layer overlay with an explicit banner"
     token: "token",
     initialProject: "retail",
     readOnly: true,
+    showTables: false,
     generation: "gen-701",
   });
 });

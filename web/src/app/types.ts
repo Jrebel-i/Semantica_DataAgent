@@ -16,6 +16,7 @@ export interface SubNavItem {
   path: string;
   label: string;
   matchPaths?: string[];
+  exactPaths?: string[];
 }
 
 export interface SubNavGroup {

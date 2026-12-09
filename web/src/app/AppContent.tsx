@@ -23,7 +23,7 @@ import type { Language, Messages } from "../i18n";
 import { isKnowledgeDetailRef, safeDecodePath } from "../paths";
 import { EffectivePage } from "./EffectivePage";
 import { MigrationPage } from "./MigrationPage";
-import { routeForPath } from "./routes";
+import { modelSectionForPath, routeForPath } from "./routes";
 import { ZonePage } from "./ZonePage";
 
 export function AppContent({
@@ -118,6 +118,8 @@ export function AppContent({
   canManageDatasource: boolean;
 }) {
   const route = routeForPath(path);
+  const modelSection =
+    route.id === "model" ? modelSectionForPath(path) : undefined;
   const initialRef = isKnowledgeDetailRef(knowledgeRef)
     ? knowledgeRef
     : undefined;
@@ -176,6 +178,7 @@ export function AppContent({
             initialRef,
           ])}
           zone={route.id}
+          modelSection={modelSection}
           token={token}
           messages={t}
           project={knowledgeProject ?? project}

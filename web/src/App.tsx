@@ -689,7 +689,30 @@ export function App() {
       return [
         {
           title: t.zoneModel,
-          items: [{ path: "/model", label: t.navigationModel }],
+          items: [
+            {
+              path: "/model/tables",
+              label: t.modelTables,
+              matchPaths: ["/model/tables"],
+              exactPaths: ["/model"],
+            },
+            {
+              path: "/model/concepts",
+              label: t.modelConcepts,
+              matchPaths: ["/model/concept"],
+            },
+            {
+              path: "/model/metrics",
+              label: t.modelMetrics,
+              matchPaths: ["/model/metric"],
+            },
+            {
+              path: "/model/overrides",
+              label: t.modelOverrides,
+              matchPaths: ["/model/override"],
+            },
+            { path: "/model/knowledge", label: t.modelKnowledge },
+          ],
         },
       ];
     }
@@ -804,7 +827,11 @@ export function App() {
     if (isChat) return t.chat;
     for (const group of middleGroups) {
       for (const item of group.items) {
-        if (pathMatches(path, item.path) || item.matchPaths?.includes(path)) {
+        if (
+          pathMatches(path, item.path) ||
+          item.exactPaths?.includes(path) ||
+          item.matchPaths?.some((match) => pathMatches(path, match))
+        ) {
           return item.label;
         }
       }
