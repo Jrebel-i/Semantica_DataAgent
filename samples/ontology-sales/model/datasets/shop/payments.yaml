@@ -1,0 +1,29 @@
+table:
+  database: shop
+  name: payments
+  comment: 支付流水
+  display_name: 支付记录
+  description: 每笔支付尝试一行，含成功与失败
+  synonyms: [支付表, 付款记录]
+  instructions: 统计成交金额时只取 pay_status = 'SUCCESS' 的记录
+fields:
+  - {database: shop, table: payments, name: payment_id, type: string, comment: 支付流水号, partition: false}
+  - {database: shop, table: payments, name: order_id, type: string, comment: 订单编号, partition: false}
+  - database: shop
+    table: payments
+    name: paid_at
+    type: timestamp
+    comment: 支付成功时间
+    partition: false
+    display_name: 支付时间
+    synonyms: [付款时间, 成交时间]
+    provenance:
+      attributes:
+        type: {origin: dtb, layer: L0a}
+        comment: {origin: dtb, layer: L0a}
+        synonyms: {origin: llm, layer: L2, verified: true, confidence: 0.9}
+  - {database: shop, table: payments, name: pay_amount, type: "decimal(18,2)", comment: 实付金额（元）, partition: false, synonyms: [实付, 支付金额]}
+  - {database: shop, table: payments, name: coupon_amount, type: "decimal(18,2)", comment: 优惠券抵扣金额（元）, partition: false}
+  - {database: shop, table: payments, name: pay_status, type: string, comment: 支付状态 SUCCESS/FAILED, partition: false}
+  - {database: shop, table: payments, name: is_test, type: boolean, comment: 是否测试订单, partition: false}
+  - {database: shop, table: payments, name: dt, type: string, comment: 日期分区, partition: true}

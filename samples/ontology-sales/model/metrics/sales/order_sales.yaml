@@ -1,0 +1,19 @@
+metric:
+  ref: metric:order_sales
+  name: 下单销售额
+  description: 按订单创建时间汇总订单应付金额，包含尚未支付的订单。
+  concept_ref: concept:sales_amount
+  expression: SUM(order_amount)
+  dialect: hive
+  filters: []
+  grain:
+    entity_keys: []
+    time: {field_ref: field:shop.orders.created_at, unit: day, timezone: Asia/Shanghai}
+  dependencies:
+    table_refs: [table:shop.orders]
+    field_refs:
+      expression: [field:shop.orders.order_amount]
+      filter: []
+      grain: [field:shop.orders.created_at]
+    relationship_refs: []
+variants: []

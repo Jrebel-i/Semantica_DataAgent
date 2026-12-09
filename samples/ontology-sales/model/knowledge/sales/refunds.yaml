@@ -1,0 +1,11 @@
+id: sales-refunds
+rules:
+  - id: full-refund
+    kind: rule
+    content: 全额退款从净支付销售额中扣除。
+  - id: partial-refund-date
+    kind: exception
+    content: 部分退款按实际退款金额扣除；退款发生日与支付日不同，按退款日扣减，不回溯修改支付日的数据。
+  - id: weekly-example
+    kind: example
+    content: 订单周日下单、周一支付成功，计入周一所在周的支付销售额，计入周日所在周的下单销售额。

@@ -1,0 +1,6 @@
+table: {database: shop, name: orders, comment: 交易订单}
+fields:
+  - {database: shop, table: orders, name: order_id, type: string, comment: 订单编号, partition: false}
+  - {database: shop, table: orders, name: created_at, type: timestamp, comment: 下单时间, partition: false}
+  - {database: shop, table: orders, name: order_amount, type: "decimal(18,2)", comment: 订单应付金额（元）, partition: false}
+  - {database: shop, table: orders, name: dt, type: string, comment: 日期分区, partition: true}

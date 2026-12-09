@@ -1,0 +1,46 @@
+# 指标聚合根：一个指标连同它的口径变体放在同一个文件里。
+# 原文出处：knowledge/metrics/definitions/sales.md
+metric:
+  ref: metric:paid_sales                   # 全局唯一身份，文件名只是可读形式
+  name: 支付销售额
+  description: 按支付成功时间归属日期，汇总实付金额；未支付和支付失败订单不计入。
+  concept_ref: concept:sales_amount        # 属于「销售额」这个业务概念
+  expression: SUM(pay_amount)              # 怎么算
+  dialect: hive
+  filters:                                 # 必需的过滤条件（不是看板上的临时筛选）
+    - pay_status = 'SUCCESS'
+    - is_test = false
+  grain:                                   # 统计粒度：按哪个时间字段、什么单位、哪个时区
+    entity_keys: []                        # 空列表表示全局汇总，需显式声明
+    time: {field_ref: field:shop.payments.paid_at, unit: day, timezone: Asia/Shanghai}
+  dependencies:                            # 依赖的表和字段，按用途分组，用于变更影响分析
+    table_refs: [table:shop.payments]
+    field_refs:
+      expression: [field:shop.payments.pay_amount]
+      filter: [field:shop.payments.pay_status, field:shop.payments.is_test]
+      grain: [field:shop.payments.paid_at]
+    relationship_refs: []
+  evidence:                                # 每个属性的出处
+    - {attribute: expression, doc_ref: document:metrics/definitions/sales.md}
+    - {attribute: filters, doc_ref: document:metrics/definitions/sales.md}
+  origin: md
+  verified_by_human: true
+  state: {lifecycle: active, credibility: verified, review: {status: none}}
+variants:
+  - ref: metric:paid_sales_ex_coupon       # 同一指标的另一种口径，有独立身份
+    name: 支付销售额（剔除优惠券）
+    description: 在支付销售额基础上扣除优惠券抵扣部分，用于看商家实收。
+    concept_ref: concept:sales_amount
+    expression: SUM(pay_amount - coupon_amount)
+    dialect: hive
+    filters: ["pay_status = 'SUCCESS'", "is_test = false"]
+    grain:
+      entity_keys: []
+      time: {field_ref: field:shop.payments.paid_at, unit: day, timezone: Asia/Shanghai}
+    dependencies:
+      table_refs: [table:shop.payments]
+      field_refs:
+        expression: [field:shop.payments.pay_amount, field:shop.payments.coupon_amount]
+        filter: [field:shop.payments.pay_status, field:shop.payments.is_test]
+        grain: [field:shop.payments.paid_at]
+      relationship_refs: []

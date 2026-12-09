@@ -1,0 +1,17 @@
+# 概念域聚合根：一个业务领域的概念、同义词，以及到物理表或字段的映射。
+id: commerce
+concepts:
+  - ref: concept:sales_amount
+    name: 销售额
+    description: 统计期内的成交金额。存在「支付」与「下单」两种口径，需求不明确时必须先澄清。
+    synonyms: [成交额, GMV, 营收, 交易额]   # 用户说任一同义词都能精确命中本概念
+    maps_to:                                 # 同一个说法对应多个字段时，用 condition 写清适用条件
+      - ref: field:shop.payments.pay_amount
+        is_primary: true
+        condition: 支付口径：按支付成功时间统计，只计成功支付
+      - ref: field:shop.orders.order_amount
+        condition: 下单口径：按下单时间统计，含未支付订单
+    references:                              # 关联的原文文档
+      - document:metrics/definitions/sales.md
+      - document:metrics/sales_order.md
+    state: {lifecycle: active, credibility: verified}
