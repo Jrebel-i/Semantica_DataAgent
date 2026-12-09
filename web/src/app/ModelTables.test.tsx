@@ -8,11 +8,21 @@ import {
   waitFor,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { components } from "../api";
 import { getMessages } from "../i18n";
 import type { TableSummary } from "../tableDetail";
 import { ZonePage } from "./ZonePage";
 
 const messages = getMessages("zh");
+const emptyOntologyGraph: components["schemas"]["OntologyGraphView"] = {
+  generation: "gen-1",
+  nodes: [],
+  edges: [],
+  truncated: false,
+  total_nodes: 0,
+  hidden_edges: 0,
+  focus_found: true,
+};
 
 function project(type: "warehouse" | "document", id = "default") {
   return {
@@ -53,6 +63,10 @@ function renderModelTables(
       {...extra}
     />,
   );
+}
+
+async function switchToList() {
+  fireEvent.click(await screen.findByRole("button", { name: /列\s*表/ }));
 }
 
 function defer<T>() {
@@ -122,6 +136,8 @@ describe("ontology L0a tables", () => {
             documents: [],
           });
         }
+        if (url.pathname === "/api/v1/ontology-graph")
+          return Response.json(emptyOntologyGraph);
         return Response.json([]);
       }),
     );
@@ -130,6 +146,7 @@ describe("ontology L0a tables", () => {
       generation: "gen-1",
     });
 
+    await switchToList();
     expect(await screen.findByText(messages.l0aReadonlyBadge)).toBeTruthy();
     expect(
       screen.getByRole("link", { name: messages.goToDatasourceObjection }),
@@ -199,6 +216,12 @@ describe("ontology L0a tables", () => {
             relationships: [],
             documents: [],
           });
+        if (url.pathname === "/api/v1/datasource-graph")
+          return Response.json({
+            instances: [],
+            total_tables: 0,
+            truncated: false,
+          });
         return Response.json([]);
       }),
     );
@@ -260,6 +283,8 @@ describe("ontology L0a tables", () => {
             documents: [],
           });
         }
+        if (url.pathname === "/api/v1/ontology-graph")
+          return Response.json(emptyOntologyGraph);
         return Response.json([]);
       }),
     );
@@ -268,6 +293,7 @@ describe("ontology L0a tables", () => {
       generation: "gen-1",
     });
 
+    await switchToList();
     const options = await screen.findAllByRole("option");
     options[0].focus();
     fireEvent.keyDown(options[0], { key: "ArrowDown" });
@@ -307,6 +333,8 @@ describe("ontology L0a tables", () => {
             documents: [],
           });
         }
+        if (url.pathname === "/api/v1/ontology-graph")
+          return Response.json(emptyOntologyGraph);
         return Response.json([]);
       }),
     );
@@ -315,6 +343,7 @@ describe("ontology L0a tables", () => {
       generation: "gen-1",
       initialRef: "table:dw.orders",
     });
+    await switchToList();
     expect(await screen.findByText("amount")).toBeTruthy();
     expect(
       screen.getByRole("link", { name: messages.goToDatasourceObjection }),
@@ -330,6 +359,8 @@ describe("ontology L0a tables", () => {
           return Response.json([project("warehouse", "p")]);
         if (url.pathname === "/api/v1/tables")
           return new Response("boom", { status: 500 });
+        if (url.pathname === "/api/v1/ontology-graph")
+          return Response.json(emptyOntologyGraph);
         return Response.json([]);
       }),
     );
@@ -337,6 +368,7 @@ describe("ontology L0a tables", () => {
       project: "p",
       generation: "gen-1",
     });
+    await switchToList();
     expect(await screen.findByText(messages.listFirstPageFailed)).toBeTruthy();
     expect(view.container.querySelector(".zone-total")).toBeNull();
     expect(screen.queryByText("0")).toBeNull();
@@ -358,6 +390,8 @@ describe("ontology L0a tables", () => {
             next_cursor: "next-page",
           });
         }
+        if (url.pathname === "/api/v1/ontology-graph")
+          return Response.json(emptyOntologyGraph);
         return Response.json([]);
       }),
     );
@@ -365,6 +399,7 @@ describe("ontology L0a tables", () => {
       project: "p",
       generation: "gen-1",
     });
+    await switchToList();
     expect(await screen.findByText(/dw\.one/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: messages.loadMore }));
     expect(await screen.findByText(messages.listMoreFailed)).toBeTruthy();
@@ -387,6 +422,8 @@ describe("ontology L0a tables", () => {
             next_cursor: null,
           });
         }
+        if (url.pathname === "/api/v1/ontology-graph")
+          return Response.json(emptyOntologyGraph);
         return Response.json([]);
       }),
     );
@@ -394,6 +431,7 @@ describe("ontology L0a tables", () => {
       project: "p",
       generation: "gen-1",
     });
+    await switchToList();
     expect(await screen.findByText(/dw\.one/)).toBeTruthy();
     fireEvent.change(screen.getByLabelText(messages.searchKnowledge), {
       target: { value: "zzz" },
@@ -482,6 +520,8 @@ describe("ontology scope switching", () => {
               documents: [],
             });
           }
+          if (url.pathname === "/api/v1/ontology-graph")
+            return Response.json(emptyOntologyGraph);
           return Response.json([]);
         }),
       );
@@ -490,6 +530,7 @@ describe("ontology scope switching", () => {
         project: fromProject,
         generation: fromGeneration,
       });
+      await switchToList();
       fireEvent.click(
         await screen.findByRole("button", { name: messages.loadMore }),
       );
@@ -537,6 +578,7 @@ describe("ontology scope switching", () => {
             .value,
         ).toBe(""),
       );
+      await switchToList();
       expect(
         await screen.findByRole("option", {
           name: new RegExp(`${toProject}_visible`),

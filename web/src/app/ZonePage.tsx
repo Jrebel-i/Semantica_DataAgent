@@ -365,7 +365,7 @@ export function ZonePage({
   const document =
     selection?.kind === "document" ? (selection.document ?? null) : null;
   const [onlyMapped, setOnlyMapped] = useState(true);
-  const [tableView, setTableView] = useState<"list" | "graph">("list");
+  const [tableView, setTableView] = useState<"list" | "graph">("graph");
   const documentTarget = useRef<{ path: string; rev?: string } | null>(null);
   const [correctionTarget, setCorrectionTarget] =
     useState<CorrectionTarget | null>(null);
@@ -409,7 +409,7 @@ export function ZonePage({
     setSearch("");
     setUploadOpen(false);
     setSelection(null);
-    setTableView("list");
+    setTableView("graph");
     setTableDetail(null);
     setTableDetailLoading(false);
     setTableDetailError(false);
@@ -1222,31 +1222,29 @@ export function ZonePage({
 
           {zone === "datasource" && loaded && (
             <>
-              {instanceId && (
-                <section className="zone-instance-graph">
-                  <div className="zone-instance-graph-head">
-                    <div>
-                      <h2>物理层次图</h2>
-                    </div>
-                    <a
-                      href={`/source?${new URLSearchParams({ project, instance: instanceId })}`}
-                      onClick={(event) => {
-                        event.preventDefault();
-                        navigate(
-                          `/source?${new URLSearchParams({ project, instance: instanceId })}`,
-                        );
-                      }}
-                    >
-                      {t.viewSourceFiles}
-                    </a>
+              <section className="zone-instance-graph">
+                <div className="zone-instance-graph-head">
+                  <div>
+                    <h2>物理层次图</h2>
                   </div>
-                  <PhysicalHierarchyGraph
-                    token={token}
-                    project={project}
-                    generation={generation}
-                  />
-                </section>
-              )}
+                  <a
+                    href={`/source?${new URLSearchParams(instanceId ? { project, instance: instanceId } : { project })}`}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      navigate(
+                        `/source?${new URLSearchParams(instanceId ? { project, instance: instanceId } : { project })}`,
+                      );
+                    }}
+                  >
+                    {t.viewSourceFiles}
+                  </a>
+                </div>
+                <PhysicalHierarchyGraph
+                  token={token}
+                  project={project}
+                  generation={generation}
+                />
+              </section>
               <PullsPanel
                 token={token}
                 project={project}
