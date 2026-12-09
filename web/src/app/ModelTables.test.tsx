@@ -406,45 +406,30 @@ describe("ontology L0a tables", () => {
     expect(screen.getByText(/dw\.one/)).toBeTruthy();
   });
 
-  test("empty search offers a clear action that restores the L0a list", async () => {
+  test("empty L0a list has no shared search or clear action", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = new URL(String(input), "http://localhost");
         if (url.pathname === "/api/v1/projects")
           return Response.json([project("warehouse", "p")]);
-        if (url.pathname === "/api/v1/tables") {
-          if (url.searchParams.get("search"))
-            return Response.json({ items: [], total: 0, next_cursor: null });
-          return Response.json({
-            items: [tableRow("dw", "one")],
-            total: 1,
-            next_cursor: null,
-          });
-        }
+        if (url.pathname === "/api/v1/tables")
+          return Response.json({ items: [], total: 0, next_cursor: null });
         if (url.pathname === "/api/v1/ontology-graph")
           return Response.json(emptyOntologyGraph);
         return Response.json([]);
       }),
     );
-    renderModelTables("l0a-search-token", {
+    renderModelTables("l0a-empty-token", {
       project: "p",
       generation: "gen-1",
     });
     await switchToList();
-    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText(messages.searchKnowledge), {
-      target: { value: "zzz" },
-    });
     expect(await screen.findByText(messages.listEmpty)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: messages.clearSearch }));
-    await waitFor(() =>
-      expect(
-        (screen.getByLabelText(messages.searchKnowledge) as HTMLInputElement)
-          .value,
-      ).toBe(""),
-    );
-    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
+    expect(screen.queryByLabelText(messages.searchKnowledge)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: messages.clearSearch }),
+    ).toBeNull();
   });
 });
 
@@ -453,9 +438,9 @@ describe("ontology scope switching", () => {
     ["project", "alpha", "beta", "gen-1", "gen-1"],
     ["generation", "alpha", "alpha", "gen-1", "gen-2"],
   ] as const)(
-    "%s switch clears search, selection and paging and drops a late response",
+    "%s switch clears selection and paging and drops a late response",
     async (label, fromProject, toProject, fromGeneration, toGeneration) => {
-      const lateSearch = defer<Response>();
+      const latePage = defer<Response>();
       const requests: URL[] = [];
       let currentGeneration: string = fromGeneration;
       vi.stubGlobal(
@@ -471,9 +456,9 @@ describe("ontology scope switching", () => {
           if (url.pathname === "/api/v1/tables") {
             if (
               url.searchParams.get("project") === fromProject &&
-              url.searchParams.get("search") === "needle"
+              url.searchParams.get("cursor") === "late-cursor"
             ) {
-              return lateSearch.promise;
+              return latePage.promise;
             }
             if (
               url.searchParams.get("project") === toProject &&
@@ -492,7 +477,7 @@ describe("ontology scope switching", () => {
               return Response.json({
                 items: [tableRow("dw", `${fromProject}_page2`)],
                 total: 3,
-                next_cursor: null,
+                next_cursor: "late-cursor",
               });
             }
             return Response.json({
@@ -543,16 +528,18 @@ describe("ontology scope switching", () => {
       );
       expect(await screen.findByText("amount")).toBeTruthy();
 
-      fireEvent.change(screen.getByLabelText(messages.searchKnowledge), {
-        target: { value: "needle" },
-      });
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: new RegExp(messages.loadMore),
+        }),
+      );
       await waitFor(() =>
         expect(
           requests.some(
             (url) =>
               url.pathname === "/api/v1/tables" &&
               url.searchParams.get("project") === fromProject &&
-              url.searchParams.get("search") === "needle",
+              url.searchParams.get("cursor") === "late-cursor",
           ),
         ).toBe(true),
       );
@@ -572,12 +559,6 @@ describe("ontology scope switching", () => {
         />,
       );
 
-      await waitFor(() =>
-        expect(
-          (screen.getByLabelText(messages.searchKnowledge) as HTMLInputElement)
-            .value,
-        ).toBe(""),
-      );
       await switchToList();
       expect(
         await screen.findByRole("option", {
@@ -612,17 +593,17 @@ describe("ontology scope switching", () => {
       ).toBe(false);
 
       await act(async () => {
-        lateSearch.resolve(
+        latePage.resolve(
           Response.json({
-            items: [tableRow("dw", "late_search_result")],
+            items: [tableRow("dw", "late_page_result")],
             total: 1,
             next_cursor: null,
           }),
         );
-        await lateSearch.promise;
+        await latePage.promise;
       });
       await waitFor(() =>
-        expect(screen.queryByText(/late_search_result/)).toBeNull(),
+        expect(screen.queryByText(/late_page_result/)).toBeNull(),
       );
     },
   );

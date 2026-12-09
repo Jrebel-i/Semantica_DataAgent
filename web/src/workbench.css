@@ -6531,7 +6531,8 @@ button.chat-header-id:not(.ant-btn):focus-visible {
   flex: 1 1 auto;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 286px;
+  grid-template-columns: minmax(0, 1fr);
+  position: relative;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel);
@@ -6765,10 +6766,9 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 .detail-drawer.is-open { transform: translateX(0); }
 .detail-drawer > button { float: right; }
 @media (prefers-reduced-motion: reduce) { .detail-drawer { transition: none; } }
-.zone-workspace { grid-template-columns: minmax(0, 1fr); }
 .zone-documents { background: var(--sub); }
 .documents-uploader { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px dashed var(--line); border-radius: 10px; background: var(--panel); margin-bottom: 16px; }
-.documents-uploader > span { flex: 1; }
+.documents-uploader > .documents-upload-hint { flex: 1; }
 .documents-grid { display: grid; grid-template-columns: 280px minmax(0, 1fr); gap: 16px; min-height: 440px; }
 .documents-tree { display: flex; flex-direction: column; gap: 8px; padding: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .documents-category, .documents-row { display: flex; align-items: center; gap: 6px; padding: 5px; }

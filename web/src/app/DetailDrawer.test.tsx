@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DetailDrawer } from "./DetailDrawer";
 
-afterEach(() => {
-  document.body.innerHTML = "";
-});
+afterEach(cleanup);
 
 describe("DetailDrawer", () => {
   it("shows content and closes with its button", () => {

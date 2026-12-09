@@ -91,7 +91,7 @@ async function selectAll() {
   fireEvent.click(screen.getByRole("checkbox", { name: "全选 Policy" }));
 }
 async function confirm() {
-  fireEvent.click(screen.getByRole("button", { name: "迁移到语义层" }));
+  fireEvent.click(screen.getByRole("button", { name: "迁移到本体语义" }));
   fireEvent.click(await screen.findByRole("button", { name: "确认迁移" }));
 }
 const task = (status: string) => ({
@@ -110,7 +110,10 @@ test("selects only pending documents and clears the action bar", async () => {
     "checked",
     true,
   );
-  expect(screen.queryByRole("checkbox", { name: "选择 c.md" })).toBeNull();
+  expect(screen.getByRole("checkbox", { name: "选择 c.md" })).toHaveProperty(
+    "disabled",
+    true,
+  );
   expect(screen.getByText(/已选 2 篇/)).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "取消选择" }));
   expect(screen.queryByText(/已选 2 篇/)).toBeNull();
@@ -199,10 +202,15 @@ test("clears the scheduled poll on unmount", async () => {
       : Response.json(task("running")),
   );
   await selectAll();
-  fireEvent.click(screen.getByRole("button", { name: "迁移到语义层" }));
+  fireEvent.click(screen.getByRole("button", { name: "迁移到本体语义" }));
   const button = await screen.findByRole("button", { name: "确认迁移" });
   vi.useFakeTimers();
-  await act(async () => { fireEvent.click(button); await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+  await act(async () => {
+    fireEvent.click(button);
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
   expect(screen.getByRole("status").textContent).toContain("running");
   unmount();
   await act(async () => {

@@ -197,7 +197,9 @@ export function ZonePage({
     permissions?: string[];
     role?: string;
   } | null>(null);
-  const [uploadOpen, setUploadOpen] = useState(false);
+  const [uploadMode, setUploadMode] = useState<"upload" | "category" | null>(
+    null,
+  );
   const [migrationRefs, setMigrationRefs] = useState<string[]>([]);
   const [migrationConfirm, setMigrationConfirm] = useState(false);
   const [migrationBusy, setMigrationBusy] = useState(false);
@@ -353,7 +355,7 @@ export function ZonePage({
   const conceptRef = selection?.kind === "concept" ? selection.ref : null;
   const [categories, setCategories] = useState<Category[]>([]);
   const [documentStates, setDocumentStates] = useState<
-    Record<string, Document | null>
+    Record<string, NonNullable<Document["state"]>>
   >({});
   const selectedCategory =
     selection?.kind === "category"
@@ -390,13 +392,12 @@ export function ZonePage({
     token,
     project,
     generation,
-    search,
     enabled: showsTables && loaded && !documentProject,
   });
   const concepts = useKnowledgeConcepts(
     token,
     project,
-    search,
+    "",
     zone === "model" && section === "concepts" && loaded && !documentProject,
   );
 
@@ -406,7 +407,7 @@ export function ZonePage({
     documentRequest.current += 1;
     tableRequest.current += 1;
     setSearch("");
-    setUploadOpen(false);
+    setUploadMode(null);
     setSelection(null);
     setTableView("graph");
     setTableDetail(null);
@@ -420,7 +421,7 @@ export function ZonePage({
     setCategoriesFailed(false);
     setCategoriesForbidden(false);
     setFreezes(null);
-  }, [generation, project]);
+  }, [generation, project, token, zone]);
 
   useEffect(() => {
     if (zone !== "documents" || !loaded) return;
@@ -494,7 +495,15 @@ export function ZonePage({
         // Freeze data is supplemental; the category list remains readable.
       });
     return () => controller.abort();
-  }, [categoriesRetry, documentProject, loaded, project, token, zone]);
+  }, [
+    categoriesRetry,
+    documentProject,
+    generation,
+    loaded,
+    project,
+    token,
+    zone,
+  ]);
 
   useEffect(() => {
     if (!initialRef || !loaded || (documentProject && zone !== "documents"))
@@ -567,6 +576,15 @@ export function ZonePage({
         scope !== projectGeneration.current
       )
         return;
+      // List eligibility stays on the summary contract. A regular read can
+      // supply a lifecycle label without fetching every document in the tree.
+      if (!rev && row.state) {
+        const state = row.state;
+        setDocumentStates((previous) => ({
+          ...previous,
+          [`document:${path}`]: state,
+        }));
+      }
       setSelection({
         ref: row.ref || `document:${row.path}`,
         label: row.path,
@@ -697,39 +715,6 @@ export function ZonePage({
     });
   }
 
-  // Category summaries omit lifecycle and generated status. Fetch existing document
-  // details with bounded concurrency before enabling migration selection.
-  useEffect(() => {
-    if (zone !== "documents" || !categories.length) return;
-    const controller = new AbortController();
-    const rows = categories.flatMap((category) => category.documents);
-    let next = 0;
-    async function load() {
-      while (next < rows.length && !controller.signal.aborted) {
-        const row = rows[next++];
-        const params = new URLSearchParams({ doc_id: row.ref, project });
-        try {
-          const response = await fetch(`/api/v1/document?${params}`, {
-            headers: { Authorization: `Bearer ${token}` },
-            signal: controller.signal,
-          });
-          if (!response.ok) throw new Error("document state unavailable");
-          const detail = (await response.json()) as Document;
-          if (!controller.signal.aborted)
-            setDocumentStates((previous) => ({
-              ...previous,
-              [row.ref]: detail,
-            }));
-        } catch {
-          if (!controller.signal.aborted)
-            setDocumentStates((previous) => ({ ...previous, [row.ref]: null }));
-        }
-      }
-    }
-    for (let i = 0; i < Math.min(6, rows.length); i++) void load();
-    return () => controller.abort();
-  }, [categories, project, token, zone]);
-
   const filteredCategories = useMemo(() => {
     const needle = search.trim().toLowerCase();
     if (!needle) return categories;
@@ -743,13 +728,29 @@ export function ZonePage({
     );
   }, [categories, search]);
 
+  const projectSelector = (
+    <ProjectSelector
+      token={token}
+      value={project}
+      onChange={(next) => {
+        setSearch("");
+        setSelection(null);
+        onProjectChange(next);
+      }}
+      messages={t}
+      includeMemberProjects
+    />
+  );
+
   if (loaded && documentProject && zone !== "documents") {
     return (
       <div className="zone-page">
         <ZoneHeader
           title={zone === "model" ? t.zoneModel : t.zoneDatasource}
           hint={zone === "model" ? t.zoneModelHint : t.zoneDatasourceHint}
-        />
+        >
+          {projectSelector}
+        </ZoneHeader>
         <Alert type="warning" title={t.zoneDocumentProjectUnavailable} />
       </div>
     );
@@ -1018,17 +1019,7 @@ export function ZonePage({
                   )
         }
       >
-        <ProjectSelector
-          token={token}
-          value={project}
-          onChange={(next) => {
-            setSearch("");
-            setSelection(null);
-            onProjectChange(next);
-          }}
-          messages={t}
-          includeMemberProjects
-        />
+        {projectSelector}
       </ZoneHeader>
       <div className="zone-workspace">
         <div
@@ -1458,13 +1449,13 @@ export function ZonePage({
           {zone === "documents" && (
             <>
               <div className="documents-uploader">
-                <span>
+                <span className="documents-upload-hint">
                   全部业务 md 文档（含已迁移），上传写入源目录 knowledge/
                 </span>
                 {canEditKnowledge && (
                   <Button
                     disabled={documentProject}
-                    onClick={() => setUploadOpen(true)}
+                    onClick={() => setUploadMode("category")}
                   >
                     新增分类
                   </Button>
@@ -1480,27 +1471,28 @@ export function ZonePage({
                     <Button
                       type="primary"
                       disabled={documentProject}
-                      onClick={() => setUploadOpen(true)}
+                      onClick={() => setUploadMode("upload")}
                     >
                       上传文档
                     </Button>
                   </span>
                 )}
               </div>
-              {uploadOpen && (
+              {uploadMode && (
                 <UploadDialog
                   projectId={project}
                   token={token}
                   messages={t}
                   useCategoryRefs
+                  focusNewCategory={uploadMode === "category"}
                   defaultCategory={
                     selectedCategory
                       ? categoryKey(selectedCategory)
                       : (document?.category ?? "")
                   }
-                  onCancel={() => setUploadOpen(false)}
+                  onCancel={() => setUploadMode(null)}
                   onSuccess={() => {
-                    setUploadOpen(false);
+                    setUploadMode(null);
                     setCategoriesRetry((value) => value + 1);
                   }}
                 />
@@ -1531,11 +1523,7 @@ export function ZonePage({
                     {filteredCategories.map((category) => {
                       const refs = category.documents
                         .filter(
-                          (row) =>
-                            documentStates[row.ref] &&
-                            !documentStates[row.ref]?.generated &&
-                            documentMigrationState(documentStates[row.ref]!) ===
-                              "pending",
+                          (row) => documentMigrationState(row) === "pending",
                         )
                         .map((row) => row.ref);
                       const needle = search.trim().toLowerCase();
@@ -1600,11 +1588,7 @@ export function ZonePage({
                                   disabled={
                                     documentProject ||
                                     migrationBusy ||
-                                    !documentStates[row.ref] ||
-                                    documentStates[row.ref]?.generated ||
-                                    documentMigrationState(
-                                      documentStates[row.ref]!,
-                                    ) !== "pending"
+                                    documentMigrationState(row) !== "pending"
                                   }
                                   onChange={(event) =>
                                     setMigrationRefs((previous) =>
@@ -1635,7 +1619,10 @@ export function ZonePage({
                                   )}
                                 </button>
                                 <DocumentMigrationTag
-                                  document={row}
+                                  document={{
+                                    ...row,
+                                    state: documentStates[row.ref],
+                                  }}
                                   messages={t}
                                 />
                               </div>
@@ -1653,11 +1640,43 @@ export function ZonePage({
                     >
                       迁移到本体语义
                     </Button>
+                    {migrationRefs.length > 0 && (
+                      <Button
+                        disabled={migrationBusy}
+                        onClick={() => setMigrationRefs([])}
+                      >
+                        取消选择
+                      </Button>
+                    )}
                     <small>基于数据源已冻结快照；结果出现在本体语义区</small>
                   </div>
                 </div>
                 <div className="documents-reading">
-                  {selectedCategory && <h2>{selectedCategory.name}</h2>}
+                  {selectedCategory && (
+                    <>
+                      <h2>{selectedCategory.name}</h2>
+                      {selectedCategory.description && (
+                        <p>{selectedCategory.description}</p>
+                      )}
+                      {(() => {
+                        const freeze = freezesForCategory(
+                          freezes ?? [],
+                          selectedCategory,
+                        );
+                        return freeze?.write_locked ? (
+                          <p className="zone-frozen-reason">
+                            {markdownWriteLockMessage(
+                              {
+                                code: `category_${freeze.state}`,
+                                source_commit: freeze.source_commit,
+                              },
+                              t,
+                            )}
+                          </p>
+                        ) : null;
+                      })()}
+                    </>
+                  )}
                   <Modal
                     title="迁移到语义层"
                     open={migrationConfirm}
@@ -1725,6 +1744,7 @@ export function ZonePage({
                     <article className="zone-detail zone-document">
                       <header className="zone-document-head">
                         <h2>{document.path}</h2>
+                        {selection?.rev && <code>{selection.rev}</code>}
                         <DocumentMigrationTag
                           document={document}
                           messages={t}

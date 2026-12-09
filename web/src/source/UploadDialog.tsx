@@ -88,6 +88,7 @@ export function UploadDialog({
   token,
   messages: t,
   defaultCategory = "",
+  focusNewCategory = false,
   onSuccess,
   onCancel,
   onUnavailable,
@@ -99,6 +100,7 @@ export function UploadDialog({
   token: string;
   messages: Messages;
   defaultCategory?: string;
+  focusNewCategory?: boolean;
   onSuccess: (
     result: SourceCommit,
     documents: { paths: string[]; truncated: boolean } | null,
@@ -387,6 +389,7 @@ export function UploadDialog({
             <label className="field">
               <span className="field-label">{t.sourceNewCategory}</span>
               <input
+                autoFocus={focusNewCategory}
                 aria-label={t.sourceNewCategory}
                 placeholder={t.sourceNewCategoryPlaceholder}
                 value={newCategory}
