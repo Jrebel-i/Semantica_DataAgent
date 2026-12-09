@@ -864,12 +864,110 @@ def test_default_overview_query_unchanged(client, monkeypatch):
 
 
 def test_datasource_graph_requires_knowledge_read(graph_client, monkeypatch):
-    c, headers, _ = graph_client
-    project = c.post("/api/v1/projects", headers=headers, json={"name": "Physical permissions", "type": "warehouse"}).json()
-    user = c.post("/api/v1/admin/users", headers=headers, json={"name": "Physical no read", "role": "user"}).json()
-    role = c.post("/api/v1/admin/roles", headers=headers, json={"name": "Physical project only", "scope": "project", "delegatable": True, "permissions": ["project.read"]}).json()
-    assert c.put(f"/api/v1/projects/{project['id']}/members/{user['id']}", headers=headers, json={"role_ids": [role['id']]}).status_code == 200
-    assert c.get("/api/v1/datasource-graph", params={"project": project['id']}, headers={"Authorization": f"Bearer {user['token']}"}).status_code == 403
     from semantica_dataagent import datasource_graph
-    monkeypatch.setattr(datasource_graph.knowledge, "execute", lambda graph, query, params: [{"total": 0}] if "count(t)" in query else [])
-    assert c.get("/api/v1/datasource-graph", params={"project": project['id']}, headers=headers).status_code == 200
+
+    c, headers, _ = graph_client
+    project = c.post(
+        "/api/v1/projects",
+        headers=headers,
+        json={"name": "Physical permissions", "type": "warehouse"},
+    ).json()
+    user = c.post(
+        "/api/v1/admin/users",
+        headers=headers,
+        json={"name": "Physical no read", "role": "user"},
+    ).json()
+    role = c.post(
+        "/api/v1/admin/roles",
+        headers=headers,
+        json={
+            "name": "Physical project only",
+            "scope": "project",
+            "delegatable": True,
+            "permissions": ["project.read"],
+        },
+    ).json()
+    assert (
+        c.put(
+            f"/api/v1/projects/{project['id']}/members/{user['id']}",
+            headers=headers,
+            json={"role_ids": [role["id"]]},
+        ).status_code
+        == 200
+    )
+
+    queries = []
+
+    def execute(graph, query, params):
+        queries.append(params)
+        return [
+            {
+                "total": 2001,
+                "groups": [
+                    {
+                        "catalog": "warehouse",
+                        "database": "shop",
+                        "source_file": None,
+                        "source_files": [
+                            "ossie/shop/tables.yaml",
+                            "pulls/secondary/tables.yaml",
+                        ],
+                        "ref_prefix": "table:warehouse.shop.",
+                        "tables": [["orders", None, 3]],
+                    },
+                    {
+                        "catalog": "warehouse",
+                        "database": "shop",
+                        "source_file": "pulls/shop/legacy.yaml",
+                        "source_files": None,
+                        "ref_prefix": None,
+                        "tables": [
+                            ["line.items", "table:warehouse.shop.line%2Eitems", 5]
+                        ],
+                    },
+                ],
+            }
+        ]
+
+    monkeypatch.setattr(datasource_graph.knowledge, "execute", execute)
+    assert (
+        c.get(
+            "/api/v1/datasource-graph",
+            params={"project": project["id"]},
+            headers={"Authorization": f"Bearer {user['token']}"},
+        ).status_code
+        == 403
+    )
+    assert queries == []
+
+    response = c.get(
+        "/api/v1/datasource-graph", params={"project": project["id"]}, headers=headers
+    )
+    assert response.status_code == 200
+    assert len(queries) == 1
+    result = response.json()
+    assert result["total_tables"] == 2001
+    assert result["truncated"] is True
+    (instance,) = result["instances"]
+    assert instance["id"] == "shop"
+    assert instance["databases"] == [
+        {
+            "name": "shop",
+            "tables": [
+                {
+                    "name": "orders",
+                    "ref": "table:warehouse.shop.orders",
+                    "database": "shop",
+                    "catalog": "warehouse",
+                    "field_count": 3,
+                },
+                {
+                    "name": "line.items",
+                    "ref": "table:warehouse.shop.line%2Eitems",
+                    "database": "shop",
+                    "catalog": "warehouse",
+                    "field_count": 5,
+                },
+            ],
+        }
+    ]
