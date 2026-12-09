@@ -323,7 +323,9 @@ function ProjectSourcePage({
   const refresh = useCallback(async () => {
     setPaths((await request("/api/v1/source/files")) as string[]);
   }, [request]);
-  useEffect(() => { void request("/api/v1/categories").catch(() => {}); }, [request]);
+  useEffect(() => {
+    void request("/api/v1/categories").catch(() => {});
+  }, [request]);
   useEffect(() => {
     void refresh().catch(() => setError(t.sourceError));
   }, [refresh, t.sourceError]);
@@ -681,9 +683,26 @@ function ProjectSourcePage({
         </div>
       </div>
 
-      {uploadOpen && <UploadDialog projectId={project} token={token} messages={t} appendOnly={appendOnly} gapId={gapId}
-        onCancel={() => setUploadOpen(false)} onUnavailable={() => setProjectUnavailable(true)}
-        onSuccess={(result, documents) => { setError(""); setDocumentUpload(documents); setUploadSequence((value) => value + 1); setUploadResult(result); setUploadOpen(false); void refresh().catch(() => setError(t.sourceError)); setStatusRefresh((value) => value + 1); }} />}
+      {uploadOpen && (
+        <UploadDialog
+          projectId={project}
+          token={token}
+          messages={t}
+          appendOnly={appendOnly}
+          gapId={gapId}
+          onCancel={() => setUploadOpen(false)}
+          onUnavailable={() => setProjectUnavailable(true)}
+          onSuccess={(result, documents) => {
+            setError("");
+            setDocumentUpload(documents);
+            setUploadSequence((value) => value + 1);
+            setUploadResult(result);
+            setUploadOpen(false);
+            void refresh().catch(() => setError(t.sourceError));
+            setStatusRefresh((value) => value + 1);
+          }}
+        />
+      )}
 
       <Modal
         open={historyOpen}

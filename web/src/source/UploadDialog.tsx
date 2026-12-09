@@ -5,7 +5,7 @@ import type { Messages } from "../i18n";
 import { markdownWriteLockMessage, readErrorDetail } from "../httpErrors";
 
 type SourceCommit = components["schemas"]["SourceCommit"];
-type Category = { name: string };
+type Category = { name: string; ref?: string };
 type Preview = {
   category: string;
   target: string;
@@ -83,10 +83,31 @@ function encoded(file: File): Promise<string> {
   });
 }
 
-export function UploadDialog({ projectId: project, token, messages: t, defaultCategory = "", onSuccess, onCancel, onUnavailable, appendOnly = false, gapId }: {
-  projectId: string; token: string; messages: Messages; defaultCategory?: string;
-  onSuccess: (result: SourceCommit, documents: { paths: string[]; truncated: boolean } | null) => void;
-  onCancel: () => void; onUnavailable?: () => void; appendOnly?: boolean; gapId?: string;
+export function UploadDialog({
+  projectId: project,
+  token,
+  messages: t,
+  defaultCategory = "",
+  onSuccess,
+  onCancel,
+  onUnavailable,
+  useCategoryRefs = false,
+  appendOnly = false,
+  gapId,
+}: {
+  projectId: string;
+  token: string;
+  messages: Messages;
+  defaultCategory?: string;
+  onSuccess: (
+    result: SourceCommit,
+    documents: { paths: string[]; truncated: boolean } | null,
+  ) => void;
+  onCancel: () => void;
+  useCategoryRefs?: boolean;
+  onUnavailable?: () => void;
+  appendOnly?: boolean;
+  gapId?: string;
 }) {
   const unavailableCallback = useRef(onUnavailable);
   unavailableCallback.current = onUnavailable;
@@ -117,19 +138,52 @@ export function UploadDialog({ projectId: project, token, messages: t, defaultCa
     setPreview(null);
     setError("");
   };
-  const request = useCallback(async (url: string, init?: RequestInit) => {
-    const response = await fetch(`${url}?project=${encodeURIComponent(project)}`, { ...init, headers: { Authorization: `Bearer ${token}`, ...(init?.headers ?? {}) } });
-    if (!response.ok) {
-      const message = response.status === 409 ? await readErrorDetail(response, t.sourceError, t) : t.sourceError;
-      if (appendOnly && ([401, 403, 404].includes(response.status) || (response.status === 409 && message === t.sourceError))) {
-        unavailable.current = true; previewVersion.current++; approvedPreview.current = null; setProjectUnavailable(true); unavailableCallback.current?.();
+  const request = useCallback(
+    async (url: string, init?: RequestInit) => {
+      const response = await fetch(
+        `${url}?project=${encodeURIComponent(project)}`,
+        {
+          ...init,
+          headers: {
+            Authorization: `Bearer ${token}`,
+            ...(init?.headers ?? {}),
+          },
+        },
+      );
+      if (!response.ok) {
+        const message =
+          response.status === 409
+            ? await readErrorDetail(response, t.sourceError, t)
+            : t.sourceError;
+        if (
+          appendOnly &&
+          ([401, 403, 404].includes(response.status) ||
+            (response.status === 409 && message === t.sourceError))
+        ) {
+          unavailable.current = true;
+          previewVersion.current++;
+          approvedPreview.current = null;
+          setProjectUnavailable(true);
+          unavailableCallback.current?.();
+        }
+        throw new Error(message);
       }
-      throw new Error(message);
-    }
-    return response.json();
-  }, [project, token, appendOnly, t]);
-  useEffect(() => { void request("/api/v1/categories").then((value) => setCategories(value as Category[])).catch(() => setCategories([])); }, [request]);
-  useEffect(() => () => { previewVersion.current++; approvedPreview.current = null; }, [project]);
+      return response.json();
+    },
+    [project, token, appendOnly, t],
+  );
+  useEffect(() => {
+    void request("/api/v1/categories")
+      .then((value) => setCategories(value as Category[]))
+      .catch(() => setCategories([]));
+  }, [request]);
+  useEffect(
+    () => () => {
+      previewVersion.current++;
+      approvedPreview.current = null;
+    },
+    [project],
+  );
   const selectedCategory = newCategory.trim() || category;
   const canPreviewUpload = Boolean(
     files.length &&
@@ -225,11 +279,14 @@ export function UploadDialog({ projectId: project, token, messages: t, defaultCa
         ...preview.overwritten,
         ...preview.unchanged,
       ].filter((path) => path.endsWith(".md") && !skipped.has(path));
-      onSuccess(result, markdown.length || preview.truncated
-        ? { paths: markdown, truncated: preview.truncated } : null);
+      onSuccess(
+        result,
+        markdown.length || preview.truncated
+          ? { paths: markdown, truncated: preview.truncated }
+          : null,
+      );
       setPreview(null);
       approvedPreview.current = null;
-
     } catch (failure) {
       invalidatePreview();
       setError(
@@ -242,249 +299,255 @@ export function UploadDialog({ projectId: project, token, messages: t, defaultCa
     }
   }
   return (
-      <Modal
-        open
-        title={t.sourceUpload}
-        onCancel={onCancel}
-        footer={null}
-        width={640}
+    <Modal
+      open
+      title={t.sourceUpload}
+      onCancel={onCancel}
+      footer={null}
+      width={640}
+    >
+      <div
+        className="stack admin-page form-card"
+        style={{ border: 0, padding: 0, margin: 0, boxShadow: "none" }}
       >
-        <div
-          className="stack admin-page form-card"
-          style={{ border: 0, padding: 0, margin: 0, boxShadow: "none" }}
-        >
-          {error && <Alert type="error" title={error} />}
-          <div className="filter-pills">
-            <Button
-              size="small"
-              type={uploadMode === "category" ? "primary" : "default"}
-              onClick={() => {
-                invalidatePreview();
-                setUploadMode("category");
-              }}
-            >
-              {t.sourceModeCategory}
-            </Button>
-            <Button
-              size="small"
-              type={uploadMode === "target" ? "primary" : "default"}
-              onClick={() => {
-                invalidatePreview();
-                setUploadMode("target");
-              }}
-            >
-              {t.sourceModeTarget}
-            </Button>
-          </div>
-          <div className="field">
-            <span className="field-label">{t.sourceFiles}</span>
-            <FilePicker
-              label={t.sourceFiles}
-              files={files}
-              emptyLabel={t.sourceNoFile}
-              countLabel={t.sourceFileCount}
-              chooseLabel={t.sourceChoose}
-              onChange={chooseFiles}
-            />
-          </div>
-          <div className="field">
-            <span className="field-label">{t.sourceFolder}</span>
-            <FilePicker
-              label={t.sourceFolder}
-              files={files}
-              emptyLabel={t.sourceNoFile}
-              countLabel={t.sourceFileCount}
-              chooseLabel={t.sourceChoose}
-              directory
-              onChange={chooseFiles}
-            />
-          </div>
-          {uploadMode === "category" ? (
-            <>
-              <label className="field">
-                <span className="field-label">{t.sourceCategory}</span>
-                <select
-                  aria-label={t.sourceCategory}
-                  value={category}
-                  onChange={(e) => {
-                    invalidatePreview();
-                    setCategory(e.target.value);
-                    setNewCategory("");
-                  }}
-                >
-                  <option value="">{t.sourceCategoryPlaceholder}</option>
-                  {categories.map((item) => (
-                    <option value={item.name} key={item.name}>
-                      {item.name}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <label className="field">
-                <span className="field-label">{t.sourceNewCategory}</span>
-                <input
-                  aria-label={t.sourceNewCategory}
-                  placeholder={t.sourceNewCategoryPlaceholder}
-                  value={newCategory}
-                  onChange={(e) => {
-                    invalidatePreview();
-                    setNewCategory(e.target.value);
-                    setCategory("");
-                  }}
-                />
-              </label>
-              <label className="field">
-                <span className="field-label">{t.sourceSubfolder}</span>
-                <input
-                  aria-label={t.sourceSubfolder}
-                  placeholder={t.sourceSubfolderPlaceholder}
-                  value={subfolder}
-                  onChange={(e) => {
-                    invalidatePreview();
-                    setSubfolder(e.target.value);
-                  }}
-                />
-              </label>
-            </>
-          ) : (
-            <div className="stack">
-              <div className="filter-pills">
-                {(["ossie", "canonical"] as const).map((preset) => (
-                  <Button
-                    key={preset}
-                    size="small"
-                    type={targetDir === preset ? "primary" : "default"}
-                    onClick={() => {
-                      invalidatePreview();
-                      setTargetDir(preset);
-                    }}
-                  >
-                    {preset}/
-                  </Button>
-                ))}
-              </div>
-              <label className="field">
-                <span className="field-label">{t.sourceTargetDir}</span>
-                <input
-                  aria-label={t.sourceTargetDir}
-                  placeholder={t.sourceTargetDirPlaceholder}
-                  value={targetDir}
-                  onChange={(e) => {
-                    invalidatePreview();
-                    setTargetDir(e.target.value);
-                  }}
-                />
-              </label>
-            </div>
-          )}
-          {!appendOnly && (
-            <details className="advanced-options">
-              <summary>{t.sourceAdvanced}</summary>
-              <Checkbox
-                className="plugin-enable"
-                checked={replace}
+        {error && <Alert type="error" title={error} />}
+        <div className="filter-pills">
+          <Button
+            size="small"
+            type={uploadMode === "category" ? "primary" : "default"}
+            onClick={() => {
+              invalidatePreview();
+              setUploadMode("category");
+            }}
+          >
+            {t.sourceModeCategory}
+          </Button>
+          <Button
+            size="small"
+            type={uploadMode === "target" ? "primary" : "default"}
+            onClick={() => {
+              invalidatePreview();
+              setUploadMode("target");
+            }}
+          >
+            {t.sourceModeTarget}
+          </Button>
+        </div>
+        <div className="field">
+          <span className="field-label">{t.sourceFiles}</span>
+          <FilePicker
+            label={t.sourceFiles}
+            files={files}
+            emptyLabel={t.sourceNoFile}
+            countLabel={t.sourceFileCount}
+            chooseLabel={t.sourceChoose}
+            onChange={chooseFiles}
+          />
+        </div>
+        <div className="field">
+          <span className="field-label">{t.sourceFolder}</span>
+          <FilePicker
+            label={t.sourceFolder}
+            files={files}
+            emptyLabel={t.sourceNoFile}
+            countLabel={t.sourceFileCount}
+            chooseLabel={t.sourceChoose}
+            directory
+            onChange={chooseFiles}
+          />
+        </div>
+        {uploadMode === "category" ? (
+          <>
+            <label className="field">
+              <span className="field-label">{t.sourceCategory}</span>
+              <select
+                aria-label={t.sourceCategory}
+                value={category}
                 onChange={(e) => {
                   invalidatePreview();
-                  setReplace(e.target.checked);
+                  setCategory(e.target.value);
+                  setNewCategory("");
                 }}
               >
-                {t.sourceReplace}
-              </Checkbox>
-            </details>
-          )}
-          <p className="field-hint">{t.sourceIndexHint}</p>
-          {preview && (
-            <div className="upload-preview">
-              {preview.write_lock && (
-                <Alert
-                  type="warning"
-                  title={markdownWriteLockMessage(preview.write_lock, t)}
-                />
-              )}
-              <p className="preview-counts">
-                <span className="preview-added">
-                  {t.sourcePreviewAdded.replace(
-                    "{count}",
-                    String(preview.counts.added),
-                  )}
-                </span>{" "}
-                <span className="preview-overwritten">
-                  {t.sourcePreviewOverwritten.replace(
-                    "{count}",
-                    String(preview.counts.overwritten),
-                  )}
-                </span>{" "}
-                <span className="muted">
-                  {t.sourcePreviewUnchanged.replace(
-                    "{count}",
-                    String(preview.counts.unchanged),
-                  )}
-                </span>
-              </p>
-              {preview.counts.deleted > 0 && (
-                <Alert
-                  type="error"
-                  title={t.sourcePreviewDeleted.replace(
-                    "{count}",
-                    String(preview.counts.deleted),
-                  )}
-                />
-              )}
-              <details>
-                <summary>{t.sourcePreviewPaths}</summary>
-                {(
-                  [
-                    ["added", t.sourcePreviewAddedTitle],
-                    ["overwritten", t.sourcePreviewOverwrittenTitle],
-                    ["unchanged", t.sourcePreviewUnchangedTitle],
-                    ["deleted", t.sourcePreviewDeletedTitle],
-                  ] as const
-                ).map(([key, label]) =>
-                  preview[key].length ? (
-                    <div key={key}>
-                      <h4 className={`preview-${key}`}>{label}</h4>
-                      <ul>
-                        {preview[key].map((item) => (
-                          <li className="mono" key={item}>
-                            {item}
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  ) : null,
-                )}
-              </details>
+                <option value="">{t.sourceCategoryPlaceholder}</option>
+                {categories.map((item) => (
+                  <option
+                    value={
+                      useCategoryRefs && item.ref?.startsWith("category:")
+                        ? item.ref.slice(9)
+                        : item.name
+                    }
+                    key={item.ref ?? item.name}
+                  >
+                    {item.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              <span className="field-label">{t.sourceNewCategory}</span>
+              <input
+                aria-label={t.sourceNewCategory}
+                placeholder={t.sourceNewCategoryPlaceholder}
+                value={newCategory}
+                onChange={(e) => {
+                  invalidatePreview();
+                  setNewCategory(e.target.value);
+                  setCategory("");
+                }}
+              />
+            </label>
+            <label className="field">
+              <span className="field-label">{t.sourceSubfolder}</span>
+              <input
+                aria-label={t.sourceSubfolder}
+                placeholder={t.sourceSubfolderPlaceholder}
+                value={subfolder}
+                onChange={(e) => {
+                  invalidatePreview();
+                  setSubfolder(e.target.value);
+                }}
+              />
+            </label>
+          </>
+        ) : (
+          <div className="stack">
+            <div className="filter-pills">
+              {(["ossie", "canonical"] as const).map((preset) => (
+                <Button
+                  key={preset}
+                  size="small"
+                  type={targetDir === preset ? "primary" : "default"}
+                  onClick={() => {
+                    invalidatePreview();
+                    setTargetDir(preset);
+                  }}
+                >
+                  {preset}/
+                </Button>
+              ))}
             </div>
-          )}
-          <div className="save-bar" style={{ marginTop: 0 }}>
-            <button
-              type="button"
-              disabled={busy || projectUnavailable || !canPreviewUpload}
-              onClick={() => void loadPreview()}
-            >
-              {t.sourcePreview}
-            </button>
-            <button
-              type="button"
-              className={replace && preview ? "danger" : undefined}
-              disabled={
-                busy ||
-                projectUnavailable ||
-                !preview ||
-                Boolean(preview.write_lock)
-              }
-              onClick={() => void send()}
-            >
-              {replace && preview
-                ? t.sourceConfirmDelete.replace(
-                    "{count}",
-                    String(preview.counts.deleted),
-                  )
-                : t.sourceConfirm}
-            </button>
+            <label className="field">
+              <span className="field-label">{t.sourceTargetDir}</span>
+              <input
+                aria-label={t.sourceTargetDir}
+                placeholder={t.sourceTargetDirPlaceholder}
+                value={targetDir}
+                onChange={(e) => {
+                  invalidatePreview();
+                  setTargetDir(e.target.value);
+                }}
+              />
+            </label>
           </div>
+        )}
+        {!appendOnly && (
+          <details className="advanced-options">
+            <summary>{t.sourceAdvanced}</summary>
+            <Checkbox
+              className="plugin-enable"
+              checked={replace}
+              onChange={(e) => {
+                invalidatePreview();
+                setReplace(e.target.checked);
+              }}
+            >
+              {t.sourceReplace}
+            </Checkbox>
+          </details>
+        )}
+        <p className="field-hint">{t.sourceIndexHint}</p>
+        {preview && (
+          <div className="upload-preview">
+            {preview.write_lock && (
+              <Alert
+                type="warning"
+                title={markdownWriteLockMessage(preview.write_lock, t)}
+              />
+            )}
+            <p className="preview-counts">
+              <span className="preview-added">
+                {t.sourcePreviewAdded.replace(
+                  "{count}",
+                  String(preview.counts.added),
+                )}
+              </span>{" "}
+              <span className="preview-overwritten">
+                {t.sourcePreviewOverwritten.replace(
+                  "{count}",
+                  String(preview.counts.overwritten),
+                )}
+              </span>{" "}
+              <span className="muted">
+                {t.sourcePreviewUnchanged.replace(
+                  "{count}",
+                  String(preview.counts.unchanged),
+                )}
+              </span>
+            </p>
+            {preview.counts.deleted > 0 && (
+              <Alert
+                type="error"
+                title={t.sourcePreviewDeleted.replace(
+                  "{count}",
+                  String(preview.counts.deleted),
+                )}
+              />
+            )}
+            <details>
+              <summary>{t.sourcePreviewPaths}</summary>
+              {(
+                [
+                  ["added", t.sourcePreviewAddedTitle],
+                  ["overwritten", t.sourcePreviewOverwrittenTitle],
+                  ["unchanged", t.sourcePreviewUnchangedTitle],
+                  ["deleted", t.sourcePreviewDeletedTitle],
+                ] as const
+              ).map(([key, label]) =>
+                preview[key].length ? (
+                  <div key={key}>
+                    <h4 className={`preview-${key}`}>{label}</h4>
+                    <ul>
+                      {preview[key].map((item) => (
+                        <li className="mono" key={item}>
+                          {item}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ) : null,
+              )}
+            </details>
+          </div>
+        )}
+        <div className="save-bar" style={{ marginTop: 0 }}>
+          <button
+            type="button"
+            disabled={busy || projectUnavailable || !canPreviewUpload}
+            onClick={() => void loadPreview()}
+          >
+            {t.sourcePreview}
+          </button>
+          <button
+            type="button"
+            className={replace && preview ? "danger" : undefined}
+            disabled={
+              busy ||
+              projectUnavailable ||
+              !preview ||
+              Boolean(preview.write_lock)
+            }
+            onClick={() => void send()}
+          >
+            {replace && preview
+              ? t.sourceConfirmDelete.replace(
+                  "{count}",
+                  String(preview.counts.deleted),
+                )
+              : t.sourceConfirm}
+          </button>
         </div>
-      </Modal>
-
+      </div>
+    </Modal>
   );
 }
