@@ -3871,6 +3871,8 @@ export interface components {
         CategoryFreezeRequest: {
             /** Accepted Entries */
             accepted_entries?: string[];
+            /** Generation */
+            generation?: string | null;
             /** Source Commit */
             source_commit: string;
         };
@@ -3891,6 +3893,8 @@ export interface components {
             increment?: components["schemas"]["CategoryFreezeIncrement"] | null;
             /** Reviewed Source Commit */
             reviewed_source_commit?: string | null;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
             /** Source Commit */
             source_commit?: string | null;
             /** Source Tree */
