@@ -133,7 +133,10 @@ def admitted_categories(
     snapshot = db.scalar(
         select(MigrationManifest)
         .filter_by(project_id=project.project_id, generation=generation)
-        .where(MigrationManifest.state.not_in(("superseded", "abandoned")))
+        .where(
+            MigrationManifest.source_type.is_(None),
+            MigrationManifest.state.not_in(("superseded", "abandoned")),
+        )
     )
     if snapshot is None:
         return frozenset()

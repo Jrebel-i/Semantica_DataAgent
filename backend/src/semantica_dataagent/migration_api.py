@@ -14,7 +14,6 @@ from sqlalchemy.exc import OperationalError
 
 from . import (
     adoption_preview,
-    document_api,
     document_migration,
     knowledge,
     migration_category_state,
@@ -25,6 +24,7 @@ from . import (
 )
 from .auth import Requester, bearer, current_requester, read_only_requester
 from .db import (
+    DiscoveryRun,
     KnowledgeGeneration,
     MigrationAdjudication,
     MigrationGenerationState,
@@ -207,7 +207,10 @@ def active_snapshot(
             snapshot_id=db.scalar(
                 select(MigrationManifest.snapshot_id)
                 .filter_by(project_id=scope.project_id, generation=generation)
-                .where(MigrationManifest.state.not_in(("superseded", "abandoned")))
+                .where(
+                    MigrationManifest.source_type.is_(None),
+                    MigrationManifest.state.not_in(("superseded", "abandoned")),
+                )
             )
         )
 
@@ -409,11 +412,16 @@ def preview_adopt(
             states = migration_category_state.category_states(db, project_id)
             if states.get(category, {}).get("state", "pending") != "pending":
                 raise HTTPException(409, "Preview requires a pending category")
-            if snapshot.state in (
-                "superseded",
-                "abandoned",
-            ) or not migration_category_state.eligible(
-                db, project_id, generation, exclusive=True
+            if (
+                snapshot.source_type is not None
+                or snapshot.state
+                in (
+                    "superseded",
+                    "abandoned",
+                )
+                or not migration_category_state.eligible(
+                    db, project_id, generation, exclusive=True
+                )
             ):
                 raise HTTPException(
                     409, "Preview requires an eligible D1-marked generation"
@@ -477,11 +485,16 @@ def adopt_category(
             category = body.category
             states = migration_category_state.category_states(db, project_id)
             managed = migration_category_state.managed_categories(states)
-            if snapshot.state in (
-                "superseded",
-                "abandoned",
-            ) or not migration_category_state.eligible(
-                db, project_id, generation, exclusive=True
+            if (
+                snapshot.source_type is not None
+                or snapshot.state
+                in (
+                    "superseded",
+                    "abandoned",
+                )
+                or not migration_category_state.eligible(
+                    db, project_id, generation, exclusive=True
+                )
             ):
                 raise HTTPException(
                     409, "Adopt requires an eligible D1-marked generation"
@@ -952,7 +965,11 @@ def list_adjudications(
 
 
 class DocumentMigrationRequest(BaseModel):
-    document_refs: list[str] = Field(min_length=1, max_length=50)
+    model_config = ConfigDict(extra="forbid")
+
+    document_refs: list[Annotated[str, Field(pattern=r"^document:[^/\s]+/[^\s]+$")]] = (
+        Field(min_length=1, max_length=document_migration.MAX_DOCUMENTS)
+    )
 
 
 class DocumentMigrationResponse(BaseModel):
@@ -961,23 +978,69 @@ class DocumentMigrationResponse(BaseModel):
     skipped: list[str]
 
 
-@router.post("/api/v1/projects/{project_id}/migrate-documents", response_model=DocumentMigrationResponse)
+@router.post(
+    "/api/v1/projects/{project_id}/migrate-documents",
+    response_model=DocumentMigrationResponse,
+    responses={
+        403: {"description": "Migration permission required"},
+        503: {"description": "Storage unavailable"},
+    },
+)
 def migrate_documents(
     project_id: str,
     body: DocumentMigrationRequest,
     background_tasks: BackgroundTasks,
-    requester: Annotated[Requester, Depends(current_requester)],
+    requester: Annotated[Requester, Depends(_write_requester)],
 ):
-    scope = _resolve_project_context(project_id, requester, allow_frozen=True)
-    require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True)
+    scope = _resolve_project_context(project_id, requester)
+    require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION)
     try:
-        docs, _ = document_migration.resolve_closure(body.document_refs, scope.project_id)
-    except ValueError as exc:
+        with sessions()() as db:
+            pointer = generation_pointer(db, scope.project_id)
+            if pointer is None:
+                raise migration_category_state.NoReadableGeneration()
+            generation = pointer.generation
+            unavailable = document_migration.unavailable_categories(
+                db, scope.project_id
+            )
+        with project_context.bind_generation(scope.project_id, generation):
+            docs, truncated = document_migration.resolve_closure(
+                body.document_refs, scope.project_id, unavailable=unavailable
+            )
+    except (ValueError, migration_category_state.NoReadableGeneration) as exc:
         raise HTTPException(422, str(exc)) from exc
+    except (StorageUnavailable, source_freeze.CategoryFreezeRecordError) as exc:
+        raise HTTPException(503, "Document migration source is unavailable") from exc
+
     requested = set(body.document_refs)
-    accepted, skipped = document_migration.partition_documents([doc for doc in docs if doc["ref"] in requested])
+    pending, _ = document_migration.partition_documents(docs, unavailable)
+    accepted, skipped = document_migration.partition_documents(
+        [doc for doc in docs if doc["ref"] in requested], unavailable
+    )
+    docs = document_migration.reachable_documents(docs, accepted)
+    pending_refs = set(pending)
+    targets = [doc["ref"] for doc in docs if doc["ref"] in pending_refs]
     task_id = uuid4().hex
     with sessions().begin() as db:
-        db.add(DiscoveryRun(id=task_id, project_id=scope.project_id, status="running", mine_query_history=False, probe_relationships=False, seed_eval_drafts=False, trigger_type="document_migration", config_snapshot=json.dumps({"document_refs": accepted})))
-    background_tasks.add_task(document_migration.execute_task, task_id)
-    return DocumentMigrationResponse(task_id=task_id, accepted=accepted, skipped=skipped)
+        db.add(
+            DiscoveryRun(
+                id=task_id,
+                project_id=scope.project_id,
+                status="running",
+                mine_query_history=False,
+                probe_relationships=False,
+                seed_eval_drafts=False,
+                trigger_type=document_migration.TASK_SOURCE,
+                created_by=requester.id,
+                candidates_recalled=len(targets),
+                config_snapshot=json.dumps(
+                    {"targets": targets, "truncated": truncated}
+                ),
+            )
+        )
+    background_tasks.add_task(
+        document_migration.execute_task, task_id, docs, generation
+    )
+    return DocumentMigrationResponse(
+        task_id=task_id, accepted=accepted, skipped=skipped
+    )

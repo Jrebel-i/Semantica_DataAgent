@@ -3269,6 +3269,7 @@ def describe(
     *,
     subject=None,
     generation=...,
+    persist_policy=True,
 ):
     """Describe tables in the selected generation.
 
@@ -3279,7 +3280,9 @@ def describe(
 
     values = _project_settings(project_id)
     project = project_context.from_values(values)
-    decision = read_policy(project, category=None, generation=generation)
+    decision = read_policy(
+        project, category=None, generation=generation, persist=persist_policy
+    )
     if decision.generation is None:
         raise NoReadableGeneration()
     if project.generation != decision.generation:

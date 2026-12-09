@@ -85,6 +85,7 @@ def _current_snapshot(db, snapshot_id, run_id):
     snapshot = db.get(MigrationManifest, snapshot_id)
     if (
         snapshot is None
+        or snapshot.source_type is not None
         or snapshot.run_id != run_id
         or snapshot.state not in ("frozen", "scanning", "scanned")
     ):

@@ -27,6 +27,7 @@ def freeze_snapshot(db, project_id, generation, categories, exclusions, units, a
         select(MigrationManifest).where(
             MigrationManifest.project_id == project_id,
             MigrationManifest.generation == generation,
+            MigrationManifest.source_type.is_(None),
             MigrationManifest.state.not_in(("superseded", "abandoned")),
         )
     )
