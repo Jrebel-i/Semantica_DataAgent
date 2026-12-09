@@ -3,6 +3,7 @@
 # ruff: noqa: I001 — initialize the app before importing its modules
 import json
 import os
+import secrets
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -34,6 +35,17 @@ from test_query_execution import (
 )
 
 client = query_client
+
+
+@pytest.fixture
+def personal_llm_sk(client):
+    c, headers = client
+    stub_key = f"sk-stub-{secrets.token_hex(16)}"
+    response = c.put(
+        "/api/v1/me/llm-key", headers=headers, json={"api_key": stub_key}
+    )
+    assert response.status_code == 200, response.text
+    return stub_key
 
 
 def test_business_plan_requires_a_binding(client, monkeypatch):
@@ -753,7 +765,7 @@ def test_normal_plan_still_binds_the_published_generation(
     [(True, False, True), (False, False, False), (True, True, False)],
 )
 def test_answer_warns_only_for_stale_retrieval_citations(
-    client, monkeypatch, citation, returns_data, warns
+    client, personal_llm_sk, monkeypatch, citation, returns_data, warns
 ):
     from semantica_dataagent.agent_plugin import done_event
     from semantica_dataagent.agent_types import AgentEvent
