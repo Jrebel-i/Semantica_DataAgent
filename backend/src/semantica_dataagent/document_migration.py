@@ -22,6 +22,7 @@ from . import (
     source_freeze,
 )
 from .db import (
+    DOCUMENT_MIGRATION_SOURCE,
     DiscoveryRun,
     MigrationManifest,
     MigrationUnit,
@@ -36,7 +37,6 @@ from .permissions import (
 )
 from .semantic_overrides import scrub_document_model_text
 
-TASK_SOURCE = "document_migration"
 MAX_DOCUMENTS = 50
 MAX_DEPTH = 5
 _MAX_TARGET_CHARS = 12_000
@@ -254,7 +254,11 @@ def _start_task(task_id, docs, generation):
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         task = db.get(DiscoveryRun, task_id)
-        if task is None or task.trigger_type != TASK_SOURCE or task.status != "running":
+        if (
+            task is None
+            or task.trigger_type != DOCUMENT_MIGRATION_SOURCE
+            or task.status != "running"
+        ):
             return None
         if db.get(MigrationManifest, task_id) is not None:
             return None
@@ -267,7 +271,7 @@ def _start_task(task_id, docs, generation):
                 snapshot_id=task_id,
                 project_id=task.project_id,
                 generation=generation,
-                source_type=TASK_SOURCE,
+                source_type=DOCUMENT_MIGRATION_SOURCE,
                 run_id=task_id,
                 created_by=task.created_by,
                 state="scanning",
@@ -370,7 +374,7 @@ def execute_task(task_id, docs, generation):
         snapshot = db.get(MigrationManifest, task_id)
         if (
             task is not None
-            and task.trigger_type == TASK_SOURCE
+            and task.trigger_type == DOCUMENT_MIGRATION_SOURCE
             and task.status == "running"
         ):
             task.status = "failed"

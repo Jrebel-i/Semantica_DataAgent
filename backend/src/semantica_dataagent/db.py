@@ -1108,6 +1108,9 @@ class EvolutionRound(Base):
     finished_at: Mapped[datetime | None]
 
 
+DOCUMENT_MIGRATION_SOURCE = "document_migration"
+
+
 class DiscoveryRun(Base):
     """Offline cold-start knowledge discovery run state and aggregate metrics (#304)."""
 

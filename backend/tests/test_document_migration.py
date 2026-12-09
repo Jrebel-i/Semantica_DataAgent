@@ -134,3 +134,49 @@ def test_task_inserts_obligations_into_its_own_snapshot(tmp_path, monkeypatch):
             obligation.origin_snapshot,
             obligation.status,
         ) == ("task", "task", "unsettled")
+
+
+def test_task_status_is_project_scoped(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from semantica_dataagent import migration_api
+    from semantica_dataagent.db import Base, DiscoveryRun, sessions
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "status.db"))
+    Base.metadata.create_all(sessions().kw["bind"])
+    monkeypatch.setattr(
+        migration_api,
+        "_resolve_project_context",
+        lambda project_id, *a, **kw: SimpleNamespace(project_id=project_id),
+    )
+    monkeypatch.setattr(
+        migration_api, "require_project_permission", lambda *a, **kw: None
+    )
+    app = FastAPI()
+    app.include_router(migration_api.router)
+    app.dependency_overrides[migration_api.read_only_requester] = lambda: None
+    with sessions().begin() as db:
+        db.add(
+            DiscoveryRun(
+                id="test",
+                project_id="p",
+                trigger_type="document_migration",
+                candidates_recalled=3,
+                candidates_passed=1,
+            )
+        )
+        db.add(DiscoveryRun(id="discovery", project_id="p"))
+    client = TestClient(app)
+
+    response = client.get("/api/v1/projects/p/migrate-documents/test")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "running"
+    assert response.json()["progress"] == {"processed": 1, "total": 3}
+    assert (
+        client.get("/api/v1/projects/other/migrate-documents/test").status_code == 404
+    )
+    assert (
+        client.get("/api/v1/projects/p/migrate-documents/discovery").status_code == 404
+    )

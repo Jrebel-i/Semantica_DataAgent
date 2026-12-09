@@ -22,8 +22,10 @@ from . import (
     retrieval_gate,
     source_freeze,
 )
+from .api_time import UtcDatetime
 from .auth import Requester, bearer, current_requester, read_only_requester
 from .db import (
+    DOCUMENT_MIGRATION_SOURCE,
     DiscoveryRun,
     KnowledgeGeneration,
     MigrationAdjudication,
@@ -1030,7 +1032,7 @@ def migrate_documents(
                 mine_query_history=False,
                 probe_relationships=False,
                 seed_eval_drafts=False,
-                trigger_type=document_migration.TASK_SOURCE,
+                trigger_type=DOCUMENT_MIGRATION_SOURCE,
                 created_by=requester.id,
                 candidates_recalled=len(targets),
                 config_snapshot=json.dumps(
@@ -1044,3 +1046,61 @@ def migrate_documents(
     return DocumentMigrationResponse(
         task_id=task_id, accepted=accepted, skipped=skipped
     )
+
+
+class DocumentMigrationProgress(BaseModel):
+    processed: int
+    total: int
+
+
+class DocumentMigrationTask(BaseModel):
+    task_id: str
+    snapshot_id: str | None
+    status: Literal["running", "completed", "failed", "incomplete"]
+    progress: DocumentMigrationProgress
+    obligations_created: int
+    truncated: bool
+    error: str | None
+    started_at: UtcDatetime
+    finished_at: UtcDatetime | None
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/migrate-documents/{task_id}",
+    response_model=DocumentMigrationTask,
+    responses={
+        403: {"description": "Migration permission required"},
+        404: {"description": "Document migration task not found"},
+    },
+)
+def get_document_migration_task(
+    project_id: str,
+    task_id: str,
+    requester: Annotated[Requester, Depends(read_only_requester)],
+):
+    scope = _resolve_project_context(project_id, requester, allow_frozen=True)
+    require_project_permission(
+        scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True
+    )
+    with sessions()() as db:
+        task = db.get(DiscoveryRun, task_id)
+        if (
+            task is None
+            or task.project_id != scope.project_id
+            or task.trigger_type != DOCUMENT_MIGRATION_SOURCE
+        ):
+            raise HTTPException(404, "Document migration task not found")
+        snapshot = db.get(MigrationManifest, task_id)
+        return DocumentMigrationTask(
+            task_id=task.id,
+            snapshot_id=snapshot.snapshot_id if snapshot is not None else None,
+            status=task.status,
+            progress=DocumentMigrationProgress(
+                processed=task.candidates_passed, total=task.candidates_recalled
+            ),
+            obligations_created=task.proposals_created,
+            truncated=json.loads(task.config_snapshot).get("truncated", False),
+            error=task.error,
+            started_at=task.started_at,
+            finished_at=task.finished_at,
+        )

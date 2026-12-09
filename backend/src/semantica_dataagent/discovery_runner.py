@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import sqlglot
-from sqlalchemy import case, text, update
+from sqlalchemy import case, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlglot import exp
 
@@ -37,9 +37,11 @@ from . import (
 from .api_time import as_utc as _as_utc
 from .auth import Requester
 from .db import (
+    DOCUMENT_MIGRATION_SOURCE,
     CorrectionProposal,
     DiscoveryCandidate,
     DiscoveryRun,
+    MigrationManifest,
     Project,
     ProjectDiscoveryConfig,
     sessions,
@@ -280,6 +282,20 @@ def recover_interrupted_discovery_runs() -> int:
     """Finalize interrupted discovery runs on application startup."""
     now = datetime.now(UTC)
     with sessions().begin() as db:
+        db.execute(
+            update(MigrationManifest)
+            .where(
+                MigrationManifest.source_type == DOCUMENT_MIGRATION_SOURCE,
+                MigrationManifest.state == "scanning",
+                MigrationManifest.run_id.in_(
+                    select(DiscoveryRun.id).where(
+                        DiscoveryRun.trigger_type == DOCUMENT_MIGRATION_SOURCE,
+                        DiscoveryRun.status == "running",
+                    )
+                ),
+            )
+            .values(state="abandoned")
+        )
         result = db.execute(
             update(DiscoveryRun)
             .where(DiscoveryRun.status == "running")
@@ -288,7 +304,13 @@ def recover_interrupted_discovery_runs() -> int:
                     (DiscoveryRun.trigger_type == "scheduled", "failed"),
                     else_="incomplete",
                 ),
-                error="Discovery run interrupted by application restart",
+                error=case(
+                    (
+                        DiscoveryRun.trigger_type == DOCUMENT_MIGRATION_SOURCE,
+                        "Document migration interrupted by application restart",
+                    ),
+                    else_="Discovery run interrupted by application restart",
+                ),
                 finished_at=now,
             )
         )
@@ -371,6 +393,7 @@ def create_discovery_run(
             db.query(DiscoveryRun.id)
             .filter(
                 DiscoveryRun.project_id == project_id,
+                DiscoveryRun.trigger_type != DOCUMENT_MIGRATION_SOURCE,
                 DiscoveryRun.status == "running",
             )
             .first()
