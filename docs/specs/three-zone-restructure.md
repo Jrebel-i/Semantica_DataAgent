@@ -184,6 +184,14 @@ T1 可立即派发；T2/T3/T4/T5/T6 均依赖 T1，互不依赖可并行（ZoneP
 - **合并视图二级导航只有一项**（`App.tsx:673-687`），降级为 C 区子路由时只需删这段专用逻辑。
 - **合并视图与本体区共享底层件**（InspectorPanel、ModelObjectDetail、Markdown、TableScroll），降级不需要动这些组件。
 
+### 设计方案交叉修正（wf_d82fea29-403 设计阶段，2026-12-09）
+
+- **T5（#836）改为后端过滤**：`ontology_graph.py._load_overview_nodes` 有 LIMIT，前端过滤会让未映射表占满 LIMIT、被映射表被挤出。必须后端 Cypher 加 `WHERE EXISTS { MAPS_TO }` **先过滤后排序再 LIMIT**；缺省行为不变。附处理：mapped=only 时概念→字段边成为 hidden_edges 应丢弃；total_nodes 口径注明。
+- **T4（#835）改为新建聚合接口**：`/api/v1/tables` 不暴露 `source_files`（实例维度只在 SDATable 属性里），新建 `GET /api/v1/datasource-graph`（实例→数据库→表，字段展开走现有表详情接口）；B 区有实例时现有 OntologyGraph kinds=table 语义图由物理层级图取代。
+- **T2（#833）状态判定**：优先级 lifecycle=retired → 已废弃；coexistence 存在 → 已迁移；其余按 DocumentView.state（KnowledgePageView.tsx:671-683 实况）。
+- MAPS_TO 只从 SDAConcept 出发指向 SDATable/SDAField（concept_stage.py:361-369）；HAS_FIELD 关系存在（knowledge.py:2537/3325/3361）。
+- Cypher 结构改动须真实 Neo4j 验证 + 真实规模（1,816 表）测 EXISTS 性能（code-standards 现行规则）。
+
 ## 7. 源码依据
 
 - `web/src/App.tsx:600–638` — `topRailItems` 现有 5 项定义
