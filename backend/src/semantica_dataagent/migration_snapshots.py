@@ -102,7 +102,7 @@ def read_generation_units(project_id, generation):
         ),
         coverage.DOCUMENT_UNITS
         + """
-        WHERE unit IS NOT NULL AND NOT d.ref IN $excluded_document_refs
+        WHERE NOT d.ref IN $excluded_document_refs
         RETURN d.ref AS doc_ref, d.category AS category, unit AS unit_ref,
                c.content AS chunk_content, d.content AS document_content,
                s.line_start AS line_start, s.line_end AS line_end,
@@ -113,7 +113,9 @@ def read_generation_units(project_id, generation):
     result = {}
     for row in rows:
         content = row["chunk_content"]
-        if row["section_input"]:
+        if row["unit_ref"] is None:
+            content = ""
+        elif row["section_input"]:
             content = section_body(
                 source_lines(row["document_content"]),
                 row["line_start"],
@@ -125,7 +127,13 @@ def read_generation_units(project_id, generation):
             "category": row["category"],
             "doc_ref": row["doc_ref"],
             "unit_ref": row["unit_ref"],
-            "kind": "section" if row["section_input"] else "chunk",
+            "kind": (
+                "no_unit"
+                if row["unit_ref"] is None
+                else "section"
+                if row["section_input"]
+                else "chunk"
+            ),
             "fingerprint": hashlib.sha256(content.encode("utf-8")).hexdigest(),
             "observed_at_ns": None,
         }

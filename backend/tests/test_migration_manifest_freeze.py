@@ -137,7 +137,21 @@ def test_snapshot_status_returns_category_skeleton(tmp_path, monkeypatch):
     token = initialize()
     with sessions().begin() as db:
         snapshot_id = freeze_snapshot(
-            db, "default", "default", ["sales"], [], [], "u"
+            db,
+            "default",
+            "default",
+            ["sales"],
+            [],
+            [
+                {
+                    "category": "sales",
+                    "doc_ref": "document:empty",
+                    "unit_ref": None,
+                    "kind": "no_unit",
+                    "fingerprint": "",
+                }
+            ],
+            "u",
         ).snapshot_id
     with TestClient(app) as client:
         path = f"/api/v1/migrations/{snapshot_id}/status"
@@ -169,6 +183,8 @@ def test_snapshot_status_returns_category_skeleton(tmp_path, monkeypatch):
     body = response.json()
     assert body["snapshot_id"] == snapshot_id
     assert [item["category"] for item in body["categories"]] == ["sales"]
+    assert body["categories"][0]["input"]["by_kind"] == {"no_unit": 1}
+    assert body["categories"][0]["input"]["by_scan_state"] == {"pending": 1}
     assert set(body["read_decision"]) == {
         "generation",
         "mode",
@@ -347,3 +363,147 @@ def test_generation_becoming_unreadable_is_not_an_empty_inventory(
 
     with pytest.raises(StorageUnavailable):
         migration_snapshots.read_generation_units("default", "default")
+
+
+def test_no_unit_inventory_is_frozen_and_unique(tmp_path, monkeypatch):
+    import pytest
+    from sqlalchemy import select
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    from semantica_dataagent import knowledge, migration_snapshots, project_context
+    from semantica_dataagent.db import MigrationUnit
+
+    class Project:
+        def __init__(self):
+            self.values = {}
+
+    monkeypatch.setattr(project_context, "current_project", lambda *_: Project())
+    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
+    monkeypatch.setattr(project_context, "with_generation", lambda values, _: values)
+    monkeypatch.setattr(knowledge, "published_generated_origins", lambda *_: {})
+    monkeypatch.setattr(knowledge, "read_graph", lambda *_, **__: None)
+
+    def execute(_graph, query, _params):
+        assert "unit IS NOT NULL" not in query
+        return [
+            {
+                "category": "sales",
+                "doc_ref": "document:sales/empty.md",
+                "unit_ref": None,
+                "chunk_content": None,
+                "document_content": "",
+                "section_input": True,
+                "line_start": None,
+                "line_end": None,
+            }
+        ]
+
+    monkeypatch.setattr(knowledge, "execute", execute)
+    units = migration_snapshots.read_generation_units("p", "g")
+    assert len(units) == 1
+    assert units[0]["kind"] == "no_unit"
+    assert units[0]["unit_ref"] is None
+    engine = create_engine(f"sqlite:///{tmp_path / 'no-unit.db'}")
+    Base.metadata.create_all(engine)
+    with Session(engine) as db, db.begin():
+        snapshot = migration_snapshots.freeze_snapshot(
+            db, "p", "g", ["sales"], [], units, "u"
+        )
+        snapshot_id = snapshot.snapshot_id
+    with pytest.raises(IntegrityError), Session(engine) as db, db.begin():
+        db.add(
+            MigrationUnit(
+                project_id="p",
+                snapshot_id=snapshot_id,
+                scan_state="pending",
+                **units[0],
+            )
+        )
+        db.flush()
+    with Session(engine) as db:
+        rows = db.scalars(select(MigrationUnit)).all()
+        assert len(rows) == 1
+        assert rows[0].scan_state == "pending"
+
+
+def test_upgrade_deduplicates_no_unit_and_preserves_other_rows(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    import pytest
+    from alembic import command
+
+    from semantica_dataagent.cli import _migration_config
+
+    path = tmp_path / "legacy.db"
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(path))
+    config = _migration_config()
+    command.upgrade(config, "0086")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""INSERT INTO migration_manifests
+            (snapshot_id, project_id, generation, snapshot_hash, snapshot_at_ns,
+             categories, exclusions, run_id, created_by, state)
+            VALUES ('s', 'p', 'g', 'h', 1, '[]', '[]', 'r', 'u', 'frozen')""")
+        insert = """INSERT INTO migration_units
+            (project_id, snapshot_id, category, doc_ref, unit_ref, kind, fingerprint, scan_state)
+            VALUES (?, 's', ?, ?, ?, ?, ?, 'pending')"""
+        db.executemany(
+            insert,
+            [
+                ("p", "a", "d", None, "no_unit", "first"),
+                ("p", "a", "d", None, "no_unit", "second"),
+                ("p", "b", "d", None, "no_unit", "other category"),
+                ("p", "a", "other", None, "no_unit", "other document"),
+                ("p", "a", "d", None, "chunk", "other kind"),
+                ("p", "a", "d", "u", "no_unit", "other ref"),
+            ],
+        )
+    command.upgrade(config, "head")
+    with closing(sqlite3.connect(path)) as db:
+        assert [
+            row[0]
+            for row in db.execute("SELECT fingerprint FROM migration_units ORDER BY id")
+        ] == ["first", "other category", "other document", "other kind", "other ref"]
+        with pytest.raises(sqlite3.IntegrityError):
+            db.execute(insert, ("p", "a", "d", None, "no_unit", "duplicate"))
+
+
+def test_issue_772_no_unit_probe_on_migrated_database(tmp_path, monkeypatch):
+    import importlib.util
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    import pytest
+    from alembic import command
+    from sqlalchemy.exc import IntegrityError
+    from sqlalchemy.orm import Session
+
+    from semantica_dataagent.cli import _migration_config
+    from semantica_dataagent.migration_snapshots import freeze_snapshot
+
+    path = tmp_path / "probe.db"
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(path))
+    command.upgrade(_migration_config(), "head")
+    engine = create_engine(f"sqlite:///{path}")
+    unit = {
+        "category": "A",
+        "doc_ref": "document:A/empty.md",
+        "unit_ref": None,
+        "kind": "no_unit",
+        "fingerprint": "",
+    }
+    with Session(engine) as db, db.begin():
+        freeze_snapshot(db, "default", "i772_generation", ["A"], [], [unit], "u")
+    with pytest.raises(IntegrityError), Session(engine) as db, db.begin():
+        freeze_snapshot(db, "default", "other", ["A"], [], [unit, unit], "u")
+    spec = importlib.util.spec_from_file_location(
+        "issue_772", Path(__file__).parent / "e2e/checks/issue_772.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    ctx = SimpleNamespace(
+        config=SimpleNamespace(generation="i772_generation"),
+        runtime=SimpleNamespace(db_path=path),
+    )
+    module.check_no_unit_uniqueness(ctx)

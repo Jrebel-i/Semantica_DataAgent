@@ -1248,6 +1248,17 @@ class MigrationManifest(Base):
 
 class MigrationUnit(Base):
     __tablename__ = "migration_units"
+    __table_args__ = (
+        Index(
+            "uq_migration_no_unit",
+            "project_id",
+            "snapshot_id",
+            "category",
+            "doc_ref",
+            unique=True,
+            sqlite_where=text("kind = 'no_unit' AND unit_ref IS NULL"),
+        ),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     project_id: Mapped[str]
     snapshot_id: Mapped[str] = mapped_column(
