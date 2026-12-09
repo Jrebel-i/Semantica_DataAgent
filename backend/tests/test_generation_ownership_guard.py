@@ -6,8 +6,6 @@ from pathlib import Path
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
-from test_ossie_export import _make_fake_stores, _wire_fake_stores
-
 from semantica_dataagent import knowledge, project_context
 from semantica_dataagent.app import app
 from semantica_dataagent.cli import initialize
@@ -20,6 +18,8 @@ from semantica_dataagent.db import (
     generation_pointer,
     sessions,
 )
+from semantica_dataagent.migration_category_state import NoReadableGeneration
+from test_ossie_export import _make_fake_stores, _wire_fake_stores
 
 
 @pytest.fixture
@@ -54,6 +54,11 @@ def _search(client):
     response = client.get("/api/v1/search", params={"query": "orders"})
     assert response.status_code == 200, response.text
     return response.json()
+
+
+def _assert_unreadable(response):
+    assert response.status_code == 503, response.text
+    assert response.json()["code"] == "no_readable_generation"
 
 
 @pytest.fixture
@@ -120,9 +125,9 @@ def test_foreign_setting_cannot_read_search_export_or_graph(client, graph_reads)
             KnowledgeGeneration(name="shared", project_id="other", build_id=build_id)
         )
         db.add(Setting(key="knowledge_generation", value="shared"))
-    assert _search(client) == []
+    _assert_unreadable(client.get("/api/v1/search", params={"query": "orders"}))
     assert client.get("/api/v1/projects/default/export/ossie").status_code == 409
-    assert client.get("/api/v1/tables").json() == []
+    _assert_unreadable(client.get("/api/v1/tables"))
     assert graph_reads == []
 
 
@@ -132,8 +137,9 @@ def test_nondefault_colliding_pointer_cannot_read_other_project(client, graph_re
         build_id = _build(db, "shared")
         db.add(KnowledgeGeneration(name="shared", build_id=build_id))
         db.add(GenerationPointer(project_id="other", generation="shared"))
-    assert knowledge.search("orders", "all", 5, project_id="other") == []
-    assert client.get("/api/v1/tables", params={"project": "other"}).json() == []
+    with pytest.raises(NoReadableGeneration, match="no_readable_generation"):
+        knowledge.search("orders", "all", 5, project_id="other")
+    _assert_unreadable(client.get("/api/v1/tables", params={"project": "other"}))
     assert graph_reads == []
 
 
@@ -216,7 +222,7 @@ def test_invalid_current_generation_does_not_reach_storage(client, graph_reads, 
             )
         )
         db.add(GenerationPointer(project_id="default", generation="bad"))
-    assert _search(client) == []
+    _assert_unreadable(client.get("/api/v1/search", params={"query": "orders"}))
     assert graph_reads == []
     with sessions()() as db:
         assert generation_pointer(db).generation == "bad"
@@ -255,7 +261,7 @@ def test_legacy_shape_with_known_failed_build_is_unreadable(client, graph_reads)
         db.add(KnowledgeGeneration(name="legacy"))
         db.add(GenerationPointer(project_id="default", generation="legacy"))
         db.add(Setting(key="knowledge_generation", value="legacy"))
-    assert _search(client) == []
+    _assert_unreadable(client.get("/api/v1/search", params={"query": "orders"}))
     assert graph_reads == []
 
 
@@ -320,7 +326,7 @@ def test_legacy_generation_does_not_ignore_failure_with_possible_writes(
         build_id = _build(db, "legacy", status="failed", build_type=build_type)
         db.get(Build, build_id).affected_files = "{}"
         _build(db, "legacy", status="failed", build_type="incremental")
-    assert _search(client) == []
+    _assert_unreadable(client.get("/api/v1/search", params={"query": "orders"}))
     assert graph_reads == []
 
 
@@ -371,11 +377,13 @@ def test_cached_sql_snapshot_respects_generation_deletion(
     with sessions().begin() as db:
         db.get(KnowledgeGeneration, "current").deleting = True
     graph_reads.clear()
-    assert sql_validation.load_snapshot().tables == []
+    with pytest.raises(NoReadableGeneration, match="no_readable_generation"):
+        sql_validation.load_snapshot()
     assert graph_reads == []
 
 
 def test_legacy_pointer_is_readable_but_cannot_be_switched_to(client, graph_reads):
+    # Match the migrated default pointer and setting, with no build or creation date.
     with sessions().begin() as db:
         db.add_all(
             [KnowledgeGeneration(name="legacy"), KnowledgeGeneration(name="unused")]
@@ -388,7 +396,7 @@ def test_legacy_pointer_is_readable_but_cannot_be_switched_to(client, graph_read
     with sessions().begin() as db:
         db.get(KnowledgeGeneration, "legacy").deleting = True
     graph_reads.clear()
-    assert _search(client) == []
+    _assert_unreadable(client.get("/api/v1/search", params={"query": "orders"}))
     assert graph_reads == []
 
 
@@ -474,7 +482,7 @@ def test_candidate_is_readable_with_eval_credential(client, graph_reads):
 
     with sessions().begin() as db:
         db.add(KnowledgeGeneration(name="candidate", build_id=0))
-    assert _search(client) == []
+    _assert_unreadable(client.get("/api/v1/search", params={"query": "orders"}))
     issued = client.post(
         "/api/v1/eval-tokens",
         json={"project_id": "default", "generation": "candidate"},

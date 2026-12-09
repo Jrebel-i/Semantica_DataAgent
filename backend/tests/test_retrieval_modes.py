@@ -1,12 +1,13 @@
 """Project retrieval mode behavior at the shared search boundary."""
 
 import pytest
-
 from semantica_dataagent import coverage, knowledge, project_context
 
 
 @pytest.fixture
-def scanned_categories(monkeypatch):
+def scanned_categories(monkeypatch, register_readable_generation):
+    register_readable_generation("test")
+
     def seed(*categories):
         monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
         monkeypatch.setattr(
@@ -30,7 +31,16 @@ def scanned_categories(monkeypatch):
 def test_structured_rejects_docs_before_loading_storage(
     monkeypatch, scanned_categories
 ):
+    from semantica_dataagent import migration_category_state as lifecycle
+
     scanned_categories("in")
+    monkeypatch.setattr(
+        lifecycle,
+        "read_policy",
+        lambda project, category, mode: lifecycle.ReadDecision(
+            project.generation, "structured", False, "admitted", "adopted"
+        ),
+    )
     monkeypatch.setattr(
         knowledge,
         "_project_settings",
@@ -47,7 +57,16 @@ def test_structured_rejects_docs_before_loading_storage(
 def test_structured_docs_rejection_never_calls_rerank(
     monkeypatch, enabled, scanned_categories
 ):
+    from semantica_dataagent import migration_category_state as lifecycle
+
     scanned_categories("in")
+    monkeypatch.setattr(
+        lifecycle,
+        "read_policy",
+        lambda project, category, mode: lifecycle.ReadDecision(
+            project.generation, "structured", False, "admitted", "adopted"
+        ),
+    )
 
     def unexpected(*_args, **_kwargs):
         pytest.fail("Structured document search forwarded candidates to reranking")
@@ -173,8 +192,13 @@ def test_evidence_token_binds_knowledge_revision(monkeypatch):
 def test_chunk_seed_cannot_introduce_table_in_structured(
     monkeypatch, scanned_categories
 ):
+    from semantica_dataagent import migration_category_state as lifecycle
+
     scanned_categories("operations")
-    values = {"knowledge_generation": "test"}
+    values = {
+        "knowledge_generation": "test",
+        "knowledge_retrieval_mode": "hybrid",
+    }
     doc = {
         "ref": "document:operations/dictionaries/shop.orders.md#chunk-2",
         "doc_id": "document:operations/dictionaries/shop.orders.md",
@@ -185,13 +209,11 @@ def test_chunk_seed_cannot_introduce_table_in_structured(
     table = {"ref": "table:shop.orders", "type": "table"}
 
     def graph(_store, query, params):
-        if "WHERE d.category IN $rollout" in query:
-            return []
         if "queryNodes" in query:
             return (
                 [{"source": "fulltext", "item": doc}]
                 if "docs" in params["scopes"]
-                and doc["category"] not in params["rollout"]
+                and doc["category"] not in params["hidden"]
                 else []
             )
         assert params["seeds"] == [doc["ref"]]
@@ -202,7 +224,23 @@ def test_chunk_seed_cannot_introduce_table_in_structured(
             return [[]]
 
     monkeypatch.setattr(knowledge, "_project_settings", lambda _: values)
-    monkeypatch.setattr(project_context, "generation_is_readable", lambda *_: True)
+
+    def read_policy(project, category, mode):
+        configured = project.values.get("knowledge_retrieval_mode", "hybrid")
+        hidden = (
+            frozenset({"operations"}) if configured == "structured" else frozenset()
+        )
+        effective_mode = "structured" if configured == "structured" else configured
+        return lifecycle.ReadDecision(
+            project.generation,
+            effective_mode,
+            not hidden,
+            "admitted" if hidden else "non_exclusive",
+            "adopted" if hidden else None,
+            hidden,
+        )
+
+    monkeypatch.setattr(lifecycle, "read_policy", read_policy)
     monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0]])
     monkeypatch.setattr(knowledge, "collection_name", lambda _: "test")
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: EmptyVectors())
@@ -220,9 +258,8 @@ def test_chunk_seed_cannot_introduce_table_in_structured(
     assert knowledge.search("Paid orders", "all", 5) == []
     values["knowledge_retrieval_mode"] = "docs"
     for scope in ("tables", "fields", "tasks", "concepts", "metrics", "all"):
-        assert [hit["ref"] for hit in knowledge.search("Paid orders", scope, 5)] == [
-            doc["ref"]
-        ]
+        hits = knowledge.search("Paid orders", scope, 5)
+        assert [hit["ref"] for hit in hits] == [doc["ref"]]
 
 
 @pytest.mark.parametrize("project_type", ["warehouse", "document"])
@@ -278,7 +315,6 @@ def test_parse_coverage_threshold_rejects_non_number_with_friendly_error():
 def settings_client(tmp_path, monkeypatch):
     from cryptography.fernet import Fernet
     from fastapi.testclient import TestClient
-
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
 

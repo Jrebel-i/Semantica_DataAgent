@@ -41,6 +41,46 @@ def _hang_guard(request):
         signal.signal(signal.SIGALRM, previous)
 
 
+@pytest.fixture
+def initialized_app_db(tmp_path, monkeypatch):
+    from cryptography.fernet import Fernet
+    from semantica_dataagent.cli import initialize
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "app.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
+    return initialize()
+
+
+@pytest.fixture
+def register_readable_generation(initialized_app_db):
+    from semantica_dataagent.db import (
+        Build,
+        GenerationPointer,
+        KnowledgeGeneration,
+        sessions,
+    )
+
+    def register(name, *, d1_marked=False):
+        with sessions().begin() as db:
+            build = Build(
+                project_id="default",
+                generation=name,
+                status="succeeded",
+                build_type="full",
+                started_at="2026-12-01T00:00:00Z",
+                counts="{}",
+            )
+            db.add(build)
+            db.flush()
+            db.add(
+                KnowledgeGeneration(name=name, build_id=build.id, d1_marked=d1_marked)
+            )
+            db.add(GenerationPointer(project_id="default", generation=name))
+
+    return register
+
+
 def cleanup_test_generations(driver, vectors, configured_generation):
     """Delete and verify only generation names recorded in this test's app DB."""
     import sqlite3

@@ -4,7 +4,6 @@ import logging
 
 import pytest
 from pymilvus.exceptions import ErrorCode, MilvusException
-
 from semantica_dataagent import knowledge
 from semantica_dataagent.storage_errors import StorageUnavailable
 
@@ -21,7 +20,8 @@ def missing_collection(collection):
     )
 
 
-def prepare_search(monkeypatch, generation, uri):
+def prepare_search(monkeypatch, generation, uri, register_readable_generation):
+    register_readable_generation(generation)
     monkeypatch.setattr(
         knowledge,
         "settings",
@@ -66,9 +66,16 @@ def assert_degraded_results(results, caplog, generation):
 
 
 @pytest.mark.parametrize("phase", ["load", "search"])
-def test_missing_collection_degrades_only_vector_side(monkeypatch, caplog, phase):
+def test_missing_collection_degrades_only_vector_side(
+    monkeypatch, caplog, phase, register_readable_generation
+):
     generation = f"missing_at_{phase}"
-    prepare_search(monkeypatch, generation, f"http://missing-{phase}:19530")
+    prepare_search(
+        monkeypatch,
+        generation,
+        f"http://missing-{phase}:19530",
+        register_readable_generation,
+    )
 
     if phase == "load":
 
@@ -107,8 +114,15 @@ def test_missing_collection_degrades_only_vector_side(monkeypatch, caplog, phase
     ],
     ids=["missing-message", "missing-code"],
 )
-def test_other_milvus_errors_still_propagate(monkeypatch, code, message):
-    prepare_search(monkeypatch, "other_error", "http://other-error:19530")
+def test_other_milvus_errors_still_propagate(
+    monkeypatch, code, message, register_readable_generation
+):
+    prepare_search(
+        monkeypatch,
+        "other_error",
+        "http://other-error:19530",
+        register_readable_generation,
+    )
 
     class FailingVectors:
         def search(self, **kwargs):
@@ -124,8 +138,15 @@ def test_other_milvus_errors_still_propagate(monkeypatch, code, message):
     assert caught.value.message == message
 
 
-def test_unreachable_milvus_still_raises_storage_unavailable(monkeypatch):
-    prepare_search(monkeypatch, "unreachable", "http://unreachable:19530")
+def test_unreachable_milvus_still_raises_storage_unavailable(
+    monkeypatch, register_readable_generation
+):
+    prepare_search(
+        monkeypatch,
+        "unreachable",
+        "http://unreachable:19530",
+        register_readable_generation,
+    )
 
     class UnreachableClient:
         def __init__(self, **kwargs):
@@ -146,9 +167,16 @@ class CallableCodeException(MilvusException):
         return lambda: ErrorCode.COLLECTION_NOT_FOUND
 
 
-def test_collection_missing_accepts_callable_code(monkeypatch, caplog):
+def test_collection_missing_accepts_callable_code(
+    monkeypatch, caplog, register_readable_generation
+):
     generation = "callable_code"
-    prepare_search(monkeypatch, generation, "http://callable-code:19530")
+    prepare_search(
+        monkeypatch,
+        generation,
+        "http://callable-code:19530",
+        register_readable_generation,
+    )
 
     class CallableCodeVectors:
         def search(self, **kwargs):

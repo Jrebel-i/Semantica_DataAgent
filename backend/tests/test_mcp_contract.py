@@ -18,7 +18,6 @@ from pymilvus.exceptions import (
     MilvusUnavailableException,
 )
 from semantica.utils.exceptions import ProcessingError
-
 from semantica_dataagent.mcp_contract import install_contract
 
 
@@ -308,7 +307,6 @@ def test_sql_tools_follow_the_uniform_registration_contract(monkeypatch):
 def _initialized_mcp_requester(tmp_path, monkeypatch):
     from cryptography.fernet import Fernet
     from fastapi.security import HTTPAuthorizationCredentials
-
     from semantica_dataagent.auth import current_requester
     from semantica_dataagent.cli import initialize
 
@@ -415,15 +413,17 @@ def test_project_selection_does_not_add_tool_arguments():
         assert "project_id" not in properties, tool.name
 
 
+@pytest.fixture
+def readable_search(register_readable_generation):
+    register_readable_generation("default")
+
+
+@pytest.mark.usefixtures("readable_search")
 def test_embedding_retry_exhaustion_is_unavailable_through_registered_tool(
     unavailable_port, monkeypatch
 ):
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp
-
-    monkeypatch.setattr(
-        knowledge.project_context, "generation_is_readable", lambda *_: True
-    )
 
     values = storage_values(unavailable_port)
     values["embedding_url"] = f"http://127.0.0.1:{unavailable_port}"
@@ -447,15 +447,11 @@ def test_embedding_retry_exhaustion_is_unavailable_through_registered_tool(
     assert "private" not in json.dumps(result.model_dump())
 
 
+@pytest.mark.usefixtures("readable_search")
 def test_embedding_4xx_is_internal_error_through_registered_tool(monkeypatch):
-    from test_embedding_client import FakeEmbedding
-
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp
-
-    monkeypatch.setattr(
-        knowledge.project_context, "generation_is_readable", lambda *_: True
-    )
+    from test_embedding_client import FakeEmbedding
 
     embedding = FakeEmbedding(actions=[{"status": 400}]).start()
     try:
@@ -622,6 +618,7 @@ def test_neo4j_query_error_with_live_connection_is_internal_error(monkeypatch):
         knowledge.execute(InvalidQueryGraph(), "RETURN 1", {})
 
 
+@pytest.mark.usefixtures("readable_search")
 def test_milvus_connect_failure_is_unavailable_through_registered_tool(
     unavailable_port, monkeypatch
 ):
@@ -631,9 +628,6 @@ def test_milvus_connect_failure_is_unavailable_through_registered_tool(
 
     values = storage_values(unavailable_port)
     monkeypatch.setattr(knowledge, "settings", lambda: values)
-    monkeypatch.setattr(
-        knowledge.project_context, "generation_is_readable", lambda *_: True
-    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "execute", lambda *_: [])
     monkeypatch.setattr(
@@ -655,6 +649,7 @@ def test_milvus_connect_failure_is_unavailable_through_registered_tool(
     assert "private" not in json.dumps(result.model_dump())
 
 
+@pytest.mark.usefixtures("readable_search")
 def test_milvus_timeout_is_unavailable_through_registered_tool(monkeypatch):
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp
@@ -667,9 +662,6 @@ def test_milvus_timeout_is_unavailable_through_registered_tool(monkeypatch):
                 raise MilvusException(message="deadline exceeded") from exc
 
     monkeypatch.setattr(knowledge, "settings", lambda: storage_values(1))
-    monkeypatch.setattr(
-        knowledge.project_context, "generation_is_readable", lambda *_: True
-    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "execute", lambda *_: [])
     monkeypatch.setattr(
@@ -688,24 +680,22 @@ def test_milvus_timeout_is_unavailable_through_registered_tool(monkeypatch):
     assert "private" not in json.dumps(result.model_dump())
 
 
+@pytest.mark.usefixtures("readable_search")
 def test_milvus_non_connectivity_failure_is_internal_error(monkeypatch):
     from semantica_dataagent import knowledge
     from semantica_dataagent.app import create_mcp
 
-    class MissingCollectionVectors:
+    class InvalidQueryVectors:
         def search(self, **kwargs):
-            raise CollectionNotExistException(message="private collection")
+            raise MilvusException(message="private invalid query")
 
     monkeypatch.setattr(knowledge, "settings", lambda: storage_values(1))
-    monkeypatch.setattr(
-        knowledge.project_context, "generation_is_readable", lambda *_: True
-    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
     monkeypatch.setattr(knowledge, "execute", lambda *_: [])
     monkeypatch.setattr(
         knowledge, "embed", lambda _values, texts: [[0.0, 1.0] for _ in texts]
     )
-    monkeypatch.setattr(knowledge, "read_vectors", lambda _: MissingCollectionVectors())
+    monkeypatch.setattr(knowledge, "read_vectors", lambda _: InvalidQueryVectors())
     result = call_registered(
         create_mcp(),
         "search_knowledge",
@@ -771,18 +761,27 @@ def test_unclassified_tools_are_listed_and_callable_on_generic_servers():
     asyncio.run(run())
 
 
-def test_sync_tools_offload_to_worker_thread_without_blocking_event_loop(monkeypatch):
+def test_sync_tools_offload_to_worker_thread_without_blocking_event_loop(
+    initialized_app_db,
+):
     import threading
 
-    from semantica_dataagent import project_context
-    from semantica_dataagent.auth import Requester
+    from fastapi.security import HTTPAuthorizationCredentials
+    from semantica_dataagent.auth import current_requester
+    from semantica_dataagent.db import Project, sessions
     from semantica_dataagent.mcp_context import (
         bind_mcp_context,
         current_conversation_id,
         current_project_id,
     )
+    from semantica_dataagent.permissions import sync_preset_roles
 
-    monkeypatch.setattr(project_context, "project_type", lambda _pid: "warehouse")
+    requester = current_requester(
+        HTTPAuthorizationCredentials(scheme="bearer", credentials=initialized_app_db)
+    )
+    with sessions().begin() as db:
+        sync_preset_roles(db)
+        db.add(Project(id="worker", name="Worker", type="warehouse", status="active"))
 
     async def run():
         main_thread_id = threading.get_ident()
@@ -811,9 +810,9 @@ def test_sync_tools_offload_to_worker_thread_without_blocking_event_loop(monkeyp
         async def call_blocking():
             try:
                 with bind_mcp_context(
-                    Requester(id="t1", role="admin", token="tok"),
+                    requester,
                     conversation_id="conv-ctx",
-                    project_id="proj-ctx",
+                    project_id="worker",
                 ):
                     return (
                         await handler(
@@ -839,7 +838,7 @@ def test_sync_tools_offload_to_worker_thread_without_blocking_event_loop(monkeyp
         assert not result.isError, result.structuredContent
         assert result.structuredContent == {"label": "ok"}
         assert observed["thread_id"] != main_thread_id
-        assert observed["project_id"] == "proj-ctx"
+        assert observed["project_id"] == "worker"
         assert observed["conversation_id"] == "conv-ctx"
         assert finish_order == ["concurrent", "tool"]
 

@@ -203,7 +203,10 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/migrations/{snapshot_id}/reviews"): "project:discovery.manage",
     ("POST", "/api/v1/migrations/{snapshot_id}/scan"): "project:discovery.manage",
     ("POST", "/api/v1/migrations/{snapshot_id}/adopt"): "project:knowledge.publish",
-    ("GET", "/api/v1/migrations/{snapshot_id}/preview-adopt"): "project:discovery.manage",
+    (
+        "GET",
+        "/api/v1/migrations/{snapshot_id}/preview-adopt",
+    ): "project:discovery.manage",
     (
         "POST",
         "/api/v1/migrations/categories/{category}/release",
@@ -307,6 +310,7 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("POST", "/api/v1/corrections/{proposal_id}/approve"): "project:correction.review",
     ("POST", "/api/v1/corrections/{proposal_id}/reject"): "project:correction.review",
     ("POST", "/api/v1/corrections/{proposal_id}/revert"): "project:correction.review",
+    ("GET", "/api/v1/knowledge-citations"): "project:knowledge.read",
     ("GET", "/api/v1/knowledge-gaps"): "project:knowledge.read",
     ("POST", "/api/v1/knowledge-gaps/{gap_id}/review"): "project:correction.review",
     ("GET", "/api/v1/historical-tickets"): "project:knowledge.read",

@@ -190,6 +190,7 @@ def test_validate_sql_reports_and_keeps_catalog_qualification(monkeypatch):
 @pytest.mark.usefixtures("sample_generation")
 def test_sample_sql_keeps_requested_catalog(monkeypatch):
     from semantica_dataagent import knowledge, sample_api
+    from sqlglot import exp, parse_one
 
     metadata = _metadata()
     monkeypatch.setattr(knowledge, "describe", lambda **_: [metadata])
@@ -203,8 +204,13 @@ def test_sample_sql_keeps_requested_catalog(monkeypatch):
     )
 
     assert resolved["catalog"] == "hive"
-    assert "`hive`.`shop`.`orders`" in sql
-    assert "`dt` = '2025-01-03'" in sql
+    query = parse_one(sql, dialect="doris")
+    table = query.find(exp.Table)
+    assert (table.catalog, table.db, table.name) == ("hive", "shop", "orders")
+    condition = query.args["where"].this
+    assert isinstance(condition, exp.EQ)
+    assert condition.this.name == "dt"
+    assert condition.expression == exp.Literal.string("2025-01-03")
 
 
 def test_knowledge_summary_preserves_catalog(monkeypatch):
