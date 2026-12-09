@@ -863,11 +863,13 @@ def test_default_overview_query_unchanged(client, monkeypatch):
     )
 
 
-def test_datasource_graph_requires_knowledge_read(graph_client):
+def test_datasource_graph_requires_knowledge_read(graph_client, monkeypatch):
     c, headers, _ = graph_client
     project = c.post("/api/v1/projects", headers=headers, json={"name": "Physical permissions", "type": "warehouse"}).json()
     user = c.post("/api/v1/admin/users", headers=headers, json={"name": "Physical no read", "role": "user"}).json()
     role = c.post("/api/v1/admin/roles", headers=headers, json={"name": "Physical project only", "scope": "project", "delegatable": True, "permissions": ["project.read"]}).json()
     assert c.put(f"/api/v1/projects/{project['id']}/members/{user['id']}", headers=headers, json={"role_ids": [role['id']]}).status_code == 200
     assert c.get("/api/v1/datasource-graph", params={"project": project['id']}, headers={"Authorization": f"Bearer {user['token']}"}).status_code == 403
+    from semantica_dataagent import datasource_graph
+    monkeypatch.setattr(datasource_graph.knowledge, "execute", lambda graph, query, params: [{"total": 0}] if "count(t)" in query else [])
     assert c.get("/api/v1/datasource-graph", params={"project": project['id']}, headers=headers).status_code == 200
