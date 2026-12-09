@@ -869,6 +869,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/datasource-graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Datasource Graph */
+        get: operations["datasource_graph_api_v1_datasource_graph_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/discovery/context": {
         parameters: {
             query?: never;
@@ -4345,6 +4362,15 @@ export interface components {
             /** Expected Credential Version */
             expected_credential_version: number;
         };
+        /** DatasourceGraph */
+        DatasourceGraph: {
+            /** Instances */
+            instances: components["schemas"]["PhysicalInstance"][];
+            /** Total Tables */
+            total_tables: number;
+            /** Truncated */
+            truncated: boolean;
+        };
         /** DingtalkCallbackRequest */
         DingtalkCallbackRequest: {
             /** Auth Code */
@@ -6325,6 +6351,43 @@ export interface components {
             last_used_at?: string | null;
             /** Masked Preview */
             masked_preview?: string | null;
+        };
+        /** PhysicalDatabase */
+        PhysicalDatabase: {
+            /** Name */
+            name: string;
+            /** Tables */
+            tables: components["schemas"]["PhysicalTable"][];
+        };
+        /** PhysicalInstance */
+        PhysicalInstance: {
+            /** Catalog Prefix */
+            catalog_prefix: string | null;
+            /** Databases */
+            databases: components["schemas"]["PhysicalDatabase"][];
+            /** Display Name */
+            display_name: string;
+            /** Enabled */
+            enabled: boolean;
+            /** Id */
+            id: string | null;
+            /** Last Table Count */
+            last_table_count: number | null;
+            /** Plugin Id */
+            plugin_id: string | null;
+        };
+        /** PhysicalTable */
+        PhysicalTable: {
+            /** Catalog */
+            catalog?: string | null;
+            /** Database */
+            database: string;
+            /** Field Count */
+            field_count: number;
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
         };
         /** PlanInput */
         PlanInput: {
@@ -10137,6 +10200,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CoverageReport"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    datasource_graph_api_v1_datasource_graph_get: {
+        parameters: {
+            query?: {
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DatasourceGraph"];
                 };
             };
             /** @description Validation Error */

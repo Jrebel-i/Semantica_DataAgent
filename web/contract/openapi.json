@@ -4241,6 +4241,32 @@
         "title": "CredentialVersionRequest",
         "type": "object"
       },
+      "DatasourceGraph": {
+        "properties": {
+          "instances": {
+            "items": {
+              "$ref": "#/components/schemas/PhysicalInstance"
+            },
+            "title": "Instances",
+            "type": "array"
+          },
+          "total_tables": {
+            "title": "Total Tables",
+            "type": "integer"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "instances",
+          "total_tables",
+          "truncated"
+        ],
+        "title": "DatasourceGraph",
+        "type": "object"
+      },
       "DingtalkCallbackRequest": {
         "additionalProperties": false,
         "properties": {
@@ -10072,6 +10098,140 @@
           "configured"
         ],
         "title": "PersonalSaView",
+        "type": "object"
+      },
+      "PhysicalDatabase": {
+        "properties": {
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "tables": {
+            "items": {
+              "$ref": "#/components/schemas/PhysicalTable"
+            },
+            "title": "Tables",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "tables"
+        ],
+        "title": "PhysicalDatabase",
+        "type": "object"
+      },
+      "PhysicalInstance": {
+        "properties": {
+          "catalog_prefix": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog Prefix"
+          },
+          "databases": {
+            "items": {
+              "$ref": "#/components/schemas/PhysicalDatabase"
+            },
+            "title": "Databases",
+            "type": "array"
+          },
+          "display_name": {
+            "title": "Display Name",
+            "type": "string"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "last_table_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Table Count"
+          },
+          "plugin_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Plugin Id"
+          }
+        },
+        "required": [
+          "id",
+          "display_name",
+          "plugin_id",
+          "enabled",
+          "catalog_prefix",
+          "last_table_count",
+          "databases"
+        ],
+        "title": "PhysicalInstance",
+        "type": "object"
+      },
+      "PhysicalTable": {
+        "properties": {
+          "catalog": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalog"
+          },
+          "database": {
+            "title": "Database",
+            "type": "string"
+          },
+          "field_count": {
+            "title": "Field Count",
+            "type": "integer"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "ref",
+          "database",
+          "field_count"
+        ],
+        "title": "PhysicalTable",
         "type": "object"
       },
       "PlanInput": {
@@ -18829,6 +18989,57 @@
           }
         ],
         "summary": "Get Coverage"
+      }
+    },
+    "/api/v1/datasource-graph": {
+      "get": {
+        "operationId": "datasource_graph_api_v1_datasource_graph_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatasourceGraph"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Datasource Graph"
       }
     },
     "/api/v1/discovery/context": {
