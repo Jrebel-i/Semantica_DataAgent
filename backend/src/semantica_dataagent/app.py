@@ -1202,7 +1202,9 @@ def switch_generation(
                 and not migration_category_state.all_admitted(
                     db,
                     project_context.from_values(
-                        project_context._read_settings(db, scope.project_id),
+                        project_context.normalize_values(
+                            project_context._read_settings(db, scope.project_id)
+                        ),
                         scope.project_id,
                     ),
                     name,

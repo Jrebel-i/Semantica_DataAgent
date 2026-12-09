@@ -6,13 +6,14 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select, text
 from sqlalchemy.exc import OperationalError
 
 from . import (
+    adoption_preview,
     knowledge,
     migration_category_state,
     migration_scan,
@@ -20,7 +21,7 @@ from . import (
     retrieval_gate,
     source_freeze,
 )
-from .auth import Requester, bearer, current_requester
+from .auth import Requester, bearer, current_requester, read_only_requester
 from .db import (
     KnowledgeGeneration,
     MigrationAdjudication,
@@ -38,6 +39,7 @@ from .migration_obligations import (
     observation_is_expressed,
     snapshot_adjudication_effective,
 )
+from .permissions import MIGRATION_MANAGE_PERMISSION
 from .project_api import (
     _resolve_project_context,
     _reverify_project_write_auth,
@@ -168,7 +170,7 @@ def _authorize(snapshot, requester, *, allow_frozen):
             raise
         raise HTTPException(404, "Migration snapshot not found") from None
     require_project_permission(
-        scope, requester, "discovery.manage", allow_frozen=allow_frozen
+        scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=allow_frozen
     )
 
 
@@ -183,7 +185,9 @@ def active_snapshot(
     project_id: str, requester: Annotated[Requester, Depends(current_requester)]
 ):
     scope = _resolve_project_context(project_id, requester, allow_frozen=True)
-    require_project_permission(scope, requester, "discovery.manage", allow_frozen=True)
+    require_project_permission(
+        scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True
+    )
     with sessions()() as db, db.begin():
         db.execute(text("BEGIN"))
         pointer = generation_pointer(db, scope.project_id)
@@ -369,6 +373,66 @@ class AdoptedCategory(BaseModel):
     state: Literal["adopted"] = "adopted"
 
 
+@router.get(
+    "/api/v1/migrations/{snapshot_id}/preview-adopt",
+    response_model=adoption_preview.AdoptionPreview,
+    responses={
+        401: {"description": "Authentication required"},
+        403: {"description": "Migration management permission required"},
+        404: {"description": "Migration snapshot not found"},
+        409: {"description": "Category state, generation or admission conflict"},
+        503: {"description": "Storage or project evaluation questions unavailable"},
+    },
+)
+def preview_adopt(
+    snapshot_id: str,
+    requester: Annotated[Requester, Depends(read_only_requester)],
+    category: Annotated[str, Query(min_length=1, pattern=r"\S")],
+):
+    """Compare current and proposed retrieval on the snapshot's generation."""
+    category = category.strip()
+    try:
+        with sessions().begin() as db:
+            db.execute(text("BEGIN"))
+            snapshot = db.get(MigrationManifest, snapshot_id)
+            _authorize(snapshot, requester, allow_frozen=True)
+            project_id, generation = snapshot.project_id, snapshot.generation
+            states = migration_category_state.category_states(db, project_id)
+            if states.get(category, {}).get("state", "pending") != "pending":
+                raise HTTPException(409, "Preview requires a pending category")
+            if snapshot.state in (
+                "superseded",
+                "abandoned",
+            ) or not migration_category_state.eligible(
+                db, project_id, generation, exclusive=True
+            ):
+                raise HTTPException(
+                    409, "Preview requires an eligible D1-marked generation"
+                )
+            values = project_context.normalize_values(
+                project_context._read_settings(db, project_id)
+            )
+            project = project_context.from_values(
+                project_context.with_generation(values, generation), project_id
+            )
+            admitted = migration_category_state.admitted_categories(
+                db, project, generation
+            )
+            if category not in admitted:
+                raise HTTPException(409, "Category is not admitted for this generation")
+            decision = migration_category_state.decision_for_states(
+                project, None, None, generation, states, admitted, readable=True
+            )
+        result = adoption_preview.compare(project, category, decision)
+        if not project_context.generation_is_readable(project_id, generation):
+            raise StorageUnavailable("Knowledge generation is not readable")
+        return result
+    except StorageUnavailable as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except OperationalError as exc:
+        _busy(exc)
+
+
 @router.post(
     "/api/v1/migrations/{snapshot_id}/adopt",
     response_model=AdoptedCategory,
@@ -426,7 +490,9 @@ def adopt_category(
                 raise HTTPException(
                     409, "Structured categories do not match managed categories"
                 )
-            values = project_context._read_settings(db, project_id)
+            values = project_context.normalize_values(
+                project_context._read_settings(db, project_id)
+            )
             project = project_context.from_values(values, project_id)
             admitted = migration_category_state.admitted_categories(
                 db, project, generation

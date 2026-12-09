@@ -1516,6 +1516,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/migrations/{snapshot_id}/preview-adopt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Adopt
+         * @description Compare current and proposed retrieval on the snapshot's generation.
+         */
+        get: operations["preview_adopt_api_v1_migrations__snapshot_id__preview_adopt_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/migrations/{snapshot_id}/reviews": {
         parameters: {
             query?: never;
@@ -3144,6 +3164,21 @@ export interface components {
              * @constant
              */
             state: "adopted";
+        };
+        /** AdoptionPreview */
+        AdoptionPreview: {
+            /** Category */
+            category: string;
+            /** Generation */
+            generation: string;
+            /** Non Target Questions */
+            non_target_questions: components["schemas"]["QuestionComparison"][];
+            /** Review Note */
+            review_note: "未经业务审定" | null;
+            /** Sampling Note */
+            sampling_note: string | null;
+            /** Target Questions */
+            target_questions: components["schemas"]["QuestionComparison"][];
         };
         /** AgentModelPair */
         AgentModelPair: {
@@ -6193,6 +6228,23 @@ export interface components {
             /** Version */
             version: string;
         };
+        /** PreviewHit */
+        PreviewHit: {
+            /** Name */
+            name?: string | null;
+            /** Path */
+            path?: string | null;
+            /** Ref */
+            ref: string;
+            /** Score */
+            score: number;
+            /** Section */
+            section?: string | null;
+            /** Sources */
+            sources: ("exact" | "fulltext" | "vector" | "graph" | "alias")[];
+            /** Type */
+            type: string;
+        };
         /** ProbeEffortResult */
         ProbeEffortResult: {
             /**
@@ -7018,6 +7070,22 @@ export interface components {
             /** Plan Bindings */
             plan_bindings: components["schemas"]["ProvenanceBinding"][];
             query: components["schemas"]["ProvenanceQuery"];
+        };
+        /** QuestionComparison */
+        QuestionComparison: {
+            /** Category */
+            category: string;
+            /** Current */
+            current: components["schemas"]["PreviewHit"][];
+            /** Proposed */
+            proposed: components["schemas"]["PreviewHit"][];
+            /** Question */
+            question: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "confirmed" | "document_sample";
         };
         /** ReadDecisionView */
         ReadDecisionView: {
@@ -11667,6 +11735,74 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
                 };
+            };
+        };
+    };
+    preview_adopt_api_v1_migrations__snapshot_id__preview_adopt_get: {
+        parameters: {
+            query: {
+                category: string;
+            };
+            header?: never;
+            path: {
+                snapshot_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdoptionPreview"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Migration management permission required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Migration snapshot not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Category state, generation or admission conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+            /** @description Storage or project evaluation questions unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

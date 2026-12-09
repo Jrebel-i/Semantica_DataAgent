@@ -3775,15 +3775,43 @@ def _search_with_meta(
     skip_rerank: bool = False,
     capture_pre_rerank_limit: int | None = None,
 ) -> SearchResult:
-    from .migration_category_state import NoReadableGeneration, read_policy
+    from .migration_category_state import read_policy
 
     if scope not in get_args(SearchScope):
         raise ValueError("Invalid search scope")
     values = _project_settings(project_id)
     project = project_context.from_values(values)
     decision = read_policy(project, category, mode)
+    return _search_with_policy(
+        query,
+        scope,
+        top_k,
+        category,
+        project=project,
+        decision=decision,
+        subject=subject,
+        skip_rerank=skip_rerank,
+        capture_pre_rerank_limit=capture_pre_rerank_limit,
+    )
+
+
+def _search_with_policy(
+    query,
+    scope: SearchScope,
+    top_k,
+    category=None,
+    *,
+    project: project_context.ProjectContext,
+    decision,
+    subject: str | None = None,
+    skip_rerank: bool = False,
+    capture_pre_rerank_limit: int | None = None,
+) -> SearchResult:
+    from .migration_category_state import NoReadableGeneration
+
     if decision.generation is None:
         raise NoReadableGeneration()
+    values = project.values
     if project.generation != decision.generation:
         values = project_context.with_generation(values, decision.generation)
         project = project_context.from_values(values)

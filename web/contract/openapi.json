@@ -682,6 +682,65 @@
         "title": "AdoptedCategory",
         "type": "object"
       },
+      "AdoptionPreview": {
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "generation": {
+            "title": "Generation",
+            "type": "string"
+          },
+          "non_target_questions": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionComparison"
+            },
+            "title": "Non Target Questions",
+            "type": "array"
+          },
+          "review_note": {
+            "anyOf": [
+              {
+                "const": "未经业务审定",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Note"
+          },
+          "sampling_note": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sampling Note"
+          },
+          "target_questions": {
+            "items": {
+              "$ref": "#/components/schemas/QuestionComparison"
+            },
+            "title": "Target Questions",
+            "type": "array"
+          }
+        },
+        "required": [
+          "generation",
+          "category",
+          "target_questions",
+          "non_target_questions",
+          "review_note",
+          "sampling_note"
+        ],
+        "title": "AdoptionPreview",
+        "type": "object"
+      },
       "AgentModelPair": {
         "properties": {
           "model": {
@@ -9858,6 +9917,77 @@
         "title": "PluginView",
         "type": "object"
       },
+      "PreviewHit": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "ref": {
+            "title": "Ref",
+            "type": "string"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "section": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Section"
+          },
+          "sources": {
+            "items": {
+              "enum": [
+                "exact",
+                "fulltext",
+                "vector",
+                "graph",
+                "alias"
+              ],
+              "type": "string"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "type": {
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ref",
+          "type",
+          "score",
+          "sources"
+        ],
+        "title": "PreviewHit",
+        "type": "object"
+      },
       "ProbeEffortResult": {
         "properties": {
           "extra": {
@@ -12321,6 +12451,49 @@
           "plan_bindings"
         ],
         "title": "QueryProvenance",
+        "type": "object"
+      },
+      "QuestionComparison": {
+        "properties": {
+          "category": {
+            "title": "Category",
+            "type": "string"
+          },
+          "current": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewHit"
+            },
+            "title": "Current",
+            "type": "array"
+          },
+          "proposed": {
+            "items": {
+              "$ref": "#/components/schemas/PreviewHit"
+            },
+            "title": "Proposed",
+            "type": "array"
+          },
+          "question": {
+            "title": "Question",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "confirmed",
+              "document_sample"
+            ],
+            "title": "Source",
+            "type": "string"
+          }
+        },
+        "required": [
+          "question",
+          "category",
+          "source",
+          "current",
+          "proposed"
+        ],
+        "title": "QuestionComparison",
         "type": "object"
       },
       "ReadDecisionView": {
@@ -21231,6 +21404,77 @@
           }
         ],
         "summary": "List Obligations"
+      }
+    },
+    "/api/v1/migrations/{snapshot_id}/preview-adopt": {
+      "get": {
+        "description": "Compare current and proposed retrieval on the snapshot's generation.",
+        "operationId": "preview_adopt_api_v1_migrations__snapshot_id__preview_adopt_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "snapshot_id",
+            "required": true,
+            "schema": {
+              "title": "Snapshot Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "category",
+            "required": true,
+            "schema": {
+              "minLength": 1,
+              "pattern": "\\S",
+              "title": "Category",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdoptionPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Migration management permission required"
+          },
+          "404": {
+            "description": "Migration snapshot not found"
+          },
+          "409": {
+            "description": "Category state, generation or admission conflict"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          },
+          "503": {
+            "description": "Storage or project evaluation questions unavailable"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Preview Adopt"
       }
     },
     "/api/v1/migrations/{snapshot_id}/reviews": {
