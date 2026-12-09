@@ -27,18 +27,18 @@
 |---|---|---|---|
 | `table` | `SDATable` | L0a | 显示 |
 | `field` | `SDAField` | L0a | 折叠在表内，点开展开 |
-| `concept` | `SDAEntity`（概念） | L1/L2 | 显示 |
-| `metric` | 指标节点 | L1/L2 | 显示 |
+| `concept` | `SDAConcept` | L1/L2 | 显示 |
+| `metric` | `SDAMetricDefinition` | L1/L2 | 显示 |
 
 **边**
 
 | kind | 来源关系 | 含义 |
 |---|---|---|
 | `has_field` | `HAS_FIELD` | 表 → 字段（仅展开时） |
-| `maps_to` | `MAPS_TO` | 概念/指标 → 表/字段 |
-| `depends_on` | `DEPENDS_ON` / `HAS_METRIC` | 指标依赖 |
+| `maps_to` | `MAPS_TO` | 概念 → 表/字段 |
+| `depends_on` | `DEPENDS_ON`（指标→字段）、`HAS_METRIC`（概念→指标） | 指标依赖 |
 | `lineage` | `PRODUCES` / `READS`（经任务折叠为表→表） | 血缘 |
-| `join` | L0b 推断关联 | 带方向与基数；被 L1 suppress 的画虚线并标注 |
+| `join` | `RELATES_TO`（L0b 推断关联） | 带方向与基数；被 L1 suppress 的画虚线并标注 |
 
 每个节点和边带 `ref`、`layer`（L0a/L0b/L1/L2）、`status`（active/stale/retired/conflicted），点击进现有检查器。
 
@@ -48,7 +48,7 @@
 
 - 参数：`focus`（ref，可空）、`depth`（1–3，默认 1）、`kinds`（节点类型过滤）、`expand`（需展开字段的表 ref 列表）、`limit`（默认 200，上限 500）
 - 无 `focus` 时返回概览：按度数取前 `limit` 个表 + 全部概念/指标中与之相连者
-- 返回：`{ generation, nodes[], edges[], truncated: bool, total_nodes }`；截断必须显式返回，前端提示「仅显示前 N 个」
+- 返回：`{ generation, nodes[], edges[], truncated: bool, total_nodes, hidden_edges, focus_found }`。`total_nodes` 是 kind/focus/limit 过滤前的全量节点数；`hidden_edges` 统计只有一个端点在返回节点里的边；`truncated` 在节点超过 `limit`、单表字段超过 300、或 `hidden_edges > 0` 时为 true；前端提示「仅显示前 N 个」。`focus` 未命中时返回空图且 `focus_found=false`，`depth` 只在有 `focus` 时生效
 - 约束：所有 Cypher 带 `generation`（`test_graph_query_generation_guard` 覆盖）；`knowledge.read`；声明进权限清单；OpenAPI 快照同步
 
 ## 5. 前端（票 G2、G3）

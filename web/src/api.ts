@@ -1590,6 +1590,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/ontology-graph": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ontology Graph */
+        get: operations["ontology_graph_api_v1_ontology_graph_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/plugins": {
         parameters: {
             query?: never;
@@ -5708,6 +5725,30 @@ export interface components {
             /** Source Head */
             source_head: string | null;
         };
+        /** GraphEdge */
+        GraphEdge: {
+            /** Kind */
+            kind: string;
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** GraphNode */
+        GraphNode: {
+            /** Kind */
+            kind: string;
+            /** Layer */
+            layer: string;
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
+            /** Status */
+            status: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -6110,6 +6151,23 @@ export interface components {
             status: "unsettled" | "expressed" | "adjudicated";
             /** Unit Ref */
             unit_ref: string | null;
+        };
+        /** OntologyGraphView */
+        OntologyGraphView: {
+            /** Edges */
+            edges: components["schemas"]["GraphEdge"][];
+            /** Focus Found */
+            focus_found: boolean;
+            /** Generation */
+            generation: string;
+            /** Hidden Edges */
+            hidden_edges: number;
+            /** Nodes */
+            nodes: components["schemas"]["GraphNode"][];
+            /** Total Nodes */
+            total_nodes: number;
+            /** Truncated */
+            truncated: boolean;
         };
         /** PendingItem */
         PendingItem: {
@@ -11914,6 +11972,42 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MigrationStatus"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ontology_graph_api_v1_ontology_graph_get: {
+        parameters: {
+            query?: {
+                focus?: string | null;
+                depth?: number;
+                kinds?: string | null;
+                expand?: string | null;
+                limit?: number;
+                project?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OntologyGraphView"];
                 };
             };
             /** @description Validation Error */
