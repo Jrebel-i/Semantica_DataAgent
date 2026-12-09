@@ -2,7 +2,7 @@
 
 本文面向开发者和运维，讲清楚知识从进入系统到被召回的完整链路。不熟悉技术细节的读者请先看 [README](../README.md)。
 
-[整体架构](#整体架构) · [知识来源](#知识来源) · [存储](#存储) · [构建](#构建) · [召回](#召回) · [自动演化](#自动演化) · [扩展点](#扩展点)
+[整体架构](#整体架构) · [分层与模块](#分层与模块) · [部署拓扑](#部署拓扑) · [后台任务与故障恢复](#后台任务与故障恢复) · [代码结构](#代码结构) · [知识来源](#知识来源) · [存储](#存储) · [构建](#构建) · [召回](#召回) · [自动演化](#自动演化) · [扩展点](#扩展点)
 
 ## 整体架构
 
@@ -63,6 +63,146 @@ flowchart LR
 | 应用数据 | SQLite（WAL） | 项目、用户、会话、提案、构建、代指针、审计等状态 |
 
 知识按**项目**隔离，项目之间互不可见、互不检索。**数仓型项目**支持表、字段、血缘、维度值、SQL 校验与取数；**文档型项目**只做文档检索、阅读和澄清。
+
+## 分层与模块
+
+后端是单个 FastAPI 进程，按职责分为五层。下表列出每层的主要模块（路径相对 [backend/src/semantica_dataagent](../backend/src/semantica_dataagent/)）。
+
+```mermaid
+flowchart TB
+    subgraph ACCESS["接入层"]
+        REST["REST API<br/>*_api.py"]
+        MCPS["MCP 服务<br/>mcp_contract / mcp_project / mcp_context"]
+        AUTH["认证与权限<br/>auth / permissions"]
+    end
+    subgraph APP["应用层"]
+        CONV["对话与 Agent 编排<br/>conversation_api / session_runtime / *_runner"]
+        QRY["查询与取数<br/>query_api / plan_gate / sql_validation"]
+        CORR["纠错与演化<br/>corrections / evolution_* / discovery_*"]
+        MIG["文档迁移<br/>migration_* / coverage / retrieval_gate"]
+    end
+    subgraph KNOW["知识层"]
+        BLD["构建<br/>knowledge.run_build / stages / *_stage"]
+        SRCH["检索<br/>knowledge 融合检索 / knowledge_fulltext / rerank_client"]
+        GEN["知识代与项目上下文<br/>project_context / knowledge"]
+        IMP["变更影响<br/>change_impact_*"]
+    end
+    subgraph INGEST["摄入层"]
+        PULL["拉取<br/>pull_service / pull_instances / dtb_*"]
+        ADP["源适配器<br/>canonical / markdown / ossie_source"]
+        SDIR["源目录与覆盖<br/>source_directory / semantic_overrides / revisions"]
+    end
+    subgraph INFRA["基础设施层"]
+        DB["SQLite 模型与迁移<br/>db / migrations"]
+        EMB["Embedding 客户端与缓存<br/>embedding_client / embedding_cache"]
+        SBX["Agent 沙箱<br/>agent_sandbox / k8s_sandbox"]
+        PLG["插件加载<br/>plugins"]
+    end
+    ACCESS --> APP --> KNOW --> INGEST --> INFRA
+```
+
+| 层 | 职责 | 主要模块 |
+| --- | --- | --- |
+| **接入层** | HTTP 路由、MCP 协议、认证、权限判定、项目解析 | `app.py`（应用装配与生命周期）、`*_api.py`（20 余个 REST 路由模块）、`mcp_contract.py`、`mcp_project.py`、`auth.py`、`auth_api.py`、`permissions.py`、`project_types.py` |
+| **应用层** | 面向用户的业务流程 | 对话：`conversation_api.py`、`ask_api.py`、`session_runtime.py`、`pi_runner.py` / `claude_runner.py` / `codex_runner.py`；取数：`query_api.py`、`plan_gate.py`、`sql_validation.py`、`clarification.py`；演化：`corrections.py`、`correction_draft.py`、`gaps.py`、`evolution_runner.py`、`discovery_runner.py`、`query_history_miner.py`、`fk_probing.py`、`upload_extraction.py`、`auto_apply_review.py`、`proposal_suppression.py`；迁移：`migration_*.py`、`coverage.py`、`retrieval_gate.py`、`adjudications.py`、`adoption_preview.py`；评测：`eval*.py` |
+| **知识层** | 构建流水线、检索、知识代管理、变更影响 | `knowledge.py`（构建编排、融合检索、代管理）、`stages.py` 与 `table_stage.py` / `dimension_stage.py` / `document_stage.py` / `concept_stage.py` / `task_stage.py`、`relationships.py`、`knowledge_fulltext.py`、`project_context.py`、`build_queue.py`、`auto_build.py`、`change_impact_*.py`、`retrieval_attribution.py`、`provenance.py` |
+| **摄入层** | 把外部来源变成源目录中的文件，再解析为规范数据模型 | `pull_service.py`、`pull_instances.py`、`dtb_ai_gateway.py`、`dtb_ossie.py`、`dtb_snapshot.py`、`canonical.py`、`markdown.py`、`ossie_source.py`、`sql_tasks.py`、`dtb_tasks.py`、`column_lineage.py`、`source_directory.py`、`semantic_overrides.py`、`revisions.py`、`source_freeze.py` |
+| **基础设施层** | 持久化、外部服务客户端、沙箱、插件机制 | `db.py`、`migrations/`、`embedding_client.py`、`embedding_cache.py`、`rerank_client.py`、`agent_sandbox.py`、`k8s_sandbox.py`、`plugins.py`、`crypto.py`、`telemetry.py`、`trace_sources.py` |
+
+## 部署拓扑
+
+```mermaid
+flowchart LR
+    subgraph CLIENT["客户端"]
+        BR["浏览器"]
+        AIC["外部 AI 客户端"]
+    end
+
+    subgraph APPNS["应用（单副本）"]
+        API["DataAgent 进程<br/>FastAPI + 静态前端 + MCP"]
+        PVC[("持久卷<br/>SQLite / 源目录 Git / 会话归档")]
+    end
+
+    subgraph SESS["会话沙箱（每轮一个）"]
+        AGT["Agent 容器或 Pod<br/>pi / Claude Code / Codex"]
+    end
+
+    subgraph DATA["共享检索与模型服务"]
+        NEO[("Neo4j")]
+        MIL[("Milvus")]
+        EMB["Embedding 服务"]
+        RER["Rerank 服务"]
+    end
+
+    subgraph EXT["外部服务"]
+        LLM["大模型服务"]
+        DTB["数据平台网关"]
+        LF["Langfuse"]
+        DT["钉钉开放平台"]
+    end
+
+    BR -- "HTTPS：REST / 静态页面" --> API
+    AIC -- "MCP（服务账号）" --> API
+    API --- PVC
+    API -- "创建与回收" --> AGT
+    AGT -- "MCP（轮次凭据）" --> API
+    AGT -- "仅放行模型地址" --> LLM
+    API --> NEO
+    API --> MIL
+    API --> EMB
+    API --> RER
+    API -- "拉取元数据 / 执行查询" --> DTB
+    API -- "上报与拉取对话" --> LF
+    API -- "OAuth 登录" --> DT
+    API -- "纠错草稿、演化归纳" --> LLM
+```
+
+- **应用是单副本有状态服务**：SQLite、源目录 Git 仓库和会话归档都在同一个持久卷上，K8s 使用 `Recreate` 策略滚动。
+- **Agent 与应用隔离**：Agent 只能访问 MCP 端点和模型服务，访问知识必须带轮次凭据，且只能访问当前项目。Docker 模式经中继容器出网，K8s 模式由 Pod 内 iptables 默认拒绝。
+- **检索与模型服务共享**：所有项目共用 Neo4j、Milvus 和 Embedding，数据按「项目 ID + 知识代」隔离；Milvus 每代一个集合。
+- **服务地址可运行时修改**：Neo4j、Milvus、Embedding、Rerank 的地址保存在平台设置中，不需要重启。
+
+部署命令见 [部署与启动](deployment.md)，集群环境见 [基础设施](infrastructure.md)。
+
+## 后台任务与故障恢复
+
+应用启动时（`app.py` 的 `lifespan`）先执行一轮恢复，再启动常驻的后台任务。所有后台任务的状态都持久化在 SQLite 中，进程被杀后可以从断点继续。
+
+| 后台任务 | 作用 |
+| --- | --- |
+| 构建队列 `build_queue` | 消费持久化的构建任务；不同项目并行、同一项目串行 |
+| 防抖构建 `auto_build.pending_build_scheduler` | 上传、纠错批次到期后合并为一次构建 |
+| 定时构建 `project_context.start_schedule` / `build_cron_scheduler` | 按项目配置的间隔或 Cron 触发构建 |
+| 拉取调度 `instance_pull_scheduler` | 按拉取实例配置定时拉取数仓元数据 |
+| 演化调度 `evolution_scheduler` | 按项目配置定时运行对话回顾 |
+| 知识发现 `discovery_dispatcher` / `discovery_scheduler` | 执行与调度历史查询发现 |
+| 上传抽取 `upload_extraction.run_worker` | 构建发布后从新上传的文档抽取修改建议 |
+| 自动生效复核 `auto_apply_review.run_worker` | 生成自动生效修改的每日摘要、统计复核情况，并按审阅率收紧自动生效配额 |
+| 会话清理 | 定期清理过期的 Web 会话 |
+
+启动恢复项：同步预置角色；恢复项目与项目删除；清理孤儿沙箱容器与中断的对话轮次；把中断的构建标记失败并清理未发布的知识代；补完或回滚中断的提案应用与回滚（基于源目录 `.git/` 下的 journal）；把中断的演化与知识发现运行标记为未完成；恢复中断的拉取。
+
+## 代码结构
+
+```text
+Semantica_DataAgent/
+├── backend/
+│   ├── src/semantica_dataagent/   # 后端全部代码，按上面的分层组织（扁平模块）
+│   │   └── migrations/versions/   # Alembic 数据库迁移
+│   ├── tests/                     # 后端单元、集成与 e2e 测试
+│   └── pyproject.toml             # 依赖与插件 entry point 声明
+├── web/
+│   ├── src/                       # React 页面与组件（*Page.tsx 对应工作台各页面）
+│   └── contract/openapi.json      # 后端 OpenAPI 契约，前端类型由它生成
+├── schemas/                       # 源目录文件格式：v1/v2 规范数据、v2/model 本体模型、ossie
+├── skills/                        # 在线 Agent 使用的检索技能说明（数仓型 / 文档型）
+├── samples/demo/                  # 电商示例源目录
+├── eval/                          # 示例评测题集与报告
+├── deploy/                        # 应用与 Agent 镜像、K8s 清单、Langfuse
+├── scripts/                       # 基础设施检查、DTB 样本、压测与验收脚本
+├── tests/                         # 仓库级守护测试
+└── docs/                          # 设计、ADR、规范与运维文档
+```
 
 ## 知识来源
 
