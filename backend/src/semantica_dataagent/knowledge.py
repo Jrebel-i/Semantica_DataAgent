@@ -1842,7 +1842,15 @@ def _run_stages_and_reconcile(
     stages_list,
     reconcile_fn,
 ):
+    document_only = not storage.is_incremental and not any(
+        record.kind == "table" for record in all_records
+    )
+    if document_only:
+        _record_log(build_id, logs, "build", "纯文档模式（无 DTB 数据）")
     for stage in stages_list:
+        if document_only and stage.__module__.endswith("task_stage"):
+            counts.update({"task": 0, "lineage": 0, "column_lineage": 0})
+            continue
         if not _should_run_stage(stage, selected, storage):
             continue
         stage_started = time.monotonic()

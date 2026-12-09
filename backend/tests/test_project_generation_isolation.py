@@ -191,8 +191,9 @@ def test_document_projects_can_build_without_tables():
     assert document.vectors == []
 
     warehouse = _EmptyStorage("warehouse")
-    with pytest.raises(ValueError, match="Source has no tables"):
-        table_stage.write([], "warehouse_initial", warehouse)
+    result = table_stage.write([], "warehouse_initial", warehouse)
+    assert result.counts == {"table": 0, "field": 0}
+    assert warehouse.vectors == []
 
 
 def test_eval_reads_the_requested_generation_in_search_and_validation(

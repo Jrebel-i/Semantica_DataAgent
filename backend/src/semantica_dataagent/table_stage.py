@@ -72,12 +72,6 @@ def write(records, generation, storage):
         for field in fields
     ):
         raise ValueError("A field refers to a missing table")
-    if (
-        not storage.is_incremental
-        and not table_keys
-        and storage._settings.get("_project_type") != "document"
-    ):
-        raise ValueError("Source has no tables")
     storage.execute(
         "UNWIND $rows AS row CREATE (n:SDAEntity:SDATable) SET n = row, n.generation = $generation",
         {"rows": tables, "generation": generation},
