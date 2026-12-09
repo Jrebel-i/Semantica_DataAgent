@@ -174,13 +174,12 @@ describe("ontology graph integration", () => {
         String(input).includes("/api/v1/ontology-graph?"),
       ),
     ).toBe(true);
-    fireEvent.click(
-      screen.getByRole("button", { name: /列\s*表/ }),
-    );
+    fireEvent.click(screen.getByRole("button", { name: /列\s*表/ }));
     expect(await screen.findByText(/dw\.one/)).toBeTruthy();
-    expect(
-      screen.getByRole("button", { name: /列\s*表/ }),
-    ).toHaveProperty("ariaPressed", "true");
+    expect(screen.getByRole("button", { name: /列\s*表/ })).toHaveProperty(
+      "ariaPressed",
+      "true",
+    );
   });
 
   test("datasource without an instance shows the physical graph, source link, and table list", async () => {
@@ -492,39 +491,24 @@ describe("datasource list states", () => {
     expect(screen.getByText(/dw\.one/)).toBeTruthy();
   });
 
-  test("empty search offers a clear action that restores the list", async () => {
+  test("empty datasource list has no shared search or clear action", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = new URL(String(input), "http://localhost");
         if (url.pathname === "/api/v1/projects")
           return Response.json([project("warehouse")]);
-        if (url.pathname === "/api/v1/tables") {
-          if (url.searchParams.get("search"))
-            return Response.json({ items: [], total: 0, next_cursor: null });
-          return Response.json({
-            items: [tableRow("one")],
-            total: 1,
-            next_cursor: null,
-          });
-        }
+        if (url.pathname === "/api/v1/tables")
+          return Response.json({ items: [], total: 0, next_cursor: null });
         return Response.json([]);
       }),
     );
-    renderZone("datasource", "search-token");
-    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
-    fireEvent.change(screen.getByLabelText(messages.searchKnowledge), {
-      target: { value: "zzz" },
-    });
+    renderZone("datasource", "empty-token");
     expect(await screen.findByText(messages.listEmpty)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: messages.clearSearch }));
-    await waitFor(() =>
-      expect(
-        (screen.getByLabelText(messages.searchKnowledge) as HTMLInputElement)
-          .value,
-      ).toBe(""),
-    );
-    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
+    expect(screen.queryByLabelText(messages.searchKnowledge)).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: messages.clearSearch }),
+    ).toBeNull();
   });
 });
 
@@ -769,6 +753,25 @@ test("documents upload entry is available to editors", async () => {
   expect(await screen.findByRole("button", { name: "上传文档" })).toBeTruthy();
 });
 
+test("新增分类打开上传窗口并聚焦新分类字段", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      Response.json(
+        url === "/api/v1/projects"
+          ? [{ ...project("warehouse"), permissions: ["knowledge.edit"] }]
+          : [],
+      ),
+    ),
+  );
+  renderZone("documents", "new-category");
+  fireEvent.click(await screen.findByRole("button", { name: "新增分类" }));
+  const input = await screen.findByRole("textbox", {
+    name: messages.sourceNewCategory,
+  });
+  await waitFor(() => expect(document.activeElement).toBe(input));
+});
+
 test("documents upload respects permissions and disables document projects", async () => {
   const rows = [{ ...project("document"), permissions: ["knowledge.edit"] }];
   vi.stubGlobal(
@@ -869,3 +872,89 @@ test.each([false, true])(
     }
   },
 );
+
+test("文档树按列表状态多选，搜索可清除，三个区不显示常驻检查器", async () => {
+  const rows = [
+    { ref: "document:policy/a.md", path: "a.md" },
+    {
+      ref: "document:policy/b.md",
+      path: "b.md",
+      coexistence: { entries: [], divergent: false },
+    },
+    { ref: "document:policy/old.md", path: "old.md" },
+  ];
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/v1/projects")
+      return Response.json([project("warehouse")]);
+    if (url.pathname === "/api/v1/categories")
+      return Response.json([
+        {
+          ref: "category:policy",
+          name: "Policy",
+          description: "",
+          documents: rows,
+        },
+      ]);
+    if (url.pathname.endsWith("/category-freezes"))
+      return Response.json({ categories: [] });
+    if (url.pathname === "/api/v1/document") {
+      const ref = url.searchParams.get("doc_id");
+      return Response.json({
+        ref,
+        path: "old.md",
+        category: "policy",
+        content: "正文",
+        generated: false,
+        state: { lifecycle: "retired" },
+      });
+    }
+    return Response.json([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const view = renderZone("documents", "token");
+  const pending = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 a.md",
+  });
+  expect(pending.disabled).toBe(false);
+  expect(
+    fetcher.mock.calls.some(([input]) =>
+      String(input).startsWith("/api/v1/document?"),
+    ),
+  ).toBe(false);
+  fireEvent.change(screen.getByLabelText(messages.searchKnowledge), {
+    target: { value: "zzz" },
+  });
+  expect(await screen.findByText(messages.listEmpty)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: messages.clearSearch }));
+  const restored = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 a.md",
+  });
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 b.md" })
+      .disabled,
+  ).toBe(true);
+  fireEvent.click(screen.getByRole("checkbox", { name: "全选 Policy" }));
+  expect(restored.checked).toBe(true);
+  expect(screen.getByText("已选 2 篇")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "old.md" }));
+  expect(await screen.findByText("正文")).toBeTruthy();
+  expect(screen.getAllByText(messages.documentMigrationRetired)).toHaveLength(
+    2,
+  );
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 old.md" })
+      .disabled,
+  ).toBe(false);
+  expect(
+    screen.queryByRole("complementary", { name: messages.inspector }),
+  ).toBeNull();
+  view.unmount();
+  for (const zone of ["datasource", "model"] as const) {
+    const next = renderZone(zone, "token");
+    expect(
+      screen.queryByRole("complementary", { name: messages.inspector }),
+    ).toBeNull();
+    next.unmount();
+  }
+});

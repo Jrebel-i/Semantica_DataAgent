@@ -1744,7 +1744,11 @@ const knowledgeRouteTerm = {
 };
 
 test("从带 ref 的合并视图网址直接打开术语详情", async () => {
-  history.replaceState(null, "", "/model/effective?ref=concept%3Aretail-orders");
+  history.replaceState(
+    null,
+    "",
+    "/model/effective?ref=concept%3Aretail-orders",
+  );
   localStorage.setItem("token", "token");
   const fetcher = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), window.location.origin);
@@ -1974,6 +1978,18 @@ test("layer spine shows the three zones and the merged read-only view", async ()
   expect(await screen.findByRole("link", { name: "本体语义" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "业务文档" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "数据源" })).toBeTruthy();
+  const links = Array.from(document.querySelectorAll("a[href]")).filter(
+    (link) =>
+      ["/chat", "/documents", "/datasource", "/model"].includes(
+        link.getAttribute("href") ?? "",
+      ),
+  );
+  expect(links.map((link) => link.getAttribute("href"))).toEqual([
+    "/chat",
+    "/documents",
+    "/datasource",
+    "/model",
+  ]);
   expect(screen.queryByRole("link", { name: "合并视图" })).toBeNull();
   expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
 });
