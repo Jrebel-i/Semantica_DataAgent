@@ -12,9 +12,10 @@ describe("routeForPath", () => {
     ["/", "documents"],
     ["/chat", "chat"],
     ["/chat/conversation-1", "chat"],
-    ["/effective", "effective"],
+    ["/effective", "model"],
     ["/knowledge", "documents"],
     ["/model", "model"],
+    ["/model/effective", "model"],
     ["/model/concept/retail-orders", "model"],
     ["/documents", "documents"],
     ["/documents/metrics/definitions/sales.md", "documents"],
@@ -38,7 +39,7 @@ describe("routeForPath", () => {
 });
 
 test.each([
-  ["/effective", "effective"],
+  ["/effective", "model"],
   ["/model/metric/revenue", "model"],
   ["/documents/metrics/sales.md", "documents"],
   ["/datasource/tables/shop/orders", "datasource"],
@@ -93,10 +94,19 @@ test("deep-link routes reconstruct refs without trusting malformed IDs", () => {
     project: "p",
     field: "amount",
   });
+  expect(
+    refFromRoute("/model/effective", "?ref=concept%3Aorders&project=p"),
+  ).toEqual({
+    kind: "concept",
+    id: "concept:orders",
+    project: "p",
+  });
   expect(refFromRoute("/model/concept/%ZZ", "")).toBeNull();
 });
 
 test.each([
+  ["/effective", "effective"],
+  ["/model/effective", "effective"],
   ["/model", "tables"],
   ["/model/tables", "tables"],
   ["/model/tables/shop/orders", "tables"],

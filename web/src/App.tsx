@@ -486,7 +486,7 @@ export function App() {
       params.set("conversation_id", origin.conversationId);
       params.set("turn_id", String(origin.turnId));
     }
-    navigate(params.size ? `/effective?${params}` : "/effective");
+    navigate(params.size ? `/model/effective?${params}` : "/model/effective");
   };
   const knowledgeParams = new URLSearchParams(routeQuery);
   const routeRef = refFromRoute(path, routeQuery);
@@ -584,7 +584,6 @@ export function App() {
     : undefined;
   const activeGroup: PrimaryGroupId = (() => {
     if (route.id === "chat") return "chat";
-    if (route.id === "effective") return "effective";
     if (route.id === "model") return "model";
     if (route.id === "documents") return "documents";
     if (route.id === "datasource") return "datasource";
@@ -700,6 +699,11 @@ export function App() {
               matchPaths: ["/model/override"],
             },
             { path: "/model/knowledge", label: t.modelKnowledge },
+            {
+              path: "/model/effective",
+              label: t.navigationEffective,
+              exactPaths: ["/effective"],
+            },
           ],
         },
       ];

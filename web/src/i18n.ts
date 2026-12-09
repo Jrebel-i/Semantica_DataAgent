@@ -93,7 +93,8 @@ const messages = {
     ontologyGraphLoadFailed: "本体图加载失败",
     ontologyGraphRetry: "重新加载图",
     ontologyGraphEmpty: "该代暂无本体数据，先发起构建。",
-    ontologyGraphFocusMissing: "未找到聚焦节点，图为空。请返回列表选择一个当前代中的条目。",
+    ontologyGraphFocusMissing:
+      "未找到聚焦节点，图为空。请返回列表选择一个当前代中的条目。",
     ontologyGraphTruncated:
       "仅显示前 {shown} 个节点（全量 {total} 个）。可缩小节点类型范围、减少已展开的表，或聚焦到具体表/概念查看邻域。",
     ontologyGraphHiddenEdges: "另有 {count} 条边因端点未显示而隐藏。",
@@ -115,7 +116,7 @@ const messages = {
       "该类别列表接口尚未接线，可从引用打开条目或使用检索。",
     zoneObjectUnavailable: "当前服务未提供此条目类型的详情。",
     documentRevisionUnwired: "历史版本未接线，以下为当前正文。",
-    zoneEffectiveHint: "三层叠加后的有效模型",
+    zoneEffectiveHint: "三层叠加后的有效模型 · 只读",
     zoneDocumentProjectUnavailable:
       "当前是 document 型项目：数据源与本体语义层不可用。请切换到数仓型项目，或留在知识文档区。",
     navigationModel: "条目浏览",
@@ -1809,7 +1810,7 @@ const messages = {
     zoneObjectUnavailable: "Details for this entry type are unavailable.",
     documentRevisionUnwired:
       "Historical revisions are unavailable. Showing the current document.",
-    zoneEffectiveHint: "The effective model after all three layers",
+    zoneEffectiveHint: "The effective model after all three layers · read-only",
     zoneDocumentProjectUnavailable:
       "This is a document project. Data sources and the ontology zone are unavailable; switch to a warehouse project or stay in Documents.",
     navigationModel: "Entries",

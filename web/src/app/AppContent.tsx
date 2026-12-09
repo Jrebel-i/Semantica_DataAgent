@@ -21,7 +21,6 @@ import { ProviderSettingsPage } from "../chat/ProviderSettings";
 import type { ConceptQuestionDraft } from "../chat/types";
 import type { Language, Messages } from "../i18n";
 import { isKnowledgeDetailRef, safeDecodePath } from "../paths";
-import { EffectivePage } from "./EffectivePage";
 import { MigrationPage } from "./MigrationPage";
 import { modelSectionForPath, routeForPath } from "./routes";
 import { ZonePage } from "./ZonePage";
@@ -125,28 +124,6 @@ export function AppContent({
     : undefined;
 
   switch (route.id) {
-    case "effective":
-      return (
-        <EffectivePage
-          key={JSON.stringify([
-            knowledgeProject ?? project,
-            generation,
-            initialRef,
-          ])}
-          token={token}
-          messages={t}
-          project={knowledgeProject ?? project}
-          initialRef={initialRef}
-          generation={generation}
-          originHref={originHref}
-          onNavigate={navigate}
-          onReturnToOrigin={() => {
-            if (originHref && originConversation && originTurn) {
-              navigateChat(originConversation, false, `#turn-${originTurn}`);
-            }
-          }}
-        />
-      );
     case "model":
     case "documents":
     case "datasource":
@@ -198,6 +175,12 @@ export function AppContent({
           }
           canTriggerPull={canManageDatasource}
           generation={generation}
+          originHref={originHref}
+          onReturnToOrigin={() => {
+            if (originHref && originConversation && originTurn) {
+              navigateChat(originConversation, false, `#turn-${originTurn}`);
+            }
+          }}
           navigate={navigate}
         />
       );
