@@ -6818,3 +6818,5 @@ button.chat-header-id:not(.ant-btn):focus-visible {
     grid-template-columns: 1fr;
   }
 }
+
+.zone-graph-count { margin-left: auto; }

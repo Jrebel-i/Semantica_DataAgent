@@ -21,6 +21,7 @@ export interface SubNavItem {
 
 export interface SubNavGroup {
   title?: string;
+  collapsible?: boolean;
   items: SubNavItem[];
 }
 

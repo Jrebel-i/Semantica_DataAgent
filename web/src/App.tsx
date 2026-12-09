@@ -284,6 +284,16 @@ export function App() {
   }, []);
 
   useEffect(() => {
+    if (path !== "/model/tables") return;
+    history.replaceState(
+      null,
+      "",
+      `/model${window.location.search}${window.location.hash}`,
+    );
+    setPath("/model");
+  }, [path]);
+
+  useEffect(() => {
     if (path !== "/" || window.location.pathname !== "/") return;
     history.replaceState(
       null,
@@ -678,11 +688,16 @@ export function App() {
           title: t.zoneModel,
           items: [
             {
-              path: "/model/tables",
-              label: t.modelTables,
-              matchPaths: ["/model/tables"],
-              exactPaths: ["/model"],
+              path: "/model",
+              label: "概念映射图",
+              exactPaths: ["/model/tables"],
             },
+          ],
+        },
+        {
+          title: "更多",
+          collapsible: true,
+          items: [
             {
               path: "/model/concepts",
               label: t.modelConcepts,
@@ -699,6 +714,10 @@ export function App() {
               matchPaths: ["/model/override"],
             },
             { path: "/model/knowledge", label: t.modelKnowledge },
+          ],
+        },
+        {
+          items: [
             {
               path: "/model/effective",
               label: t.navigationEffective,
@@ -726,9 +745,7 @@ export function App() {
       return [
         {
           title: t.zoneDatasource,
-          items: [
-            { path: "/datasource", label: t.navigationDatasource },
-          ],
+          items: [{ path: "/datasource", label: t.navigationDatasource }],
         },
       ];
     }
@@ -825,7 +842,9 @@ export function App() {
     for (const group of middleGroups) {
       for (const item of group.items) {
         if (
-          pathMatches(path, item.path) ||
+          (item.path === "/model"
+            ? path === "/model"
+            : pathMatches(path, item.path)) ||
           item.exactPaths?.includes(path) ||
           item.matchPaths?.some((match) => pathMatches(path, match))
         ) {
