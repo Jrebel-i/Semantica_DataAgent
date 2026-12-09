@@ -35,6 +35,7 @@ PNG = bytes.fromhex(
     "890000000d4944415478da63fccfc0f01f0004050001027d4c6b0000000049"
     "454e44ae426082"
 )
+PERSONAL_LLM_KEY = "sk-test-personal-llm-key"
 
 
 def _records(name: str) -> list[dict]:
@@ -2023,6 +2024,11 @@ def client(initialized_agent_db):
     from semantica_dataagent.app import app
 
     with TestClient(app) as test_client:
+        test_client.put(
+            "/api/v1/me/llm-key",
+            headers={"Authorization": f"Bearer {initialized_agent_db}"},
+            json={"api_key": PERSONAL_LLM_KEY},
+        )
         yield test_client, initialized_agent_db
 
 
@@ -2196,7 +2202,7 @@ def test_ask_rejects_unknown_or_unavailable_agent_without_creating_history(
     assert c.get("/api/v1/conversations", headers=headers).json() == []
 
 
-def test_ask_decrypts_provider_key_for_the_runner(client, monkeypatch):
+def test_ask_uses_personal_llm_key_for_the_runner(client, monkeypatch):
     c, admin_token = client
     from semantica_dataagent import agent_runner
 
@@ -2225,7 +2231,8 @@ def test_ask_decrypts_provider_key_for_the_runner(client, monkeypatch):
         },
     ) as response:
         text = "".join(response.iter_text())
-    assert runner.requests[0].provider.api_key == secret
+    assert runner.requests[0].provider.api_key == PERSONAL_LLM_KEY
+    assert runner.requests[0].provider.api_key != secret
     assert secret not in text
 
 
@@ -2976,9 +2983,9 @@ def test_conversation_switches_provider_with_new_credentials(client, monkeypatch
     )
     assert status == 200, body
     assert runner.requests[0].provider.id == first["id"]
-    assert runner.requests[0].provider.api_key == "secret-provider-a"
+    assert runner.requests[0].provider.api_key == PERSONAL_LLM_KEY
     assert runner.requests[1].provider.id == second["id"]
-    assert runner.requests[1].provider.api_key == "secret-provider-b"
+    assert runner.requests[1].provider.api_key == PERSONAL_LLM_KEY
     assert runner.requests[1].provider.base_url == "http://127.0.0.1:9002"
     assert "secret-provider-a" not in body
     assert "secret-provider-b" not in body
