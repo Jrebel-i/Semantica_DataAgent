@@ -89,6 +89,70 @@ class FakeGraph:
                     if row["generation"] == parameters["generation"]
                 ],
             }
+        if "RETURN labels(n) AS labels, properties(n) AS node, degree" in query:
+            by_ref = {node["props"]["ref"]: node for node in nodes}
+            degrees = defaultdict(int)
+            for row in self.relationships:
+                if row["type"] not in {
+                    "MAPS_TO",
+                    "HAS_METRIC",
+                    "DEPENDS_ON",
+                    "RELATES_TO",
+                }:
+                    continue
+                if row["source"] in by_ref and row["target"] in by_ref:
+                    degrees[row["source"]] += 1
+                    if row["target"] != row["source"]:
+                        degrees[row["target"]] += 1
+            node_labels = set(parameters["node_labels"])
+            overview = [
+                node
+                for node in nodes
+                if self._kind(node) in {"table", "concept", "metric"}
+                and node_labels.intersection(node["labels"])
+            ]
+            if "ORDER BY degree DESC, n.ref ASC" in query:
+                overview.sort(
+                    key=lambda node: (
+                        -degrees[node["props"]["ref"]],
+                        node["props"]["ref"],
+                    )
+                )
+            else:
+                overview.sort(key=lambda node: node["props"]["ref"])
+            return {
+                "success": True,
+                "records": [
+                    {
+                        "labels": node["labels"],
+                        "node": node["props"],
+                        "degree": degrees[node["props"]["ref"]],
+                    }
+                    for node in overview[: parameters["limit"]]
+                ],
+            }
+        if "WHERE n.ref IN $refs RETURN properties(n) AS node" in query:
+            return {
+                "success": True,
+                "records": [
+                    {"node": node["props"]}
+                    for node in nodes
+                    if self._kind(node) == "table"
+                    and node["props"]["ref"] in parameters["refs"]
+                ],
+            }
+        if (
+            "MATCH (n:SDATable {generation:$generation})" in query
+            and "RETURN properties(n) AS node" in query
+        ):
+            return {
+                "success": True,
+                "records": [
+                    {"node": node["props"]}
+                    for node in nodes
+                    if self._kind(node) == "table"
+                ],
+            }
         if "RETURN labels(n) AS labels, properties(n) AS node" in query:
             return {
                 "success": True,
@@ -216,12 +280,12 @@ def graph_client(client, monkeypatch):
 
 def _default_nodes():
     return [
-        _view("table:shop.customers", "table", "customers"),
-        _view("table:shop.orders", "table", "orders"),
-        _view("table:shop.products", "table", "products"),
-        _view("concept:customer_name", "concept", "客户名"),
         _view("concept:sales", "concept", "销售"),
         _view("metric:gmv", "metric", "GMV"),
+        _view("table:shop.orders", "table", "orders"),
+        _view("concept:customer_name", "concept", "客户名"),
+        _view("table:shop.customers", "table", "customers"),
+        _view("table:shop.products", "table", "products"),
     ]
 
 
@@ -294,6 +358,34 @@ def test_rejects_invalid_parameters(client, params):
     )
 
 
+def test_openapi_declares_typed_graph_response(client):
+    from semantica_dataagent.app import app
+
+    document = app.openapi()
+    operation = document["paths"]["/api/v1/ontology-graph"]["get"]
+    assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
+        "$ref": "#/components/schemas/OntologyGraphView"
+    }
+    schemas = document["components"]["schemas"]
+    assert set(schemas["GraphNode"]["properties"]) == {
+        "ref",
+        "kind",
+        "name",
+        "layer",
+        "status",
+    }
+    assert {"kind", "source", "target"} <= set(schemas["GraphEdge"]["properties"])
+    assert set(schemas["OntologyGraphView"]["properties"]) == {
+        "generation",
+        "nodes",
+        "edges",
+        "truncated",
+        "total_nodes",
+        "hidden_edges",
+        "focus_found",
+    }
+
+
 def test_graph_nodes_edges_and_hidden_edges(graph_client):
     c, headers, graph = graph_client
     response = c.get("/api/v1/ontology-graph", headers=headers)
@@ -313,12 +405,12 @@ def test_expand_returns_fields_and_related_edges(graph_client):
     assert response.json() == {
         "generation": CURRENT,
         "nodes": [
-            _view("table:shop.customers", "table", "customers"),
-            _view("table:shop.orders", "table", "orders"),
-            _view("table:shop.products", "table", "products"),
-            _view("concept:customer_name", "concept", "客户名"),
             _view("concept:sales", "concept", "销售"),
             _view("metric:gmv", "metric", "GMV"),
+            _view("table:shop.orders", "table", "orders"),
+            _view("concept:customer_name", "concept", "客户名"),
+            _view("table:shop.customers", "table", "customers"),
+            _view("table:shop.products", "table", "products"),
             _view("field:shop.orders.customer_id", "field", "customer_id"),
             _view("field:shop.orders.id", "field", "id"),
         ],
@@ -377,12 +469,12 @@ def test_expanding_field_target_restores_maps_to_edge(graph_client):
     assert response.json() == {
         "generation": CURRENT,
         "nodes": [
-            _view("table:shop.customers", "table", "customers"),
-            _view("table:shop.orders", "table", "orders"),
-            _view("table:shop.products", "table", "products"),
-            _view("concept:customer_name", "concept", "客户名"),
             _view("concept:sales", "concept", "销售"),
             _view("metric:gmv", "metric", "GMV"),
+            _view("table:shop.orders", "table", "orders"),
+            _view("concept:customer_name", "concept", "客户名"),
+            _view("table:shop.customers", "table", "customers"),
+            _view("table:shop.products", "table", "products"),
             _view("field:shop.customers.id", "field", "id"),
             _view("field:shop.customers.name", "field", "name"),
         ],
@@ -481,8 +573,8 @@ def test_kinds_filters_nodes_and_hides_cross_kind_edges(graph_client):
     assert response.json() == {
         "generation": CURRENT,
         "nodes": [
-            _view("table:shop.customers", "table", "customers"),
             _view("table:shop.orders", "table", "orders"),
+            _view("table:shop.customers", "table", "customers"),
             _view("table:shop.products", "table", "products"),
         ],
         "edges": [_join_edge()],
@@ -530,6 +622,30 @@ def test_limit_truncates_nodes_and_reports_full_total(client, monkeypatch):
         "hidden_edges": 0,
         "focus_found": True,
     }
+
+
+def test_overview_limit_takes_highest_degree_tables(client, monkeypatch):
+    c, headers = client
+    nodes = [
+        _node(f"table:rank.{name}", "table", name, database="rank")
+        for name in ("a", "b", "c")
+    ]
+    nodes.append(_node("field:rank.helper", "field", "helper", database="rank"))
+    relationships = [
+        _relationship("table:rank.c", "table:rank.b", "RELATES_TO"),
+        _relationship("table:rank.c", "field:rank.helper", "RELATES_TO"),
+    ]
+    _install_graph(monkeypatch, FakeGraph(nodes, relationships))
+    response = c.get("/api/v1/ontology-graph", params={"limit": 2}, headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [node["ref"] for node in body["nodes"]] == [
+        "table:rank.c",
+        "table:rank.b",
+    ]
+    assert body["total_nodes"] == 4
+    assert body["truncated"] is True
+    assert body["hidden_edges"] == 1
 
 
 def test_single_table_field_expansion_caps_at_300(client, monkeypatch):

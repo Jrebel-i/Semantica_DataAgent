@@ -5725,6 +5725,30 @@ export interface components {
             /** Source Head */
             source_head: string | null;
         };
+        /** GraphEdge */
+        GraphEdge: {
+            /** Kind */
+            kind: string;
+            /** Source */
+            source: string;
+            /** Target */
+            target: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** GraphNode */
+        GraphNode: {
+            /** Kind */
+            kind: string;
+            /** Layer */
+            layer: string;
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
+            /** Status */
+            status: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -6127,6 +6151,23 @@ export interface components {
             status: "unsettled" | "expressed" | "adjudicated";
             /** Unit Ref */
             unit_ref: string | null;
+        };
+        /** OntologyGraphView */
+        OntologyGraphView: {
+            /** Edges */
+            edges: components["schemas"]["GraphEdge"][];
+            /** Focus Found */
+            focus_found: boolean;
+            /** Generation */
+            generation: string;
+            /** Hidden Edges */
+            hidden_edges: number;
+            /** Nodes */
+            nodes: components["schemas"]["GraphNode"][];
+            /** Total Nodes */
+            total_nodes: number;
+            /** Truncated */
+            truncated: boolean;
         };
         /** PendingItem */
         PendingItem: {
@@ -11966,7 +12007,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": unknown;
+                    "application/json": components["schemas"]["OntologyGraphView"];
                 };
             };
             /** @description Validation Error */

@@ -1,10 +1,11 @@
 """Read the active generation's ontology graph.
 
 ``total_nodes`` counts every table, field, concept and metric in the active
-generation before kind, focus or limit filtering. ``hidden_edges`` counts
-edges with exactly one endpoint in the returned node set. ``truncated`` is
-true when the filtered node set exceeds ``limit``, an expanded table exceeds
-the 300-field cap, or any edge is hidden.
+generation before kind, focus or limit filtering. The overview orders default
+nodes by their relationship degree, then ref. ``hidden_edges`` counts edges
+with exactly one endpoint in the returned node set. ``truncated`` is true when
+the filtered default node set exceeds ``limit``, an expanded table exceeds the
+300-field cap, or any edge is hidden.
 """
 
 from collections import defaultdict, deque
@@ -12,6 +13,7 @@ from typing import Annotated
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel, ConfigDict
 
 from . import knowledge, project_context
 from .auth import current_user
@@ -20,9 +22,41 @@ from .project_context import ProjectContext
 
 router = APIRouter()
 
+
+class GraphNode(BaseModel):
+    ref: str
+    kind: str
+    name: str
+    layer: str
+    status: str
+
+
+class GraphEdge(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    kind: str
+    source: str
+    target: str
+
+
+class OntologyGraphView(BaseModel):
+    generation: str
+    nodes: list[GraphNode]
+    edges: list[GraphEdge]
+    truncated: bool
+    total_nodes: int
+    hidden_edges: int
+    focus_found: bool
+
+
 NODE_KINDS = ("table", "concept", "metric", "field")
 DEFAULT_KINDS = frozenset(("table", "concept", "metric"))
 FIELD_LIMIT = 300
+_KIND_LABELS = {
+    "table": "SDATable",
+    "concept": "SDAConcept",
+    "metric": "SDAMetricDefinition",
+}
 _KIND_ORDER = {kind: index for index, kind in enumerate(NODE_KINDS)}
 _EDGE_ORDER = {
     "has_field": 0,
@@ -133,6 +167,69 @@ def _load_base_nodes(graph, params: dict) -> tuple[dict[str, dict], dict[str, di
     return nodes, props_by_ref
 
 
+def _load_overview_nodes(
+    graph, params: dict, kinds: frozenset[str], limit: int
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    labels = sorted(_KIND_LABELS[kind] for kind in kinds if kind in _KIND_LABELS)
+    if not labels:
+        return {}, {}
+    rows = knowledge.execute(
+        graph,
+        "CALL () { "
+        "MATCH (n:SDATable {generation:$generation}) RETURN n "
+        "UNION ALL MATCH (n:SDAConcept {generation:$generation}) RETURN n "
+        "UNION ALL MATCH (n:SDAMetricDefinition {generation:$generation}) RETURN n "
+        "} "
+        "OPTIONAL MATCH (n)-[r:MAPS_TO|HAS_METRIC|DEPENDS_ON|RELATES_TO]-"
+        "(m:SDAEntity {generation:$generation}) "
+        "WITH n, count(r) AS degree "
+        "WHERE any(label IN labels(n) WHERE label IN $node_labels) "
+        "RETURN labels(n) AS labels, properties(n) AS node, degree "
+        "ORDER BY degree DESC, n.ref ASC LIMIT $limit",
+        {**params, "node_labels": labels, "limit": limit},
+    )
+    nodes = {}
+    props_by_ref = {}
+    for row in rows:
+        props = row["node"]
+        kind = _node_kind(row["labels"])
+        if kind is None:
+            continue
+        nodes[props["ref"]] = _node_view(props, kind)
+        props_by_ref[props["ref"]] = props
+    return nodes, props_by_ref
+
+
+def _load_table_props(
+    graph, params: dict, refs: frozenset[str] | None = None
+) -> dict[str, dict]:
+    query = "MATCH (n:SDATable {generation:$generation}) "
+    parameters = params
+    if refs is not None:
+        if not refs:
+            return {}
+        query += "WHERE n.ref IN $refs "
+        parameters = {**params, "refs": sorted(refs)}
+    rows = knowledge.execute(
+        graph,
+        query + "RETURN properties(n) AS node",
+        parameters,
+    )
+    return {row["node"]["ref"]: row["node"] for row in rows}
+
+
+def _load_lineage_rows(graph, params: dict) -> list[dict]:
+    return knowledge.execute(
+        graph,
+        "MATCH (a:SDAEntity:SDALineageTable {generation:$generation})"
+        "-[r:DEPENDS_ON]->"
+        "(b:SDAEntity:SDALineageTable {generation:$generation}) "
+        "RETURN a.name AS source_name, b.name AS target_name, "
+        "properties(r) AS properties",
+        params,
+    )
+
+
 def _load_expanded_fields(
     graph,
     params: dict,
@@ -207,6 +304,7 @@ def _load_edges(
     params: dict,
     table_props: dict[str, dict],
     field_props: dict[str, dict],
+    lineage_rows: list[dict] | None = None,
 ) -> list[dict]:
     edges = {}
     rows = knowledge.execute(
@@ -230,15 +328,8 @@ def _load_edges(
                 row.get("properties") or {},
             )
 
-    lineage_rows = knowledge.execute(
-        graph,
-        "MATCH (a:SDAEntity:SDALineageTable {generation:$generation})"
-        "-[r:DEPENDS_ON]->"
-        "(b:SDAEntity:SDALineageTable {generation:$generation}) "
-        "RETURN a.name AS source_name, b.name AS target_name, "
-        "properties(r) AS properties",
-        params,
-    )
+    if lineage_rows is None:
+        lineage_rows = _load_lineage_rows(graph, params)
     name_refs = defaultdict(set)
     for ref, props in table_props.items():
         name = (props.get("database") or "") + "." + (props.get("name") or "")
@@ -300,7 +391,7 @@ def _focus_nodes(nodes: dict[str, dict], edges: list[dict], focus: str, depth: i
     return distances
 
 
-@router.get("/api/v1/ontology-graph")
+@router.get("/api/v1/ontology-graph", response_model=OntologyGraphView)
 def ontology_graph(
     _: Annotated[str, Depends(current_user)],
     scope: Annotated[
@@ -334,43 +425,56 @@ def ontology_graph(
 
     graph = knowledge.read_graph(values)
     params = {"generation": generation}
-    _, total_nodes = _load_node_counts(graph, params)
-    nodes, props_by_ref = _load_base_nodes(graph, params)
-    table_props = {
-        ref: props
-        for ref, props in props_by_ref.items()
-        if nodes[ref]["kind"] == "table"
-    }
-    field_nodes, field_props, field_cap_hit = _load_expanded_fields(
-        graph, params, table_props, expanded_refs
-    )
-    nodes.update(field_nodes)
-    all_edges = _load_edges(graph, params, table_props, field_props)
+    counts, total_nodes = _load_node_counts(graph, params)
+    if focus is None:
+        default_kinds = requested_kinds & DEFAULT_KINDS
+        node_truncated = sum(counts.get(kind, 0) for kind in default_kinds) > limit
+        nodes, props_by_ref = _load_overview_nodes(graph, params, default_kinds, limit)
+        table_props = _load_table_props(graph, params, expanded_refs)
+        field_nodes, field_props, field_cap_hit = _load_expanded_fields(
+            graph, params, table_props, expanded_refs
+        )
+        nodes.update(field_nodes)
+        lineage_rows = _load_lineage_rows(graph, params)
+        if lineage_rows:
+            table_props = _load_table_props(graph, params)
+        all_edges = _load_edges(graph, params, table_props, field_props, lineage_rows)
+        ordered_refs = list(nodes)
+    else:
+        nodes, props_by_ref = _load_base_nodes(graph, params)
+        table_props = {
+            ref: props
+            for ref, props in props_by_ref.items()
+            if nodes[ref]["kind"] == "table"
+        }
+        field_nodes, field_props, field_cap_hit = _load_expanded_fields(
+            graph, params, table_props, expanded_refs
+        )
+        nodes.update(field_nodes)
+        all_edges = _load_edges(graph, params, table_props, field_props)
 
-    if focus is not None and focus not in nodes:
-        result.update(total_nodes=total_nodes, focus_found=False)
-        return result
+        if focus not in nodes:
+            result.update(total_nodes=total_nodes, focus_found=False)
+            return result
 
-    distances = None
-    selected = set(nodes)
-    if focus is not None:
         distances = _focus_nodes(nodes, all_edges, focus, depth)
-        selected &= distances.keys()
+        base_selected = {
+            ref for ref in distances if nodes[ref]["kind"] in requested_kinds
+        }
+        candidates = sorted(
+            base_selected,
+            key=lambda ref: (
+                distances[ref],
+                _KIND_ORDER[nodes[ref]["kind"]],
+                ref,
+            ),
+        )
+        node_truncated = len(candidates) > limit
+        ordered_refs = candidates[:limit]
+        ordered_refs.extend(ref for ref in field_nodes if ref in distances)
         result["focus_found"] = True
-    selected = {
-        ref
-        for ref in selected
-        if nodes[ref]["kind"] in requested_kinds or ref in field_nodes
-    }
 
-    def sort_key(ref: str):
-        distance = distances[ref] if distances is not None else 0
-        node = nodes[ref]
-        return (distance, _KIND_ORDER[node["kind"]], ref)
-
-    candidates = sorted(selected, key=sort_key)
-    node_truncated = len(candidates) > limit
-    selected = set(candidates[:limit])
+    selected = set(ordered_refs)
     returned_edges = [
         edge
         for edge in all_edges
@@ -382,7 +486,7 @@ def ontology_graph(
         if (edge["source"] in selected) != (edge["target"] in selected)
     )
     result.update(
-        nodes=[nodes[ref] for ref in sorted(selected, key=sort_key)],
+        nodes=[nodes[ref] for ref in ordered_refs],
         edges=returned_edges,
         truncated=node_truncated or field_cap_hit or hidden_edges > 0,
         total_nodes=total_nodes,
