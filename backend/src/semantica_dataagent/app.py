@@ -1444,12 +1444,14 @@ _DEFAULT_SEARCH_KNOWLEDGE = _search_knowledge
 from .task_api import get_lineage as _get_lineage
 from .task_api import read_task_sql as _read_task_sql
 from .task_api import router as task_router
+from .ontology_graph import router as ontology_graph_router
 
 app.include_router(query_router)
 app.include_router(personal_settings_router)
 app.include_router(table_router)
 app.include_router(concept_router)
 app.include_router(task_router)
+app.include_router(ontology_graph_router)
 
 from .document_api import list_categories as _list_categories
 from .document_api import read_category_index as _read_category_index
