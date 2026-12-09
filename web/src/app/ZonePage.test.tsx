@@ -719,3 +719,119 @@ test.each([
     ).toEqual([historical ? revision : null]);
   },
 );
+
+test("documents upload entry is available to editors", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) => ({
+      ok: true,
+      json: async () =>
+        url === "/api/v1/projects"
+          ? [{ ...project("warehouse"), permissions: ["knowledge.edit"] }]
+          : [],
+    })),
+  );
+  renderZone("documents", "token");
+  expect(await screen.findByRole("button", { name: "上传文档" })).toBeTruthy();
+});
+
+test("documents upload respects permissions and disables document projects", async () => {
+  const rows = [{ ...project("document"), permissions: ["knowledge.edit"] }];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string) =>
+      Response.json(url === "/api/v1/projects" ? rows : []),
+    ),
+  );
+  const view = renderZone("documents", "token");
+  const button = (await screen.findByRole("button", {
+    name: "上传文档",
+  })) as HTMLButtonElement;
+  expect(button.disabled).toBe(true);
+  expect(button.parentElement?.title).toBe(
+    messages.zoneDocumentProjectUnavailable,
+  );
+  view.unmount();
+  rows[0].permissions = [];
+  renderZone("documents", "token");
+  await screen.findByText("没有匹配的对象。");
+  expect(screen.queryByRole("button", { name: "上传文档" })).toBeNull();
+});
+
+test.each([false, true])(
+  "documents upload defaults to category and handles conflict=%s",
+  async (conflict) => {
+    let uploads = 0;
+    let categoryLoads = 0;
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([
+            { ...project("warehouse"), permissions: ["knowledge.edit"] },
+          ]);
+        if (url.pathname === "/api/v1/categories") {
+          categoryLoads++;
+          return Response.json([
+            {
+              ref: "category:policy",
+              name: "策略",
+              description: "",
+              documents: uploads
+                ? [{ ref: "document:policy/new.md", path: "new.md" }]
+                : [],
+            },
+          ]);
+        }
+        if (url.pathname.endsWith("/upload/preview")) {
+          bodies.push(JSON.parse(String(init?.body)));
+          return Response.json({
+            category: "policy",
+            target: "knowledge/policy",
+            added: ["new.md"],
+            overwritten: [],
+            unchanged: [],
+            deleted: [],
+            counts: { added: 1, overwritten: 0, unchanged: 0, deleted: 0 },
+            truncated: false,
+          });
+        }
+        if (url.pathname.endsWith("/upload")) {
+          if (conflict)
+            return Response.json({ detail: "文件发生冲突" }, { status: 409 });
+          uploads++;
+          return Response.json({ commit: "abc", skipped_generated: [] });
+        }
+        return Response.json([]);
+      }),
+    );
+    renderZone("documents", "token");
+    fireEvent.click(await screen.findByRole("option", { name: /策略/ }));
+    fireEvent.click(await screen.findByRole("button", { name: "上传文档" }));
+    await waitFor(() =>
+      expect(
+        (screen.getByLabelText(messages.sourceCategory) as HTMLSelectElement)
+          .value,
+      ).toBe("policy"),
+    );
+    fireEvent.change(screen.getByLabelText(messages.sourceFiles), {
+      target: { files: [new File(["内容"], "new.md")] },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: messages.sourcePreview }),
+    );
+    await screen.findByText("新增 1 个");
+    expect(bodies[0].category).toBe("policy");
+    const before = categoryLoads;
+    fireEvent.click(
+      screen.getByRole("button", { name: messages.sourceConfirm }),
+    );
+    if (conflict) expect(await screen.findByText("文件发生冲突")).toBeTruthy();
+    else {
+      expect(await screen.findByText("new.md")).toBeTruthy();
+      expect(categoryLoads).toBeGreaterThan(before);
+    }
+  },
+);

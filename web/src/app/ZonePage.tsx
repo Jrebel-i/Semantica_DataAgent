@@ -1,6 +1,14 @@
+import { UploadDialog } from "../source/UploadDialog";
 import { EffectivePage } from "./EffectivePage";
 import { ModelObjectDetail } from "./ModelObjectDetail";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { Alert, Button, Input, Tag } from "antd";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
 import {
@@ -188,6 +196,30 @@ export function ZonePage({
   const { projects, loaded } = useProjects(token);
   const projectRow = projects.find((row) => row.id === project);
   const documentProject = projectRow?.type === "document";
+  const [identity, setIdentity] = useState<{
+    permissions?: string[];
+    role?: string;
+  } | null>(null);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  useEffect(() => {
+    if (zone !== "documents") return;
+    let active = true;
+    setIdentity(null);
+    void fetch("/api/v1/me", { headers: { Authorization: `Bearer ${token}` } })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((value) => {
+        if (active) setIdentity(value);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [token, zone]);
+  const canEditKnowledge = Array.isArray(projectRow?.permissions)
+    ? projectRow.permissions.includes("knowledge.edit")
+    : identity?.permissions
+      ? identity.permissions.includes("knowledge.edit")
+      : identity?.role === "admin" || projectRow?.my_role === "admin";
   const section = zone === "model" ? modelSection : null;
   const showsTables =
     zone === "datasource"
@@ -208,8 +240,13 @@ export function ZonePage({
   const selectedTable =
     selection?.kind === "table" ? (selection.table ?? null) : null;
   const conceptRef = selection?.kind === "concept" ? selection.ref : null;
+  const [categories, setCategories] = useState<Category[]>([]);
   const selectedCategory =
-    selection?.kind === "category" ? (selection.category ?? null) : null;
+    selection?.kind === "category"
+      ? (categories.find((item) => item.ref === selection.ref) ??
+        selection.category ??
+        null)
+      : null;
   const document =
     selection?.kind === "document" ? (selection.document ?? null) : null;
   const [onlyMapped, setOnlyMapped] = useState(true);
@@ -221,7 +258,6 @@ export function ZonePage({
   const [tableDetail, setTableDetail] = useState<TableDetail | null>(null);
   const [tableDetailLoading, setTableDetailLoading] = useState(false);
   const [tableDetailError, setTableDetailError] = useState(false);
-  const [categories, setCategories] = useState<Category[]>([]);
   const [categoriesLoading, setCategoriesLoading] = useState(true);
   const [categoriesFailed, setCategoriesFailed] = useState(false);
   const [categoriesForbidden, setCategoriesForbidden] = useState(false);
@@ -256,6 +292,7 @@ export function ZonePage({
     documentRequest.current += 1;
     tableRequest.current += 1;
     setSearch("");
+    setUploadOpen(false);
     setSelection(null);
     setTableView("list");
     setTableDetail(null);
@@ -1263,6 +1300,42 @@ export function ZonePage({
 
           {zone === "documents" && (
             <>
+              {canEditKnowledge && (
+                <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                  <span
+                    title={
+                      documentProject
+                        ? t.zoneDocumentProjectUnavailable
+                        : undefined
+                    }
+                  >
+                    <Button
+                      disabled={documentProject}
+                      onClick={() => setUploadOpen(true)}
+                    >
+                      上传文档
+                    </Button>
+                  </span>
+                </div>
+              )}
+              {uploadOpen && (
+                <UploadDialog
+                  projectId={project}
+                  token={token}
+                  messages={t}
+                  useCategoryRefs
+                  defaultCategory={
+                    selectedCategory
+                      ? categoryKey(selectedCategory)
+                      : (document?.category ?? "")
+                  }
+                  onCancel={() => setUploadOpen(false)}
+                  onSuccess={() => {
+                    setUploadOpen(false);
+                    setCategoriesRetry((value) => value + 1);
+                  }}
+                />
+              )}
               {categoriesFailed && listState("first-error")}
               {categoriesForbidden && listState("forbidden")}
               {categoriesLoading && listState("loading")}
@@ -1316,7 +1389,10 @@ export function ZonePage({
                         className="zone-document-link"
                         onClick={() => {
                           const parsed = parseRef(row.ref);
-                          void openDocument(parsed?.id ?? row.path, parsed?.rev);
+                          void openDocument(
+                            parsed?.id ?? row.path,
+                            parsed?.rev,
+                          );
                         }}
                       >
                         {row.path}
