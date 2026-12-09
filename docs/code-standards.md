@@ -208,6 +208,8 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_graph_query_generation_guard.py::test_every_cypher_branch_is_generation_scoped` | #797 已清结（#804）：守护展开 `_read_admission_graph` 拼接查询逐分支审计代约束（6 条），识别批处理字符串判断并审计 `document_stage.py` 实际 chunk 写入的显式代绑定；7 种移除代约束变异均变红 | #797 |
 (守护: 审计准入拼接查询与 chunk 写入的代约束 (#804))
 | `web/src/App.test.tsx::401 returns to login` | `getByRole("button", {name:/登\s*录/})` 找不到登录按钮（`App.test.tsx:153`）；干净基线 `5fc4286` 独立 worktree 复跑 `1 failed`，确认存量 | #812 |
+| `backend/tests/test_evidence.py::test_detail_preserves_missing_concept_and_metric_evidence` | `AttributeError: 'str' object has no attribute 'credential_type'`；`34dba98` 逐文件复跑确认存量，疑测试替身过时 | #734 |
+| `backend/tests/test_plan_gate.py::test_answer_warns_only_for_stale_retrieval_citations`（3 个参数组合） | 用例需要个人大模型 SK；`34dba98` 逐文件复跑确认存量 | #743 |
 
 ## 从 LESSONS 升级的规则
 
