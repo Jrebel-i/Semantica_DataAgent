@@ -158,6 +158,21 @@ def _rest_read(client, headers, ref, section_ref=None, token=None):
     )
 
 
+@pytest.mark.parametrize("category", ["sales", "finance"])
+def test_structured_rest_read_without_evidence_returns_403(documents, monkeypatch, category):
+    client, headers, _ = documents
+    monkeypatch.setattr(
+        project_context.ProjectContext, "retrieval_mode", property(lambda _: "structured")
+    )
+    monkeypatch.setattr(
+        project_context.ProjectContext,
+        "active_structured_categories",
+        property(lambda _: frozenset({"sales"})),
+    )
+    response = _rest_read(client, headers, doc_ref(category, "source.md"))
+    assert response.status_code == 403, response.text
+
+
 def _v1_token(subject, generation, ref, section_ref):
     expires = int(time.time()) + 300
     key = hmac.digest(

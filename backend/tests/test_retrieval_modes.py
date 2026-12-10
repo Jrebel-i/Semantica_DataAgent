@@ -323,6 +323,37 @@ def _run_search(monkeypatch, mode, scope):
     return captured, knowledge.search("orders", scope, 5)
 
 
+def test_structured_mcp_docs_cursor_cannot_bypass_scope_gate(monkeypatch):
+    import hashlib
+    import json
+
+    from semantica_dataagent import app, mcp_contract
+    from test_mcp_contract import call_registered
+
+    _run_search(monkeypatch, "structured", "all")
+    args = {"query": "orders", "scope": "docs", "top_k": 5}
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            ["search_knowledge", args], sort_keys=True, ensure_ascii=False
+        ).encode()
+    ).hexdigest()
+    cursor = mcp_contract._encode_warehouse_docs_cursor(
+        project_id="default",
+        fingerprint=fingerprint,
+        offset=1,
+        mode="items",
+        generation="test",
+        policy_fingerprint="policy",
+        rerank_status="off",
+        payload_sha256="0" * 64,
+    )
+    server = app.create_mcp()
+    for request in (args, {**args, "cursor": cursor}):
+        result = call_registered(server, "search_knowledge", request)
+        assert result.isError
+        assert result.structuredContent["code"] == "retrieval_mode_forbidden"
+
+
 @pytest.mark.parametrize(
     ("mode", "allowed", "forbidden"),
     [

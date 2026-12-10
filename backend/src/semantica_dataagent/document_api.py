@@ -217,7 +217,7 @@ def read_document(
     ):
         raise project_context.RetrievalForbidden("A signed section is required")
     rollout = sorted(project.active_structured_categories) if structured else []
-    if structured and not allowed_evidence and not rollout:
+    if structured and not allowed_evidence:
         raise project_context.RetrievalForbidden("A signed section is required")
     if rev is not None:
         historical = _read_requested_revision(
