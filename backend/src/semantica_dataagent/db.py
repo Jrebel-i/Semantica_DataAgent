@@ -766,6 +766,7 @@ class MetadataOverride(Base):
     comment: Mapped[str]
 
 
+# 命名历史遗留，实际语义是「个人 AI Gov Dev Key」（配合 Gov 网关 X-Agent-Key）。
 class PersonalDtbToken(Base):
     __tablename__ = "personal_dtb_tokens"
     owner_id: Mapped[str] = mapped_column(primary_key=True)

@@ -1,4 +1,4 @@
-"""Tests for controlled AST SQL builder, personal DTB token execution, and QueryAudit (#303)."""
+"""Tests for controlled AST SQL builder, personal AI Gov Dev Key execution, and QueryAudit (#303)."""
 
 from __future__ import annotations
 
@@ -284,7 +284,7 @@ def test_execute_missing_token_returns_400_and_unconfigured_executor_returns_503
     owner_id, _ = db_env
     sql = "SELECT 1 AS x FROM shop.orders LIMIT 10"
 
-    # Missing personal DTB token -> 400
+    # Missing personal AI Gov Dev Key -> 400
     with pytest.raises(discovery_executor.DiscoveryTokenMissingError) as exc_400:
         asyncio.run(
             discovery_executor.execute_readonly_dtb_query(

@@ -625,7 +625,7 @@ test("status bar is rendered for admins", async () => {
   await screen.findByRole("button", { name: "用户菜单" });
   expect(container.querySelector(".status-bar")).not.toBeNull();
   expect(screen.getByText(/当前代/)).toBeTruthy();
-  expect(screen.getByText(/DTB token/)).toBeTruthy();
+  expect(screen.getByText(/AI Gov Dev Key/)).toBeTruthy();
 });
 
 test("status bar is hidden for regular users", async () => {
@@ -642,7 +642,7 @@ test("status bar is hidden for regular users", async () => {
   await screen.findByRole("button", { name: "用户菜单" });
   expect(container.querySelector(".status-bar")).toBeNull();
   expect(screen.queryByText(/当前代/)).toBeNull();
-  expect(screen.queryByText(/DTB token/)).toBeNull();
+  expect(screen.queryByText(/AI Gov Dev Key/)).toBeNull();
 });
 
 test("admin opens the projects page from the management menu", async () => {

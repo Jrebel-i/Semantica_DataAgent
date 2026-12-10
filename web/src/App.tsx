@@ -1152,7 +1152,7 @@ export function App() {
                       }`}
                     />
                     <span>
-                      DTB token:{" "}
+                      {t.dtbToken}:{" "}
                       {dtbConfigured === null
                         ? "—"
                         : dtbConfigured

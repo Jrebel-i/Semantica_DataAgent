@@ -85,7 +85,7 @@ def check_sample_table_data(ctx):
             f"unexpected missing-token code: {missing.structuredContent}",
         )
         ctx.require(
-            "DTB token" in missing.structuredContent["message"],
+            "AI Gov Dev Key" in missing.structuredContent["message"],
             "missing-token error is not explicit",
         )
 

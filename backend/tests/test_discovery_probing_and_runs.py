@@ -1495,7 +1495,7 @@ def test_rest_guard_status_codes_and_spoofing_rejection(env, monkeypatch):
         discovery_runner, "execute_discovery_run", lambda run_id, **kwargs: None
     )
 
-    # 1. Missing personal DTB token -> 400
+    # 1. Missing personal AI Gov Dev Key -> 400
     r400 = client.post(
         "/api/v1/discovery/runs",
         headers=_headers(admin_token),
@@ -2706,7 +2706,7 @@ def test_project_path_discovery_runs_guards_and_trigger_validation(env, monkeypa
             )
         )
 
-    # Missing personal DTB token -> 400
+    # Missing personal AI Gov Dev Key -> 400
     assert (
         client.post(
             "/api/v1/projects/default/discovery/runs",
