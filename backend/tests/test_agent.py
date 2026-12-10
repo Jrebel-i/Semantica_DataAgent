@@ -1912,7 +1912,7 @@ def test_codex_runner_omits_effort_when_not_given(tmp_path: Path):
 
 
 @pytest.mark.parametrize("project_type", ["warehouse", "document"])
-@pytest.mark.parametrize("mode", ["hybrid", "docs", "structured"])
+@pytest.mark.parametrize("mode", ["hybrid", "rag", "structured"])
 def test_online_runners_receive_the_project_retrieval_skill(
     tmp_path, project_type, mode
 ):

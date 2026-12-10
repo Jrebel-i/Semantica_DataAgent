@@ -92,9 +92,9 @@ def test_structured_docs_rejection_never_calls_rerank(
     [
         ("hybrid", None, None, "hybrid"),
         ("hybrid", "structured", "in", "hybrid"),
-        ("hybrid", "docs", "out", "hybrid"),
-        ("docs", "structured", None, "docs"),
-        ("structured", "docs", "in", "structured"),
+        ("hybrid", "rag", "out", "hybrid"),
+        ("rag", "structured", None, "rag"),
+        ("structured", "rag", "in", "structured"),
         ("structured", "hybrid", "out", "hybrid"),
         ("structured", None, None, "structured"),
     ],
@@ -256,17 +256,29 @@ def test_chunk_seed_cannot_introduce_table_in_structured(
     values["knowledge_retrieval_mode"] = "structured"
     assert knowledge.search("Paid orders", "tables", 5) == []
     assert knowledge.search("Paid orders", "all", 5) == []
-    values["knowledge_retrieval_mode"] = "docs"
-    for scope in ("tables", "fields", "tasks", "concepts", "metrics", "all"):
-        hits = knowledge.search("Paid orders", scope, 5)
-        assert [hit["ref"] for hit in hits] == [doc["ref"]]
+    values["knowledge_retrieval_mode"] = "rag"
+    assert [hit["ref"] for hit in knowledge.search("Paid orders", "tables", 5)] == [
+        table["ref"]
+    ]
+    assert [hit["ref"] for hit in knowledge.search("Paid orders", "docs", 5)] == [
+        doc["ref"]
+    ]
+    assert [hit["ref"] for hit in knowledge.search("Paid orders", "all", 5)] == [
+        doc["ref"],
+        table["ref"],
+    ]
+    for scope in ("concepts", "metrics"):
+        with pytest.raises(
+            project_context.RetrievalForbidden, match="retrieval_mode_forbidden"
+        ):
+            knowledge.search("Paid orders", scope, 5)
 
 
 @pytest.mark.parametrize("project_type", ["warehouse", "document"])
-def test_skill_discovery_only_in_docs_and_hybrid(project_type):
+def test_skill_discovery_outside_structured(project_type):
     from semantica_dataagent.skill import read_skill
 
-    for mode in ("docs", "hybrid"):
+    for mode in ("rag", "hybrid"):
         assert "list_categories" in read_skill(project_type, mode)
         assert "read_category_index" in read_skill(project_type, mode)
     structured = read_skill(project_type, "structured")
@@ -274,6 +286,125 @@ def test_skill_discovery_only_in_docs_and_hybrid(project_type):
     assert "read_category_index" not in structured
     assert "evidence_token" in structured
     assert "section_ref" in structured
+
+
+def _run_search(monkeypatch, mode, scope):
+    """Drive the real search boundary with empty stores and capture its scopes."""
+    from semantica_dataagent import migration_category_state as lifecycle
+
+    captured = {}
+    monkeypatch.setattr(
+        lifecycle,
+        "read_policy",
+        lambda project, category, requested: lifecycle.ReadDecision(
+            project.generation, mode, False, "admitted", "adopted"
+        ),
+    )
+    monkeypatch.setattr(
+        knowledge,
+        "_project_settings",
+        lambda _: {"knowledge_retrieval_mode": mode, "knowledge_generation": "test"},
+    )
+    monkeypatch.setattr(knowledge, "embed", lambda *_: [[1.0]])
+    monkeypatch.setattr(knowledge, "collection_name", lambda _: "test")
+
+    def execute(_store, _query, params):
+        if "scopes" in params:
+            captured.setdefault("scopes", list(params["scopes"]))
+        return []
+
+    class EmptyVectors:
+        def search(self, **_kwargs):
+            return [[]]
+
+    monkeypatch.setattr(knowledge, "execute", execute)
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: None)
+    monkeypatch.setattr(knowledge, "read_vectors", lambda _: EmptyVectors())
+    return captured, knowledge.search("orders", scope, 5)
+
+
+@pytest.mark.parametrize(
+    ("mode", "allowed", "forbidden"),
+    [
+        ("rag", {"docs", "tables", "fields", "tasks"}, {"concepts", "metrics"}),
+        (
+            "hybrid",
+            {"docs", "tables", "fields", "tasks", "concepts", "metrics"},
+            set(),
+        ),
+        (
+            "structured",
+            {"tables", "fields", "tasks", "concepts", "metrics"},
+            {"docs"},
+        ),
+    ],
+)
+def test_allowed_scopes_match_the_mode_whitelist(mode, allowed, forbidden):
+    assert knowledge.allowed_scopes(mode) == frozenset(allowed)
+    assert knowledge.allowed_scopes(mode).isdisjoint(forbidden)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expanded"),
+    [
+        ("rag", {"tables", "fields", "docs", "tasks"}),
+        ("hybrid", {"tables", "fields", "docs", "tasks", "concepts", "metrics"}),
+        ("structured", {"tables", "fields", "tasks", "concepts", "metrics"}),
+    ],
+)
+def test_all_expands_to_the_mode_whitelist(mode, expanded, monkeypatch):
+    captured, _ = _run_search(monkeypatch, mode, "all")
+    assert set(captured["scopes"]) == expanded
+
+
+@pytest.mark.parametrize(
+    ("mode", "scope"),
+    [
+        ("rag", "docs"),
+        ("rag", "tables"),
+        ("rag", "fields"),
+        ("rag", "tasks"),
+        ("hybrid", "docs"),
+        ("hybrid", "concepts"),
+        ("hybrid", "metrics"),
+        ("structured", "tables"),
+        ("structured", "concepts"),
+        ("structured", "metrics"),
+    ],
+)
+def test_explicit_scope_in_whitelist_is_accepted(mode, scope, monkeypatch):
+    _run_search(monkeypatch, mode, scope)
+    assert set(knowledge.allowed_scopes(mode)) >= {scope}
+
+
+@pytest.mark.parametrize(
+    ("mode", "scope"),
+    [("rag", "concepts"), ("rag", "metrics"), ("structured", "docs")],
+)
+def test_scope_outside_whitelist_reports_mode_and_allowed_list(
+    mode, scope, monkeypatch
+):
+    with pytest.raises(project_context.RetrievalForbidden) as excinfo:
+        _run_search(monkeypatch, mode, scope)
+    message = str(excinfo.value)
+    assert f"'{mode}'" in message
+    for allowed in knowledge.allowed_scopes(mode):
+        assert allowed in message
+
+
+def test_default_retrieval_mode_is_rag():
+    project = project_context.from_values({})
+    assert project.configured_retrieval_mode == "rag"
+    assert project.retrieval_mode == "rag"
+    assert project_context.RETRIEVAL_MODES == ("rag", "hybrid", "structured")
+
+
+@pytest.mark.parametrize("raw", ["docs", "unknown"])
+def test_removed_and_unknown_modes_are_rejected(raw):
+    with pytest.raises(ValueError, match="Invalid knowledge_retrieval_mode"):
+        project_context._parse_retrieval_mode(raw)
+    with pytest.raises(ValueError, match="Invalid knowledge_retrieval_mode"):
+        project_context.validate_retrieval_settings({"knowledge_retrieval_mode": raw})
 
 
 @pytest.mark.parametrize(

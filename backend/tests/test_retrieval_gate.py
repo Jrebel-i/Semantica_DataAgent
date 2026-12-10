@@ -76,7 +76,7 @@ def test_category_admission(
 
 def test_production_cannot_select_experimental_structured():
     project = project_context.from_values({"knowledge_generation": "test"})
-    assert project.resolve_retrieval_mode("structured", "orders") == "hybrid"
+    assert project.resolve_retrieval_mode("structured", "orders") == "rag"
 
 
 def test_coverage_read_failure_denies_admission(monkeypatch, caplog):
@@ -110,8 +110,8 @@ def test_read_only_eval_mode_is_bound_to_its_project():
         assert (
             evaluation.resolve_retrieval_mode("structured", "blocked") == "structured"
         )
-        assert default.resolve_retrieval_mode("structured", "blocked") == "hybrid"
-    assert evaluation.resolve_retrieval_mode("structured", "blocked") == "hybrid"
+        assert default.resolve_retrieval_mode("structured", "blocked") == "rag"
+    assert evaluation.resolve_retrieval_mode("structured", "blocked") == "rag"
 
 
 @pytest.fixture
@@ -134,7 +134,7 @@ def test_version_history_and_manual_restore(settings_client):
     settings = "/api/v1/settings"
     history = "/api/v1/projects/default/retrieval/history"
     initial = {
-        "knowledge_retrieval_mode": "docs",
+        "knowledge_retrieval_mode": "rag",
         "structured_categories": '["orders"]',
         "structured_coverage_threshold": "0.85",
     }
@@ -170,8 +170,8 @@ def test_version_history_and_manual_restore(settings_client):
     assert client.get(f"/api/v1/projects/{other_id}/retrieval/history").json() == []
 
 
-@pytest.mark.parametrize("mode", ["docs", "hybrid", "structured"])
-@pytest.mark.parametrize("production", ["docs", "structured"])
+@pytest.mark.parametrize("mode", ["rag", "hybrid", "structured"])
+@pytest.mark.parametrize("production", ["rag", "structured"])
 def test_generation_bound_sampling_mode_overrides_only_read_only_project(
     mode, production, monkeypatch
 ):
@@ -188,7 +188,7 @@ def test_generation_bound_sampling_mode_overrides_only_read_only_project(
     with bind_mcp_context(
         requester, project_id="sandbox", evaluation_read_only=True, evaluation_mode=mode
     ):
-        assert project.search_mode_before_gate("docs") == mode
+        assert project.search_mode_before_gate("rag") == mode
         assert project.resolve_retrieval_mode("hybrid", "operations") == mode
         assert project.retrieval_mode == mode
         assert other.search_mode_before_gate("structured") == production

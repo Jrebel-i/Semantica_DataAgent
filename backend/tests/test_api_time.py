@@ -553,7 +553,7 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
     changed = c.put(
         "/api/v1/projects/default/retrieval",
         headers=headers,
-        json={"knowledge_retrieval_mode": "docs"},
+        json={"knowledge_retrieval_mode": "rag"},
     )
     assert changed.status_code == 200, changed.text
 

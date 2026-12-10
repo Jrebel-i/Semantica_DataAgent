@@ -101,6 +101,16 @@ class Stores:
 def stores(monkeypatch, register_readable_generation):
     register_readable_generation("g")
     stores = Stores()
+    original_settings = knowledge._project_settings
+    monkeypatch.setattr(
+        knowledge,
+        "_project_settings",
+        lambda project_id=None: {
+            **original_settings(project_id),
+            # These cases exercise the six-scope hybrid recall surface.
+            "knowledge_retrieval_mode": "hybrid",
+        },
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda _: stores)
     monkeypatch.setattr(knowledge, "read_vectors", lambda _: stores)
     monkeypatch.setattr(knowledge, "embedding_embed", lambda *_: [[1.0, 0.0]])
