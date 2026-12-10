@@ -479,7 +479,7 @@ def _batch_candidates(
                 "document_source",
                 {},
                 "rejected",
-                "文档候选缺少有效的 chunk_index",
+                "evidence_not_locatable: 文档候选缺少有效的 chunk_index",
             )
             continue
         chunk = batch[index]
@@ -623,7 +623,7 @@ class _Reconciliation:
                     "document_source",
                     {},
                     "rejected",
-                    "文档候选缺少有效的 chunk_index",
+                    "evidence_not_locatable: 文档候选缺少有效的 chunk_index",
                 )
             bad_index = True
         else:
@@ -692,6 +692,8 @@ class _Reconciliation:
                 source_quote = scrub_document_model_text(source_quote).strip()
                 if source_quote and source_quote in chunk["content"]:
                     details["source_quote"] = source_quote
+            if "source_quote" in item and "source_quote" not in details:
+                raise ValueError("source_quote_not_found: 引文不在原文中")
             if action in {"retain", "conflict", "defer"}:
                 if action == "retain":
                     details["disposition"] = "retain_in_document"
@@ -884,6 +886,8 @@ def _process_batch(
     reconciliation: _Reconciliation,
     incomplete: set[str],
     reference_doc_refs: Sequence[str] = (),
+    repair: Callable | None = None,
+    deferred_items: list | None = None,
 ) -> Iterator[DocumentDraft]:
     drafts: list[_DraftCandidate] = []
     explicit = []
@@ -909,9 +913,79 @@ def _process_batch(
             "noop",
         )
         if (audit_budget if coverage_only else budget).retain(item, ""):
-            yield reconciliation.process(
-                item, batch, existing, concepts, reference_doc_refs
+            action = item.get("action")
+            draft = (
+                None
+                if action in {"defer", "conflict"} and repair
+                else reconciliation.process(
+                    item, batch, existing, concepts, reference_doc_refs
+                )
             )
+            code = action if draft is None else (draft.reason or "").partition(":")[0]
+            if repair and code in {
+                "defer",
+                "conflict",
+                "evidence_not_locatable",
+                "source_quote_not_found",
+            }:
+                index = item.get("chunk_index")
+                chunk = (
+                    batch[index]
+                    if type(index) is int and 0 <= index < len(batch)
+                    else next(
+                        (
+                            part
+                            for part in batch
+                            if part["document_ref"] == item.get("doc_ref")
+                        ),
+                        None,
+                    )
+                )
+                if chunk is None and len(batch) == 1:
+                    chunk = batch[0]
+                reason = {"code": code}
+                try:
+                    fixed = repair(item, chunk, reason)
+                    if (
+                        not isinstance(fixed, dict)
+                        or not isinstance(fixed.get("source_quote"), str)
+                        or not fixed["source_quote"].strip()
+                    ):
+                        fixed = None
+                    if fixed and fixed.get("action") not in {
+                        "defer",
+                        "conflict",
+                        "retain",
+                    }:
+                        draft = reconciliation.process(
+                            fixed, batch, existing, concepts, reference_doc_refs
+                        )
+                    else:
+                        draft = None
+                except Exception:  # noqa: BLE001 -- repair must not block the batch
+                    draft = None
+                if draft is None or draft.decision != "proposed":
+                    failure = (
+                        (draft.reason or "repair_failed").partition(":")[0]
+                        if draft
+                        else "repair_failed"
+                    )
+                    if deferred_items is not None:
+                        deferred_items.append(
+                            {
+                                "reason": {"code": failure},
+                                "trigger": reason,
+                                "item": item,
+                            }
+                        )
+                    if chunk:
+                        incomplete.add(chunk["chunk_ref"])
+                    else:
+                        incomplete.update(part["chunk_ref"] for part in batch)
+                    draft = draft or DocumentDraft(
+                        "override", "document_source", {}, "rejected", failure
+                    )
+            yield draft
         else:
             index = item.get("chunk_index")
             if type(index) is int and 0 <= index < len(batch):
@@ -1238,6 +1312,8 @@ def run_document_source(
         len(chunk["content"]) + len(chunk["section"]) for chunk in clean_chunks
     )
     sent_chars = attempted = completed = 0
+    deferred_count = 0
+    repair_triggers = 0
     reference_skipped = 0
     references_truncated = False
     reference_config = {
@@ -1285,6 +1361,33 @@ def run_document_source(
         reuse_l1_schema_for_run(),
     ):
         for batch in _batches(clean_chunks, max_chars):
+            subject = project_context.mcp_retrieval_subject()
+            tools = {
+                "list_documents": lambda category=None: document_api.list_documents(
+                    category, project_id=project_id
+                ),
+                "search_knowledge": lambda query, subject=subject: (
+                    table_api.search_knowledge_with_meta(
+                        query, "docs", project_id=project_id, subject=subject
+                    ).hits
+                ),
+                "read_document": lambda ref, section_ref=None, subject=subject: (
+                    document_api.read_document(
+                        ref,
+                        project_id=project_id,
+                        section_ref=section_ref,
+                        subject=subject,
+                        include_coexistence=False,
+                        persist_policy=False,
+                    )
+                ),
+                "read_concept": lambda ref, subject=subject: (
+                    concept_api.get_concept_detail(
+                        project, ref, subject=subject
+                    ).model_dump(mode="json")
+                ),
+            }
+
             payload = {
                 "chunks": [chunk["content"] for chunk in batch],
                 "sections": [chunk["section_excerpt"] for chunk in batch],
@@ -1307,32 +1410,6 @@ def run_document_source(
                 ]
                 request = document_reference_recall.implicit_request(batch, static_refs)
                 if request:
-                    subject = project_context.mcp_retrieval_subject()
-                    tools = {
-                        "list_documents": lambda category=None: (
-                            document_api.list_documents(category, project_id=project_id)
-                        ),
-                        "search_knowledge": lambda query, subject=subject: (
-                            table_api.search_knowledge_with_meta(
-                                query, "docs", project_id=project_id, subject=subject
-                            ).hits
-                        ),
-                        "read_document": lambda ref, section_ref=None, subject=subject: (
-                            document_api.read_document(
-                                ref,
-                                project_id=project_id,
-                                section_ref=section_ref,
-                                subject=subject,
-                                include_coexistence=False,
-                                persist_policy=False,
-                            )
-                        ),
-                        "read_concept": lambda ref, subject=subject: (
-                            concept_api.get_concept_detail(
-                                project, ref, subject=subject
-                            ).model_dump(mode="json")
-                        ),
-                    }
                     try:
                         agent_refs = document_reference_agent.run(
                             batch,
@@ -1481,6 +1558,32 @@ def run_document_source(
                 break
             completed += 1
             incomplete: set[str] = set()
+            deferred_items = []
+
+            def repair_item(item, chunk, reason, tools=tools):
+                nonlocal repair_triggers
+                repair_triggers += 1
+                if chunk is None:
+                    return None
+                item = knowledge_synthesizer.scrub_evidence(
+                    item, scrub_document_model_text
+                )
+                return document_reference_agent.repair(
+                    item,
+                    chunk,
+                    reason,
+                    provider,
+                    tools,
+                    max_rounds=project_context.parse_agent_setting(
+                        "doc_source_agent_max_rounds",
+                        project.values.get("doc_source_agent_max_rounds"),
+                    ),
+                    wallclock_seconds=project_context.parse_agent_setting(
+                        "doc_source_agent_wallclock_seconds",
+                        project.values.get("doc_source_agent_wallclock_seconds"),
+                    ),
+                )
+
             batch_drafts = list(
                 _process_batch(
                     output,
@@ -1493,9 +1596,22 @@ def run_document_source(
                     reconciliation=reconciliation,
                     incomplete=incomplete,
                     reference_doc_refs=reference_doc_refs,
+                    repair=repair_item,
+                    deferred_items=deferred_items,
                 )
             )
             result.drafts.extend(batch_drafts)
+            result.errors.extend(
+                "deferred_item: "
+                + json.dumps(
+                    knowledge_synthesizer.scrub_evidence(
+                        entry, scrub_document_model_text
+                    ),
+                    ensure_ascii=False,
+                )
+                for entry in deferred_items
+            )
+            deferred_count += len(deferred_items)
             result.errors.extend(
                 f"{draft.target}: {draft.reason}"
                 for draft in batch_drafts
@@ -1513,6 +1629,8 @@ def run_document_source(
         earlier_concepts.update(concepts - initial_concepts)
     result.llm_used = completed > 0
     result.counts.update(
+        repair_triggers={"count": repair_triggers, "of": repair_triggers},
+        deferred_items={"count": deferred_count, "of": repair_triggers},
         doc_characters_sent={"count": sent_chars, "of": available_chars},
         doc_llm_batches={"count": completed, "of": attempted},
         doc_drafts_discarded={
