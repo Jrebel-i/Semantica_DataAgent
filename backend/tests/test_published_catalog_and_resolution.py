@@ -45,6 +45,22 @@ def _headers(token: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {token}"}
 
 
+def _bind_stub_llm_keys(client: TestClient, *tokens: str) -> None:
+    for token in tokens:
+        response = client.put(
+            "/api/v1/me/llm-key",
+            headers=_headers(token),
+            json={"api_key": "sk-test-personal-llm-key"},
+        )
+        assert response.status_code == 200, response.text
+
+
+@pytest.fixture
+def personal_llm_sk(client):
+    c, _, user_a_token, user_b_token = client
+    _bind_stub_llm_keys(c, user_a_token, user_b_token)
+
+
 class StubRunner:
     effort_levels = ("low", "medium", "high")
     supports_skills = True
@@ -529,7 +545,7 @@ def _sse_events(body: str) -> list[tuple[str, dict]]:
 
 
 def test_conversation_unified_resolution_enforcement_and_history_readability(
-    client, monkeypatch
+    client, personal_llm_sk, monkeypatch
 ):
     from semantica_dataagent import agent_runner, provider_api
 
@@ -769,7 +785,7 @@ def _requester_for(token: str):
 
 
 def test_mcp_ask_dataagent_uses_unified_resolver_and_rejects_invalid(
-    client, monkeypatch
+    client, personal_llm_sk, monkeypatch
 ):
     from semantica_dataagent import agent_runner, provider_api
     from semantica_dataagent.app import create_mcp
@@ -987,6 +1003,7 @@ def test_migrated_pending_verification_blocked_until_catalog_refresh(
 
     with TestClient(app) as c:
         headers = _headers(admin_token)
+        _bind_stub_llm_keys(c, admin_token)
         # Before catalog refresh: pending_verification models are NOT published and cannot be invoked
         cat_before = c.get("/api/v1/assistant-catalog", headers=headers).json()
         assert cat_before["agents"] == []
