@@ -21,6 +21,13 @@ from semantica_dataagent.dtb_ai_gateway import (
 from semantica_dataagent.plugins import PullContext, discover
 
 
+def test_default_gateway_url_uses_corporate_domain():
+    assert (
+        DEFAULT_AI_GOV_DTB_URL
+        == "https://ai-gov.pkfare-inc.com/api/v1/gateway/call/ai-dtb"
+    )
+
+
 def test_discover_registers_standalone_dtb_ai_gateway_plugins():
     found = discover()
     assert ("executor", "dtb") not in found

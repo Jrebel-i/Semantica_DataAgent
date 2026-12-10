@@ -30,7 +30,7 @@ from .plugins import (
     QueryExecutor,
 )
 
-DEFAULT_AI_GOV_DTB_URL = "https://ai-gov.pkfare.io/api/v1/gateway/call/ai-dtb"
+DEFAULT_AI_GOV_DTB_URL = "https://ai-gov.pkfare-inc.com/api/v1/gateway/call/ai-dtb"
 AUTH_BUSINESS_STATUSES = frozenset({"401", "403", "503"})
 
 logger = logging.getLogger(__name__)
