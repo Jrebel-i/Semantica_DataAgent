@@ -15,12 +15,36 @@ import { ZonePage } from "./ZonePage";
 
 vi.mock("./PhysicalHierarchyGraph", () => ({
   PhysicalHierarchyGraph: ({
-    onTableClick,
+    onDatabaseClick,
   }: {
-    onTableClick?: (table: { database: string; name: string }) => void;
+    onDatabaseClick?: (database: {
+      name: string;
+      tables: {
+        name: string;
+        database: string;
+        ref: string;
+        field_count: number;
+        catalog: null;
+      }[];
+    }) => void;
   }) => (
-    <button onClick={() => onTableClick?.({ database: "dw", name: "orders" })}>
-      物理表 orders
+    <button
+      onClick={() =>
+        onDatabaseClick?.({
+          name: "dw",
+          tables: [
+            {
+              name: "orders",
+              database: "dw",
+              ref: "table:dw.orders",
+              field_count: 1,
+              catalog: null,
+            },
+          ],
+        })
+      }
+    >
+      物理库 dw
     </button>
   ),
 }));
@@ -219,9 +243,8 @@ describe("ontology L0a tables", () => {
       zone: "datasource",
       project: "p",
     });
-    fireEvent.click(
-      await screen.findByRole("button", { name: "物理表 orders" }),
-    );
+    fireEvent.click(await screen.findByRole("button", { name: "物理库 dw" }));
+    fireEvent.click(await screen.findByRole("button", { name: "orders" }));
     expect(await screen.findByText("amount")).toBeTruthy();
     expect(screen.getByRole("complementary", { name: "详情" })).toBeTruthy();
     expect(
