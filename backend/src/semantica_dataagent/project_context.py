@@ -649,8 +649,15 @@ RETRIEVAL_MODE_KEY = "knowledge_retrieval_mode"
 STRUCTURED_CATEGORIES_KEY = "structured_categories"
 COVERAGE_THRESHOLD_KEY = "structured_coverage_threshold"
 DEFAULT_COVERAGE_THRESHOLD = 0.8
+MIGRATION_MAX_DOCUMENTS_KEY = "migration_max_documents"
+DEFAULT_MIGRATION_MAX_DOCUMENTS = 50
 RETRIEVAL_SETTING_KEYS = frozenset(
-    {RETRIEVAL_MODE_KEY, STRUCTURED_CATEGORIES_KEY, COVERAGE_THRESHOLD_KEY}
+    {
+        RETRIEVAL_MODE_KEY,
+        STRUCTURED_CATEGORIES_KEY,
+        COVERAGE_THRESHOLD_KEY,
+        MIGRATION_MAX_DOCUMENTS_KEY,
+    }
 )
 
 if TYPE_CHECKING:
@@ -816,12 +823,27 @@ def parse_coverage_threshold(raw: str | None) -> float:
     return threshold
 
 
+def parse_migration_max_documents(raw: str | None) -> int:
+    if raw is None:
+        return DEFAULT_MIGRATION_MAX_DOCUMENTS
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(
+            "migration_max_documents must be an integer from 1 to 500"
+        ) from None
+    if not 1 <= value <= 500:
+        raise ValueError("migration_max_documents must be an integer from 1 to 500")
+    return value
+
+
 def validate_retrieval_settings(values: Mapping[str, str | None]) -> None:
     mode = values.get(RETRIEVAL_MODE_KEY)
     if mode and mode not in get_args(RetrievalMode):
         raise ValueError("Invalid knowledge_retrieval_mode")
     parse_structured_categories(values.get(STRUCTURED_CATEGORIES_KEY))
     parse_coverage_threshold(values.get(COVERAGE_THRESHOLD_KEY))
+    parse_migration_max_documents(values.get(MIGRATION_MAX_DOCUMENTS_KEY))
 
 
 PROJECT_SETTING_KEYS = frozenset(
@@ -1051,6 +1073,12 @@ class ProjectContext:
     @property
     def coverage_threshold(self) -> float:
         return parse_coverage_threshold(self._values.get(COVERAGE_THRESHOLD_KEY))
+
+    @property
+    def migration_max_documents(self) -> int:
+        return parse_migration_max_documents(
+            self._values.get(MIGRATION_MAX_DOCUMENTS_KEY)
+        )
 
     @cached_property
     def retrieval_gate(self) -> GateSnapshot:

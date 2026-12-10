@@ -328,12 +328,44 @@ export function ZonePage({
         body: JSON.stringify({ document_refs: migrationRefs }),
       });
       if (!valid()) return;
-      if (!response.ok)
+      if (!response.ok) {
+        const error: Partial<
+          components["schemas"]["DocumentMigrationError"]
+        > | null = await response.json().catch(() => null);
+        const { roots, closure, limit } = error?.counts ?? {};
+        const detail = typeof error?.detail === "string" ? error.detail : "";
+        switch (error?.code) {
+          case "selection_too_many":
+            if (typeof roots === "number" && typeof limit === "number")
+              throw new Error(`已选 ${roots} 篇，超过上限 ${limit} 篇`);
+            break;
+          case "closure_too_many":
+            if (
+              typeof roots === "number" &&
+              typeof closure === "number" &&
+              typeof limit === "number"
+            )
+              throw new Error(
+                `选择 ${roots} 篇，引用闭包带入 ${closure} 篇，合计超过上限 ${limit}`,
+              );
+            break;
+          case "document_too_large":
+            if (detail)
+              throw new Error(`文档 ${detail} 超过单篇上限，请拆分后再迁移`);
+            break;
+          case "no_readable_generation":
+            throw new Error("当前没有可读的知识代，请先完成构建");
+          case "storage_unavailable":
+            throw new Error("存储不可用，请稍后重试");
+          case "permission_denied":
+            throw new Error("无迁移权限");
+        }
         throw new Error(
-          response.status === 422
-            ? "请缩小选择范围"
+          detail
+            ? `迁移提交失败：${detail}`
             : `迁移提交失败 (${response.status})`,
         );
+      }
       const result: components["schemas"]["DocumentMigrationResponse"] =
         await response.json();
       if (!valid()) return;

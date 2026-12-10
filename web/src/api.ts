@@ -5064,6 +5064,26 @@ export interface components {
             /** Ref */
             ref: string;
         };
+        /** DocumentMigrationError */
+        DocumentMigrationError: {
+            /**
+             * Code
+             * @enum {string}
+             */
+            code: "selection_too_many" | "closure_too_many" | "document_too_large" | "no_readable_generation" | "storage_unavailable" | "permission_denied";
+            /**
+             * Counts
+             * @description Closure counts newly discovered references, excluding selected roots.
+             */
+            counts: {
+                [key: string]: number;
+            };
+            /**
+             * Detail
+             * @description Document reference for document_too_large
+             */
+            detail: string;
+        };
         /** DocumentMigrationProgress */
         DocumentMigrationProgress: {
             /** Processed */
@@ -5110,6 +5130,13 @@ export interface components {
             task_id: string;
             /** Truncated */
             truncated: boolean;
+        };
+        /** DocumentMigrationValidationError */
+        DocumentMigrationValidationError: {
+            /** Detail */
+            detail: string | {
+                [key: string]: unknown;
+            }[];
         };
         /** DocumentSummary */
         DocumentSummary: {
@@ -13382,15 +13409,17 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["DocumentMigrationError"];
+                };
             };
-            /** @description Validation Error */
+            /** @description Invalid migration submission or no readable generation */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
+                    "application/json": components["schemas"]["DocumentMigrationError"] | components["schemas"]["DocumentMigrationValidationError"];
                 };
             };
             /** @description Storage unavailable */
@@ -13398,7 +13427,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["DocumentMigrationError"];
+                };
             };
         };
     };

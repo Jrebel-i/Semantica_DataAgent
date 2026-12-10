@@ -160,6 +160,7 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("PUT", "/api/v1/projects/{project_id}/rerank"): "project:project.settings",
     ("GET", "/api/v1/projects/{project_id}/export/ossie"): "project:knowledge.read",
     # Datasource / pull instances & query executors
+    ("GET", "/api/v1/datasource-graph"): "project:knowledge.read",
     ("GET", "/api/v1/pulls"): "project:project.read",
     ("GET", "/api/v1/projects/{project_id}/pull-instances"): "project:project.read",
     (

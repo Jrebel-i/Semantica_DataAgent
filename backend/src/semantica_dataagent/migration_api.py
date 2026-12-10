@@ -7,6 +7,7 @@ from typing import Annotated, Literal
 from uuid import uuid4
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import or_, select, text
@@ -982,7 +983,7 @@ class DocumentMigrationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     document_refs: list[Annotated[str, Field(pattern=r"^document:[^/\s]+/[^\s]+$")]] = (
-        Field(min_length=1, max_length=document_migration.MAX_DOCUMENTS)
+        Field(min_length=1)
     )
 
 
@@ -992,12 +993,38 @@ class DocumentMigrationResponse(BaseModel):
     skipped: list[str]
 
 
+class DocumentMigrationError(BaseModel):
+    code: Literal[
+        "selection_too_many",
+        "closure_too_many",
+        "document_too_large",
+        "no_readable_generation",
+        "storage_unavailable",
+        "permission_denied",
+    ]
+    detail: str = Field(description="Document reference for document_too_large")
+    counts: dict[str, int] = Field(
+        description="Closure counts newly discovered references, excluding selected roots."
+    )
+
+
+class DocumentMigrationValidationError(BaseModel):
+    detail: str | list[dict[str, object]]
+
+
 @router.post(
     "/api/v1/projects/{project_id}/migrate-documents",
     response_model=DocumentMigrationResponse,
     responses={
-        403: {"description": "Migration permission required"},
-        503: {"description": "Storage unavailable"},
+        403: {
+            "model": DocumentMigrationError,
+            "description": "Migration permission required",
+        },
+        422: {
+            "model": DocumentMigrationError | DocumentMigrationValidationError,
+            "description": "Invalid migration submission or no readable generation",
+        },
+        503: {"model": DocumentMigrationError, "description": "Storage unavailable"},
     },
 )
 def migrate_documents(
@@ -1006,8 +1033,26 @@ def migrate_documents(
     background_tasks: BackgroundTasks,
     requester: Annotated[Requester, Depends(_write_requester)],
 ):
+    def failure(status, code, detail, counts=None):
+        error = DocumentMigrationError(code=code, detail=detail, counts=counts or {})
+        return JSONResponse(status_code=status, content=error.model_dump())
+
     scope = _resolve_project_context(project_id, requester)
-    require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION)
+    try:
+        require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION)
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        return failure(403, "permission_denied", str(exc.detail))
+    refs = list(dict.fromkeys(body.document_refs))
+    limit = scope.migration_max_documents
+    if len(refs) > limit:
+        return failure(
+            422,
+            "selection_too_many",
+            "Document selection exceeds the limit",
+            {"roots": len(refs), "limit": limit},
+        )
     try:
         with sessions()() as db:
             pointer = generation_pointer(db, scope.project_id)
@@ -1018,19 +1063,30 @@ def migrate_documents(
                 db, scope.project_id
             )
         with project_context.bind_generation(scope.project_id, generation):
-            roots = document_migration.read_roots(
-                body.document_refs, scope.project_id, unavailable
-            )
+            roots = document_migration.read_roots(refs, scope.project_id, unavailable)
             accepted, skipped = document_migration.partition_documents(
                 roots.values(), unavailable
             )
             docs, truncated = document_migration.resolve_closure(
-                accepted, scope.project_id, roots=roots
+                accepted, scope.project_id, roots=roots, limit=limit
             )
-    except (ValueError, migration_category_state.NoReadableGeneration) as exc:
+    except document_migration.ClosureTooMany as exc:
+        return failure(
+            422,
+            "closure_too_many",
+            str(exc),
+            {"roots": len(refs), "closure": exc.total - len(refs), "limit": limit},
+        )
+    except document_migration.DocumentTooLarge as exc:
+        return failure(422, "document_too_large", exc.ref)
+    except migration_category_state.NoReadableGeneration as exc:
+        return failure(422, "no_readable_generation", str(exc))
+    except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    except (StorageUnavailable, source_freeze.CategoryFreezeRecordError) as exc:
-        raise HTTPException(503, "Document migration source is unavailable") from exc
+    except (StorageUnavailable, source_freeze.CategoryFreezeRecordError):
+        return failure(
+            503, "storage_unavailable", "Document migration source is unavailable"
+        )
 
     targets, _ = document_migration.partition_documents(docs, unavailable)
     task_id = uuid4().hex

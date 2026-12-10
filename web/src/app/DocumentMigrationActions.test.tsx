@@ -131,8 +131,13 @@ test("posts selected refs, shows skipped and refreshes after completion", async 
       : Response.json(task(++polls === 1 ? "running" : "completed")),
   );
   await selectAll();
-  await confirm();
-  await screen.findByText(/跳过的文档/);
+  fireEvent.click(screen.getByRole("button", { name: "迁移到本体语义" }));
+  const button = await screen.findByRole("button", { name: "确认迁移" });
+  vi.useFakeTimers();
+  await act(async () => {
+    fireEvent.click(button);
+  });
+  expect(screen.getByText(/跳过的文档/)).toBeTruthy();
   expect(screen.getByText(/document:policy\/b.md：/)).toBeTruthy();
   const post = fetchMock.mock.calls.find(
     ([, init]) => init?.method === "POST",
@@ -140,10 +145,12 @@ test("posts selected refs, shows skipped and refreshes after completion", async 
   expect(JSON.parse(String(post[1]?.body))).toEqual({
     document_refs: [rows[0].ref, rows[1].ref],
   });
-  await waitFor(
-    () => expect(screen.getByRole("status").textContent).toContain("completed"),
-    { timeout: 6000 },
-  );
+  expect(screen.getByRole("status").textContent).toContain("running");
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(3000);
+  });
+  vi.useRealTimers();
+  expect(screen.getByRole("status").textContent).toContain("completed");
   expect(polls).toBe(2);
   await waitFor(() =>
     expect(
@@ -165,7 +172,7 @@ test("shows 422 and task errors", async () => {
   );
   await selectAll();
   await confirm();
-  expect(await screen.findByText("请缩小选择范围")).toBeTruthy();
+  expect(await screen.findByText("迁移提交失败 (422)")).toBeTruthy();
   failure = true;
   await confirm();
   expect(await screen.findByText("处理失败")).toBeTruthy();
@@ -183,11 +190,12 @@ test("ignores old project responses and stops after unmount", async () => {
   await selectAll();
   await confirm();
   await waitFor(() => expect(resolve).toBeDefined());
+  vi.useFakeTimers();
   rerender(<ZonePage {...props} project="other" />);
   await act(async () => resolve(Response.json(task("failed"))));
   expect(screen.queryByText("处理失败")).toBeNull();
   unmount();
-  await new Promise((r) => setTimeout(r, 3100));
+  await vi.advanceTimersByTimeAsync(3100);
   expect(
     fetchMock.mock.calls.filter(([url]) =>
       String(url).endsWith("/migrate-documents/task"),
@@ -238,3 +246,41 @@ test("文档区英文文案覆盖搜索和迁移确认", async () => {
     screen.getByRole("button", { name: "Confirm migration" }),
   ).toBeTruthy();
 });
+test.each([
+  [
+    "selection_too_many",
+    422,
+    { roots: 3, limit: 2 },
+    "已选 3 篇，超过上限 2 篇",
+  ],
+  [
+    "closure_too_many",
+    422,
+    { roots: 2, closure: 2, limit: 3 },
+    "选择 2 篇，引用闭包带入 2 篇，合计超过上限 3",
+  ],
+  [
+    "document_too_large",
+    422,
+    {},
+    "文档 document:policy/a.md 超过单篇上限，请拆分后再迁移",
+  ],
+  ["no_readable_generation", 422, {}, "当前没有可读的知识代，请先完成构建"],
+  ["storage_unavailable", 503, {}, "存储不可用，请稍后重试"],
+  ["permission_denied", 403, {}, "无迁移权限"],
+  ["unknown", 409, {}, "迁移提交失败：document:policy/a.md"],
+  ["constructor", 409, {}, "迁移提交失败：document:policy/a.md"],
+])(
+  "shows migration submission error %s",
+  async (code, status, counts, message) => {
+    setup(async () =>
+      Response.json(
+        { code, counts, detail: "document:policy/a.md" },
+        { status },
+      ),
+    );
+    await selectAll();
+    await confirm();
+    expect(await screen.findByText(message)).toBeTruthy();
+  },
+);
