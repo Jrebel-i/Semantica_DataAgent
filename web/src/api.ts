@@ -4123,12 +4123,19 @@ export interface components {
         ConceptDetail: {
             /** Class */
             class?: (1 | 2 | 3) | null;
+            /** Dangling Targets */
+            dangling_targets: string[];
             /** Description */
             description?: string | null;
             /** Documents */
             documents: components["schemas"]["ConceptDocument"][];
             /** Evidence */
             evidence?: components["schemas"]["EvidenceDeclaration"][];
+            /**
+             * Mapping State
+             * @enum {string}
+             */
+            mapping_state: "mapped" | "unmapped" | "dangling";
             /** Maps To */
             maps_to: components["schemas"]["ConceptMapping"][];
             /** Metrics */
@@ -4229,6 +4236,11 @@ export interface components {
         ConceptSummary: {
             /** Class */
             class?: (1 | 2 | 3) | null;
+            /**
+             * Mapping State
+             * @enum {string}
+             */
+            mapping_state: "mapped" | "unmapped" | "dangling";
             /** Maps To Count */
             maps_to_count: number;
             /** Metric Count */
@@ -5234,6 +5246,12 @@ export interface components {
         /** DocumentSummary */
         DocumentSummary: {
             coexistence?: components["schemas"]["DocumentCoexistence"] | null;
+            /**
+             * Migration State
+             * @default pending
+             * @enum {string}
+             */
+            migration_state: "pending" | "scanned" | "settled";
             /** Path */
             path: string;
             /** Ref */
@@ -5262,6 +5280,12 @@ export interface components {
             knowledge_ref?: string | null;
             /** Knowledge Refs */
             knowledge_refs?: string[] | null;
+            /**
+             * Migration State
+             * @default pending
+             * @enum {string}
+             */
+            migration_state: "pending" | "scanned" | "settled";
             /** Path */
             path: string;
             /** Ref */

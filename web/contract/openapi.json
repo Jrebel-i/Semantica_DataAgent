@@ -3358,6 +3358,13 @@
             ],
             "title": "Class"
           },
+          "dangling_targets": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Dangling Targets",
+            "type": "array"
+          },
           "description": {
             "anyOf": [
               {
@@ -3382,6 +3389,15 @@
             },
             "title": "Evidence",
             "type": "array"
+          },
+          "mapping_state": {
+            "enum": [
+              "mapped",
+              "unmapped",
+              "dangling"
+            ],
+            "title": "Mapping State",
+            "type": "string"
           },
           "maps_to": {
             "items": {
@@ -3462,6 +3478,8 @@
           "name",
           "source",
           "maps_to",
+          "mapping_state",
+          "dangling_targets",
           "metrics",
           "documents"
         ],
@@ -3765,6 +3783,15 @@
             ],
             "title": "Class"
           },
+          "mapping_state": {
+            "enum": [
+              "mapped",
+              "unmapped",
+              "dangling"
+            ],
+            "title": "Mapping State",
+            "type": "string"
+          },
           "maps_to_count": {
             "title": "Maps To Count",
             "type": "integer"
@@ -3838,7 +3865,8 @@
           "name",
           "source",
           "maps_to_count",
-          "metric_count"
+          "metric_count",
+          "mapping_state"
         ],
         "title": "ConceptSummary",
         "type": "object"
@@ -6387,6 +6415,16 @@
               }
             ]
           },
+          "migration_state": {
+            "default": "pending",
+            "enum": [
+              "pending",
+              "scanned",
+              "settled"
+            ],
+            "title": "Migration State",
+            "type": "string"
+          },
           "path": {
             "title": "Path",
             "type": "string"
@@ -6485,6 +6523,16 @@
               }
             ],
             "title": "Knowledge Refs"
+          },
+          "migration_state": {
+            "default": "pending",
+            "enum": [
+              "pending",
+              "scanned",
+              "settled"
+            ],
+            "title": "Migration State",
+            "type": "string"
           },
           "path": {
             "title": "Path",

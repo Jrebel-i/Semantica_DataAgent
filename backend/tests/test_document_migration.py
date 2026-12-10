@@ -1219,3 +1219,155 @@ def test_document_ruling_settles_obligation_in_next_generation(migration_api_cli
         counts = _category_status("sales", detail)
         assert (counts.obligations.settled, counts.obligations.unsettled) == (1, 0)
         assert counts.effective.expressed == 0
+
+
+def test_document_migration_states_use_obligations_and_admission(tmp_path, monkeypatch):
+    from semantica_dataagent import (
+        document_api,
+        migration_category_state,
+        project_context,
+    )
+    from semantica_dataagent.db import Base, MigrationObligation, sessions
+    from semantica_dataagent.migration_snapshots import freeze_snapshot
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "states.db"))
+    Base.metadata.create_all(sessions().kw["bind"])
+    project = project_context.from_values(
+        project_context.normalize_values({}), "default"
+    )
+    refs = {"document:sales/a.md", "document:sales/b.md", "document:sales/new.md"}
+    assert document_api.document_migration_states(project, refs) == {}
+    with sessions().begin() as db:
+        snapshot = freeze_snapshot(
+            db, "default", project.generation, ["sales"], [], [], "u"
+        )
+        for ref in ("document:sales/a.md", "document:sales/b.md"):
+            db.add(
+                MigrationObligation(
+                    project_id="default",
+                    snapshot_id=snapshot.snapshot_id,
+                    doc_ref=ref,
+                    obligation_key=ref,
+                    origin_snapshot=snapshot.snapshot_id,
+                    category="sales",
+                    status="unsettled",
+                )
+            )
+        migration_category_state.update_category(
+            db,
+            "default",
+            {},
+            "sales",
+            state="adopted",
+            generation=project.generation,
+            reason="test",
+            actor="u",
+        )
+    monkeypatch.setattr(
+        migration_category_state, "admitted_categories", lambda *a, **k: frozenset()
+    )
+    assert document_api.document_migration_states(project, refs) == {
+        "document:sales/a.md": "scanned",
+        "document:sales/b.md": "scanned",
+    }
+    monkeypatch.setattr(
+        migration_category_state,
+        "admitted_categories",
+        lambda *a, **k: frozenset({"sales"}),
+    )
+    with sessions().begin() as db:
+        migration_category_state.update_category(
+            db,
+            "default",
+            {},
+            "sales",
+            state="pending",
+            generation=project.generation,
+            reason="test",
+            actor="u",
+        )
+    assert document_api.document_migration_states(project, refs) == {
+        "document:sales/a.md": "scanned",
+        "document:sales/b.md": "scanned",
+    }
+    with sessions().begin() as db:
+        migration_category_state.update_category(
+            db,
+            "default",
+            {},
+            "sales",
+            state="adopted",
+            generation=project.generation,
+            reason="test",
+            actor="u",
+        )
+    assert document_api.document_migration_states(project, refs) == {
+        "document:sales/a.md": "settled",
+        "document:sales/b.md": "settled",
+    }
+
+
+def test_document_migration_state_reaches_browsing_endpoints(
+    migration_api_client, monkeypatch
+):
+    from semantica_dataagent import document_api
+    from semantica_dataagent.db import MigrationObligation, sessions
+    from semantica_dataagent.migration_snapshots import freeze_snapshot
+
+    ctx = migration_api_client
+    ref = "document:sales/a.md"
+    monkeypatch.setattr(
+        document_api,
+        "list_categories",
+        lambda *a, **k: [
+            {
+                "ref": "category:sales",
+                "name": "sales",
+                "description": "",
+                "documents": [
+                    {"ref": ref, "path": "a.md"},
+                    {"ref": "document:sales/new.md", "path": "new.md"},
+                ],
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        document_api,
+        "read_document",
+        lambda *a, **k: {
+            "ref": ref,
+            "category": "sales",
+            "path": "a.md",
+            "content": "a",
+            "content_sha256": "hash",
+            "start_line": 1,
+            "end_line": 1,
+            "generated": False,
+        },
+    )
+
+    def states():
+        response = ctx.client.get("/api/v1/categories", headers=ctx.admin)
+        assert response.status_code == 200, response.text
+        return [doc["migration_state"] for doc in response.json()[0]["documents"]]
+
+    assert states() == ["pending", "pending"]
+    with sessions().begin() as db:
+        snapshot = freeze_snapshot(db, "default", "pointer", ["sales"], [], [], "u")
+        db.add(
+            MigrationObligation(
+                project_id="default",
+                snapshot_id=snapshot.snapshot_id,
+                doc_ref=ref,
+                obligation_key="key",
+                origin_snapshot=snapshot.snapshot_id,
+                category="sales",
+                status="unsettled",
+            )
+        )
+    assert states() == ["scanned", "pending"]
+    response = ctx.client.get(
+        "/api/v1/document", params={"doc_id": ref}, headers=ctx.admin
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["migration_state"] == "scanned"
