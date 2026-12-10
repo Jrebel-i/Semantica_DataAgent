@@ -633,11 +633,12 @@ def test_candidate_generation_writes_and_cleans_ontology(tmp_path, monkeypatch):
                 ("concept:refund", doc_ref, candidate.generation, candidate.generation)
             ]
             assert candidate.embedding_counts is not None
-            assert candidate.embedding_counts["embedding_inputs"] == 3
+            assert candidate.embedding_counts["embedding_inputs"] == 4
             vectors = milvus_hub.collections[f"sda_{candidate.generation}"]
             assert {ref: meta["scope"] for ref, meta in vectors.items()} == {
                 "table:shop.orders": "tables",
                 "concept:refund": "concepts",
+                "metric:refund": "metrics",
                 f"{doc_ref}#chunk-1": "docs",
             }
         assert not graph_store.nodes
@@ -749,7 +750,7 @@ def test_candidate_generation_isolated_reuses_embedding_cache_and_tears_down(
                 with sessions()() as db:
                     assert generation_pointer(db, project_id).generation == formal_gen
                     row = db.get(KnowledgeGeneration, cand.generation)
-                    assert row is not None and row.is_candidate is True
+                    assert row is not None and row.build_id == 0
 
                 # 3. Excluded from list_generations and switch_generation
                 gens_resp = c.get(
@@ -766,7 +767,7 @@ def test_candidate_generation_isolated_reuses_embedding_cache_and_tears_down(
                     headers=headers,
                     params={"project": project_id},
                 )
-                assert switch_resp.status_code == 404
+                assert switch_resp.status_code == 409
 
                 # 4. bind_generation sees candidate; outer scope still sees active
                 outer_hits = knowledge.search(
@@ -788,6 +789,10 @@ def test_candidate_generation_isolated_reuses_embedding_cache_and_tears_down(
                 assert not any("支付成功订单金额" in t for t in new_emb_texts)
 
                 # 6. Formal retention quota (even retention=1) must NOT touch candidate
+                with sessions().begin() as db:
+                    db.get(
+                        KnowledgeGeneration, cand.generation
+                    ).created_at = "2020-01-01T00:00:00Z"
                 knowledge.prune_generations(
                     {
                         **knowledge.settings(project_id),
@@ -867,8 +872,7 @@ def test_orphan_candidate_cleanup_on_startup_and_project_deletion(
                 KnowledgeGeneration(
                     name=orphan_gen,
                     project_id=project_id,
-                    build_id=None,
-                    is_candidate=True,
+                    build_id=0,
                     created_at="2026-11-18T00:00:00Z",
                 )
             )
@@ -905,7 +909,6 @@ def test_orphan_candidate_cleanup_on_startup_and_project_deletion(
                     name=orphan_2,
                     project_id=project_id,
                     build_id=0,
-                    is_candidate=True,
                     created_at="2026-11-18T00:00:00Z",
                 )
             )
