@@ -222,3 +222,19 @@ test("clears the scheduled poll on unmount", async () => {
     ),
   ).toHaveLength(1);
 });
+
+test("文档区英文文案覆盖搜索和迁移确认", async () => {
+  const { rerender, props } = setup(async () => Response.json({}));
+  rerender(<ZonePage {...props} messages={getMessages("en")} />);
+  expect(
+    await screen.findByRole("textbox", { name: "Search documents" }),
+  ).toBeTruthy();
+  fireEvent.click(
+    await screen.findByRole("checkbox", { name: "Select all Policy" }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Migrate to ontology" }));
+  expect(await screen.findByText("Migrate to semantic layer")).toBeTruthy();
+  expect(
+    screen.getByRole("button", { name: "Confirm migration" }),
+  ).toBeTruthy();
+});

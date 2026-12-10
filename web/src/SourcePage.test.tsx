@@ -72,11 +72,7 @@ afterEach(() => {
 });
 
 test("shows the Ossie instance scope from the query string", async () => {
-  history.replaceState(
-    null,
-    "",
-    "/source?project=default&instance=ossie_shop",
-  );
+  history.replaceState(null, "", "/source?project=default&instance=ossie_shop");
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL) => {
@@ -144,7 +140,7 @@ test("browses source history and compares versions", async () => {
   });
   vi.stubGlobal("fetch", fetcher);
   render(<App />);
-  fireEvent.click(await screen.findByRole("link", { name: "数据源" }));
+  fireEvent.click(await screen.findByRole("link", { name: "DTB 数据" }));
   fireEvent.click(await screen.findByRole("link", { name: "源文件" }));
   fireEvent.click(await screen.findByRole("button", { name: "a.md" }));
   expect(await screen.findByText("current content")).toBeTruthy();

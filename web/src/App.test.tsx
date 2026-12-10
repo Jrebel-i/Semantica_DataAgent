@@ -1979,7 +1979,7 @@ test("layer spine shows the three zones and the merged read-only view", async ()
   render(<App />);
   expect(await screen.findByRole("link", { name: "本体语义" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "业务文档" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "数据源" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "DTB 数据" })).toBeTruthy();
   const links = Array.from(document.querySelectorAll("a[href]")).filter(
     (link) =>
       ["/chat", "/documents", "/datasource", "/model"].includes(
@@ -2017,10 +2017,12 @@ test("document projects disable ontology and datasource with a stated reason", a
     expect(ontology.getAttribute("aria-disabled")).toBe("true"),
   );
   expect(ontology.getAttribute("title")).toBe(
-    "当前是 document 型项目：数据源与本体语义不可用。请切换到数仓型项目，或留在业务文档区。",
+    "当前是 document 型项目：DTB 数据与本体语义不可用。请切换到数仓型项目，或留在业务文档区。",
   );
   expect(
-    screen.getByRole("link", { name: "数据源" }).getAttribute("aria-disabled"),
+    screen
+      .getByRole("link", { name: "DTB 数据" })
+      .getAttribute("aria-disabled"),
   ).toBe("true");
   expect(
     screen
@@ -2037,7 +2039,7 @@ test("g chords switch zones and slash focuses the zone search", async () => {
   fireEvent.keyDown(window, { key: "g" });
   fireEvent.keyDown(window, { key: "2" });
   await waitFor(() => expect(window.location.pathname).toBe("/documents"));
-  const search = await screen.findByLabelText("搜索知识");
+  const search = await screen.findByLabelText("搜索文档");
   expect(document.activeElement).not.toBe(search);
   fireEvent.keyDown(window, { key: "/" });
   expect(document.activeElement).toBe(search);

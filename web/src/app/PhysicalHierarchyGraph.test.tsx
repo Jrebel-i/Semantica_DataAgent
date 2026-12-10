@@ -176,21 +176,19 @@ test("未归属分组可打开表列表", async () => {
   const onDatabaseClick = vi.fn();
   vi.stubGlobal(
     "fetch",
-    vi
-      .fn()
-      .mockResolvedValue(
-        Response.json({
-          instances: [
-            {
-              id: null,
-              display_name: "未归属",
-              databases: [{ name: "db", tables: [table] }],
-            },
-          ],
-          total_tables: 1,
-          truncated: false,
-        }),
-      ),
+    vi.fn().mockResolvedValue(
+      Response.json({
+        instances: [
+          {
+            id: null,
+            display_name: "未归属",
+            databases: [{ name: "db", tables: [table] }],
+          },
+        ],
+        total_tables: 1,
+        truncated: false,
+      }),
+    ),
   );
   render(
     <PhysicalHierarchyGraph

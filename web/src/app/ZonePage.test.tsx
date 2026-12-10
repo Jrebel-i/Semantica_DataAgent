@@ -1077,7 +1077,7 @@ test("文档树按列表状态多选，搜索可清除，三个区不显示常�
       String(input).startsWith("/api/v1/document?"),
     ),
   ).toBe(false);
-  fireEvent.change(screen.getByLabelText(messages.searchKnowledge), {
+  fireEvent.change(screen.getByLabelText(messages.searchDocuments), {
     target: { value: "zzz" },
   });
   expect(await screen.findByText(messages.listEmpty)).toBeTruthy();

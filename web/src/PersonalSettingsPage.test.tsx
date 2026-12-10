@@ -169,47 +169,49 @@ test("个人设置页支持绑定与清空个人大模型 SK 且不回显明文"
 
 test("manages 1:1 personal SA and admin password change", async () => {
   let saConfigured = false;
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    const method = init?.method ?? "GET";
-    if (url === "/api/v1/me/dtb-token") {
-      return Response.json({ configured: false, masked_preview: null });
-    }
-    if (url === "/api/v1/me/llm-key") {
-      return Response.json({ configured: false, masked_preview: null });
-    }
-    if (url === "/api/v1/me/env-vars") {
-      return Response.json([]);
-    }
-    if (url === "/api/v1/projects") {
-      return Response.json([]);
-    }
-    if (url === "/api/v1/me/sa" && method === "GET") {
-      return Response.json({ configured: saConfigured });
-    }
-    if (url === "/api/v1/me/sa" && method === "POST") {
-      saConfigured = true;
-      return Response.json(
-        {
-          configured: true,
-          id: "sa-1",
-          token: "sda_sa_generated_once",
-          masked_preview: "sda_sa_gener...once",
-          created_at: "2026-12-08T10:00:00Z",
-          last_used_at: null,
-        },
-        { status: 201 },
-      );
-    }
-    if (url === "/api/v1/me/sa" && method === "DELETE") {
-      saConfigured = false;
-      return new Response(null, { status: 204 });
-    }
-    if (url === "/api/v1/auth/admin/password" && method === "PUT") {
-      return new Response(null, { status: 204 });
-    }
-    return new Response(null, { status: 404 });
-  });
+  const fetcher = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url === "/api/v1/me/dtb-token") {
+        return Response.json({ configured: false, masked_preview: null });
+      }
+      if (url === "/api/v1/me/llm-key") {
+        return Response.json({ configured: false, masked_preview: null });
+      }
+      if (url === "/api/v1/me/env-vars") {
+        return Response.json([]);
+      }
+      if (url === "/api/v1/projects") {
+        return Response.json([]);
+      }
+      if (url === "/api/v1/me/sa" && method === "GET") {
+        return Response.json({ configured: saConfigured });
+      }
+      if (url === "/api/v1/me/sa" && method === "POST") {
+        saConfigured = true;
+        return Response.json(
+          {
+            configured: true,
+            id: "sa-1",
+            token: "sda_sa_generated_once",
+            masked_preview: "sda_sa_gener...once",
+            created_at: "2026-12-08T10:00:00Z",
+            last_used_at: null,
+          },
+          { status: 201 },
+        );
+      }
+      if (url === "/api/v1/me/sa" && method === "DELETE") {
+        saConfigured = false;
+        return new Response(null, { status: 204 });
+      }
+      if (url === "/api/v1/auth/admin/password" && method === "PUT") {
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  );
   vi.stubGlobal("fetch", fetcher);
 
   render(
