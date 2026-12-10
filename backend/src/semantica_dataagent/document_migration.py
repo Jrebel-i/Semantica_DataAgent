@@ -497,7 +497,7 @@ def _start_task(task_id, docs, generation):
         return task.project_id, targets
 
 
-def _commit_task(task_id, units):
+def _commit_task(task_id, units, failures=()):
     with sessions().begin() as db:
         db.execute(text("BEGIN IMMEDIATE"))
         task = db.get(DiscoveryRun, task_id)
@@ -525,10 +525,17 @@ def _commit_task(task_id, units):
         snapshot.observation_watermarks = watermarks
         snapshot.state = "scanned"
         task.proposals_created = len(known)
-        task.status = "completed"
+        status = (
+            "completed_with_errors"
+            if failures and units
+            else "failed"
+            if failures
+            else "completed"
+        )
+        task.status = status
         ledger = db.get(DocumentMigrationRun, task_id)
         if ledger:
-            ledger.status = "completed"
+            ledger.status = status
             ledger.updated_at_ns = time.time_ns()
         task.finished_at = datetime.now(UTC)
 
@@ -542,6 +549,7 @@ def execute_task(task_id, docs, generation):
             return
         project_id, targets = started
         units = []
+        failures = []
         if targets:
             with project_context.bind_generation(project_id, generation):
                 tables = associate_catalog(docs, project_id)
@@ -567,22 +575,37 @@ def execute_task(task_id, docs, generation):
                             raise MigrationTaskError(
                                 "Document migration target category is no longer pending"
                             )
-                    units.append(
-                        extract_observations(
-                            target,
-                            [doc for doc in docs if doc is not target],
-                            tables,
-                            provider,
+                    try:
+                        units.append(
+                            extract_observations(
+                                target,
+                                [doc for doc in docs if doc is not target],
+                                tables,
+                                provider,
+                            )
                         )
-                    )
+                    except Exception as exc:
+                        logger.exception(
+                            "Document migration failed for %s", target["ref"]
+                        )
+                        if isinstance(exc, DocumentTooLarge):
+                            code = "document_too_large"
+                        elif isinstance(exc, MigrationTaskError):
+                            code = "model_invalid"
+                        else:
+                            code = "storage_unavailable"
+                        failures.append(
+                            {"doc_ref": target["ref"], "code": code, "detail": str(exc)}
+                        )
                     with sessions().begin() as db:
                         db.get(DiscoveryRun, task_id).candidates_passed = len(units)
                         ledger = db.get(DocumentMigrationRun, task_id)
                         if ledger:
-                            ledger.processed = len(units)
+                            ledger.processed = len(units) + len(failures)
+                            ledger.failed_json = json.dumps(failures)
                             ledger.updated_at_ns = time.time_ns()
                     target = None
-        _commit_task(task_id, units)
+        _commit_task(task_id, units, failures)
         return
     except BackgroundAuthorizationError as exc:
         error = exc.reason

@@ -303,3 +303,20 @@ test("任务列表展示空态", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "迁移任务" }));
   expect(await screen.findByText("暂无迁移任务")).toBeTruthy();
 });
+
+test("失败篇目可见并重试后轮询新任务", async () => {
+  sessionStorage.setItem("document-migration:default", "task");
+  const { fetchMock } = setup(async (path, init) => {
+    if (path.endsWith("/retry") && init?.method === "POST")
+      return Response.json({ task_id: "retry-task" });
+    if (path.endsWith("/retry-task"))
+      return Response.json({ ...task("completed"), task_id: "retry-task", failed: [] });
+    return Response.json({ ...task("completed_with_errors"), failed: [
+      { doc_ref: rows[0].ref, code: "model_invalid", detail: "bad output" },
+    ] });
+  });
+  expect(await screen.findByText(/model_invalid · bad output/)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "重试失败篇目" }));
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith("/retry-task"))).toBe(true));
+  expect(await screen.findByText(/迁移状态：completed/)).toBeTruthy();
+});
