@@ -567,6 +567,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
     )
     assert metadata["baseline_source_commit"] == "base-sha"
     assert metadata["candidate_read"] is True
+    assert metadata["run_modes"] == ["rag", "hybrid", "structured"]
     assert metadata["actual_mode"] == "rag"
     assert metadata["execution_environment"] == {
         "base_url": "http://test",
@@ -599,6 +600,21 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
             "unknown": 2 if repeat == 1 else 0,
         },
     }
+    assert list(report["modes"]) == ["rag", "hybrid", "structured"]
+    expected_deltas = {
+        "rag_to_hybrid": {"pass_rate": 0, "clarification_rate": 0},
+        "hybrid_to_structured": {"pass_rate": -50, "clarification_rate": 100},
+        "rag_to_structured": {"pass_rate": -50, "clarification_rate": 100},
+    }
+    markdown = output.with_suffix(".md").read_text()
+    for key, deltas in expected_deltas.items():
+        item = report["comparisons"][key]
+        assert item["deltas_pp"] == deltas
+        assert item["thresholds_pp"] == {
+            "pass_rate_min": -1.0, "clarification_rate_max": 2.0
+        }
+        assert [row["id"] for row in item["questions"]] == ["d01", "nt03"]
+        assert f"## {key}\n" in markdown
     comparison = report["comparisons"]["hybrid_to_structured"]
     assert comparison["deltas_pp"] == {"pass_rate": -50, "clarification_rate": 100}
     assert comparison["thresholds_met"] == {
