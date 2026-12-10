@@ -137,14 +137,16 @@ async function loadDetail(
   };
 }
 
-export function ModelObjectDetail({
+function ModelObjectAttributes({
   token,
   project,
   modelRef,
   from,
   messages: t,
   onKnowledgeRef,
+  metricApi = false,
 }: {
+  metricApi?: boolean;
   token: string;
   project: string;
   modelRef: string;
@@ -158,7 +160,7 @@ export function ModelObjectDetail({
   useEffect(() => {
     const controller = new AbortController();
     setError(undefined);
-    void loadDetail(modelRef, from, async (path, query) => {
+    const request = async (path: string, query: URLSearchParams) => {
       query.set("project", project);
       const response = await fetch(`${path}?${query}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -167,7 +169,17 @@ export function ModelObjectDetail({
       if (response.status === 404) return null;
       if (!response.ok) throw response.status;
       return response.json();
-    })
+    };
+    void (
+      metricApi
+        ? request(
+            `/api/v1/metrics/${encodeURIComponent(modelRef)}`,
+            new URLSearchParams(),
+          ).then((value) =>
+            value ? { attributes: value as Properties } : null,
+          )
+        : loadDetail(modelRef, from, request)
+    )
       .then((result) => {
         if (!controller.signal.aborted) setDetail(result);
       })
@@ -176,7 +188,7 @@ export function ModelObjectDetail({
           setError(status === 403 ? "forbidden" : "failed");
       });
     return () => controller.abort();
-  }, [from, modelRef, project, retry, token]);
+  }, [from, modelRef, project, retry, token, metricApi]);
   const knowledgeRef = detail?.document?.knowledge_ref;
   useEffect(() => {
     if (knowledgeRef) onKnowledgeRef(modelRef, knowledgeRef);
@@ -288,6 +300,261 @@ export function ModelObjectDetail({
         </table>
       </TableScroll>
       {detail.markdown && <Markdown text={detail.markdown} messages={t} />}
+    </section>
+  );
+}
+
+type DetailProps = {
+  token: string;
+  project: string;
+  modelRef: string;
+  from?: string;
+  messages: Messages;
+  onKnowledgeRef: (modelRef: string, ref: string) => void;
+  metricTabs?: boolean;
+};
+
+export function ModelObjectDetail(props: DetailProps) {
+  const [specTab, setSpecTab] = useState(false);
+  const [spec, setSpec] = useState<Properties | null>();
+  const [requested, setRequested] = useState(false);
+  useEffect(() => {
+    setSpecTab(false);
+    setSpec(undefined);
+    setRequested(false);
+  }, [props.modelRef, props.project, props.token]);
+  useEffect(() => {
+    if (!props.metricTabs || !specTab || requested) return;
+    setRequested(true);
+    const query = new URLSearchParams({ project: props.project });
+    void fetch(
+      `/api/v1/metrics/${encodeURIComponent(props.modelRef)}?${query}`,
+      { headers: { Authorization: `Bearer ${props.token}` } },
+    )
+      .then((response) => (response.ok ? response.json() : null))
+      .then((value) => setSpec(object(value) ?? null))
+      .catch(() => setSpec(null));
+  }, [
+    props.metricTabs,
+    props.modelRef,
+    props.project,
+    props.token,
+    specTab,
+    requested,
+  ]);
+  if (!props.metricTabs) return <ModelObjectAttributes {...props} />;
+  const t = props.messages;
+  return (
+    <>
+      <div
+        className="concept-tabs"
+        role="tablist"
+        aria-label={t.semanticSpecAttributes}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={!specTab}
+          onClick={() => setSpecTab(false)}
+        >
+          {t.semanticSpecAttributes}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={specTab}
+          onClick={() => setSpecTab(true)}
+        >
+          {t.semanticTabSpec}
+        </button>
+      </div>
+      <div hidden={specTab}>
+        <ModelObjectAttributes {...props} metricApi />
+      </div>
+      {specTab &&
+        (spec === undefined ? (
+          <p role="status">{t.listLoading}</p>
+        ) : spec === null ? (
+          <Alert type="info" title={t.zoneObjectUnavailable} />
+        ) : (
+          <MetricSpecPanel detail={spec} messages={t} />
+        ))}
+    </>
+  );
+}
+
+function MetricSpecPanel({
+  detail: d,
+  messages: t,
+}: {
+  detail: Properties;
+  messages: Messages;
+}) {
+  const sources = Array.isArray(d.source_tables) ? d.source_tables : [];
+  const filters = Array.isArray(d.filter_conditions) ? d.filter_conditions : [];
+  const supported = Array.isArray(d.supported_dimensions)
+    ? d.supported_dimensions
+    : [];
+  const unsupported = Array.isArray(d.unsupported_dimensions)
+    ? d.unsupported_dimensions
+    : [];
+  const time = object(d.time_semantics);
+  const sql = object(d.canonical_sql);
+  const pitfalls = Array.isArray(d.pitfall_notes) ? d.pitfall_notes : [];
+  const table = (rows: Properties[], columns: string[]) => (
+    <TableScroll label={columns.join(", ")}>
+      <table className="zone-field-table">
+        <thead>
+          <tr>
+            {columns.map((c) => (
+              <th scope="col" key={c}>
+                {c}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row, i) => (
+            <tr
+              key={i}
+              className={
+                row.is_mandatory === true ? "metric-mandatory" : undefined
+              }
+            >
+              {columns.map((c) => (
+                <td key={c}>
+                  {show(c === "value" ? (row.value ?? row.values) : row[c])}
+                </td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </TableScroll>
+  );
+  return (
+    <section className="metric-spec">
+      {d.generation_status === "fallback" && (
+        <div className="metric-warning" role="alert">
+          {t.semanticFallbackWarning} {show(d.generation_note)}
+        </div>
+      )}
+      {!d.aggregation && !d.expression ? (
+        <p>{t.semanticNotConfigured}</p>
+      ) : (
+        <section>
+          <h3>{t.semanticSpecCalculation}</h3>
+          {d.aggregation != null && (
+            <span className="metric-badge">{show(d.aggregation)}</span>
+          )}
+          {d.expression != null && (
+            <pre>
+              <code>{show(d.expression)}</code>
+            </pre>
+          )}
+          {d.result_alias != null && (
+            <p>
+              {show(d.result_alias)} — {t.semanticSpecAlias}
+            </p>
+          )}
+        </section>
+      )}
+      {sources.length > 0 && (
+        <section>
+          <h3>{t.semanticSpecSources}</h3>
+          {table(sources, [
+            "table_ref",
+            "engine",
+            "key_field",
+            "qualifier",
+            "note",
+          ])}
+        </section>
+      )}
+      <section>
+        <h3>{t.semanticSpecDimensions}</h3>
+        {supported.length + unsupported.length === 0 ? (
+          <p>{t.semanticSpecDimensionsEmpty}</p>
+        ) : (
+          <div>
+            {supported.map((v: string) => (
+              <span className="metric-dimension-supported" key={v}>
+                {v}
+              </span>
+            ))}
+            {unsupported.map((v: Properties, i: number) => (
+              <span
+                className="metric-dimension-unsupported"
+                title={show(v.reason)}
+                key={i}
+              >
+                {show(v.dimension_field)}
+              </span>
+            ))}
+          </div>
+        )}
+      </section>
+      {filters.length > 0 && (
+        <section>
+          <h3>{t.semanticSpecFilters}</h3>
+          {table(filters, [
+            "field",
+            "operator",
+            "value",
+            "is_mandatory",
+            "value_stability",
+          ])}
+        </section>
+      )}
+      {time && (
+        <section>
+          <h3>{t.semanticSpecTime}</h3>
+          <dl>
+            {["default_time_column", "time_predicate_style", "snapshot_rule"]
+              .filter((k) => time[k] != null)
+              .map((k) => (
+                <div key={k}>
+                  <dt>{k}</dt>
+                  <dd>{show(time[k])}</dd>
+                </div>
+              ))}
+          </dl>
+          {time.cross_snapshot_prohibited === true && (
+            <p className="metric-warning">{t.semanticSpecSnapshotWarning}</p>
+          )}
+        </section>
+      )}
+      {sql && (
+        <section>
+          <h3>{t.semanticSpecSql}</h3>
+          {sql.expression != null && (
+            <pre>
+              <code>{show(sql.expression)}</code>
+            </pre>
+          )}
+          {Array.isArray(sql.equivalent_forms) &&
+            sql.equivalent_forms.length > 0 && (
+              <details>
+                <summary>{t.semanticSpecEquivalent}</summary>
+                <ul>
+                  {sql.equivalent_forms.map((v: string, i: number) => (
+                    <li key={i}>{v}</li>
+                  ))}
+                </ul>
+              </details>
+            )}
+        </section>
+      )}
+      {pitfalls.length > 0 && (
+        <section>
+          <h3>{t.semanticSpecPitfalls}</h3>
+          {pitfalls.map((v: string, i: number) => (
+            <p className="metric-warning" key={i}>
+              🚫 {v}
+            </p>
+          ))}
+        </section>
+      )}
     </section>
   );
 }

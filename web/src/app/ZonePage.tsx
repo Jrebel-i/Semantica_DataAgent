@@ -1276,9 +1276,11 @@ export function ZonePage({
                       {selection?.kind === "metric" && (
                         <>
                           <ModelObjectDetail
+                            key={selection.ref}
                             token={token}
                             project={project}
                             modelRef={selection.ref}
+                            metricTabs
                             from={metricConcept}
                             messages={t}
                             onKnowledgeRef={setKnowledgeRef}

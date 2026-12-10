@@ -91,13 +91,32 @@ class ConceptMetric(MetricProvenance):
 
 
 class MetricDetail(MetricProvenance):
+    origin: str | None = None
     ref: str
     name: str
     description: str | None = None
     concept_ref: str | None = None
-    expression: str
-    dialect: str
+    expression: str | None = None
+    dialect: str | None = None
     grain: str | dict[str, Any] | None = None
+    aggregation: str | None = None
+    result_alias: str | None = None
+    currency: str | None = None
+    unit: str | None = None
+    datatype: str | None = None
+    desired_direction: str | None = None
+    supported_dimensions: list[str] = Field(default_factory=list)
+    unsupported_dimensions: list[dict[str, Any]] | None = None
+    source_tables: list[dict[str, Any]] | None = None
+    filter_conditions: list[dict[str, Any]] | None = None
+    time_semantics: dict[str, Any] | None = None
+    canonical_sql: dict[str, Any] | None = None
+    pitfall_notes: list[str] = Field(default_factory=list)
+    generation_status: str | None = None
+    generation_note: str | None = None
+    certification: dict[str, Any] | None = None
+    provenance: dict[str, Any] | None = None
+    review_status: str | None = None
     dependencies: dict[str, Any] | None = None
     table_refs: list[str] = Field(default_factory=list)
     fields: list[str] = Field(default_factory=list)
@@ -206,11 +225,10 @@ RETURN c {.ref, .name, .description, .synonyms, .source, .class, .origin, .verif
 
 _METRIC_DETAIL = """
 MATCH (metric:SDAMetricDefinition {generation: $generation, ref: $ref})
-RETURN metric {.ref, .name, .description, .concept_ref, .expression, .dialect,
-    .grain, .grain_json, .dependencies_json, .table_refs,
-    .class, .origin, .verified_by_human, .dtb_baseline_hash,
-    evidence: [(metric)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]
-} AS metric
+OPTIONAL MATCH (metric)-[:MAPS_TO]->(target {generation: $generation})
+WHERE target:SDAField OR target:SDATable
+WITH metric, collect(DISTINCT target.ref) AS mappings
+RETURN properties(metric) + {evidence: [(metric)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]} AS metric, mappings
 """
 
 
@@ -411,7 +429,10 @@ def get_metric_detail(
     if not rows:
         raise LookupError("Metric not found")
     metric = rows[0]["metric"]
-    dependencies = _metric_dependencies(metric)
+    try:
+        dependencies = _metric_dependencies(metric)
+    except (ValueError, TypeError):
+        dependencies = None
     stored_table_refs = metric.get("table_refs")
     table_refs = (
         dependencies.get("table_refs")
@@ -428,21 +449,83 @@ def get_metric_detail(
         for field_ref in owner
         if isinstance(field_ref, str)
     }
+    mapped = rows[0].get("mappings", [])
+    fields.update(
+        ref for ref in mapped if isinstance(ref, str) and ref.startswith("field:")
+    )
+    mapped_tables = {
+        ref for ref in mapped if isinstance(ref, str) and ref.startswith("table:")
+    }
+    json_fields = {
+        key: _metric_json(metric.get(key), kind)
+        for key, kind in (
+            ("source_tables", list),
+            ("unsupported_dimensions", list),
+            ("filter_conditions", list),
+            ("time_semantics", dict),
+            ("canonical_sql", dict),
+            ("certification", dict),
+            ("provenance", dict),
+        )
+    }
     return MetricDetail(
         **_provenance(metric),
+        **json_fields,
+        **{
+            key: metric.get(key)
+            for key in (
+                "aggregation",
+                "result_alias",
+                "currency",
+                "unit",
+                "datatype",
+                "desired_direction",
+                "generation_status",
+                "generation_note",
+                "review_status",
+            )
+        },
+        supported_dimensions=metric.get("supported_dimensions") or [],
+        pitfall_notes=metric.get("pitfall_notes") or [],
         ref=metric["ref"],
         name=metric["ref"] if metric.get("name") is None else metric["name"],
         description=metric.get("description"),
         concept_ref=metric.get("concept_ref"),
-        expression=metric["expression"],
-        dialect=metric["dialect"],
+        expression=metric.get("expression"),
+        dialect=metric.get("dialect"),
         grain=_metric_grain(metric),
         dependencies=dependencies,
         table_refs=sorted(
-            {ref for ref in table_refs if isinstance(ref, str)}
-            if isinstance(table_refs, (list, tuple, set, frozenset))
-            else set()
+            mapped_tables
+            | (
+                {ref for ref in table_refs if isinstance(ref, str)}
+                if isinstance(table_refs, (list, tuple, set, frozenset))
+                else set()
+            )
         ),
         fields=sorted(fields),
         evidence=_evidence(metric, scope, subject),
     )
+
+
+def _metric_json(value: Any, expected: type) -> Any:
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            return None
+    return value if isinstance(value, expected) else None
+
+
+@router.get("/api/v1/metrics/{ref}", response_model=MetricDetail)
+def metric_detail(
+    requester: Annotated[Requester, Depends(current_requester)],
+    scope: Annotated[ProjectContext, Depends(_warehouse_scope)],
+    ref: str,
+) -> MetricDetail:
+    try:
+        return get_metric_detail(
+            scope, ref, subject=project_context.evidence_subject(requester)
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc

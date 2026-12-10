@@ -6853,3 +6853,11 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 
 .zone-l0a-actions .ontology-schema-button { margin-left: auto; }
 .zone-l0a-actions .ontology-schema-button + .zone-graph-count { margin-left: 0; }
+
+.metric-spec section { margin: 1rem 0; }
+.metric-spec pre { overflow: auto; padding: .75rem; background: var(--surface-2, #f5f5f5); }
+.metric-badge, .metric-dimension-supported, .metric-dimension-unsupported { display: inline-block; padding: .2rem .5rem; margin: .15rem; border-radius: .25rem; }
+.metric-badge { background: #e6f4ff; }
+.metric-dimension-supported { background: #e6f4ea; color: #176b35; }
+.metric-dimension-unsupported, .metric-warning, .metric-mandatory { background: #fff1f0; color: #a8071a; }
+.metric-warning { padding: .5rem; }
