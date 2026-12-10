@@ -196,7 +196,16 @@ def test_list_concepts(api, params, indexes, total):
     response = http.get(CONCEPTS, params=params, headers=headers)
     assert response.status_code == 200, response.text
     assert response.json() == {
-        "items": [{"synonyms": [], **LIST_ROWS[index]} for index in indexes],
+        "items": [
+            {
+                "synonyms": [],
+                **LIST_ROWS[index],
+                "mapping_state": "mapped"
+                if LIST_ROWS[index]["maps_to_count"]
+                else "unmapped",
+            }
+            for index in indexes
+        ],
         "total": total,
     }
 
@@ -222,7 +231,12 @@ def test_concept_detail(api, ref):
     http, headers = api
     response = http.get(f"{CONCEPTS}/{ref}", headers=headers)
     assert response.status_code == 200, response.text
-    assert response.json() == {**DETAIL, "documents": DOCUMENTS}
+    assert response.json() == {
+        **DETAIL,
+        "documents": DOCUMENTS,
+        "mapping_state": "mapped",
+        "dangling_targets": [],
+    }
 
 
 def test_missing_concept(api):
@@ -267,21 +281,21 @@ def test_list_concepts_filters_entity_health_status(api):
     stale = http.get(CONCEPTS, params={"status": "stale"}, headers=headers)
     assert stale.status_code == 200, stale.text
     assert stale.json() == {
-        "items": [{"synonyms": [], **LIST_ROWS[2]}],
+        "items": [{"synonyms": [], **LIST_ROWS[2], "mapping_state": "mapped"}],
         "total": 1,
     }
 
     active = http.get(CONCEPTS, params={"status": "active"}, headers=headers)
     assert active.status_code == 200, active.text
     assert active.json() == {
-        "items": [{"synonyms": [], **LIST_ROWS[0]}],
+        "items": [{"synonyms": [], **LIST_ROWS[0], "mapping_state": "unmapped"}],
         "total": 1,
     }
 
     pending = http.get(CONCEPTS, params={"status": "pending_analysis"}, headers=headers)
     assert pending.status_code == 200, pending.text
     assert pending.json() == {
-        "items": [{"synonyms": [], **LIST_ROWS[1]}],
+        "items": [{"synonyms": [], **LIST_ROWS[1], "mapping_state": "mapped"}],
         "total": 1,
     }
 
@@ -330,7 +344,7 @@ def test_concepts_require_project_access(api, path):
     assert nonmember.json() == response.json()
 
 
-def test_document_project_is_unsupported(api, monkeypatch):
+def test_document_project_can_browse_concepts(api, monkeypatch):
     from semantica_dataagent import knowledge
 
     http, headers = api
@@ -341,16 +355,21 @@ def test_document_project_is_unsupported(api, monkeypatch):
     )
     assert project.status_code == 201, project.text
 
-    def unexpected_graph(_):
-        pytest.fail("document projects must be rejected before accessing the graph")
-
-    monkeypatch.setattr(knowledge, "read_graph", unexpected_graph)
-    for path in (CONCEPTS, f"{CONCEPTS}/{ORDERS}"):
-        response = http.get(
-            path, params={"project_id": project.json()["id"]}, headers=headers
-        )
-        assert response.status_code == 400, response.text
-        assert response.json() == {"detail": "文档型项目不支持概念浏览"}
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
+    monkeypatch.setattr(
+        knowledge,
+        "execute",
+        lambda _, __, params: [] if "ref" in params else [{"total": 0}],
+    )
+    params = {"project_id": project.json()["id"]}
+    assert http.get(CONCEPTS, params=params, headers=headers).json() == {
+        "items": [],
+        "total": 0,
+    }
+    assert (
+        http.get(f"{CONCEPTS}/{ORDERS}", params=params, headers=headers).status_code
+        == 404
+    )
 
 
 def test_archived_project_uses_shared_scope(api):
@@ -387,7 +406,10 @@ def test_concepts_preserve_canonical_source(api, monkeypatch, stored_source):
 
     monkeypatch.setattr(knowledge, "execute", execute)
     listing = http.get(CONCEPTS, headers=headers)
-    assert listing.json() == {"total": 1, "items": [{**summary, "synonyms": []}]}
+    assert listing.json() == {
+        "total": 1,
+        "items": [{**summary, "synonyms": [], "mapping_state": "unmapped"}],
+    }
     detail = http.get(f"{CONCEPTS}/{ORDERS}", headers=headers)
     assert detail.json() == {
         **concept,
@@ -395,6 +417,8 @@ def test_concepts_preserve_canonical_source(api, monkeypatch, stored_source):
         "description": None,
         "synonyms": [],
         "maps_to": [],
+        "mapping_state": "unmapped",
+        "dangling_targets": [],
         "metrics": [],
         "documents": [],
     }
@@ -471,3 +495,49 @@ def test_concept_detail_reads_structured_grain_from_graph(
     response = http.get(f"{CONCEPTS}/{ORDERS}", headers=headers)
     assert response.status_code == 200, response.text
     assert response.json()["metrics"][0]["grain"] == grain
+
+
+def test_dangling_mapping_is_visible_in_detail(api, monkeypatch):
+    from semantica_dataagent import knowledge
+
+    monkeypatch.setattr(
+        knowledge,
+        "execute",
+        lambda *_: [
+            {
+                "concept": {
+                    "ref": ORDERS,
+                    "name": "Orders",
+                    "source": "overrides",
+                    "mapping_refs": ["field:missing"],
+                },
+                "mappings": [],
+                "metrics": [],
+                "documents": [],
+            }
+        ],
+    )
+    response = api[0].get(f"{CONCEPTS}/{ORDERS}", headers=api[1])
+    assert response.status_code == 200
+    assert response.json()["mapping_state"] == "dangling"
+    assert response.json()["dangling_targets"] == ["field:missing"]
+
+
+def test_list_reports_dangling_when_some_mapping_targets_are_missing(api, monkeypatch):
+    from semantica_dataagent import knowledge
+
+    def execute(_store, _query, params):
+        if "limit" not in params:
+            return [{"total": 1}]
+        return [
+            {
+                **LIST_ROWS[1],
+                "mapping_refs": ["field:db.t.present", "field:db.t.missing"],
+                "target_refs": ["field:db.t.present"],
+            }
+        ]
+
+    monkeypatch.setattr(knowledge, "execute", execute)
+    response = api[0].get(CONCEPTS, headers=api[1])
+    assert response.status_code == 200
+    assert response.json()["items"][0]["mapping_state"] == "dangling"

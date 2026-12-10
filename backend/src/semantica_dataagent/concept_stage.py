@@ -300,7 +300,10 @@ def write(records, generation, storage):
         if ref in concepts or ref in metrics:
             raise ValueError(f"Duplicate ontology ref: {ref}")
         row["ref"] = bounded_ref(ref)
-        mappings.extend((ref, mapping) for mapping in row.pop("maps_to", ()))
+        declared_mappings = row.pop("maps_to", ())
+        mappings.extend((ref, mapping) for mapping in declared_mappings)
+        if record.kind == "concept":
+            row["mapping_refs"] = [mapping["ref"] for mapping in declared_mappings]
         declarations = row.pop("evidence", ())
         evidence.extend((record.kind, row["ref"], entry) for entry in declarations)
         if record.kind == "concept":

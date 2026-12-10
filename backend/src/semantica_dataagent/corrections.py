@@ -569,7 +569,12 @@ def _published_concepts(project_id: str) -> dict[str, dict[str, Any]] | None:
     return {
         row["concept"]["ref"].removeprefix("concept:"): {
             **row["concept"],
-            "maps_to": row["mappings"],
+            "maps_to": row["mappings"]
+            + [
+                {"ref": ref}
+                for ref in row["concept"].get("mapping_refs") or ()
+                if ref not in {item["ref"] for item in row["mappings"]}
+            ],
         }
         for row in rows
     }
@@ -1197,6 +1202,15 @@ def _auto_decision(db, project_id, kind, patch, base, published, schema, report)
         if before is None:
             verified = False
             continue
+        if (
+            section == "concepts"
+            and "maps_to" in entry
+            and any(
+                old.get("ref") not in {item.get("ref") for item in entry["maps_to"]}
+                for old in before.get("maps_to") or ()
+            )
+        ):
+            blocked = "mapping_rebind"
         has_existing = True
         markdown_definition |= _markdown_origin(before)
         state = before.get("state") or before.get("state_json") or {}

@@ -12,6 +12,7 @@ from .canonical import _load_schema_and_validator
 from .db import EntityHealthStatus, sessions
 from .project_api import project_scope, require_project_permission
 from .project_context import ProjectContext
+from .refs import bounded_ref
 from .semantic_overrides import StructureProvenance
 
 router = APIRouter()
@@ -43,6 +44,7 @@ class ConceptIdentity(StructureProvenance):
 class ConceptSummary(ConceptIdentity):
     maps_to_count: int
     metric_count: int
+    mapping_state: Literal["mapped", "unmapped", "dangling"]
 
 
 class ConceptList(BaseModel):
@@ -138,6 +140,8 @@ class ConceptDocument(BaseModel):
 class ConceptDetail(ConceptIdentity):
     description: str | None = None
     maps_to: list[ConceptMapping]
+    mapping_state: Literal["mapped", "unmapped", "dangling"]
+    dangling_targets: list[str]
     metrics: list[ConceptMetric]
     documents: list[ConceptDocument]
     evidence: list[EvidenceDeclaration] = Field(
@@ -170,11 +174,12 @@ _LIST_CONCEPTS = (
 WITH c ORDER BY c.name, c.ref SKIP $offset LIMIT $limit
 OPTIONAL MATCH (c)-[:MAPS_TO]->(target {generation: $generation})
 WHERE target:SDAField OR target:SDATable
-WITH c, count(DISTINCT target) AS maps_to_count
+WITH c, count(DISTINCT target) AS maps_to_count, collect(DISTINCT target.ref) AS target_refs
 OPTIONAL MATCH (c)-[:HAS_METRIC]->(metric:SDAMetricDefinition {generation: $generation})
 RETURN c.ref AS ref, c.name AS name, coalesce(c.synonyms, []) AS synonyms,
        c.source AS source, c.class AS class, c.origin AS origin,
-       c.verified_by_human AS verified_by_human, maps_to_count, count(DISTINCT metric) AS metric_count
+       c.verified_by_human AS verified_by_human, c.mapping_refs AS mapping_refs,
+       target_refs, maps_to_count, count(DISTINCT metric) AS metric_count
 ORDER BY name, ref
 """
 )
@@ -193,7 +198,7 @@ WITH c, mappings, collect(metric {.ref, .name, .expression, .dialect, .grain, .g
     evidence: [(metric)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]
 }) AS metrics
 OPTIONAL MATCH (c)-[:REFERENCED_BY]->(doc:SDADocument {generation: $generation})
-RETURN c {.ref, .name, .description, .synonyms, .source, .class, .origin, .verified_by_human,
+RETURN c {.ref, .name, .description, .synonyms, .source, .class, .origin, .verified_by_human, .mapping_refs,
     evidence: [(c)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]
 } AS concept, mappings, metrics,
        collect(DISTINCT doc {.ref, name: coalesce(doc.path, doc.ref)}) AS documents
@@ -249,8 +254,29 @@ def list_concepts(
         total = len(filtered)
         rows = filtered[offset : offset + page_size]
     return ConceptList(
-        items=[ConceptSummary.model_validate(row) for row in rows], total=total
+        items=[
+            ConceptSummary.model_validate(
+                {
+                    **row,
+                    "mapping_state": _mapping_state(
+                        row.get("mapping_refs"),
+                        row.get("target_refs"),
+                        row["maps_to_count"],
+                    )[0],
+                }
+            )
+            for row in rows
+        ],
+        total=total,
     )
+
+
+def _mapping_state(declared, targets, count):
+    if declared is None:
+        return ("mapped" if count else "unmapped"), []
+    found = set(targets or ())
+    dangling = sorted({ref for ref in declared if bounded_ref(ref) not in found})
+    return ("dangling" if dangling else "mapped" if declared else "unmapped"), dangling
 
 
 def _concept_health_statuses(
@@ -326,6 +352,11 @@ def get_concept_detail(
         for metric in row["metrics"]
     ]
     evidence = _evidence(concept, scope, subject)
+    mapping_state, dangling_targets = _mapping_state(
+        concept.get("mapping_refs"),
+        [mapping["target"]["ref"] for mapping in row["mappings"]],
+        len(row["mappings"]),
+    )
     documents = (
         []
         if scope.uses_structured_evidence(row.category for row in evidence)
@@ -342,6 +373,8 @@ def get_concept_detail(
         synonyms=concept.get("synonyms") or [],
         source=concept.get("source"),
         evidence=evidence,
+        mapping_state=mapping_state,
+        dangling_targets=dangling_targets,
         maps_to=sorted(
             (_mapping(mapping) for mapping in row["mappings"]),
             key=lambda mapping: (not mapping.is_primary, mapping.ref),
