@@ -28,8 +28,10 @@ export function MigrationActions({
   disabled,
   submit,
   messages: t,
+  documentMode = false,
 }: {
-  status: MigrationStatus;
+  status: MigrationStatus | null;
+  documentMode?: boolean;
   obligations: Obligation[];
   adjudications: Adjudication[];
   disabled: boolean;
@@ -53,13 +55,23 @@ export function MigrationActions({
         ),
     );
   }, [category, obligations, search]);
+  const categories =
+    status?.categories.map((row) => row.category) ??
+    Array.from(
+      new Set(
+        obligations.flatMap((row) => (row.category ? [row.category] : [])),
+      ),
+    );
   const reviewDisabled =
     disabled ||
-    status.snapshot_rescan_required ||
-    status.categories.some(
-      ({ blockers }) =>
-        blockers.includes("generation_unreadable") ||
-        blockers.includes("generation_abandoned"),
+    documentMode ||
+    Boolean(status?.snapshot_rescan_required) ||
+    Boolean(
+      status?.categories.some(
+        ({ blockers }) =>
+          blockers.includes("generation_unreadable") ||
+          blockers.includes("generation_abandoned"),
+      ),
     );
 
   return (
@@ -80,7 +92,7 @@ export function MigrationActions({
                 onChange={(event) => setCategory(event.target.value)}
               >
                 <option value="">{t.migrationAllCategories}</option>
-                {status.categories.map(({ category }) => (
+                {categories.map((category) => (
                   <option key={category} value={"category:" + category}>
                     {category}
                   </option>
@@ -245,7 +257,7 @@ export function MigrationActions({
       {action && (
         <MigrationActionDialog
           action={action}
-          categories={status.categories.map((row) => row.category)}
+          categories={categories}
           disabled={action.type === "review" ? reviewDisabled : disabled}
           onClose={() => setAction(undefined)}
           submit={submit}

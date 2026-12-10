@@ -607,3 +607,46 @@ describe("migration workspace", () => {
     );
   });
 });
+
+test("document migration snapshots expose adjudication", async () => {
+  const rows = inventory(1);
+  const base = baseFetcher();
+  const fetcher = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input), "http://localhost").pathname;
+      if (path.endsWith("/migrate-documents"))
+        return Response.json({
+          items: [{ task_id: "doc-task" }],
+          next_cursor: null,
+        });
+      if (path.endsWith("/migrate-documents/doc-task"))
+        return Response.json({ snapshot_id: "doc-task" });
+      if (path.endsWith("/doc-task/obligations")) return Response.json(rows);
+      if (path.endsWith("/doc-task/adjudications"))
+        return Response.json(init?.method === "POST" ? {} : []);
+      return base(input, init);
+    },
+  );
+  renderPage(fetcher);
+  expect(await screen.findByText(/文档迁移快照/)).toBeTruthy();
+  fireEvent.click(
+    await screen.findByRole("button", { name: messages.migrationAdjudicate }),
+  );
+  const dialog = within(await screen.findByRole("dialog"));
+  fireEvent.change(
+    dialog.getByRole("textbox", { name: messages.migrationReason }),
+    { target: { value: "撤回" } },
+  );
+  fireEvent.click(
+    dialog.getByRole("button", { name: messages.migrationAdjudicate }),
+  );
+  await waitFor(() =>
+    expect(fetcher).toHaveBeenCalledWith(
+      "/api/v1/migrations/doc-task/adjudications",
+      expect.objectContaining({
+        method: "POST",
+        body: expect.stringContaining(rows[0].obligation_key),
+      }),
+    ),
+  );
+});

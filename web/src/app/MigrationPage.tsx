@@ -28,6 +28,11 @@ interface PageData {
   coverage: CoverageReport | null;
   matrix: FreezeMatrix | null;
   snapshot: Snapshot | null;
+  documents: Array<{
+    id: string;
+    obligations: Obligation[];
+    adjudications: Adjudication[];
+  }>;
 }
 
 interface MigrationPageProps {
@@ -72,10 +77,11 @@ function ProjectMigrationPage({
   const [busy, setBusy] = useState("");
   const [revision, setRevision] = useState(0);
   const projectPath = "/api/v1/projects/" + encodeURIComponent(project);
-  const { coverage, matrix, snapshot } = data ?? {
+  const { coverage, matrix, snapshot, documents } = data ?? {
     coverage: null,
     matrix: null,
     snapshot: null,
+    documents: [],
   };
   const status = snapshot?.status ?? null;
 
@@ -111,6 +117,40 @@ function ProjectMigrationPage({
       return { status, obligations, adjudications };
     }
 
+    async function readDocuments() {
+      const documents: PageData["documents"] = [];
+      let cursor: string | null = null;
+      do {
+        const query = cursor ? "?cursor=" + encodeURIComponent(cursor) : "";
+        const page = await read<Schema["DocumentMigrationList"]>(
+          projectPath + "/migrate-documents" + query,
+          [403],
+        );
+        if (!page || !Array.isArray(page.items)) break;
+        for (const item of page.items) {
+          const task = await read<Schema["DocumentMigrationTask"]>(
+            projectPath +
+              "/migrate-documents/" +
+              encodeURIComponent(item.task_id),
+          );
+          if (!task?.snapshot_id) continue;
+          const path = snapshotPath(task.snapshot_id);
+          const [obligations, adjudications] = await Promise.all([
+            read<Obligation[]>(path + "/obligations"),
+            read<Adjudication[]>(path + "/adjudications"),
+          ]);
+          if (obligations && adjudications)
+            documents.push({
+              id: task.snapshot_id,
+              obligations,
+              adjudications,
+            });
+        }
+        cursor = page.next_cursor;
+      } while (cursor && !signal.aborted);
+      return documents;
+    }
+
     void Promise.all([
       read<CoverageReport>(
         "/api/v1/coverage?" + new URLSearchParams({ project }),
@@ -118,9 +158,10 @@ function ProjectMigrationPage({
       ),
       read<FreezeMatrix>(projectPath + "/category-freezes", [403]),
       readSnapshot(),
+      readDocuments(),
     ])
-      .then(([coverage, matrix, snapshot]) => {
-        if (!signal.aborted) setData({ coverage, matrix, snapshot });
+      .then(([coverage, matrix, snapshot, documents]) => {
+        if (!signal.aborted) setData({ coverage, matrix, snapshot, documents });
       })
       .catch(() => {
         if (!signal.aborted) setFailed(true);
@@ -443,6 +484,32 @@ function ProjectMigrationPage({
           scroll={status ? { x: 1120 } : undefined}
         />
       )}
+      {documents.map((document) => (
+        <section key={document.id} className="migration-section">
+          <h2>
+            {t.migrationDocumentSnapshots}: <code>{document.id}</code>
+          </h2>
+          <MigrationActions
+            status={null}
+            documentMode
+            obligations={document.obligations}
+            adjudications={document.adjudications.filter(
+              (row) => row.snapshot_id === document.id,
+            )}
+            disabled={writesDisabled}
+            submit={async (suffix, body) => {
+              const failure = await post(
+                snapshotPath(document.id) + suffix,
+                body,
+                document.id + suffix,
+              );
+              if (!failure) refresh();
+              return failure;
+            }}
+            messages={t}
+          />
+        </section>
+      ))}
       {snapshot && (
         <MigrationActions
           key={snapshot.status.snapshot_id}

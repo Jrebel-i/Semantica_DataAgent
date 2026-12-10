@@ -726,7 +726,10 @@ def test_skipped_root_does_not_start_its_own_reference_walk(migration_api_client
     assert ctx.model_calls[0]["linked_context"] == []
 
 
-def test_task_snapshot_cannot_create_project_wide_ruling(migration_api_client):
+@pytest.mark.parametrize(
+    "kind", ["revoked", "merged", "non_semantic", "empty_category"]
+)
+def test_task_snapshot_can_create_project_wide_ruling(migration_api_client, kind):
     from semantica_dataagent.migration_obligations import obligation_key
 
     ctx = migration_api_client
@@ -741,13 +744,18 @@ def test_task_snapshot_cannot_create_project_wide_ruling(migration_api_client):
         headers=ctx.admin,
         json={
             "category": "sales",
-            "kind": "non_semantic",
-            "doc_ref": ORDERS,
-            "obligation_key": obligation_key(ORDERS, RULE),
+            "kind": kind,
+            **(
+                {}
+                if kind == "empty_category"
+                else {"doc_ref": ORDERS, "obligation_key": obligation_key(ORDERS, RULE)}
+            ),
             "reason": "Example ruling",
         },
     )
-    assert ruling.status_code == 409, ruling.text
+    assert ruling.status_code == 201, ruling.text
+    assert ruling.json()["scope"] == "project"
+    assert ruling.json()["effective"] is True
 
 
 def test_target_suffix_and_matched_field_reach_model(migration_api_client):
@@ -1161,3 +1169,53 @@ def test_retry_resolves_changed_references_but_only_processes_failed_roots(
     assert task["status"] == "completed"
     assert task["counts"]["closure"] == 1
     assert [call["target"]["ref"] for call in ctx.model_calls] == [ORDERS]
+
+
+def test_document_ruling_settles_obligation_in_next_generation(migration_api_client):
+    from semantica_dataagent.db import MigrationObligation, sessions
+    from semantica_dataagent.migration_snapshots import freeze_snapshot
+    from sqlalchemy import select, text
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 200, response.text
+    snapshot = response.json()["task_id"]
+    path = f"/api/v1/migrations/{snapshot}"
+    obligation = ctx.client.get(path + "/obligations", headers=ctx.admin).json()[0]
+    ruling = ctx.client.post(
+        path + "/adjudications",
+        headers=ctx.admin,
+        json={
+            "kind": "revoked",
+            "category": obligation["category"],
+            "doc_ref": obligation["doc_ref"],
+            "obligation_key": obligation["obligation_key"],
+            "reason": "撤回",
+        },
+    )
+    assert ruling.status_code == 201, ruling.text
+    assert ruling.json()["scope"] == "project"
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        newer = freeze_snapshot(db, "default", "next", ["sales"], [], [], "reviewer")
+        newer_id = newer.snapshot_id
+    with sessions()() as db:
+        row = db.scalar(
+            select(MigrationObligation).filter_by(
+                snapshot_id=newer_id, obligation_key=obligation["obligation_key"]
+            )
+        )
+        assert row is not None
+        assert (row.status, row.resolved_by) == ("adjudicated", ruling.json()["id"])
+        from semantica_dataagent.migration_api import _category_status
+        from semantica_dataagent.retrieval_gate import _admission_for_category
+
+        detail = _admission_for_category(
+            "sales", [], [row], [], {}, "frozen", None, None, [], None, [], []
+        )
+        counts = _category_status("sales", detail)
+        assert (counts.obligations.settled, counts.obligations.unsettled) == (1, 0)
+        assert counts.effective.expressed == 0

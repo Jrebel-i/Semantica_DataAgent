@@ -351,7 +351,7 @@ def _audit(db, snapshot, requester, action, detail):
 
 
 def _view(db, row, snapshot):
-    if row.scope == "project":
+    if row.scope == "project" and row.kind != "empty_category":
         obligation = db.get(
             MigrationObligation,
             (row.project_id, snapshot.snapshot_id, row.doc_ref, row.obligation_key),
@@ -823,10 +823,6 @@ def create_adjudication(
                 or body.category not in snapshot.categories
             ):
                 raise HTTPException(409, "Snapshot or category is not active")
-            if terminal and snapshot.source_type == DOCUMENT_MIGRATION_SOURCE:
-                raise HTTPException(
-                    409, "Project rulings require a generation snapshot"
-                )
             if terminal and db.scalar(
                 active_terminal_adjudications(snapshot.project_id).where(
                     MigrationAdjudication.doc_ref == body.doc_ref,
@@ -846,7 +842,13 @@ def create_adjudication(
                 reviewer_id=requester.id,
                 reason=body.reason,
                 created_at=datetime.now(UTC),
-                scope="project" if terminal else "snapshot",
+                scope="project"
+                if terminal
+                or (
+                    body.kind == "empty_category"
+                    and snapshot.source_type == DOCUMENT_MIGRATION_SOURCE
+                )
+                else "snapshot",
                 active=True,
             )
             db.add(row)
@@ -913,7 +915,7 @@ def reopen_adjudication(
             if row is None or row.project_id != snapshot.project_id:
                 raise HTTPException(404, "Adjudication not found")
             if snapshot.source_type == DOCUMENT_MIGRATION_SOURCE and (
-                row.scope == "project" or row.snapshot_id != snapshot_id
+                row.snapshot_id != snapshot_id
             ):
                 raise HTTPException(
                     409, "Ruling is outside the document migration snapshot"
@@ -968,7 +970,7 @@ def list_adjudications(
                 update={
                     "effective": (
                         bindings.get((row.doc_ref, row.obligation_key)) == row.id
-                        if row.scope == "project"
+                        if row.scope == "project" and row.kind != "empty_category"
                         else snapshot_adjudication_effective(row, snapshot)
                     )
                 }
