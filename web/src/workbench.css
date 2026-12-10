@@ -3016,12 +3016,6 @@ button.clarification-option-toggle:hover {
     animation: none;
   }
 }
-@media (max-width: 768px) {
-  .ontology-graph-canvas {
-    height: 420px;
-  }
-}
-
 /* Source */
 .source-layout {
   display: grid;
@@ -6196,6 +6190,9 @@ button.chat-header-id:not(.ant-btn):focus-visible {
   }
   .diff-table-split {
     min-width: 680px;
+  }
+  .ontology-graph-canvas {
+    height: 420px;
   }
 }
 
