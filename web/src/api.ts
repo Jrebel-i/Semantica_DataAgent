@@ -5290,6 +5290,12 @@ export interface components {
             path: string;
             /** Ref */
             ref: string;
+            /** Section Count */
+            section_count?: number | null;
+            /** Size Bytes */
+            size_bytes?: number | null;
+            /** Updated At */
+            updated_at?: string | null;
         };
         /** DocumentView */
         DocumentView: {

@@ -1,6 +1,8 @@
 """Knowledge category and document browsing for REST and MCP."""
 
 from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated, Literal
 from urllib.parse import unquote
 
@@ -9,6 +11,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 
 from . import knowledge, migration_category_state, project_context
+from .api_time import UtcDatetime
 from .auth import Requester, current_requester, current_user
 from .db import MigrationManifest, MigrationObligation, sessions
 from .document_coexistence import (
@@ -39,6 +42,9 @@ class DocumentSummary(BaseModel):
     path: str
     coexistence: DocumentCoexistence | None = None
     migration_state: MigrationState = "pending"
+    size_bytes: int | None = None
+    updated_at: UtcDatetime | None = None
+    section_count: int | None = None
 
 
 class CategoryView(BaseModel):
@@ -126,6 +132,23 @@ def _discovery_project(project_id) -> ProjectContext:
     return project
 
 
+def _source_file_metadata(
+    project: ProjectContext, category: str, path: str
+) -> dict[str, object]:
+    """Read size and modification time from the source Markdown file."""
+    directory = project.source_directory_value
+    if directory is None:
+        return {}
+    try:
+        stat = (Path(directory) / "knowledge" / category / path).stat()
+    except OSError:
+        return {}
+    return {
+        "size_bytes": stat.st_size,
+        "updated_at": datetime.fromtimestamp(stat.st_mtime, UTC),
+    }
+
+
 def list_categories(project_id=None, *, include_coexistence: bool = True) -> list[dict]:
     project = _discovery_project(project_id)
     values = project.values
@@ -133,7 +156,10 @@ def list_categories(project_id=None, *, include_coexistence: bool = True) -> lis
         knowledge.read_graph(values),
         """MATCH (c:SDACategory {generation:$generation})
         OPTIONAL MATCH (c)-[:HAS_DOCUMENT]->(d:SDADocument {generation:$generation})
-        RETURN c.name AS name, c.ref AS ref, collect(properties(d)) AS docs ORDER BY name""",
+        WITH c, d, size([(d)-[:HAS_SECTION]->(s:SDASection {generation:$generation}) | s.ref]) AS section_count
+        RETURN c.name AS name, c.ref AS ref,
+               collect(properties(d) + {section_count: section_count}) AS docs
+        ORDER BY name""",
         {"generation": project.generation},
     )
     projections = (
@@ -168,6 +194,10 @@ def list_categories(project_id=None, *, include_coexistence: bool = True) -> lis
                     {
                         "ref": d["ref"],
                         "path": d["path"],
+                        "section_count": d.get("section_count"),
+                        "size_bytes": None,
+                        "updated_at": None,
+                        **_source_file_metadata(project, row["name"], d["path"]),
                         **(
                             {"coexistence": compare_document(d, projections)}
                             if include_coexistence

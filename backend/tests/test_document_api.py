@@ -637,6 +637,60 @@ def test_mapped_markdown_has_consistent_list_and_detail_status(
     assert not document_api.read_document(legacy["ref"]).get("coexistence")
 
 
+def test_list_categories_includes_source_metadata_and_section_count(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import document_api
+
+    root = tmp_path / "source"
+    document_file = root / "knowledge" / "policy" / "guide.md"
+    document_file.parent.mkdir(parents=True)
+    document_file.write_text("# Guide\n\n" + "x" * 1024, encoding="utf-8")
+    document_file.touch()
+    document_file.chmod(0o644)
+
+    values = {"knowledge_generation": "test", "source_directory": str(root)}
+    monkeypatch.setattr(document_api.knowledge, "_project_settings", lambda _: values)
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
+    recorded = {}
+
+    def execute(_graph, query, params):
+        recorded["query"] = query
+        return [
+            {
+                "name": "policy",
+                "ref": "category:policy",
+                "docs": [
+                    {
+                        "ref": "document:policy/guide.md",
+                        "path": "guide.md",
+                        "category": "policy",
+                        "content": "# Guide",
+                        "section_count": 3,
+                    },
+                    {
+                        "ref": "document:policy/missing.md",
+                        "path": "missing.md",
+                        "category": "policy",
+                        "content": "# Missing",
+                    },
+                ],
+            }
+        ]
+
+    monkeypatch.setattr(document_api.knowledge, "execute", execute)
+    [category] = document_api.list_categories(include_coexistence=False)
+    rows = {row["path"]: row for row in category["documents"]}
+
+    assert "HAS_SECTION" in recorded["query"]
+    assert rows["guide.md"]["size_bytes"] == document_file.stat().st_size
+    assert rows["guide.md"]["section_count"] == 3
+    assert rows["guide.md"]["updated_at"].tzinfo is not None
+    assert rows["missing.md"]["size_bytes"] is None
+    assert rows["missing.md"]["updated_at"] is None
+    assert rows["missing.md"]["section_count"] is None
+
+
 @pytest.mark.parametrize("amount", ["amount", "net_amount"])
 def test_metric_comparison_ignores_order_and_unpublished_entries(
     tmp_path, monkeypatch, amount
