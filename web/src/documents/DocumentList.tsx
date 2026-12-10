@@ -2,10 +2,12 @@ import { Tag } from "antd";
 import {
   Fragment,
   useMemo,
+  useState,
   type Dispatch,
   type ReactNode,
   type SetStateAction,
 } from "react";
+import { ListState } from "../app/ListState";
 import { documentMigrationState } from "../app/documentMigrationState";
 import type { Messages } from "../i18n";
 import type { Category, Document } from "../knowledge/types";
@@ -30,7 +32,10 @@ function compareDocumentName(left: string, right: string) {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function buildDocumentTree(documents: CategoryDocument[]): DocumentTreeNode[] {
+function buildDocumentTree(
+  documents: CategoryDocument[],
+  sort: DocumentSort,
+): DocumentTreeNode[] {
   interface Directory {
     directories: Map<string, Directory>;
     files: DocumentTreeFile[];
@@ -63,7 +68,9 @@ function buildDocumentTree(documents: CategoryDocument[]): DocumentTreeNode[] {
       });
     const files = directory.files
       .slice()
-      .sort((left, right) => compareDocumentName(left.name, right.name));
+      .sort((left, right) =>
+        compareDocuments(left.document, right.document, sort),
+      );
     return [...directories, ...files];
   };
   return toNodes(root);
@@ -89,10 +96,40 @@ export function visibleDocumentsFor(category: Category, search: string) {
   );
 }
 
+export type DocumentStatusFilter = "pending" | "migrated" | "retired";
+export type DocumentSort = "path" | "updated";
+
+export function documentStatusGroup(
+  document: CategoryDocument,
+): DocumentStatusFilter {
+  const state = documentMigrationState(document);
+  if (state === "retired") return "retired";
+  if (state === "pending") return "pending";
+  return "migrated";
+}
+
+function compareDocuments(
+  left: CategoryDocument,
+  right: CategoryDocument,
+  sort: DocumentSort,
+) {
+  if (sort === "updated") {
+    const leftTime = left.updated_at ? Date.parse(left.updated_at) : NaN;
+    const rightTime = right.updated_at ? Date.parse(right.updated_at) : NaN;
+    const leftValid = Number.isFinite(leftTime);
+    const rightValid = Number.isFinite(rightTime);
+    if (leftValid && rightValid && leftTime !== rightTime)
+      return rightTime - leftTime;
+    if (leftValid !== rightValid) return leftValid ? -1 : 1;
+  }
+  return compareDocumentName(left.path, right.path);
+}
+
 interface DocumentListProps {
   category: Category;
   search: string;
   messages: Messages;
+  onClearSearch: () => void;
   migrationDisabled: boolean;
   migrationRefs: string[];
   setMigrationRefs: Dispatch<SetStateAction<string[]>>;
@@ -162,15 +199,28 @@ export function DocumentList({
   category,
   search,
   messages: t,
+  onClearSearch,
   migrationDisabled,
   migrationRefs,
   setMigrationRefs,
   documentStates,
   onOpenDocument,
 }: DocumentListProps) {
+  const [statuses, setStatuses] = useState<DocumentStatusFilter[]>([
+    "pending",
+    "migrated",
+    "retired",
+  ]);
+  const [sort, setSort] = useState<DocumentSort>("path");
   const nodes = useMemo(
-    () => buildDocumentTree(visibleDocumentsFor(category, search)),
-    [category, search],
+    () =>
+      buildDocumentTree(
+        visibleDocumentsFor(category, search).filter((row) =>
+          statuses.includes(documentStatusGroup(row)),
+        ),
+        sort,
+      ),
+    [category, search, statuses, sort],
   );
   const selectedRefs = new Set(migrationRefs);
   const renderNodes = (items: DocumentTreeNode[], depth: number): ReactNode =>
@@ -211,12 +261,62 @@ export function DocumentList({
       ),
     );
 
+  const statusOptions: { value: DocumentStatusFilter; label: string }[] = [
+    { value: "pending", label: t.documentsFilterPending },
+    { value: "migrated", label: t.documentsFilterMigrated },
+    { value: "retired", label: t.documentsFilterRetired },
+  ];
   return (
-    <div
-      className="documents-branch"
-      aria-label={t.documentDirectory.replace("{category}", category.name)}
-    >
-      {renderNodes(nodes, 0)}
-    </div>
+    <>
+      <div
+        className="documents-filters"
+        role="group"
+        aria-label={t.documentsFilterLabel}
+      >
+        <div className="documents-filter-chips">
+          {statusOptions.map((option) => (
+            <label key={option.value} className="documents-filter-chip">
+              <input
+                type="checkbox"
+                checked={statuses.includes(option.value)}
+                onChange={(event) =>
+                  setStatuses((previous) =>
+                    event.target.checked
+                      ? [...previous, option.value]
+                      : previous.filter((value) => value !== option.value),
+                  )
+                }
+              />
+              {option.label}
+            </label>
+          ))}
+        </div>
+        <label className="documents-sort">
+          {t.documentsSortBy}
+          <select
+            aria-label={t.documentsSortBy}
+            value={sort}
+            onChange={(event) => setSort(event.target.value as DocumentSort)}
+          >
+            <option value="path">{t.documentsSortPath}</option>
+            <option value="updated">{t.documentsSortUpdated}</option>
+          </select>
+        </label>
+      </div>
+      {nodes.length > 0 ? (
+        <div
+          className="documents-branch"
+          aria-label={t.documentDirectory.replace("{category}", category.name)}
+        >
+          {renderNodes(nodes, 0)}
+        </div>
+      ) : (
+        <ListState
+          kind="empty"
+          messages={t}
+          onClearSearch={search ? onClearSearch : undefined}
+        />
+      )}
+    </>
   );
 }

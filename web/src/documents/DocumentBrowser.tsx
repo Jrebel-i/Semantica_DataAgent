@@ -276,6 +276,10 @@ export function DocumentBrowser({
                   category={selectedCategory}
                   search={activeSearch}
                   messages={t}
+                  onClearSearch={() => {
+                    setSearch("");
+                    setSearchQuery("");
+                  }}
                   migrationDisabled={migrationDisabled}
                   migrationRefs={migrationRefs}
                   setMigrationRefs={setMigrationRefs}

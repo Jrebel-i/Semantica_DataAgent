@@ -6820,6 +6820,12 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 .documents-list h2 { margin-top: 0; }
 .documents-category, .documents-row { display: flex; align-items: center; gap: 6px; padding: 5px; }
 .documents-category { border-radius: var(--radius); }
+.documents-filters { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.documents-filter-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.documents-filter-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12px; cursor: pointer; }
+.documents-filter-chip:has(input:checked) { background: var(--accent-bg); border-color: var(--accent); }
+.documents-sort { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.documents-sort select { padding: 2px 4px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: inherit; font: inherit; }
 .documents-category:hover, .documents-category button[aria-selected="true"] { background: var(--sub); }
 .documents-category button { flex: 1; display: flex; justify-content: space-between; gap: 8px; border: 0; background: transparent; cursor: pointer; font-weight: 600; text-align: left; }
 .documents-directory { display: flex; align-items: center; gap: 6px; padding: 4px 5px; color: var(--muted); font-size: 12px; font-weight: 600; }

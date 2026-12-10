@@ -18,11 +18,16 @@ const categories = [
     name: "Policy",
     description: "Policy overview",
     documents: [
-      { ref: "document:policy/guides/first.md", path: "guides/first.md" },
+      {
+        ref: "document:policy/guides/first.md",
+        path: "guides/first.md",
+        updated_at: "2026-01-01T00:00:00Z",
+      },
       {
         ref: "document:policy/second.md",
         path: "second.md",
         migration_state: "settled",
+        updated_at: "2026-06-01T00:00:00Z",
       },
     ],
   },
@@ -31,6 +36,25 @@ const categories = [
     name: "Finance",
     description: "Finance overview",
     documents: [{ ref: "document:finance/budget.md", path: "budget.md" }],
+  },
+  {
+    ref: "category:archive",
+    name: "Archive",
+    description: "Archive overview",
+    documents: [
+      {
+        ref: "document:archive/alpha.md",
+        path: "alpha.md",
+        updated_at: "2026-01-01T00:00:00Z",
+        migration_state: "settled",
+      },
+      {
+        ref: "document:archive/zulu.md",
+        path: "zulu.md",
+        updated_at: "2026-06-01T00:00:00Z",
+        migration_state: "settled",
+      },
+    ],
   },
 ];
 
@@ -165,6 +189,60 @@ test("document search echoes input immediately and filters after the debounce", 
   });
   expect(screen.queryByRole("button", { name: "first.md" })).toBeNull();
   expect(screen.getByRole("button", { name: "budget.md" })).toBeTruthy();
+  vi.useRealTimers();
+});
+
+test("DocumentList filters documents by migration status", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "已迁移" }));
+  expect(screen.queryByRole("button", { name: "second.md" })).toBeNull();
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描" }));
+  expect(screen.queryByRole("button", { name: "first.md" })).toBeNull();
+  expect(screen.getByText(messages.listEmpty)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描" }));
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+});
+
+test("DocumentList sorts by path or updated time", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  fireEvent.click(
+    screen.getByRole("option", { name: /Archive/ }),
+  );
+  const branch = screen.getByLabelText("Archive 目录");
+  const names = () =>
+    within(branch)
+      .getAllByRole("button")
+      .map((button) => button.textContent?.trim());
+
+  expect(names()).toEqual(["alpha.md", "zulu.md"]);
+  fireEvent.change(screen.getByRole("combobox", { name: "排序" }), {
+    target: { value: "updated" },
+  });
+  expect(names()).toEqual(["zulu.md", "alpha.md"]);
+});
+
+test("empty search results offer a clear action", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  vi.useFakeTimers();
+  fireEvent.change(
+    screen.getByRole("textbox", { name: messages.searchDocuments }),
+    { target: { value: "nothing-matches" } },
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(200);
+  });
+  expect(screen.getByText(messages.listEmpty)).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.clearSearch }),
+  );
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
   vi.useRealTimers();
 });
 
