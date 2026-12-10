@@ -1,4 +1,7 @@
+import logging
+
 import pytest
+
 from semantica_dataagent import document_migration
 
 
@@ -60,6 +63,105 @@ def test_model_observations_require_quotes_from_target(monkeypatch):
     unit = document_migration.extract_observations(target, [], [], {})
     assert unit.observations[0]["evidence"]["statement"] == target["content"]
     assert unit.observations[0]["disposition"] == "deferred"
+
+
+@pytest.mark.parametrize(
+    ("left", "right"),
+    [
+        ("订单，金额：100（元）", "订单,金额:100(元)"),
+        ("orders   exclude\ttest", "orders exclude test"),
+        ("line one\nline two", "line one line two"),
+        ("a、b。c", "a,b.c"),
+        ("“超额”与‘折扣’", "\"超额\"与'折扣'"),
+    ],
+)
+def test_normalize_quote_text_folds_representation_only_differences(left, right):
+    normalize = document_migration.normalize_quote_text
+    assert normalize(left) == normalize(right)
+
+
+def test_normalize_quote_text_keeps_substantive_changes_distinct():
+    normalize = document_migration.normalize_quote_text
+    assert normalize("use net amount") != normalize("use paid amount")
+    assert normalize("订单金额使用实付金额") not in normalize("订单金额使用应付金额")
+
+
+def test_model_observations_accept_normalized_quote_and_keep_model_text(monkeypatch):
+    rewritten = "订单金额使用实付金额,不包含运费."
+    monkeypatch.setattr(
+        document_migration.knowledge_synthesizer,
+        "invoke_llm_json",
+        lambda *args: {"statements": [rewritten]},
+    )
+    target = {
+        "ref": "document:a/x.md",
+        "category": "a",
+        "content": "订单金额使用实付金额，不包含运费。",
+    }
+    unit = document_migration.extract_observations(target, [], [], {})
+    assert unit.observations[0]["evidence"]["statement"] == rewritten
+
+
+def test_extract_observations_retries_once_then_succeeds(monkeypatch):
+    prompts = []
+    results = iter(
+        [
+            {"statements": ["Use net amount for orders."]},
+            {"statements": ["Use paid amount for orders."]},
+        ]
+    )
+
+    def invoke(_provider, system_prompt, _payload):
+        prompts.append(system_prompt)
+        return next(results)
+
+    monkeypatch.setattr(
+        document_migration.knowledge_synthesizer, "invoke_llm_json", invoke
+    )
+    target = {
+        "ref": "document:a/x.md",
+        "category": "a",
+        "content": "Use paid amount for orders.",
+    }
+    unit = document_migration.extract_observations(target, [], [], {})
+    assert len(prompts) == 2
+    assert "不要改写" in prompts[1]
+    assert (
+        unit.observations[0]["evidence"]["statement"] == "Use paid amount for orders."
+    )
+
+
+def test_extract_observations_retry_failure_logs_diagnostics(monkeypatch, caplog):
+    prompts = []
+
+    def invoke(_provider, system_prompt, _payload):
+        prompts.append(system_prompt)
+        return {"statements": ["Orders exclude sample accounts."]}
+
+    monkeypatch.setattr(
+        document_migration.knowledge_synthesizer, "invoke_llm_json", invoke
+    )
+    target = {
+        "ref": "document:a/x.md",
+        "category": "a",
+        "content": "Orders exclude test accounts.",
+    }
+    with (
+        caplog.at_level(
+            logging.WARNING, logger="semantica_dataagent.document_migration"
+        ),
+        pytest.raises(document_migration.MigrationTaskError) as excinfo,
+    ):
+        document_migration.extract_observations(target, [], [], {})
+    assert "invalid statements" in str(excinfo.value)
+    assert len(prompts) == 2
+    warnings = [record.getMessage() for record in caplog.records]
+    assert any(
+        "第 1 条" in message
+        and "首处差异位置 15" in message
+        and "Orders exclude sample accounts." in message
+        for message in warnings
+    )
 
 
 def test_task_inserts_obligations_into_its_own_snapshot(tmp_path, monkeypatch):
@@ -513,7 +615,13 @@ def test_invalid_model_output_fails_without_partial_obligations(
     ctx = migration_api_client
     ctx.docs[ORDERS] = _doc(ORDERS, RULE)
     ctx.docs[RETURNS] = _doc(RETURNS, FIELD_BASED_RULE)
-    model_results = iter([{"statements": [RULE]}, {"statements": ["fabricated quote"]}])
+    model_results = iter(
+        [
+            {"statements": [RULE]},
+            {"statements": ["fabricated quote"]},
+            {"statements": ["fabricated quote"]},
+        ]
+    )
     monkeypatch.setattr(
         document_migration.knowledge_synthesizer,
         "invoke_llm_json",
