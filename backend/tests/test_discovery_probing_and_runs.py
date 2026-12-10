@@ -5428,6 +5428,7 @@ def test_discovery_document_drafts_enter_pending_with_chunk_evidence(
                 evidence["chunk_ref"],
                 evidence["section"],
             ) == (_DOC_REF, _DOC_CHUNK_REF, "订单数")
+            assert evidence["source_doc_refs"] == []
         patches = {row.target: json.loads(row.structured_patch) for row in proposals}
         assert patches["metric:order_count"]["metrics"] == {"order_count": _DOC_METRIC}
         assert patches["concept:created-orders"]["concepts"]["created-orders"][
@@ -7086,3 +7087,56 @@ def test_document_discovery_reference_switch_off(
     assert run["status"] == "completed"
     assert "references" not in document_model_payloads[0]
     assert "reference_skipped" not in run["stage_counts"]
+
+
+def test_document_extraction_prompt_scopes_references():
+    from semantica_dataagent import discovery_doc_source
+
+    prompt = discovery_doc_source._SYSTEM_PROMPT
+    assert "references 段仅作为理解上下文，不是抽取对象" in prompt
+    assert "source_quote 仍须逐字复制当前 chunks 的原文" in prompt
+    assert "在 reason 中注明来源 references 文档的 doc_ref" in prompt
+
+
+def test_document_discovery_records_injected_reference_docs(
+    document_discovery, monkeypatch
+):
+    from semantica_dataagent import document_migration
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    env, rows = document_discovery
+    rows[0]["content"] = "[Refund](refund.md#Refund)"
+    monkeypatch.setattr(
+        document_migration,
+        "_read_document",
+        lambda ref, project_id: {
+            "ref": ref,
+            "category": "metrics",
+            "path": "refund.md",
+            "content": "# Refund\n退款规则",
+            "sections": [
+                {
+                    "ref": "section:refund",
+                    "section_path": ["Refund"],
+                    "line_start": 1,
+                    "line_end": 2,
+                }
+            ],
+        },
+    )
+    run = _run_document_discovery(env, lambda _: _document_drafts())
+    assert run["status"] == "completed", run
+    assert run["proposals_created"] == 2, run
+    expected = ["document:metrics/refund.md"]
+    assert {
+        tuple(item["evidence"]["source_doc_refs"]) for item in run["candidates"]
+    } == {tuple(expected)}
+    with sessions()() as db:
+        proposals = db.query(CorrectionProposal).all()
+        assert {row.target for row in proposals} == {
+            "concept:created-orders",
+            "metric:order_count",
+        }
+        for row in proposals:
+            evidence = json.loads(row.gate_report)["evidence"]["trigger_evidence"]
+            assert evidence["source_doc_refs"] == expected
