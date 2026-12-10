@@ -310,3 +310,36 @@ def test_unmapped_concept_is_written_without_mapping_edges():
         == CONCEPT["ref"]
     )
     assert not any("MAPS_TO" in query for query, _ in storage.calls)
+
+
+def test_concept_preserves_declared_mapping_refs_when_target_is_missing():
+    storage = MetricStorage([])
+    write(
+        [Record("concept", {**CONCEPT, "maps_to": [{"ref": SHOP}]})],
+        GENERATION,
+        storage,
+    )
+    node = storage.params_for("CREATE (n:SDAEntity:SDAConcept)")["rows"][0]
+    assert node["mapping_refs"] == [SHOP]
+
+
+def test_mapping_rebind_requires_review(monkeypatch):
+    from semantica_dataagent import corrections
+
+    monkeypatch.setattr(corrections, "_proposal_categories", lambda *_: set())
+    monkeypatch.setattr(corrections, "_published_generation", lambda *_: "generation")
+
+    class DB:
+        def get(self, *_):
+            return None
+
+    patch = {"concepts": {"amount": {"maps_to": [{"ref": SHOP}]}}}
+    base = {
+        "concepts": {
+            "amount": {"maps_to": [{"ref": STATUS}], "verified_by_human": True}
+        }
+    }
+    decision = corrections._auto_decision(
+        DB(), "project", "override", patch, base, None, {}, {}
+    )
+    assert decision.action == "needs_review"

@@ -620,3 +620,62 @@ def test_concepts_reference_the_actual_document_when_model_stems_collide(tmp_pat
             "document:%E4%B8%9A%E5%8A%A1%20%E8%B5%84%E6%96%99/A_B_6c1908f9.md",
         ],
     }
+
+
+def test_b_rebuild_preserves_document_concept_content_and_evidence(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent.cli import initialize
+    from semantica_dataagent.concept_stage import write
+    from test_concept_stage import GENERATION, RecordingStorage
+
+    monkeypatch.setenv("DATAAGENT_DB_PATH", str(tmp_path / "test.db"))
+    monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    initialize()
+    entry = {
+        "name": "订单",
+        "description": "文档定义",
+        "synonyms": ["交易"],
+        "maps_to": [{"ref": "field:db.orders.id"}],
+        "evidence": [
+            {"attribute": "description", "doc_ref": "document:docs/orders.md"}
+        ],
+    }
+    overrides = semantic_overrides.normalize_override_document(
+        {"version": 1, "concepts": {"doc_orders": entry}}
+    )
+    monkeypatch.setattr(
+        semantic_overrides, "read_model_overrides", lambda _: (overrides, [])
+    )
+    observed = []
+    for field in ("id", "new_id"):
+        _model(
+            tmp_path,
+            "main.yaml",
+            "sales",
+            [
+                _dataset(
+                    "orders",
+                    "db.orders",
+                    fields=[{"name": field, "expression": {"sql": field}}],
+                )
+            ],
+        )
+        source = ossie_source.OssieAdapter().read(tmp_path, {})
+        records = semantic_overrides.apply_overrides_detailed(
+            source.records, source_dir=tmp_path
+        ).records
+        concept = next(
+            r
+            for r in records
+            if r.kind == "concept" and r.data["ref"] == "concept:doc_orders"
+        )
+        store = RecordingStorage([f"field:db.orders.{field}"])
+        result = write([concept], GENERATION, store)
+        node = store.params_for("CREATE (n:SDAEntity:SDAConcept)")["rows"][0]
+        evidence = store.params_for(":HAS_EVIDENCE")["rows"]
+        observed.append((node, evidence, result.counts["concept_dangling_maps_to"]))
+    for key in ("name", "description", "synonyms"):
+        assert observed[0][0][key] == observed[1][0][key] == entry[key]
+    assert observed[0][1] == observed[1][1]
+    assert [item[2] for item in observed] == [0, 1]
