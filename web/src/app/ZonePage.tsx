@@ -1,4 +1,5 @@
-import { categoryKey, DocumentReader, freezesForCategory, useDocumentReader } from "../documents/DocumentReader";
+import { categoryKey, CategoryTree, focusAdjacentOption, freezesForCategory, useDocumentCategories } from "../documents/CategoryTree";
+import { DocumentReader, useDocumentReader } from "../documents/DocumentReader";
 import { DocumentMigrationTag } from "../documents/DocumentMigrationTag";
 import { ModelLists } from "./ModelLists";
 import { MigrationBar, useDocumentMigration } from "../documents/MigrationBar";
@@ -33,7 +34,6 @@ import {
 } from "../tableDetail";
 import type { Messages } from "../i18n";
 import { markdownWriteLockMessage } from "../httpErrors";
-import type { components } from "../api";
 import type { Category } from "../knowledge/types";
 import { ListState, type ListStateKind } from "./ListState";
 import type { InspectorSelection } from "./InspectorPanel";
@@ -52,8 +52,6 @@ import { documentMigrationState } from "./documentMigrationState";
 
 export type ZoneId = "model" | "documents" | "datasource";
 
-type FreezeView = components["schemas"]["CategoryFreezeView"];
-type FreezeMatrix = components["schemas"]["CategoryFreezeMatrix"];
 
 type ZoneSelection = InspectorSelection &
   (
@@ -70,27 +68,6 @@ interface CorrectionTarget {
   label?: string;
   category?: string;
   sourceGenerated?: boolean;
-}
-
-function focusAdjacentOption(event: React.KeyboardEvent<HTMLElement>) {
-  if (event.key === "Enter" || event.key === " ") {
-    event.preventDefault();
-    event.currentTarget.click();
-    return;
-  }
-  if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-  event.preventDefault();
-  const list = event.currentTarget.closest('[role="listbox"]');
-  if (!list) return;
-  const options = Array.from(
-    list.querySelectorAll<HTMLElement>('[role="option"]'),
-  );
-  const current = options.indexOf(event.currentTarget);
-  const next = Math.min(
-    options.length - 1,
-    Math.max(0, current + (event.key === "ArrowDown" ? 1 : -1)),
-  );
-  options[next]?.focus();
 }
 
 type CategoryDocument = Category["documents"][number];
@@ -322,7 +299,10 @@ export function ZonePage({
   const selectedTable =
     selection?.kind === "table" ? (selection.table ?? null) : null;
   const conceptRef = selection?.kind === "concept" ? selection.ref : null;
-  const [categories, setCategories] = useState<Category[]>([]);
+  const categoryData = useDocumentCategories({
+    project, token, generation, documentProject, enabled: zone === "documents" && loaded,
+  });
+  const { categories, freezes, refresh: refreshCategories } = categoryData;
   const selectedCategory =
     selection?.kind === "category"
       ? (categories.find((item) => item.ref === selection.ref) ??
@@ -375,18 +355,11 @@ export function ZonePage({
   const [tableDetail, setTableDetail] = useState<TableDetail | null>(null);
   const [tableDetailLoading, setTableDetailLoading] = useState(false);
   const [tableDetailError, setTableDetailError] = useState(false);
-  const [categoriesLoading, setCategoriesLoading] = useState(true);
-  const [categoriesFailed, setCategoriesFailed] = useState(false);
-  const [categoriesForbidden, setCategoriesForbidden] = useState(false);
-  const [categoriesRetry, setCategoriesRetry] = useState(0);
-  const refreshCategories = useCallback(() => setCategoriesRetry((value) => value + 1), []);
   const migration = useDocumentMigration({
     project, zone, token, migrationRefs, setMigrationRefs, onCompleted: refreshCategories,
   });
   const { migrationBusy } = migration;
-  const [freezes, setFreezes] = useState<FreezeView[] | null>(null);
   const projectGeneration = useRef(0);
-  const categoriesRequest = useRef(0);
   const tableRequest = useRef(0);
   const deepLinkedField = useRef<HTMLTableRowElement>(null);
   const tableTarget = useRef<Parameters<typeof openTable> | null>(null);
@@ -406,7 +379,6 @@ export function ZonePage({
 
   useEffect(() => {
     projectGeneration.current += 1;
-    categoriesRequest.current += 1;
     tableRequest.current += 1;
     setSearch("");
     setGraphSearch("");
@@ -420,93 +392,7 @@ export function ZonePage({
     setTableDetailError(false);
     setCorrectionTarget(null);
     tableTarget.current = null;
-    setCategories([]);
-    setCategoriesFailed(false);
-    setCategoriesForbidden(false);
-    setFreezes(null);
   }, [generation, project, token, zone]);
-
-  useEffect(() => {
-    if (zone !== "documents" || !loaded) return;
-    const controller = new AbortController();
-    const scope = projectGeneration.current;
-    const request = ++categoriesRequest.current;
-    setCategoriesLoading(true);
-    setCategoriesFailed(false);
-    setCategoriesForbidden(false);
-    void fetch(`/api/v1/categories?${new URLSearchParams({ project })}`, {
-      headers: { Authorization: `Bearer ${token}` },
-      signal: controller.signal,
-    })
-      .then(async (response) => {
-        if (response.status === 403) {
-          const body = (await response.json().catch(() => null)) as {
-            code?: string;
-          } | null;
-          if (body?.code === "retrieval_mode_forbidden") return [];
-          if (
-            request === categoriesRequest.current &&
-            scope === projectGeneration.current
-          )
-            setCategoriesForbidden(true);
-          return [];
-        }
-        if (!response.ok) throw new Error(`categories: ${response.status}`);
-        return (await response.json()) as Category[];
-      })
-      .then((rows) => {
-        if (
-          controller.signal.aborted ||
-          request !== categoriesRequest.current ||
-          scope !== projectGeneration.current
-        )
-          return;
-        setCategories(Array.isArray(rows) ? rows : []);
-        setCategoriesLoading(false);
-      })
-      .catch(() => {
-        if (
-          controller.signal.aborted ||
-          request !== categoriesRequest.current ||
-          scope !== projectGeneration.current
-        )
-          return;
-        setCategoriesFailed(true);
-        setCategoriesLoading(false);
-      });
-    void fetch(
-      `/api/v1/projects/${encodeURIComponent(project)}/category-freezes`,
-      {
-        headers: { Authorization: `Bearer ${token}` },
-        signal: controller.signal,
-      },
-    )
-      .then((response) => {
-        if (!response.ok) return null;
-        return response.json() as Promise<FreezeMatrix>;
-      })
-      .then((matrix) => {
-        if (
-          controller.signal.aborted ||
-          request !== categoriesRequest.current ||
-          scope !== projectGeneration.current
-        )
-          return;
-        setFreezes(matrix ? (matrix.categories ?? []) : null);
-      })
-      .catch(() => {
-        // Freeze data is supplemental; the category list remains readable.
-      });
-    return () => controller.abort();
-  }, [
-    categoriesRetry,
-    documentProject,
-    generation,
-    loaded,
-    project,
-    token,
-    zone,
-  ]);
 
   useEffect(() => {
     if (!initialRef || !loaded || (documentProject && zone !== "documents"))
@@ -780,7 +666,7 @@ export function ZonePage({
             ? kind === "more-error"
               ? concepts.showMore
               : concepts.retryFirstPage
-            : () => setCategoriesRetry((value) => value + 1)
+            : () => refreshCategories()
       }
       onClearSearch={search ? () => setSearch("") : undefined}
     />
@@ -819,7 +705,7 @@ export function ZonePage({
                 !(concepts.loading && !concepts.items?.length)
                 ? concepts.total
                 : undefined
-              : categoriesLoading || categoriesFailed || categoriesForbidden
+              : categoryData.listState
                 ? undefined
                 : filteredCategories.reduce(
                     (sum, category) => sum + category.documents.length,
@@ -1580,39 +1466,26 @@ export function ZonePage({
                   onCancel={() => setUploadMode(null)}
                   onSuccess={() => {
                     setUploadMode(null);
-                    setCategoriesRetry((value) => value + 1);
+                    refreshCategories();
                   }}
                 />
               )}
               <div className="documents-grid">
                 <div className="documents-tree">
-                  <Input
-                    allowClear
-                    aria-label={t.searchDocuments}
-                    data-zone-search="true"
-                    placeholder={t.searchDocuments}
-                    value={search}
-                    onChange={(event) => setSearch(event.target.value)}
-                  />
-                  {categoriesFailed && listState("first-error")}
-                  {categoriesForbidden && listState("forbidden")}
-                  {categoriesLoading && listState("loading")}
-                  {!categoriesLoading &&
-                    !categoriesFailed &&
-                    !categoriesForbidden &&
-                    filteredCategories.length === 0 &&
-                    listState("empty")}
-                  <ul
-                    className="zone-category-list"
-                    role="listbox"
-                    aria-label={t.navigationDocuments}
+                  <CategoryTree
+                    messages={t}
+                    categories={filteredCategories}
+                    listState={categoryData.listState}
+                    refresh={refreshCategories}
+                    search={search}
+                    setSearch={setSearch}
+                    selectedRef={selectedCategory?.ref}
+                    selectCategory={selectCategory}
+                    migrationDisabled={documentProject || migrationBusy}
+                    migrationRefs={migrationRefs}
+                    setMigrationRefs={setMigrationRefs}
                   >
-                    {filteredCategories.map((category) => {
-                      const refs = category.documents
-                        .filter(
-                          (row) => documentMigrationState(row) === "pending",
-                        )
-                        .map((row) => row.ref);
+                    {(category) => {
                       const needle = search.trim().toLowerCase();
                       const categoryMatches =
                         category.name.toLowerCase().includes(needle) ||
@@ -1727,53 +1600,6 @@ export function ZonePage({
                           );
                         });
                       return (
-                        <li key={category.ref}>
-                          <div className="documents-category">
-                            <input
-                              type="checkbox"
-                              aria-label={t.documentSelectAll.replace(
-                                "{category}",
-                                category.name,
-                              )}
-                              disabled={
-                                documentProject ||
-                                migrationBusy ||
-                                refs.length === 0
-                              }
-                              checked={
-                                refs.length > 0 &&
-                                refs.every((ref) => migrationRefs.includes(ref))
-                              }
-                              onChange={(event) =>
-                                setMigrationRefs((previous) =>
-                                  event.target.checked
-                                    ? Array.from(
-                                        new Set([...previous, ...refs]),
-                                      )
-                                    : previous.filter(
-                                        (ref) => !refs.includes(ref),
-                                      ),
-                                )
-                              }
-                            />
-                            <button
-                              type="button"
-                              role="option"
-                              aria-selected={
-                                selectedCategory?.ref === category.ref
-                              }
-                              onKeyDown={focusAdjacentOption}
-                              onClick={() => selectCategory(category)}
-                            >
-                              {category.name}{" "}
-                              <span className="muted">
-                                {t.documentCount.replace(
-                                  "{count}",
-                                  String(category.documents.length),
-                                )}
-                              </span>
-                            </button>
-                          </div>
                           <div
                             className="documents-branch"
                             aria-label={t.documentDirectory.replace(
@@ -1787,10 +1613,9 @@ export function ZonePage({
                               category.ref,
                             )}
                           </div>
-                        </li>
                       );
-                    })}
-                  </ul>
+                    }}
+                  </CategoryTree>
                   <MigrationBar token={token} messages={t} migration={migration} />
                 </div>
                 <div className="documents-reading">

@@ -8,27 +8,11 @@ import { markdownWriteLockMessage } from "../httpErrors";
 import type { Messages } from "../i18n";
 import type { Category, Document } from "../knowledge/types";
 import { hrefFor, parseRef } from "../refs";
+import { categoryKey, freezesForCategory } from "./CategoryTree";
 import { DocumentMigrationTag } from "./DocumentMigrationTag";
 
 type FreezeView = components["schemas"]["CategoryFreezeView"];
 type DocumentTarget = { path: string; rev?: string };
-
-export function categoryKey(category: Category) {
-  return category.ref.startsWith("category:")
-    ? category.ref.slice("category:".length)
-    : category.name;
-}
-
-export function freezesForCategory(
-  freezes: FreezeView[],
-  category: Category,
-): FreezeView | undefined {
-  const key = categoryKey(category).toLowerCase();
-  return freezes.find((row) => {
-    const frozenKey = row.category.toLowerCase();
-    return frozenKey === key || frozenKey === category.name.toLowerCase();
-  });
-}
 
 export function useDocumentReader({
   project,
