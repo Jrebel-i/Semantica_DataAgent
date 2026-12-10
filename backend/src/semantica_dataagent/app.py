@@ -1443,10 +1443,10 @@ from .table_api import router as table_router
 from .table_api import search_knowledge as _search_knowledge
 
 _DEFAULT_SEARCH_KNOWLEDGE = _search_knowledge
+from .ontology_graph import router as ontology_graph_router
 from .task_api import get_lineage as _get_lineage
 from .task_api import read_task_sql as _read_task_sql
 from .task_api import router as task_router
-from .ontology_graph import router as ontology_graph_router
 
 app.include_router(query_router)
 app.include_router(personal_settings_router)
@@ -2786,11 +2786,12 @@ def source_files(
     scope: Annotated[
         ProjectContext, Depends(project_permission_scope("knowledge.edit"))
     ],
+    prefix: Annotated[list[str] | None, Query()] = None,
 ):
     from . import source_directory as source
 
     with source_repository(scope.project_id) as root:
-        return source.list_files(root)
+        return source.list_files(root, prefixes=prefix or ())
 
 
 @app.get("/api/v1/source/file", response_model=SourceContent)

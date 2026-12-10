@@ -12197,6 +12197,7 @@ export interface operations {
                 limit?: number;
                 mapped?: string | null;
                 include_documents?: boolean;
+                include_tables?: boolean;
                 project?: string | null;
             };
             header?: never;
@@ -15092,6 +15093,7 @@ export interface operations {
     source_files_api_v1_source_files_get: {
         parameters: {
             query?: {
+                prefix?: string[] | null;
                 project?: string | null;
             };
             header?: never;

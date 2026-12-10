@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import zipfile
 import zlib
+from collections.abc import Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import UTC, datetime
@@ -748,7 +749,9 @@ def _commit_message(target, category_root, replace, added, overwritten, deleted)
     return message
 
 
-def list_files(root):
+def list_files(root, prefixes: Sequence[str] = ()):
+    path_prefixes = tuple(prefixes)
+
     def raise_error(error):
         raise error
 
@@ -763,7 +766,9 @@ def list_files(root):
         for name in files:
             path = current / name
             if not path.is_symlink():
-                paths.append(path.relative_to(root).as_posix())
+                relative_path = path.relative_to(root).as_posix()
+                if not path_prefixes or relative_path.startswith(path_prefixes):
+                    paths.append(relative_path)
     return sorted(paths)
 
 

@@ -22,6 +22,7 @@ const messages = {
     rerankModel: "Rerank 模型",
     sourceDirectory: "源目录",
     sourceHint: "浏览源文件目录并比较版本。",
+    sourceDtbScope: "此处仅显示 DTB 拉取产物；业务文档在业务文档区。",
     sourceSelectFile: "从左侧目录选择文件查看内容与历史。",
     platformSettings: "平台设置",
     platformSettingsHint:
@@ -112,6 +113,7 @@ const messages = {
     ontologyEdgeJoin: "关联",
     ontologyEdgeDerivedFrom: "DERIVED_FROM",
     ontologyGraphShowDocuments: "显示来源文档",
+    ontologyGraphOnlyMappedConcepts: "只显示已映射概念",
     ontologyGraphSourceDocument: "来源文档",
     ontologyGraphOpenDocument: "打开原文档",
     ontologyGraphCardinality: "基数",
@@ -1742,6 +1744,8 @@ const messages = {
     rerankModel: "Rerank model",
     sourceDirectory: "Source directory",
     sourceHint: "Browse source files and compare versions.",
+    sourceDtbScope:
+      "Only DTB pull artifacts are shown here; business documents are in the Business Documents area.",
     sourceSelectFile:
       "Choose a file on the left to view its content and history.",
     platformSettings: "Platform settings",
@@ -1841,6 +1845,7 @@ const messages = {
     ontologyEdgeJoin: "Join",
     ontologyEdgeDerivedFrom: "DERIVED_FROM",
     ontologyGraphShowDocuments: "Show source documents",
+    ontologyGraphOnlyMappedConcepts: "Show mapped concepts only",
     ontologyGraphSourceDocument: "Source document",
     ontologyGraphOpenDocument: "Open original document",
     ontologyGraphCardinality: "Cardinality",

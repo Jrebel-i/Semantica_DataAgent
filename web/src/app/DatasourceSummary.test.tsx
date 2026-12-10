@@ -30,6 +30,9 @@ test("统计与最近三次记录和源文件分组来自现有接口", async ()
             status: "succeeded",
           })),
         );
+      expect(
+        new URL(url, "http://localhost").searchParams.getAll("prefix"),
+      ).toEqual(["ossie/"]);
       return Response.json([
         "ossie/a/one.yaml",
         "ossie/a/two.yaml",
@@ -49,6 +52,12 @@ test("统计与最近三次记录和源文件分组来自现有接口", async ()
     />,
   );
   expect(await screen.findByText("ossie/a · 2 文件")).toBeTruthy();
+  expect(screen.queryByText(/pulls\/a/)).toBeNull();
+  const href = new URL(
+    screen.getByRole("link", { name: "浏览源文件" }).getAttribute("href")!,
+    "http://localhost",
+  );
+  expect(href.searchParams.getAll("prefix")).toEqual(["ossie/", "pulls/"]);
   expect(container.querySelector(".datasource-stats")?.textContent).toContain(
     "2 拉取实例",
   );

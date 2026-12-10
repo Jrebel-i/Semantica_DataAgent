@@ -979,7 +979,6 @@ def test_override_upload_writes_revision_chain_and_build_reads_it(
     source_client, monkeypatch
 ):
     from override_fixtures import run_build_and_collect
-
     from semantica_dataagent import revisions, semantic_overrides, source_directory
 
     c, h, root = source_client
@@ -1052,12 +1051,7 @@ def test_override_upload_rejects_append_only_replace_and_generic_bypass(source_c
     from semantica_dataagent import revisions
 
     c, h, root = source_client
-    entry = (
-        "section: concepts\n"
-        "key: completed_refund\n"
-        "value:\n"
-        "  name: 已完成退款\n"
-    )
+    entry = "section: concepts\nkey: completed_refund\nvalue:\n  name: 已完成退款\n"
     body = {
         "target": "model/overrides",
         "files": [{"path": "refund.yaml", "content_base64": payload(entry)}],
@@ -1070,9 +1064,7 @@ def test_override_upload_rejects_append_only_replace_and_generic_bypass(source_c
 
     bypass = {
         "target": "model",
-        "files": [
-            {"path": "overrides/refund.yaml", "content_base64": payload(entry)}
-        ],
+        "files": [{"path": "overrides/refund.yaml", "content_base64": payload(entry)}],
     }
     for endpoint in ("/api/v1/source/upload/preview", "/api/v1/source/upload"):
         response = c.post(endpoint, headers=h, json=bypass)
@@ -1081,3 +1073,43 @@ def test_override_upload_rejects_append_only_replace_and_generic_bypass(source_c
 
     assert not (root / "model" / "overrides" / "refund.yaml").exists()
     assert list(revisions.active_entries(root, kind="overrides")) == []
+
+
+def test_list_files_prefixes_preserve_default_and_filter(tmp_path):
+    from semantica_dataagent.source_directory import list_files
+
+    for name in ("ossie/a.yaml", "pulls/a.json", "knowledge/a.md", "ossie-other/a"):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+    assert list_files(tmp_path) == [
+        "knowledge/a.md",
+        "ossie-other/a",
+        "ossie/a.yaml",
+        "pulls/a.json",
+    ]
+    assert list_files(tmp_path, prefixes=("ossie/", "pulls/")) == [
+        "ossie/a.yaml",
+        "pulls/a.json",
+    ]
+    assert list_files(tmp_path, prefixes=("missing/",)) == []
+
+
+def test_source_files_repeated_prefix_parameter(source_client):
+    client, headers, root = source_client
+    for name in ("ossie/a.yaml", "pulls/a.json", "knowledge/a.md"):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("x")
+
+    unfiltered = client.get("/api/v1/source/files", headers=headers)
+    assert unfiltered.status_code == 200
+    assert unfiltered.json() == ["knowledge/a.md", "ossie/a.yaml", "pulls/a.json"]
+
+    filtered = client.get(
+        "/api/v1/source/files",
+        headers=headers,
+        params=[("prefix", "ossie/"), ("prefix", "pulls/")],
+    )
+    assert filtered.status_code == 200
+    assert filtered.json() == ["ossie/a.yaml", "pulls/a.json"]
