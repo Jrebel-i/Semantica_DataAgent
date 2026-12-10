@@ -279,7 +279,7 @@ button {
   flex: none;
   display: grid;
   place-items: center;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--text);
   color: var(--panel);
   font-weight: 800;
@@ -1022,7 +1022,7 @@ legend {
   padding-inline: 10px;
 }
 .ant-alert {
-  border-radius: 10px;
+  border-radius: var(--radius);
 }
 .ant-tag {
   border-radius: 999px;
@@ -1049,7 +1049,7 @@ legend {
   background: var(--accent-bg) !important;
 }
 .ant-table-wrapper .ant-table-container {
-  border-radius: 10px;
+  border-radius: var(--radius);
   overflow: hidden;
 }
 .ant-tabs .ant-tabs-tab {
@@ -1160,7 +1160,7 @@ legend {
   max-width: 116px;
   padding: 2px 4px;
   border: 1px solid var(--line-soft);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: transparent;
   color: var(--ink-2);
   font: inherit;
@@ -2339,8 +2339,16 @@ button.clarification-option-toggle:hover {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
-  max-height: 320px;
-  overflow: auto;
+  min-width: 0;
+  overflow: visible;
+}
+.doc-content--reader {
+  width: 100%;
+  max-width: 72ch;
+  margin-inline: auto;
+  font-family: var(--font-sans);
+  line-height: 1.7;
+  overflow: visible;
 }
 .doc-layout {
   display: grid;
@@ -2755,7 +2763,7 @@ button.clarification-option-toggle:hover {
 }
 .build-detail-box {
   border: 1px solid var(--line-soft);
-  border-radius: 10px;
+  border-radius: var(--radius);
   padding: 14px 16px;
   background: var(--panel);
   min-width: 0;
@@ -3014,7 +3022,7 @@ button.clarification-option-toggle:hover {
   display: block;
   width: 46%;
   height: 42px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: linear-gradient(
     100deg,
     var(--line-soft) 30%,
@@ -3116,7 +3124,7 @@ button.clarification-option-toggle:hover {
   gap: 10px;
   padding: 12px 14px;
   border: 1px solid var(--line-soft);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--sub);
 }
 .preview-counts {
@@ -3286,7 +3294,7 @@ button.clarification-option-toggle:hover {
   max-height: 66vh;
   overflow: auto;
   border: 1px solid var(--line-soft);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--sub);
   font: 12.5px/1.75 var(--font-mono);
   white-space: pre-wrap;
@@ -3405,7 +3413,7 @@ button.clarification-option-toggle:hover {
   width: 100%;
   padding: 10px 12px;
   border: 1px solid var(--line-soft);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
   text-align: left;
@@ -4847,7 +4855,7 @@ code {
 }
 .session-menu {
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--surface);
   box-shadow: 0 8px 24px var(--shadow-large);
 }
@@ -4902,7 +4910,7 @@ button.composer-slash-item:not(.ant-btn) {
   width: 100%;
   padding: 8px 10px;
   border: 0;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: transparent;
   text-align: left;
   cursor: pointer;
@@ -4961,7 +4969,7 @@ button.composer-skill-remove:not(.ant-btn) {
   gap: 8px;
   flex-wrap: wrap;
   padding: 6px 10px;
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--warning-bg);
   color: var(--warning-text);
   font-size: 12.5px;
@@ -5312,7 +5320,7 @@ button.composer-project-chip:not(.ant-btn):disabled {
 }
 .evolution-round-card {
   border: 1px solid var(--line-soft);
-  border-radius: 10px;
+  border-radius: var(--radius);
   padding: 14px 16px;
   background: var(--surface);
   display: flex;
@@ -5654,7 +5662,7 @@ button.model-filter-tab:not(.ant-btn)[aria-pressed="true"] {
   min-width: 0;
   padding: 6px 8px;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--ink);
 }

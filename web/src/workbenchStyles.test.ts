@@ -1,6 +1,7 @@
 /// <reference types="node" />
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
+import { palette } from "./theme/tokens";
 
 const css = readFileSync(new URL("./workbench.css", import.meta.url), "utf8");
 
@@ -59,4 +60,30 @@ test("the layer spine keeps the active marker visible in dark mode", () => {
       ':root[data-theme="dark"] .rail-item--merged[aria-current="page"]::before',
     ),
   ).toBe(true);
+});
+
+test("the TypeScript palette mirrors the workbench root tokens", () => {
+  const root = ruleBody(":root").toLowerCase();
+  expect(root).toContain(`--bg: ${palette.paper.toLowerCase()};`);
+  expect(root).toContain(`--panel: ${palette.surface.toLowerCase()};`);
+  expect(root).toContain(`--text: ${palette.ink.toLowerCase()};`);
+  expect(root).toContain(`--muted: ${palette.inkMuted.toLowerCase()};`);
+  expect(root).toContain(`--line: ${palette.line.toLowerCase()};`);
+  expect(root).toContain(`--accent: ${palette.primary.toLowerCase()};`);
+  expect(root).toContain(`--green: ${palette.verified.toLowerCase()};`);
+  expect(root).toContain(`--orange: ${palette.inferred.toLowerCase()};`);
+  expect(root).toContain(`--red: ${palette.conflicted.toLowerCase()};`);
+});
+
+test("the three zones share the --radius token instead of hardcoded 10px corners", () => {
+  expect(css).toContain("--radius: 10px;");
+  expect(css).not.toMatch(/border-radius:\s*10px/);
+  for (const selector of [
+    ".effective-banner",
+    ".zone-toolbar",
+    ".zone-workspace",
+    ".documents-tree",
+  ]) {
+    expect(ruleBody(selector)).toContain("border-radius: var(--radius);");
+  }
 });

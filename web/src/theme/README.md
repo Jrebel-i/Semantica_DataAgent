@@ -4,7 +4,7 @@
 
 ## Token 与字体
 
-`tokens.ts` 是色板、字体栈、字号行高和 antd `ThemeConfig` 的唯一来源。`theme.css` 把同一组值暴露为 `--sda-*` CSS 变量，供自有组件使用。
+色板的唯一来源是 `workbench.css` 的 `:root` 变量；`tokens.ts` 把同一组值提供给 antd `ThemeConfig`，`theme.css` 再把它们暴露为 `--sda-*` CSS 变量供自有组件使用。`workbenchStyles.test.ts` 会校验两者一致。
 
 接入 antd 6：
 

@@ -350,6 +350,7 @@ test("empty search results offer a clear action", async () => {
     vi.advanceTimersByTime(200);
   });
   expect(screen.getByText(messages.listEmpty)).toBeTruthy();
+  expect(document.querySelector(".empty-state")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: messages.clearSearch }));
   expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
   vi.useRealTimers();

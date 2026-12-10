@@ -1,14 +1,14 @@
 :root {
-  --sda-color-paper: #f7f8f7;
+  --sda-color-paper: #eef1f5;
   --sda-color-surface: #ffffff;
-  --sda-color-ink: #1a1f1c;
-  --sda-color-ink-muted: #5c6660;
-  --sda-color-line: #d8ded9;
-  --sda-color-primary: #2f5d50;
-  --sda-color-verified: #2f6b4f;
-  --sda-color-inferred: #8a6a1f;
-  --sda-color-stale: #7a5a4a;
-  --sda-color-conflicted: #a63b2e;
+  --sda-color-ink: #202733;
+  --sda-color-ink-muted: #627083;
+  --sda-color-line: #dce2ea;
+  --sda-color-primary: #315ac7;
+  --sda-color-verified: #1e7b56;
+  --sda-color-inferred: #9d5e10;
+  --sda-color-stale: #627083;
+  --sda-color-conflicted: #a73742;
 
   --sda-font-sans:
     "IBM Plex Sans SC", "IBM Plex Sans", "Noto Sans SC", "PingFang SC",
