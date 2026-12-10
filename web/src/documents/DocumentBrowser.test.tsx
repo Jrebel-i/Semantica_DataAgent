@@ -143,6 +143,31 @@ test("CategoryTree displays counts and selects pending documents from another ca
   ).toBe(true);
 });
 
+test("document search echoes input immediately and filters after the debounce", async () => {
+  setup();
+  const search = await screen.findByRole("textbox", {
+    name: messages.searchDocuments,
+  });
+  await screen.findByRole("button", { name: "first.md" });
+
+  vi.useFakeTimers();
+  fireEvent.change(search, { target: { value: "budget" } });
+  expect((search as HTMLInputElement).value).toBe("budget");
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+
+  await act(async () => {
+    vi.advanceTimersByTime(199);
+  });
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+
+  await act(async () => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(screen.queryByRole("button", { name: "first.md" })).toBeNull();
+  expect(screen.getByRole("button", { name: "budget.md" })).toBeTruthy();
+  vi.useRealTimers();
+});
+
 test("DocumentList shows directory rows and lets users select only pending documents", async () => {
   setup();
   const row = await screen.findByRole<HTMLInputElement>("checkbox", {
