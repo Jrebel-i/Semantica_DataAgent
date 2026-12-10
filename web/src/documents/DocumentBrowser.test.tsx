@@ -22,6 +22,8 @@ const categories = [
         ref: "document:policy/guides/first.md",
         path: "guides/first.md",
         updated_at: "2026-01-01T00:00:00Z",
+        size_bytes: 2048,
+        section_count: 3,
       },
       {
         ref: "document:policy/second.md",
@@ -233,13 +235,24 @@ test("DocumentList sorts by path or updated time", async () => {
   const names = () =>
     within(branch)
       .getAllByRole("button")
-      .map((button) => button.textContent?.trim());
+      .map((button) => button.getAttribute("aria-label"));
 
   expect(names()).toEqual(["alpha.md", "zulu.md"]);
   fireEvent.change(screen.getByRole("combobox", { name: "排序" }), {
     target: { value: "updated" },
   });
   expect(names()).toEqual(["zulu.md", "alpha.md"]);
+});
+
+test("DocumentRow shows updated time, size and section count", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  const row = screen.getByTitle("guides/first.md").closest(".documents-row")!;
+  expect(row.querySelector("time")?.getAttribute("datetime")).toBe(
+    "2026-01-01T00:00:00Z",
+  );
+  expect(within(row).getByText("2.0 KB")).toBeTruthy();
+  expect(within(row).getByText("3 节")).toBeTruthy();
 });
 
 test("empty search results offer a clear action", async () => {

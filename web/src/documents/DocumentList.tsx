@@ -87,6 +87,28 @@ function documentTreeIndent(depth: number) {
   return 6 + depth * 14;
 }
 
+export function formatFileSize(bytes: number | null | undefined) {
+  if (bytes === null || bytes === undefined) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  let value = bytes / 1024;
+  let unit = "KB";
+  if (value >= 1024) {
+    value /= 1024;
+    unit = "MB";
+  }
+  if (value >= 1024) {
+    value /= 1024;
+    unit = "GB";
+  }
+  return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${unit}`;
+}
+
+function formatUpdatedAt(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleString();
+}
+
 export function categoryMatchesSearch(category: Category, search: string) {
   const needle = search.trim().toLowerCase();
   return (
@@ -190,13 +212,38 @@ function DocumentRow({
       <button
         type="button"
         className="zone-document-link"
+        aria-label={row.path.split("/").pop()}
         onClick={() => {
           const parsed = parseRef(row.ref);
           onOpenDocument(parsed?.id ?? row.path, parsed?.rev);
         }}
       >
-        <span className="zone-document-name" title={row.path}>
-          {row.path.split("/").pop()}
+        <span className="zone-document-main">
+          <span className="zone-document-name" title={row.path}>
+            {row.path.split("/").pop()}
+          </span>
+          <span className="documents-row-meta">
+            {row.updated_at && (
+              <time
+                dateTime={row.updated_at}
+                title={row.updated_at}
+              >
+                {formatUpdatedAt(row.updated_at)}
+              </time>
+            )}
+            {row.size_bytes !== null && row.size_bytes !== undefined && (
+              <span>{formatFileSize(row.size_bytes)}</span>
+            )}
+            {row.section_count !== null &&
+              row.section_count !== undefined && (
+                <span>
+                  {t.documentSectionCount.replace(
+                    "{count}",
+                    String(row.section_count),
+                  )}
+                </span>
+              )}
+          </span>
         </span>
         {row.coexistence?.divergent === true && (
           <Tag color="orange">{t.documentDivergence}</Tag>

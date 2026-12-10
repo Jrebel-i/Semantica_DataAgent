@@ -6835,6 +6835,8 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 .documents-row:hover { background: var(--sub); }
 .documents-row.is-selected { background: var(--accent-bg); }
 .documents-row .zone-document-link { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 3px 0; overflow: hidden; }
+.documents-row .zone-document-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.documents-row-meta { display: flex; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 11px; line-height: 1.3; }
 .documents-row .zone-document-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .documents-row .ant-tag { flex: none; margin: 0; }
 .documents-migration-results { margin-bottom: 12px; }
