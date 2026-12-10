@@ -627,6 +627,7 @@ def run_paired(args):
             "actual_mode": release_mode,
             "execution_environment": execution_environment,
             "candidate_read": True,
+            "run_modes": run_modes,
             "project": args.project,
             "agent": args.agent,
             "provider_id": args.provider_id,

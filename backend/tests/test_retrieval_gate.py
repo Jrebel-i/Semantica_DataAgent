@@ -195,3 +195,22 @@ def test_generation_bound_sampling_mode_overrides_only_read_only_project(
     with bind_mcp_context(requester, project_id="sandbox", evaluation_mode=mode):
         assert project.search_mode_before_gate("structured") == production
     assert project.configured_retrieval_mode == production
+
+
+@pytest.mark.parametrize("mode", ["rag", "hybrid", "structured"])
+def test_exclusive_structured_project_ignores_read_only_evaluation_mode(mode):
+    from semantica_dataagent.auth import Requester
+    from semantica_dataagent.mcp_context import bind_mcp_context
+
+    requester = Requester(id="eval", role="eval", token="test", credential_type="eval")
+    project = project_context.from_values(
+        {"knowledge_retrieval_mode": "structured", "_migration_exclusive": True},
+        "sandbox",
+    )
+    with bind_mcp_context(
+        requester, project_id="sandbox", evaluation_read_only=True, evaluation_mode=mode
+    ):
+        assert project.search_mode_before_gate(mode) == "hybrid"
+        assert project.resolve_retrieval_mode(mode, "orders") == "hybrid"
+        assert project.retrieval_mode == "hybrid"
+    assert project.configured_retrieval_mode == "structured"
