@@ -143,23 +143,25 @@ export function ontologyEdgeState(edge: OntologyGraphEdge): OntologyEdgeState {
 }
 
 export function ontologyGraphElements(
-  graph: OntologyGraphView,
+  graph: OntologyGraphView | null | undefined,
   labels: OntologyLayoutLabels,
 ): OntologyFlowElements {
-  const concepts = graph.nodes
+  const graphNodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const graphEdges = Array.isArray(graph?.edges) ? graph.edges : [];
+  const concepts = graphNodes
     .filter((node) => node.kind === "concept")
     .sort(byLayerThenRef);
-  const metrics = graph.nodes
+  const metrics = graphNodes
     .filter((node) => node.kind === "metric")
     .sort(byLayerThenRef);
-  const tables = graph.nodes
+  const tables = graphNodes
     .filter((node) => node.kind === "table")
     .sort(byLayerThenRef);
   const parentByField = new Map<string, string>();
-  for (const edge of graph.edges) {
+  for (const edge of graphEdges) {
     if (edge.kind === "has_field") parentByField.set(edge.target, edge.source);
   }
-  const fields = graph.nodes
+  const fields = graphNodes
     .filter((node) => node.kind === "field")
     .sort((left, right) => {
       const leftParent = parentByField.get(left.ref) || "";
@@ -182,7 +184,7 @@ export function ontologyGraphElements(
     : tableStartY;
   placeGrid(fields, FIELD_COLUMNS, fieldStartY, positions, true);
 
-  const nodes: OntologyFlowNode[] = graph.nodes.map((node) => ({
+  const nodes: OntologyFlowNode[] = graphNodes.map((node) => ({
     id: node.ref,
     type: "ontologyNode",
     position: positions.get(node.ref) ?? { x: 0, y: 0 },
@@ -202,7 +204,7 @@ export function ontologyGraphElements(
 
   const seenEdges = new Set<string>();
   const edges: OntologyFlowEdge[] = [];
-  for (const edge of graph.edges) {
+  for (const edge of graphEdges) {
     const key = edgeKey(edge);
     if (seenEdges.has(key)) continue;
     seenEdges.add(key);

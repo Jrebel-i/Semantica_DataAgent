@@ -239,6 +239,7 @@ test("browse ontology tables and view field details", async () => {
   );
   render(<App />);
   fireEvent.click(await screen.findByRole("link", { name: "本体语义" }));
+  fireEvent.click(await screen.findByRole("button", { name: /列\s*表/ }));
   fireEvent.click(await screen.findByRole("option", { name: /shop\.orders/ }));
   expect(await screen.findByText(/日期分区/)).toBeTruthy();
   expect(screen.getByText("string")).toBeTruthy();
@@ -1914,6 +1915,7 @@ test.each([
       await waitFor(() =>
         expect(window.location.pathname).toBe("/model/tables/dw/orders"),
       );
+      fireEvent.click(await screen.findByRole("button", { name: /列\s*表/ }));
       expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
       expect(screen.getByText("id")).toBeTruthy();
       expect(screen.queryByRole("button", { name: action })).toBeNull();

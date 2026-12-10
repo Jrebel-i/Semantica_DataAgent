@@ -184,6 +184,42 @@ describe("ontologyEdgeState", () => {
 });
 
 describe("ontologyGraphElements", () => {
+  test.each([undefined, null])(
+    "returns empty elements when the graph is %s",
+    (graph) => {
+      expect(ontologyGraphElements(graph, labels)).toEqual({
+        nodes: [],
+        edges: [],
+      });
+    },
+  );
+
+  test("returns empty elements when the graph has neither nodes nor edges", () => {
+    expect(ontologyGraphElements({} as OntologyGraphView, labels)).toEqual({
+      nodes: [],
+      edges: [],
+    });
+  });
+
+  test("treats missing edges as empty while keeping nodes", () => {
+    const graph = { nodes: base.nodes } as OntologyGraphView;
+    const elements = ontologyGraphElements(graph, labels);
+    expect(elements.nodes.map((node) => node.data.graphNode.ref)).toEqual([
+      "table:t.orders",
+      "concept:orders",
+    ]);
+    expect(elements.edges).toEqual([]);
+  });
+
+  test("keeps normal graph data intact", () => {
+    const elements = ontologyGraphElements(base, labels);
+    expect(elements.nodes.map((node) => node.data.graphNode.ref)).toEqual([
+      "table:t.orders",
+      "concept:orders",
+    ]);
+    expect(elements.edges).toHaveLength(1);
+  });
+
   test("places concepts and metrics above tables and fields below them", () => {
     const graph: OntologyGraphView = {
       ...base,
