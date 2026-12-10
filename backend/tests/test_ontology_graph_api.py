@@ -155,6 +155,20 @@ class FakeGraph:
                     if self._kind(node) != "table"
                     or node["props"]["ref"] in mapped_tables
                 ]
+            if "WHERE target:SDATable OR target:SDAField" in query:
+                mapped_concepts = {
+                    row["source"]
+                    for row in self.relationships
+                    if row["type"] == "MAPS_TO"
+                    and row["target"] in by_ref
+                    and self._kind(by_ref[row["target"]]) in {"table", "field"}
+                }
+                overview = [
+                    node
+                    for node in overview
+                    if self._kind(node) != "concept"
+                    or node["props"]["ref"] in mapped_concepts
+                ]
             if "ORDER BY degree DESC, n.ref ASC" in query:
                 overview.sort(
                     key=lambda node: (
@@ -433,7 +447,9 @@ def test_openapi_declares_typed_graph_response(client):
 
 def test_graph_nodes_edges_and_hidden_edges(graph_client):
     c, headers, graph = graph_client
-    response = c.get("/api/v1/ontology-graph", headers=headers)
+    response = c.get(
+        "/api/v1/ontology-graph", params={"include_tables": True}, headers=headers
+    )
     assert response.status_code == 200, response.text
     assert response.json() == _default_response()
     assert len(graph.queries) == 4
@@ -443,7 +459,7 @@ def test_expand_returns_fields_and_related_edges(graph_client):
     c, headers, _ = graph_client
     response = c.get(
         "/api/v1/ontology-graph",
-        params={"expand": "table:shop.orders"},
+        params={"include_tables": True, "expand": "table:shop.orders"},
         headers=headers,
     )
     assert response.status_code == 200, response.text
@@ -496,7 +512,7 @@ def test_unknown_expand_table_is_ignored(graph_client):
     c, headers, _ = graph_client
     response = c.get(
         "/api/v1/ontology-graph",
-        params={"expand": "table:missing.table"},
+        params={"include_tables": True, "expand": "table:missing.table"},
         headers=headers,
     )
     assert response.status_code == 200, response.text
@@ -507,7 +523,7 @@ def test_expanding_field_target_restores_maps_to_edge(graph_client):
     c, headers, _ = graph_client
     response = c.get(
         "/api/v1/ontology-graph",
-        params={"expand": "table:shop.customers"},
+        params={"include_tables": True, "expand": "table:shop.customers"},
         headers=headers,
     )
     assert response.status_code == 200, response.text
@@ -582,7 +598,7 @@ def test_known_focus_and_depth_return_exact_neighborhood(graph_client):
     c, headers, _ = graph_client
     response = c.get(
         "/api/v1/ontology-graph",
-        params={"focus": "table:shop.orders", "depth": 2},
+        params={"include_tables": True, "focus": "table:shop.orders", "depth": 2},
         headers=headers,
     )
     assert response.status_code == 200, response.text
@@ -604,7 +620,11 @@ def test_known_focus_and_depth_return_exact_neighborhood(graph_client):
 
 def test_depth_is_ignored_without_focus(graph_client):
     c, headers, _ = graph_client
-    response = c.get("/api/v1/ontology-graph", params={"depth": 3}, headers=headers)
+    response = c.get(
+        "/api/v1/ontology-graph",
+        params={"include_tables": True, "depth": 3},
+        headers=headers,
+    )
     assert response.status_code == 200, response.text
     assert response.json() == _default_response()
 
@@ -612,7 +632,9 @@ def test_depth_is_ignored_without_focus(graph_client):
 def test_kinds_filters_nodes_and_hides_cross_kind_edges(graph_client):
     c, headers, _ = graph_client
     response = c.get(
-        "/api/v1/ontology-graph", params={"kinds": "table"}, headers=headers
+        "/api/v1/ontology-graph",
+        params={"include_tables": True, "kinds": "table"},
+        headers=headers,
     )
     assert response.status_code == 200, response.text
     assert response.json() == {
@@ -641,7 +663,9 @@ def test_other_generation_nodes_and_edges_are_not_returned(graph_client):
     graph.relationships.append(
         _relationship("table:shop.old", "table:shop.orders", "RELATES_TO")
     )
-    response = c.get("/api/v1/ontology-graph", headers=headers)
+    response = c.get(
+        "/api/v1/ontology-graph", params={"include_tables": True}, headers=headers
+    )
     assert response.status_code == 200, response.text
     assert response.json() == _default_response()
 
@@ -653,7 +677,11 @@ def test_limit_truncates_nodes_and_reports_full_total(client, monkeypatch):
         for index in range(201)
     ]
     _install_graph(monkeypatch, FakeGraph(nodes))
-    response = c.get("/api/v1/ontology-graph", params={"limit": 200}, headers=headers)
+    response = c.get(
+        "/api/v1/ontology-graph",
+        params={"include_tables": True, "limit": 200},
+        headers=headers,
+    )
     assert response.status_code == 200, response.text
     assert response.json() == {
         "generation": CURRENT,
@@ -681,7 +709,11 @@ def test_overview_limit_takes_highest_degree_tables(client, monkeypatch):
         _relationship("table:rank.c", "field:rank.helper", "RELATES_TO"),
     ]
     _install_graph(monkeypatch, FakeGraph(nodes, relationships))
-    response = c.get("/api/v1/ontology-graph", params={"limit": 2}, headers=headers)
+    response = c.get(
+        "/api/v1/ontology-graph",
+        params={"include_tables": True, "limit": 2},
+        headers=headers,
+    )
     assert response.status_code == 200, response.text
     body = response.json()
     assert [node["ref"] for node in body["nodes"]] == [
@@ -703,7 +735,7 @@ def test_single_table_field_expansion_caps_at_300(client, monkeypatch):
     _install_graph(monkeypatch, FakeGraph(nodes))
     response = c.get(
         "/api/v1/ontology-graph",
-        params={"expand": "table:cap.wide", "limit": 500},
+        params={"include_tables": True, "expand": "table:cap.wide", "limit": 500},
         headers=headers,
     )
     assert response.status_code == 200, response.text
@@ -753,7 +785,9 @@ def test_lineage_tables_fold_to_table_refs(client, monkeypatch):
         ],
     )
     _install_graph(monkeypatch, graph)
-    response = c.get("/api/v1/ontology-graph", headers=headers)
+    response = c.get(
+        "/api/v1/ontology-graph", params={"include_tables": True}, headers=headers
+    )
     assert response.status_code == 200, response.text
     assert response.json() == {
         "generation": CURRENT,
@@ -813,12 +847,14 @@ def test_project_member_without_knowledge_read_is_forbidden(graph_client):
     assert member.status_code == 200, member.text
     denied = c.get(
         "/api/v1/ontology-graph",
-        params={"project": project_id},
+        params={"include_tables": True, "project": project_id},
         headers={"Authorization": f"Bearer {user.json()['token']}"},
     )
     assert denied.status_code == 403
     allowed = c.get(
-        "/api/v1/ontology-graph", params={"project": project_id}, headers=admin_headers
+        "/api/v1/ontology-graph",
+        params={"include_tables": True, "project": project_id},
+        headers=admin_headers,
     )
     assert allowed.status_code == 200, allowed.text
     assert allowed.json() == _default_response()
@@ -842,7 +878,9 @@ def test_mapped_overview_filters_before_limit_and_suppresses_hidden_fields(
     )
     _install_graph(monkeypatch, graph)
     response = c.get(
-        "/api/v1/ontology-graph", params={"mapped": "only"}, headers=headers
+        "/api/v1/ontology-graph",
+        params={"include_tables": True, "mapped": "only"},
+        headers=headers,
     )
     assert response.status_code == 200
     query = next(q for q in graph.queries if "degree DESC" in q)
@@ -858,27 +896,34 @@ def test_mapped_overview_filters_before_limit_and_suppresses_hidden_fields(
     }
     expanded = c.get(
         "/api/v1/ontology-graph",
-        params={"mapped": "only", "expand": "table:shop.orders"},
+        params={
+            "include_tables": True,
+            "mapped": "only",
+            "expand": "table:shop.orders",
+        },
         headers=headers,
     ).json()
     assert any(e["kind"] == "maps_to" for e in expanded["edges"])
     focused = c.get(
         "/api/v1/ontology-graph",
-        params={"mapped": "only", "focus": "table:shop.unmapped"},
+        params={
+            "include_tables": True,
+            "mapped": "only",
+            "focus": "table:shop.unmapped",
+        },
         headers=headers,
     ).json()
     assert focused["focus_found"] is True
 
 
-def test_default_overview_query_unchanged(client, monkeypatch):
+def test_default_overview_query_omits_table_branch(client, monkeypatch):
     c, headers = client
     graph = FakeGraph([])
     _install_graph(monkeypatch, graph)
     assert c.get("/api/v1/ontology-graph", headers=headers).status_code == 200
     query = next(q for q in graph.queries if "degree DESC" in q)
     assert query == (
-        "CALL () { MATCH (n:SDATable {generation:$generation}) RETURN n "
-        "UNION ALL MATCH (n:SDAConcept {generation:$generation}) RETURN n "
+        "CALL () { MATCH (n:SDAConcept {generation:$generation}) RETURN n "
         "UNION ALL MATCH (n:SDAMetricDefinition {generation:$generation}) RETURN n } "
         "OPTIONAL MATCH (n)-[r:MAPS_TO|HAS_METRIC|DEPENDS_ON|RELATES_TO]-"
         "(m:SDAEntity {generation:$generation}) WITH n, count(r) AS degree "
@@ -1068,3 +1113,64 @@ def test_source_document_caps_report_omitted_edges(client, monkeypatch):
     ] == ["document:sales/orders-00.md"]
     assert data["truncated"] is True
     assert data["hidden_edges"] == baseline["hidden_edges"] + 11
+
+
+@pytest.mark.parametrize("params", [{}, {"include_tables": False}])
+def test_overview_excludes_tables_by_default(graph_client, params):
+    client, headers, _ = graph_client
+    response = client.get("/api/v1/ontology-graph", params=params, headers=headers)
+
+    assert response.status_code == 200
+    assert {node["kind"] for node in response.json()["nodes"]} == {"concept", "metric"}
+
+
+@pytest.mark.parametrize("focus", [None, "concept:sales", "table:shop.orders"])
+def test_disabled_tables_only_allow_an_explicit_table_focus(graph_client, focus):
+    client, headers, _ = graph_client
+    params = {"include_tables": False, "expand": "table:shop.orders"}
+    if focus is not None:
+        params["focus"] = focus
+    response = client.get("/api/v1/ontology-graph", params=params, headers=headers)
+
+    assert response.status_code == 200
+    assert response.json()["focus_found"]
+    physical_refs = {
+        node["ref"]
+        for node in response.json()["nodes"]
+        if node["kind"] in ("table", "field")
+    }
+    assert physical_refs == ({focus} if focus == "table:shop.orders" else set())
+
+
+def test_mapped_overview_filters_concepts_without_returning_physical_nodes(
+    client, monkeypatch
+):
+    c, headers = client
+    graph = FakeGraph(
+        [
+            _node("concept:table", "concept", "mapped to table"),
+            _node("concept:field", "concept", "mapped to field"),
+            _node("concept:unmapped", "concept", "unmapped"),
+            _node("concept:stale", "concept", "stale map"),
+            _node("metric:one", "metric", "metric"),
+            _node("table:shop.orders", "table", "orders"),
+            _node("field:shop.orders.id", "field", "id"),
+            _node("table:shop.old", "table", "old", generation=OLD),
+        ],
+        [
+            _relationship("concept:table", "table:shop.orders", "MAPS_TO"),
+            _relationship("concept:field", "field:shop.orders.id", "MAPS_TO"),
+            _relationship("concept:stale", "table:shop.old", "MAPS_TO"),
+        ],
+    )
+    _install_graph(monkeypatch, graph)
+    response = c.get(
+        "/api/v1/ontology-graph", params={"mapped": "only"}, headers=headers
+    )
+
+    assert response.status_code == 200
+    assert {n["ref"] for n in response.json()["nodes"]} == {
+        "concept:table",
+        "concept:field",
+        "metric:one",
+    }

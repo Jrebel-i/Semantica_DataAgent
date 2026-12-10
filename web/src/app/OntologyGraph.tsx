@@ -43,6 +43,7 @@ type Props = {
   limit?: number;
   onlyMapped?: boolean;
   includeDocuments?: boolean;
+  allowTableExpansion?: boolean;
   onlyRenderVisibleElements?: boolean;
   className?: string;
   onSelect?: (node: OntologyGraphNode) => void;
@@ -182,6 +183,7 @@ export function OntologyGraph({
   limit = 200,
   onlyMapped = false,
   includeDocuments = false,
+  allowTableExpansion = true,
   onlyRenderVisibleElements = true,
   className,
   onSelect,
@@ -264,7 +266,12 @@ export function OntologyGraph({
 
   const expandNode = useCallback(
     (node: OntologyGraphNode) => {
-      if (node.kind !== "table" || expandedTables.has(node.ref)) return;
+      if (
+        !allowTableExpansion ||
+        node.kind !== "table" ||
+        expandedTables.has(node.ref)
+      )
+        return;
       const expectedScope = scope.current;
       const nextExpanded = new Set(expandedTables);
       nextExpanded.add(node.ref);
@@ -309,6 +316,7 @@ export function OntologyGraph({
         });
     },
     [
+      allowTableExpansion,
       depth,
       expandedTables,
       focus,
@@ -358,12 +366,18 @@ export function OntologyGraph({
           onOpen: openNode,
           onExpand: expandNode,
           expandLabel:
-            node.data.graphNode.kind === "table"
+            allowTableExpansion && node.data.graphNode.kind === "table"
               ? messages.ontologyGraphNodeHint
               : "",
         },
       })),
-    [elements.nodes, expandNode, messages.ontologyGraphNodeHint, openNode],
+    [
+      allowTableExpansion,
+      elements.nodes,
+      expandNode,
+      messages.ontologyGraphNodeHint,
+      openNode,
+    ],
   );
   const [nodes, setNodes, onNodesChange] =
     useNodesState<OntologyFlowNode>(mappedNodes);
@@ -432,7 +446,9 @@ export function OntologyGraph({
             .replace("{nodes}", String(data.nodes.length))
             .replace("{edges}", String(data.edges.length))}
         </span>
-        <span className="muted">{messages.ontologyGraphNodeHint}</span>
+        {allowTableExpansion && (
+          <span className="muted">{messages.ontologyGraphNodeHint}</span>
+        )}
       </div>
       {data.truncated && (
         <div className="ontology-graph-notices">

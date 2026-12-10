@@ -53,7 +53,7 @@ class OntologyGraphView(BaseModel):
 
 
 NODE_KINDS = ("table", "concept", "metric", "field")
-DEFAULT_KINDS = frozenset(("table", "concept", "metric"))
+DEFAULT_KINDS = frozenset(("concept", "metric"))
 FIELD_LIMIT = 300
 GRAPH_LIMIT = 500
 DOCUMENTS_PER_CONCEPT = 10
@@ -181,7 +181,13 @@ def _load_base_nodes(graph, params: dict) -> tuple[dict[str, dict], dict[str, di
 
 
 def _load_overview_nodes(
-    graph, params: dict, kinds: frozenset[str], limit: int, mapped_only: bool = False
+    graph,
+    params: dict,
+    kinds: frozenset[str],
+    limit: int,
+    mapped_only: bool = False,
+    *,
+    mapped_concepts_only: bool = False,
 ) -> tuple[dict[str, dict], dict[str, dict]]:
     labels = sorted(_KIND_LABELS[kind] for kind in kinds if kind in _KIND_LABELS)
     if not labels:
@@ -193,11 +199,27 @@ def _load_overview_nodes(
         if mapped_only
         else ""
     )
+    table_branch = (
+        "MATCH (n:SDATable {generation:$generation}) "
+        + table_filter
+        + "RETURN n UNION ALL "
+        if "table" in kinds
+        else ""
+    )
+    concept_filter = (
+        "WHERE EXISTS { MATCH (n)-[:MAPS_TO]->"
+        "(target:SDAEntity {generation:$generation}) "
+        "WHERE target:SDATable OR target:SDAField } "
+        if mapped_concepts_only
+        else ""
+    )
     rows = knowledge.execute(
         graph,
         "CALL () { "
-        "MATCH (n:SDATable {generation:$generation}) " + table_filter + "RETURN n "
-        "UNION ALL MATCH (n:SDAConcept {generation:$generation}) RETURN n "
+        + table_branch
+        + "MATCH (n:SDAConcept {generation:$generation}) "
+        + concept_filter
+        + "RETURN n "
         "UNION ALL MATCH (n:SDAMetricDefinition {generation:$generation}) RETURN n "
         "} "
         "OPTIONAL MATCH (n)-[r:MAPS_TO|HAS_METRIC|DEPENDS_ON|RELATES_TO]-"
@@ -467,9 +489,14 @@ def ontology_graph(
     limit: Annotated[int, Query(ge=1, le=GRAPH_LIMIT)] = 200,
     mapped: str | None = None,
     include_documents: bool = False,
+    include_tables: bool = False,
 ):
     requested_kinds = _parse_kinds(kinds)
-    expanded_refs = _parse_expand(expand)
+    if include_tables and kinds is None:
+        requested_kinds = requested_kinds | {"table"}
+    if not include_tables and kinds is not None:
+        requested_kinds = requested_kinds - {"table"}
+    expanded_refs = _parse_expand(expand) if include_tables else frozenset()
     values = (
         knowledge.settings()
         if scope.project_id == project_context.DEFAULT_PROJECT_ID
@@ -492,15 +519,16 @@ def ontology_graph(
     params = {"generation": generation}
     counts, total_nodes = _load_node_counts(graph, params)
     if focus is None:
-        default_kinds = requested_kinds & DEFAULT_KINDS
-        node_truncated = sum(counts.get(kind, 0) for kind in default_kinds) > limit
+        overview_kinds = requested_kinds.intersection(_KIND_LABELS)
+        node_truncated = sum(counts.get(kind, 0) for kind in overview_kinds) > limit
         mapped_only = mapped == "only"
         nodes, props_by_ref = _load_overview_nodes(
             graph,
             params,
-            default_kinds,
+            overview_kinds,
             limit + 1 if mapped_only else limit,
             mapped_only,
+            mapped_concepts_only=mapped_only and not include_tables,
         )
         if mapped_only:
             node_truncated = len(nodes) > limit
@@ -534,7 +562,10 @@ def ontology_graph(
 
         distances = _focus_nodes(nodes, all_edges, focus, depth)
         base_selected = {
-            ref for ref in distances if nodes[ref]["kind"] in requested_kinds
+            ref
+            for ref in distances
+            if nodes[ref]["kind"] in requested_kinds
+            or (not include_tables and ref == focus and nodes[ref]["kind"] == "table")
         }
         candidates = sorted(
             base_selected,

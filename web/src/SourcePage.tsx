@@ -215,7 +215,11 @@ function ProjectSourcePage({
     [project, token, t],
   );
   const refresh = useCallback(async () => {
-    setPaths((await request("/api/v1/source/files")) as string[]);
+    setPaths(
+      (await request(
+        "/api/v1/source/files?prefix=ossie%2F&prefix=pulls%2F",
+      )) as string[],
+    );
   }, [request]);
   useEffect(() => {
     void request("/api/v1/categories").catch(() => {});
@@ -327,6 +331,7 @@ function ProjectSourcePage({
               ? t.sourceInstanceScope.replace("{instance}", instance)
               : t.sourceHint}
           </p>
+          <p className="page-subtitle">{t.sourceDtbScope}</p>
         </div>
         <div className="page-actions">
           <ProjectSelector

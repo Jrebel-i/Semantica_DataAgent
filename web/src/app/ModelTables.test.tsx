@@ -83,11 +83,11 @@ function tableRow(database: string, name: string): TableSummary {
   } as TableSummary;
 }
 
-function renderModelTables(
+function modelPage(
   token: string,
   extra: Partial<Parameters<typeof ZonePage>[0]> = {},
 ) {
-  return render(
+  return (
     <ZonePage
       zone="model"
       modelSection="tables"
@@ -97,22 +97,8 @@ function renderModelTables(
       onProjectChange={() => {}}
       navigate={() => {}}
       {...extra}
-    />,
+    />
   );
-}
-
-async function switchToList() {
-  fireEvent.click(await screen.findByRole("button", { name: /列\s*表/ }));
-}
-
-function defer<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (reason?: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
 }
 
 beforeEach(() => {
@@ -141,67 +127,140 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("ontology L0a tables", () => {
-  test("shows the read-only annotation and data-source exits without write controls", async () => {
-    const seen: string[] = [];
+describe("ontology graph and DTB table details", () => {
+  test("model shows graph controls without a table list", async () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = new URL(String(input), "http://localhost");
-        seen.push(url.pathname + url.search);
         if (url.pathname === "/api/v1/projects")
           return Response.json([project("warehouse", "p")]);
-        if (url.pathname === "/api/v1/tables")
-          return Response.json({
-            items: [tableRow("dw", "orders")],
-            total: 1,
-            next_cursor: null,
-          });
-        if (url.pathname === "/api/v1/tables/dw/orders") {
-          return Response.json({
-            ...tableRow("dw", "orders"),
-            fields: [
-              {
-                name: "amount",
-                type: "decimal(18,2)",
-                comment: "金额",
-                partition: false,
-              },
-            ],
-            relationships: [],
-            documents: [],
-          });
-        }
         if (url.pathname === "/api/v1/ontology-graph")
           return Response.json(emptyOntologyGraph);
-        return Response.json([]);
+        return Response.json({ items: [], total: 0, next_cursor: null });
       }),
     );
-    renderModelTables("l0a-readonly-token", {
-      project: "p",
-      generation: "gen-1",
-    });
-
-    expect(screen.getByText(messages.zoneModelHint)).toBeTruthy();
-    expect(screen.queryByText(messages.modelTablesHint)).toBeNull();
-    await switchToList();
-    expect(screen.queryByText(messages.l0aReadonlyBadge)).toBeNull();
-    // #863 已实现来源文档展示，复选框可用（#858 时代的 disabled 断言已过时，#918）。
+    render(modelPage("token", { project: "p", generation: "gen-1" }));
+    expect(
+      await screen.findByRole("checkbox", {
+        name: messages.ontologyGraphOnlyMappedConcepts,
+      }),
+    ).toBeTruthy();
+    expect(screen.getByRole("checkbox", { name: "显示来源文档" })).toBeTruthy();
+    // #863 已实现来源文档展示，复选框可用（#918 修复的等效承载）。
     expect(
       screen
         .getByRole("checkbox", { name: "显示来源文档" })
         .hasAttribute("disabled"),
     ).toBe(false);
+    expect(screen.queryByRole("button", { name: /列\s*表/ })).toBeNull();
+    expect(
+      screen.queryByRole("listbox", { name: messages.modelTables }),
+    ).toBeNull();
+  });
 
-    fireEvent.click(await screen.findByRole("option", { name: /dw\.orders/ }));
-    await waitFor(() =>
+  test.each([
+    ["project", "p2", "gen-1"],
+    ["generation", "p1", "gen-2"],
+  ])(
+    "ignores the old graph response after a %s switch",
+    async (_, projectId, generation) => {
+      let finishOldGraph!: (response: Response) => void;
+      const oldGraph = new Promise<Response>((resolve) => {
+        finishOldGraph = resolve;
+      });
+      const signals: AbortSignal[] = [];
+      const fetcher = vi.fn(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input), "http://localhost");
+          if (url.pathname === "/api/v1/projects")
+            return Response.json([
+              project("warehouse", "p1"),
+              project("warehouse", "p2"),
+            ]);
+          if (url.pathname === "/api/v1/ontology-graph") {
+            if (url.searchParams.get("limit") === "500")
+              return Response.json(emptyOntologyGraph);
+            signals.push(init!.signal!);
+            return signals.length === 1
+              ? oldGraph
+              : Response.json(emptyOntologyGraph);
+          }
+          return Response.json([]);
+        },
+      );
+      vi.stubGlobal("fetch", fetcher);
+      const { rerender } = render(
+        modelPage("token", { project: "p1", generation: "gen-1" }),
+      );
+      await waitFor(() => expect(signals).toHaveLength(1));
+
+      rerender(modelPage("token", { project: projectId, generation }));
+      await waitFor(() => expect(signals).toHaveLength(2));
+      expect(signals[0].aborted).toBe(true);
+      const summary = (nodes: number) =>
+        messages.ontologyGraphSummary
+          .replace("{nodes}", String(nodes))
+          .replace("{edges}", "0");
+      expect(await screen.findByText(messages.ontologyGraphEmpty)).toBeTruthy();
+
+      await act(async () => {
+        finishOldGraph(
+          Response.json({
+            ...emptyOntologyGraph,
+            nodes: [{ ref: "concept:old", name: "Old", kind: "concept" }],
+            total_nodes: 1,
+          }),
+        );
+      });
+      expect(screen.getByText(messages.ontologyGraphEmpty)).toBeTruthy();
+      expect(screen.queryByText(summary(1))).toBeNull();
       expect(
-        seen.some((url) => url.startsWith("/api/v1/tables/dw/orders")),
-      ).toBe(true),
+        fetcher.mock.calls.some(
+          ([input]) =>
+            new URL(String(input), "http://localhost").pathname ===
+            "/api/v1/tables",
+        ),
+      ).toBe(false);
+    },
+  );
+
+  test("a table focus keeps the DTB table and pull history links", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse", "p")]);
+        if (url.pathname === "/api/v1/tables/dw/orders")
+          return Response.json({
+            ...tableRow("dw", "orders"),
+            fields: [],
+            relationships: [],
+            documents: [],
+          });
+        if (url.pathname === "/api/v1/ontology-graph")
+          return Response.json(emptyOntologyGraph);
+        return Response.json([]);
+      }),
     );
-    expect(await screen.findByText("amount")).toBeTruthy();
-    expect(screen.getByText("decimal(18,2)")).toBeTruthy();
-    expect(seen.some((url) => url.startsWith("/api/v1/tables?"))).toBe(true);
+    render(
+      modelPage("token", {
+        project: "p",
+        generation: "gen-1",
+        initialRef: "table:dw.orders",
+      }),
+    );
+    expect(
+      (
+        await screen.findByRole("link", { name: messages.viewInDtbData })
+      ).getAttribute("href"),
+    ).toBe("/datasource/tables/dw/orders?project=p");
+    expect(
+      screen
+        .getByRole("link", { name: messages.viewPullHistory })
+        .getAttribute("href"),
+    ).toBe("/datasource?project=p&ref=table%3Adw.orders");
   });
 
   test("data source table and field objections open the drawer with their targets", async () => {
@@ -240,10 +299,7 @@ describe("ontology L0a tables", () => {
         return Response.json([]);
       }),
     );
-    renderModelTables("token", {
-      zone: "datasource",
-      project: "p",
-    });
+    render(modelPage("token", { zone: "datasource", project: "p" }));
     fireEvent.click(await screen.findByRole("button", { name: "物理库 dw" }));
     fireEvent.click(await screen.findByRole("button", { name: "orders" }));
     expect(await screen.findByText("amount")).toBeTruthy();
@@ -276,357 +332,4 @@ describe("ontology L0a tables", () => {
       ).toBe("field:dw.orders.amount"),
     );
   });
-
-  test("options are keyboard reachable and Enter opens table detail", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://localhost");
-        if (url.pathname === "/api/v1/projects")
-          return Response.json([project("warehouse", "p")]);
-        if (url.pathname === "/api/v1/tables")
-          return Response.json({
-            items: [tableRow("dw", "one"), tableRow("dw", "two")],
-            total: 2,
-            next_cursor: null,
-          });
-        if (url.pathname === "/api/v1/tables/dw/two") {
-          return Response.json({
-            ...tableRow("dw", "two"),
-            fields: [
-              {
-                name: "amount",
-                type: "decimal(18,2)",
-                comment: "金额",
-                partition: false,
-              },
-            ],
-            relationships: [],
-            documents: [],
-          });
-        }
-        if (url.pathname === "/api/v1/ontology-graph")
-          return Response.json(emptyOntologyGraph);
-        return Response.json([]);
-      }),
-    );
-    renderModelTables("l0a-keyboard-token", {
-      project: "p",
-      generation: "gen-1",
-    });
-
-    await switchToList();
-    const options = await screen.findAllByRole("option");
-    options[0].focus();
-    fireEvent.keyDown(options[0], { key: "ArrowDown" });
-    expect(document.activeElement).toBe(options[1]);
-    fireEvent.keyDown(options[1], { key: "Enter" });
-
-    expect(await screen.findByText("amount")).toBeTruthy();
-    expect(screen.getByText("decimal(18,2)")).toBeTruthy();
-    expect(
-      screen
-        .getByRole("option", { name: /dw\.two/ })
-        .getAttribute("aria-selected"),
-    ).toBe("true");
-  });
-
-  test("a table deep link opens the new L0a location with a data-source exit", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://localhost");
-        if (url.pathname === "/api/v1/projects")
-          return Response.json([project("warehouse", "p")]);
-        if (url.pathname === "/api/v1/tables")
-          return Response.json({ items: [], total: 0, next_cursor: null });
-        if (url.pathname === "/api/v1/tables/dw/orders") {
-          return Response.json({
-            ...tableRow("dw", "orders"),
-            fields: [
-              {
-                name: "amount",
-                type: "decimal(18,2)",
-                comment: "金额",
-                partition: false,
-              },
-            ],
-            relationships: [],
-            documents: [],
-          });
-        }
-        if (url.pathname === "/api/v1/ontology-graph")
-          return Response.json(emptyOntologyGraph);
-        return Response.json([]);
-      }),
-    );
-    renderModelTables("l0a-deep-link-token", {
-      project: "p",
-      generation: "gen-1",
-      initialRef: "table:dw.orders",
-    });
-    await switchToList();
-    expect(await screen.findByText("amount")).toBeTruthy();
-    expect(
-      screen.getByRole("link", { name: messages.goToDatasourceObjection }),
-    ).toBeTruthy();
-  });
-
-  test("first page failure is not rendered as zero tables", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://localhost");
-        if (url.pathname === "/api/v1/projects")
-          return Response.json([project("warehouse", "p")]);
-        if (url.pathname === "/api/v1/tables")
-          return new Response("boom", { status: 500 });
-        if (url.pathname === "/api/v1/ontology-graph")
-          return Response.json(emptyOntologyGraph);
-        return Response.json([]);
-      }),
-    );
-    const view = renderModelTables("l0a-fail-token", {
-      project: "p",
-      generation: "gen-1",
-    });
-    await switchToList();
-    expect(await screen.findByText(messages.listFirstPageFailed)).toBeTruthy();
-    expect(view.container.querySelector(".zone-total")).toBeNull();
-    expect(screen.queryByText("0")).toBeNull();
-  });
-
-  test("next page failure keeps the loaded rows", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://localhost");
-        if (url.pathname === "/api/v1/projects")
-          return Response.json([project("warehouse", "p")]);
-        if (url.pathname === "/api/v1/tables") {
-          if (url.searchParams.get("cursor"))
-            return new Response("boom", { status: 500 });
-          return Response.json({
-            items: [tableRow("dw", "one")],
-            total: 2,
-            next_cursor: "next-page",
-          });
-        }
-        if (url.pathname === "/api/v1/ontology-graph")
-          return Response.json(emptyOntologyGraph);
-        return Response.json([]);
-      }),
-    );
-    renderModelTables("l0a-more-token", {
-      project: "p",
-      generation: "gen-1",
-    });
-    await switchToList();
-    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: messages.loadMore }));
-    expect(await screen.findByText(messages.listMoreFailed)).toBeTruthy();
-    expect(screen.getByText(/dw\.one/)).toBeTruthy();
-  });
-
-  test("empty L0a list has no shared search or clear action", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = new URL(String(input), "http://localhost");
-        if (url.pathname === "/api/v1/projects")
-          return Response.json([project("warehouse", "p")]);
-        if (url.pathname === "/api/v1/tables")
-          return Response.json({ items: [], total: 0, next_cursor: null });
-        if (url.pathname === "/api/v1/ontology-graph")
-          return Response.json(emptyOntologyGraph);
-        return Response.json([]);
-      }),
-    );
-    renderModelTables("l0a-empty-token", {
-      project: "p",
-      generation: "gen-1",
-    });
-    await switchToList();
-    expect(await screen.findByText(messages.listEmpty)).toBeTruthy();
-    expect(screen.queryByLabelText(messages.searchKnowledge)).toBeNull();
-    expect(
-      screen.queryByRole("button", { name: messages.clearSearch }),
-    ).toBeNull();
-  });
-});
-
-describe("ontology scope switching", () => {
-  test.each([
-    ["project", "alpha", "beta", "gen-1", "gen-1"],
-    ["generation", "alpha", "alpha", "gen-1", "gen-2"],
-  ] as const)(
-    "%s switch clears selection and paging and drops a late response",
-    async (label, fromProject, toProject, fromGeneration, toGeneration) => {
-      const latePage = defer<Response>();
-      const requests: URL[] = [];
-      let currentGeneration: string = fromGeneration;
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: RequestInfo | URL) => {
-          const url = new URL(String(input), "http://localhost");
-          requests.push(url);
-          if (url.pathname === "/api/v1/projects")
-            return Response.json([
-              project("warehouse", fromProject),
-              project("warehouse", toProject),
-            ]);
-          if (url.pathname === "/api/v1/tables") {
-            if (
-              url.searchParams.get("project") === fromProject &&
-              url.searchParams.get("cursor") === "late-cursor"
-            ) {
-              return latePage.promise;
-            }
-            if (
-              url.searchParams.get("project") === toProject &&
-              currentGeneration === toGeneration
-            ) {
-              return Response.json({
-                items: [tableRow("dw", `${toProject}_visible`)],
-                total: 1,
-                next_cursor: null,
-              });
-            }
-            if (
-              url.searchParams.get("project") === fromProject &&
-              url.searchParams.get("cursor") === "old-cursor"
-            ) {
-              return Response.json({
-                items: [tableRow("dw", `${fromProject}_page2`)],
-                total: 3,
-                next_cursor: "late-cursor",
-              });
-            }
-            return Response.json({
-              items: [tableRow("dw", `${fromProject}_selected`)],
-              total: 2,
-              next_cursor: "old-cursor",
-            });
-          }
-          if (
-            url.pathname === `/api/v1/tables/dw/${fromProject}_selected` ||
-            url.pathname === `/api/v1/tables/dw/${toProject}_visible`
-          ) {
-            const name = url.pathname.split("/").at(-1)!;
-            return Response.json({
-              ...tableRow("dw", name),
-              fields: [
-                {
-                  name: "amount",
-                  type: "decimal(18,2)",
-                  comment: "金额",
-                  partition: false,
-                },
-              ],
-              relationships: [],
-              documents: [],
-            });
-          }
-          if (url.pathname === "/api/v1/ontology-graph")
-            return Response.json(emptyOntologyGraph);
-          return Response.json([]);
-        }),
-      );
-
-      const view = renderModelTables(`scope-${label}`, {
-        project: fromProject,
-        generation: fromGeneration,
-      });
-      await switchToList();
-      fireEvent.click(
-        await screen.findByRole("button", { name: messages.loadMore }),
-      );
-      expect(
-        await screen.findByRole("option", { name: /alpha_page2/ }),
-      ).toBeTruthy();
-      const selectedName = `${fromProject}_selected`;
-      fireEvent.click(
-        await screen.findByRole("option", { name: new RegExp(selectedName) }),
-      );
-      expect(await screen.findByText("amount")).toBeTruthy();
-
-      fireEvent.click(
-        await screen.findByRole("button", {
-          name: new RegExp(messages.loadMore),
-        }),
-      );
-      await waitFor(() =>
-        expect(
-          requests.some(
-            (url) =>
-              url.pathname === "/api/v1/tables" &&
-              url.searchParams.get("project") === fromProject &&
-              url.searchParams.get("cursor") === "late-cursor",
-          ),
-        ).toBe(true),
-      );
-
-      currentGeneration = toGeneration;
-      const switchStart = requests.length;
-      view.rerender(
-        <ZonePage
-          zone="model"
-          modelSection="tables"
-          token={`scope-${label}`}
-          messages={messages}
-          project={toProject}
-          onProjectChange={() => {}}
-          generation={toGeneration}
-          navigate={() => {}}
-        />,
-      );
-
-      await switchToList();
-      expect(
-        await screen.findByRole("option", {
-          name: new RegExp(`${toProject}_visible`),
-        }),
-      ).toBeTruthy();
-      expect(screen.queryByText(selectedName)).toBeNull();
-      expect(screen.queryByRole("option", { name: /alpha_page2/ })).toBeNull();
-      expect(screen.queryByText("amount")).toBeNull();
-      await waitFor(() =>
-        expect(
-          requests
-            .slice(switchStart)
-            .some(
-              (url) =>
-                url.pathname === "/api/v1/tables" &&
-                url.searchParams.get("project") === toProject &&
-                !url.searchParams.get("search") &&
-                !url.searchParams.get("cursor"),
-            ),
-        ).toBe(true),
-      );
-      expect(
-        requests
-          .slice(switchStart)
-          .some(
-            (url) =>
-              url.pathname === "/api/v1/tables" &&
-              url.searchParams.get("project") === toProject &&
-              url.searchParams.get("cursor") === "old-cursor",
-          ),
-      ).toBe(false);
-
-      await act(async () => {
-        latePage.resolve(
-          Response.json({
-            items: [tableRow("dw", "late_page_result")],
-            total: 1,
-            next_cursor: null,
-          }),
-        );
-        await latePage.promise;
-      });
-      await waitFor(() =>
-        expect(screen.queryByText(/late_page_result/)).toBeNull(),
-      );
-    },
-  );
 });

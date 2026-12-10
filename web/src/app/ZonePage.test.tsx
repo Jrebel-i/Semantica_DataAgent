@@ -118,7 +118,7 @@ const graphReply = {
 };
 
 describe("ontology graph integration", () => {
-  test("model tables default to the graph and switch to the list view", async () => {
+  test("model shows the graph without a list view", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname === "/api/v1/projects")
@@ -137,9 +137,6 @@ describe("ontology graph integration", () => {
     renderZone("model", "graph-token", { modelSection: "tables" });
 
     expect(
-      screen.getByRole("button", { name: messages.ontologyGraphGraph }),
-    ).toHaveProperty("ariaPressed", "true");
-    expect(
       await screen.findByText(
         messages.ontologyGraphSummary
           .replace("{nodes}", "1")
@@ -147,40 +144,28 @@ describe("ontology graph integration", () => {
       ),
     ).toBeTruthy();
     expect(screen.queryByText(/dw\.one/)).toBeNull();
-    const checkbox = screen.getByRole("checkbox", { name: "只显示已映射表" });
-    expect((checkbox as HTMLInputElement).checked).toBe(true);
+    const checkbox = screen.getByRole("checkbox", {
+      name: messages.ontologyGraphOnlyMappedConcepts,
+    });
+    expect((checkbox as HTMLInputElement).checked).toBe(false);
+    const graphRequests = () =>
+      fetcher.mock.calls
+        .map(([input]) => new URL(String(input), "http://localhost"))
+        .filter((url) => url.pathname === "/api/v1/ontology-graph");
     expect(
-      fetcher.mock.calls.some(
-        ([input]) =>
-          new URL(String(input), "http://localhost").searchParams.get(
-            "mapped",
-          ) === "only",
-      ),
-    ).toBe(true);
+      graphRequests().map((url) => url.searchParams.get("mapped")),
+    ).toEqual([null, null]);
     fireEvent.click(checkbox);
-    await waitFor(() =>
-      expect(
-        fetcher.mock.calls.some(([input]) => {
-          const url = new URL(String(input), "http://localhost");
-          return (
-            url.pathname === "/api/v1/ontology-graph" &&
-            !url.searchParams.has("mapped")
-          );
-        }),
-      ).toBe(true),
-    );
+    await waitFor(() => {
+      const mapped = graphRequests().filter(
+        (url) => url.searchParams.get("mapped") === "only",
+      );
+      expect(mapped.map((url) => url.searchParams.get("limit")).sort()).toEqual(
+        ["200", "500"],
+      );
+    });
 
-    expect(
-      fetcher.mock.calls.some(([input]) =>
-        String(input).includes("/api/v1/ontology-graph?"),
-      ),
-    ).toBe(true);
-    fireEvent.click(screen.getByRole("button", { name: /列\s*表/ }));
-    expect(await screen.findByText(/dw\.one/)).toBeTruthy();
-    expect(screen.getByRole("button", { name: /列\s*表/ })).toHaveProperty(
-      "ariaPressed",
-      "true",
-    );
+    expect(screen.queryByRole("button", { name: /列\s*表/ })).toBeNull();
   });
 
   test("source documents are opt-in and open the original document from the drawer", async () => {
@@ -292,7 +277,7 @@ describe("ontology graph integration", () => {
     expect(await screen.findByText("暂无物理层次数据")).toBeTruthy();
     expect(
       screen.getByRole("link", { name: "浏览源文件" }).getAttribute("href"),
-    ).toBe("/source?project=default");
+    ).toBe("/source?project=default&prefix=ossie%2F&prefix=pulls%2F");
     expect(
       screen.queryByRole("listbox", { name: messages.navigationDatasource }),
     ).toBeNull();
@@ -372,7 +357,7 @@ describe("ontology graph integration", () => {
     expect(await screen.findByText("暂无物理层次数据")).toBeTruthy();
     expect(
       screen.getByRole("link", { name: "浏览源文件" }).getAttribute("href"),
-    ).toBe("/source?project=default");
+    ).toBe("/source?project=default&prefix=ossie%2F&prefix=pulls%2F");
     expect(
       fetcher.mock.calls.some(([input]) =>
         String(input).includes("/api/v1/datasource-graph?"),

@@ -49,7 +49,8 @@ export function DatasourceSummary({
           );
       })
       .catch(() => {});
-    void get(`/api/v1/source/files?${new URLSearchParams({ project })}`)
+    const sourceQuery = new URLSearchParams({ project, prefix: "ossie/" });
+    void get(`/api/v1/source/files?${sourceQuery}`)
       .then((data) => {
         if (!controller.signal.aborted && Array.isArray(data)) setPaths(data);
       })
@@ -58,7 +59,7 @@ export function DatasourceSummary({
   }, [token, project]);
   const groups = new Map<string, number>();
   for (const path of paths ?? []) {
-    if (!path.startsWith("ossie/") && !path.startsWith("pulls/")) continue;
+    if (!path.startsWith("ossie/")) continue;
     const directory = path.includes("/")
       ? path.slice(0, path.lastIndexOf("/"))
       : path;
@@ -111,7 +112,13 @@ export function DatasourceSummary({
           {groups.size === 0 && <div>—</div>}
           <small>拉取器独占写入，不经大模型加工</small>
           <div>
-            <a href={`/source?${new URLSearchParams({ project })}`}>
+            <a
+              href={`/source?${new URLSearchParams([
+                ["project", project],
+                ["prefix", "ossie/"],
+                ["prefix", "pulls/"],
+              ])}`}
+            >
               浏览源文件
             </a>
           </div>

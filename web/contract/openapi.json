@@ -22303,6 +22303,16 @@
           },
           {
             "in": "query",
+            "name": "include_tables",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Tables",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "project",
             "required": false,
             "schema": {
@@ -26869,6 +26879,25 @@
       "get": {
         "operationId": "source_files_api_v1_source_files_get",
         "parameters": [
+          {
+            "in": "query",
+            "name": "prefix",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Prefix"
+            }
+          },
           {
             "in": "query",
             "name": "project",

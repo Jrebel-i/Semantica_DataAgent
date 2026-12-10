@@ -100,7 +100,9 @@ test("changing the project switches every source request", async () => {
   fireEvent.mouseDown(screen.getAllByRole("combobox")[0]);
   fireEvent.click(await screen.findByTitle("Platform Docs"));
   await waitFor(() =>
-    expect(calls).toContain("/api/v1/source/files?project=docs"),
+    expect(calls).toContain(
+      "/api/v1/source/files?prefix=ossie%2F&prefix=pulls%2F&project=docs",
+    ),
   );
   expect(calls).toContain("/api/v1/categories?project=docs");
 });
@@ -112,7 +114,10 @@ test("browses source history and compares versions", async () => {
     if (url === "/healthz") return Response.json({});
     if (url === "/api/v1/projects") return Response.json(projects);
     if (url.startsWith("/api/v1/categories")) return Response.json([]);
-    if (url === "/api/v1/source/files?project=default")
+    if (
+      url ===
+      "/api/v1/source/files?prefix=ossie%2F&prefix=pulls%2F&project=default"
+    )
       return Response.json(["knowledge/sales/a.md"]);
     if (url.startsWith("/api/v1/source/file?"))
       return Response.json({
@@ -177,7 +182,10 @@ test("allows downloading binary source files", async () => {
     "fetch",
     vi.fn(async (url: string) => {
       if (url === "/api/v1/projects") return Response.json(projects);
-      if (url === "/api/v1/source/files?project=default")
+      if (
+        url ===
+        "/api/v1/source/files?prefix=ossie%2F&prefix=pulls%2F&project=default"
+      )
         return Response.json(["warehouse/tables.xlsx"]);
       if (url.startsWith("/api/v1/source/file?"))
         return Response.json({
@@ -213,7 +221,10 @@ test("shows pending source status and the auto build switch", async () => {
   const fetcher = vi.fn(async (url: string) => {
     if (url === "/api/v1/projects") return Response.json(projects);
     if (url.startsWith("/api/v1/categories")) return Response.json([]);
-    if (url === "/api/v1/source/files?project=default")
+    if (
+      url ===
+      "/api/v1/source/files?prefix=ossie%2F&prefix=pulls%2F&project=default"
+    )
       return Response.json([]);
     if (url.startsWith("/api/v1/projects/default/source-status"))
       return Response.json(pendingStatus);
@@ -236,7 +247,10 @@ test("turning auto build off sends the new setting", async () => {
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
     if (url === "/api/v1/projects") return Response.json(projects);
     if (url.startsWith("/api/v1/categories")) return Response.json([]);
-    if (url === "/api/v1/source/files?project=default")
+    if (
+      url ===
+      "/api/v1/source/files?prefix=ossie%2F&prefix=pulls%2F&project=default"
+    )
       return Response.json([]);
     if (url.startsWith("/api/v1/projects/default/source-status"))
       return Response.json({ ...pendingStatus, state: "effective" });
@@ -266,7 +280,10 @@ test("shows the failure reason for a failed build", async () => {
     vi.fn(async (url: string) => {
       if (url === "/api/v1/projects") return Response.json(projects);
       if (url.startsWith("/api/v1/categories")) return Response.json([]);
-      if (url === "/api/v1/source/files?project=default")
+      if (
+        url ===
+        "/api/v1/source/files?prefix=ossie%2F&prefix=pulls%2F&project=default"
+      )
         return Response.json([]);
       if (url.startsWith("/api/v1/projects/default/source-status"))
         return Response.json({
@@ -363,7 +380,10 @@ test("polls pending status every three seconds", async () => {
       vi.fn(async (url: string) => {
         if (url === "/api/v1/projects") return Response.json(projects);
         if (url.startsWith("/api/v1/categories")) return Response.json([]);
-        if (url === "/api/v1/source/files?project=default")
+        if (
+          url ===
+          "/api/v1/source/files?prefix=ossie%2F&prefix=pulls%2F&project=default"
+        )
           return Response.json([]);
         if (url.startsWith("/api/v1/projects/default/source-status")) {
           statusCalls += 1;
@@ -400,7 +420,10 @@ test("supports path filtering and quick incremental build", async () => {
     vi.fn(async (url: string, options?: RequestInit) => {
       if (url === "/api/v1/projects") return Response.json(projects);
       if (url.startsWith("/api/v1/categories")) return Response.json([]);
-      if (url === "/api/v1/source/files?project=default")
+      if (
+        url ===
+        "/api/v1/source/files?prefix=ossie%2F&prefix=pulls%2F&project=default"
+      )
         return Response.json([
           "knowledge/metrics/sales.md",
           "ossie/city_domain.yaml",

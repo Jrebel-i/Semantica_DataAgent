@@ -442,10 +442,6 @@ export function ZonePage({
       ? identity.permissions.includes("knowledge.edit")
       : identity?.role === "admin" || projectRow?.my_role === "admin";
   const section = zone === "model" ? modelSection : null;
-  const showsTables =
-    zone === "datasource"
-      ? true
-      : zone === "model" && (section === "tables" || section === "graph");
   const [search, setSearch] = useState("");
   const [graphSearch, setGraphSearch] = useState("");
   const [databaseDrawer, setDatabaseDrawer] = useState<{
@@ -524,9 +520,9 @@ export function ZonePage({
       : null;
   const document =
     selection?.kind === "document" ? (selection.document ?? null) : null;
+  const [onlyMapped, setOnlyMapped] = useState(false);
   const [graphCounts, setGraphCounts] = useState<{
     concepts: number;
-    tables: number;
     truncated: boolean;
   } | null>(null);
   useEffect(() => {
@@ -536,9 +532,9 @@ export function ZonePage({
     setGraphCounts(null);
     const query = new URLSearchParams({
       project,
-      mapped: "only",
       limit: "500",
     });
+    if (onlyMapped) query.set("mapped", "only");
     void fetch(`/api/v1/ontology-graph?${query}`, {
       headers: { Authorization: `Bearer ${token}` },
       signal: controller.signal,
@@ -553,18 +549,13 @@ export function ZonePage({
             concepts: graph.nodes.filter(
               (node: OntologyGraphNode) => node.kind === "concept",
             ).length,
-            tables: graph.nodes.filter(
-              (node: OntologyGraphNode) => node.kind === "table",
-            ).length,
             truncated: graph.truncated,
           });
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [zone, section, project, token, generation]);
-  const [onlyMapped, setOnlyMapped] = useState(true);
+  }, [zone, section, project, token, generation, onlyMapped]);
   const [showSourceDocuments, setShowSourceDocuments] = useState(false);
-  const [tableView, setTableView] = useState<"list" | "graph">("graph");
   const documentTarget = useRef<{ path: string; rev?: string } | null>(null);
   const [correctionTarget, setCorrectionTarget] =
     useState<CorrectionTarget | null>(null);
@@ -590,7 +581,7 @@ export function ZonePage({
     token,
     project,
     generation,
-    enabled: showsTables && loaded && !documentProject,
+    enabled: zone === "datasource" && loaded && !documentProject,
   });
   const concepts = useKnowledgeConcepts(
     token,
@@ -611,7 +602,6 @@ export function ZonePage({
     setDrawerOpen(false);
     setUploadMode(null);
     setSelection(null);
-    setTableView("graph");
     setTableDetail(null);
     setTableDetailLoading(false);
     setTableDetailError(false);
@@ -716,7 +706,10 @@ export function ZonePage({
     if (zone === "model") {
       if (section === "tables" || section === "graph") {
         const parts = tablePartsFromRef(initialRef);
-        if (parts) void openTable(parts.database, parts.name, parts.catalog);
+        if (parts) {
+          setDrawerOpen(true);
+          void openTable(parts.database, parts.name, parts.catalog);
+        }
         return;
       }
       setSelection({
@@ -1036,180 +1029,13 @@ export function ZonePage({
             ? tablePage.loadMore
             : tablePage.retryFirstPage
           : zone === "model"
-            ? section === "tables" || section === "graph"
-              ? kind === "more-error"
-                ? tablePage.loadMore
-                : tablePage.retryFirstPage
-              : kind === "more-error"
-                ? concepts.showMore
-                : concepts.retryFirstPage
+            ? kind === "more-error"
+              ? concepts.showMore
+              : concepts.retryFirstPage
             : () => setCategoriesRetry((value) => value + 1)
       }
       onClearSearch={search ? () => setSearch("") : undefined}
     />
-  );
-
-  const tableBrowser = (readOnly: boolean) => (
-    <>
-      {(tablePage.firstPageFailed || tablePage.moreFailed) &&
-        listState(tablePage.firstPageFailed ? "first-error" : "more-error")}
-      {tablePage.forbidden && listState("forbidden")}
-      {!tablePage.firstPageFailed &&
-        !tablePage.forbidden &&
-        tablePage.loading &&
-        tablePage.items.length === 0 &&
-        listState("loading")}
-      {!tablePage.firstPageFailed &&
-        !tablePage.forbidden &&
-        !tablePage.loading &&
-        tablePage.items.length === 0 &&
-        listState("empty")}
-      <ul
-        className="zone-option-list"
-        role="listbox"
-        aria-label={readOnly ? t.modelTables : t.navigationDatasource}
-      >
-        {tablePage.items.map((row) => (
-          <li key={row.ref}>
-            <button
-              type="button"
-              role="option"
-              aria-selected={selectedTable?.ref === row.ref}
-              className="zone-option"
-              onKeyDown={(event) => focusAdjacentOption(event)}
-              onClick={() =>
-                void openTable(
-                  row.database,
-                  row.name,
-                  row.catalog ?? undefined,
-                  row,
-                )
-              }
-            >
-              <span>
-                {row.catalog ? `${row.catalog}.` : ""}
-                {row.database}.{row.name}
-              </span>
-              <span className="muted">{row.comment}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
-      {tablePage.nextCursor && (
-        <Button
-          className="zone-load-more"
-          loading={tablePage.loadingMore}
-          onClick={tablePage.loadMore}
-        >
-          {t.loadMore}
-        </Button>
-      )}
-      {tableDetailLoading && (
-        <p role="status" className="muted">
-          {t.loadingTable}
-        </p>
-      )}
-      {tableDetailError && (
-        <Alert
-          type="error"
-          title={t.tableDetailError}
-          action={
-            <Button
-              size="small"
-              onClick={() => {
-                if (tableTarget.current) void openTable(...tableTarget.current);
-              }}
-            >
-              {t.retry}
-            </Button>
-          }
-        />
-      )}
-      {selectedTable && (
-        <section className="zone-detail" aria-label={t.fields}>
-          {readOnly && (
-            <>
-              <Tag>{t.l0aReadonlyBadge}</Tag>{" "}
-              <a
-                href={datasourceTableHref(selectedTable, project)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  navigate(datasourceTableHref(selectedTable, project));
-                }}
-              >
-                {t.goToDatasourceObjection}
-              </a>{" "}
-              <a
-                href={tablePullHistoryHref(selectedTable, project)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  navigate(tablePullHistoryHref(selectedTable, project));
-                }}
-              >
-                {t.viewPullHistory}
-              </a>
-            </>
-          )}
-          <h2>
-            {selectedTable.catalog ? `${selectedTable.catalog}.` : ""}
-            {selectedTable.database}.{selectedTable.name}
-          </h2>
-          {!!tableDetail?.relationships?.length && (
-            <ul aria-label={t.foreignKeys}>
-              {tableDetail.relationships.map((relation) => (
-                <li key={relation.ref}>
-                  <a
-                    href={
-                      hrefFor(relation.ref, {
-                        project,
-                        from: tableDetail.ref,
-                      }) ?? undefined
-                    }
-                  >
-                    {relation.name || relation.ref}
-                  </a>
-                </li>
-              ))}
-            </ul>
-          )}
-          {(tableDetail?.fields ?? []).length > 0 && (
-            <div className="zone-table-scroll">
-              <table className="zone-field-table">
-                <thead>
-                  <tr>
-                    <th>{t.field}</th>
-                    <th>{t.dataType}</th>
-                    <th>{t.comment}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {(tableDetail?.fields ?? []).map((field) => (
-                    <tr
-                      key={field.name}
-                      ref={
-                        field.name === initialField &&
-                        selectedTable.ref.split("@")[0] ===
-                          initialRef?.split("@")[0]
-                          ? deepLinkedField
-                          : undefined
-                      }
-                      tabIndex={field.name === initialField ? -1 : undefined}
-                    >
-                      <td>{field.name}</td>
-                      <td>{field.type}</td>
-                      <td>
-                        {field.comment}
-                        {field.partition ? ` · ${t.partition}` : ""}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      )}
-    </>
   );
 
   return (
@@ -1239,19 +1065,12 @@ export function ZonePage({
                 ? undefined
                 : tablePage.total
             : zone === "model"
-              ? section === "tables" || section === "graph"
-                ? tablePage.firstPageFailed ||
-                  tablePage.forbidden ||
-                  (tablePage.loading && tablePage.items.length === 0)
-                  ? undefined
-                  : tablePage.total
-                : section === "concepts"
-                  ? concepts.firstPageFailed ||
-                    concepts.forbidden ||
-                    (concepts.loading && !concepts.items?.length)
-                    ? undefined
-                    : concepts.total
-                  : undefined
+              ? section === "concepts" &&
+                !concepts.firstPageFailed &&
+                !concepts.forbidden &&
+                !(concepts.loading && !concepts.items?.length)
+                ? concepts.total
+                : undefined
               : categoriesLoading || categoriesFailed || categoriesForbidden
                 ? undefined
                 : filteredCategories.reduce(
@@ -1270,35 +1089,13 @@ export function ZonePage({
             (section === "tables" || section === "graph") && (
               <>
                 <div className="zone-l0a-actions">
-                  <div
-                    className="zone-view-switch"
-                    role="group"
-                    aria-label={`${t.modelTables} · ${t.ontologyGraph}`}
-                  >
-                    <Button
-                      size="small"
-                      type={tableView === "list" ? "primary" : "default"}
-                      aria-pressed={tableView === "list"}
-                      onClick={() => setTableView("list")}
-                    >
-                      {t.ontologyGraphList}
-                    </Button>
-                    <Button
-                      size="small"
-                      type={tableView === "graph" ? "primary" : "default"}
-                      aria-pressed={tableView === "graph"}
-                      onClick={() => setTableView("graph")}
-                    >
-                      {t.ontologyGraphGraph}
-                    </Button>
-                  </div>
                   <label>
                     <input
                       type="checkbox"
                       checked={onlyMapped}
                       onChange={(event) => setOnlyMapped(event.target.checked)}
                     />
-                    只显示已映射表
+                    {t.ontologyGraphOnlyMappedConcepts}
                   </label>
                   <label>
                     <input
@@ -1318,7 +1115,7 @@ export function ZonePage({
                   {graphCounts && (
                     <span className="zone-graph-count">
                       {graphCounts.truncated ? "当前显示" : "共"}{" "}
-                      {graphCounts.concepts} 概念 · {graphCounts.tables} 映射表
+                      {graphCounts.concepts} 概念
                     </span>
                   )}
                 </div>
@@ -1556,35 +1353,45 @@ export function ZonePage({
                         </section>
                       )}
                       {selectedTable && (
-                        <a
-                          href={`/datasource?${new URLSearchParams({ project })}`}
-                          onClick={(event) => {
-                            event.preventDefault();
-                            navigate(
-                              `/datasource?${new URLSearchParams({ project })}`,
-                            );
-                          }}
-                        >
-                          {t.viewInDtbData}
-                        </a>
+                        <div>
+                          <a
+                            href={datasourceTableHref(selectedTable, project)}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              navigate(
+                                datasourceTableHref(selectedTable, project),
+                              );
+                            }}
+                          >
+                            {t.viewInDtbData}
+                          </a>{" "}
+                          <a
+                            href={tablePullHistoryHref(selectedTable, project)}
+                            onClick={(event) => {
+                              event.preventDefault();
+                              navigate(
+                                tablePullHistoryHref(selectedTable, project),
+                              );
+                            }}
+                          >
+                            {t.viewPullHistory}
+                          </a>
+                        </div>
                       )}
                     </>
                   )}
                 </DetailDrawer>
-                {tableView === "list" ? (
-                  tableBrowser(true)
-                ) : (
-                  <OntologyGraph
-                    token={token}
-                    project={project}
-                    messages={t}
-                    generation={generation}
-                    focus={graphFocus}
-                    onlyMapped={onlyMapped}
-                    includeDocuments={showSourceDocuments}
-                    onSelect={selectGraphNode}
-                  />
-                )}
+                <OntologyGraph
+                  token={token}
+                  project={project}
+                  messages={t}
+                  generation={generation}
+                  focus={graphFocus}
+                  onlyMapped={onlyMapped}
+                  allowTableExpansion={false}
+                  includeDocuments={showSourceDocuments}
+                  onSelect={selectGraphNode}
+                />
               </>
             )}
 
