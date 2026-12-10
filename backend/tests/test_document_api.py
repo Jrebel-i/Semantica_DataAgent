@@ -448,6 +448,7 @@ def test_structured_source_fallback_requires_a_signed_section(tmp_path, monkeypa
 
     root, old_ref = _seed_retired_rule(tmp_path)
     values = _structured_values(root, "model")
+    values["knowledge_mode_policy"] = "manual"
     monkeypatch.setattr(document_api.knowledge, "settings", lambda: values)
     monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
     monkeypatch.setattr(document_api.knowledge, "execute", lambda *_: [])
@@ -480,6 +481,7 @@ def test_structured_source_fallback_rejects_other_categories_without_evidence(
 
     root, old_ref = _seed_retired_rule(tmp_path)
     values = _structured_values(root, "语义覆盖指标")
+    values["knowledge_mode_policy"] = "manual"
     monkeypatch.setattr(document_api.knowledge, "settings", lambda: values)
     monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
     monkeypatch.setattr(document_api.knowledge, "execute", lambda *_: [])
@@ -502,6 +504,10 @@ def test_document_read_requires_evidence_only_in_structured(
 
     values = _structured_values(tmp_path, "exclusive")
     values["knowledge_retrieval_mode"] = mode
+    if mode == "structured":
+        # R3 起默认 follow_migration 会把无已采纳分类的 mock 项目退化为 rag；
+        # 本用例验证 structured 门禁本身，显式锁定 manual（#909）。
+        values["knowledge_mode_policy"] = "manual"
     _admit_structured_category(monkeypatch, "exclusive")
     monkeypatch.setattr(document_api.knowledge, "settings", lambda *args: values)
     monkeypatch.setattr(
