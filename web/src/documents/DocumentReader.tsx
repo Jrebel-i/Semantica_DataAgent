@@ -333,7 +333,7 @@ export function DocumentReader({
                 </details>
               </nav>
             )}
-            <div className="doc-content">
+            <div className="doc-content doc-content--reader">
               <Markdown text={document.content} messages={t} />
             </div>
           </div>

@@ -2339,8 +2339,16 @@ button.clarification-option-toggle:hover {
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
-  max-height: 320px;
-  overflow: auto;
+  min-width: 0;
+  overflow: visible;
+}
+.doc-content--reader {
+  width: 100%;
+  max-width: 72ch;
+  margin-inline: auto;
+  font-family: var(--font-sans);
+  line-height: 1.7;
+  overflow: visible;
 }
 .doc-layout {
   display: grid;
