@@ -534,7 +534,7 @@ function DataZonePage({
                         setShowSourceDocuments(checked);
                         if (!checked && selection?.kind === "sourceDocument") {
                           setDrawerOpen(false);
-                      setSelection(null);
+                          setSelection(null);
                         }
                       }}
                     />{" "}

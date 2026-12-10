@@ -296,122 +296,140 @@ export function MigrationBar({
     setMigrationRefs,
   } = migration;
   return (
-    <div className="documents-migrate">
-      <span>
-        {t.documentsSelected.replace("{count}", String(migrationRefs.length))}
-      </span>
-      <Button
-        type="primary"
-        disabled={migrationBusy || migrationRefs.length === 0}
-        onClick={() => setMigrationConfirm(true)}
-      >
-        {t.documentsMigrate}
-      </Button>
-      {migrationRefs.length > 0 && (
-        <Button disabled={migrationBusy} onClick={() => setMigrationRefs([])}>
-          {t.documentsClearSelection}
-        </Button>
+    <>
+      {(migrationError ||
+        migrationSkipped.length > 0 ||
+        migrationTask ||
+        migrationBusy) && (
+        <div className="documents-migration-results">
+          {migrationError && <Alert type="error" title={migrationError} />}
+          {migrationSkipped.length > 0 && (
+            <Alert
+              type="warning"
+              title={t.documentsSkipped}
+              description={
+                <ul>
+                  {migrationSkipped.map((item, index) => (
+                    <li key={index}>
+                      {typeof item === "string"
+                        ? t.documentsSkippedReason.replace("{document}", item)
+                        : JSON.stringify(item)}
+                    </li>
+                  ))}
+                </ul>
+              }
+            />
+          )}
+          {migrationTask && (
+            <p role="status">
+              {t.documentsMigrationStatus.replace(
+                "{status}",
+                migrationTask.status,
+              )}{" "}
+              · {migrationTask.progress.processed}/
+              {migrationTask.progress.total}
+              {migrationTask.truncated
+                ? ` · ${t.documentsMigrationTruncated}`
+                : ""}
+              {migrationTask.snapshot_id
+                ? ` · ${t.documentsMigrationSnapshot.replace("{snapshot}", migrationTask.snapshot_id)}`
+                : ""}
+            </p>
+          )}
+          {migrationTask && (migrationTask.failed?.length ?? 0) > 0 && (
+            <div>
+              <strong>{t.documentsMigrationFailures}</strong>
+              <ul>
+                {migrationTask.failed.map((item, index) => (
+                  <li key={index}>
+                    {item.doc_ref} · {item.code} · {item.detail}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {migrationTask?.status === "completed_with_errors" &&
+            !migrationBusy && (
+              <Button
+                onClick={() => void retryMigration(migrationTask.task_id)}
+              >
+                {t.documentsMigrationRetry}
+              </Button>
+            )}
+          {migrationTask?.snapshot_id && !migrationBusy && (
+            <DocumentTaskSnapshot
+              snapshotId={migrationTask.snapshot_id}
+              token={token}
+            />
+          )}
+          {migrationBusy && !migrationTask && (
+            <p role="status">{t.documentsMigrationSubmitting}</p>
+          )}
+        </div>
       )}
-      <Button onClick={() => void showMigrationList()}>
-        {t.documentsMigrationTasks}
-      </Button>
-      <Modal
-        title={t.documentsMigrationTasks}
-        open={migrationListOpen}
-        onCancel={() => setMigrationListOpen(false)}
-        footer={null}
-      >
-        {migrationListError ? (
-          <p>{t.documentsMigrationTasksError}</p>
-        ) : migrationList.length === 0 ? (
-          <p>{t.documentsMigrationTasksEmpty}</p>
-        ) : (
-          <ul>
-            {migrationList.map((item) => (
-              <li key={item.task_id}>
-                <Button
-                  type="link"
-                  onClick={() => openMigrationTask(item.task_id)}
-                >
-                  {item.task_id}
-                </Button>{" "}
-                · {item.status} · {item.processed}/{item.total} ·{" "}
-                {t.documentsMigrationFailures}: {item.failed_count}
-                {item.status === "completed_with_errors" && (
-                  <Button onClick={() => void retryMigration(item.task_id)}>
-                    {t.documentsMigrationRetry}
-                  </Button>
-                )}
-              </li>
-            ))}
-          </ul>
+      <div className="documents-migrate">
+        <span>
+          {t.documentsSelected.replace("{count}", String(migrationRefs.length))}
+        </span>
+        <Button
+          type="primary"
+          disabled={migrationBusy || migrationRefs.length === 0}
+          onClick={() => setMigrationConfirm(true)}
+        >
+          {t.documentsMigrate}
+        </Button>
+        {migrationRefs.length > 0 && (
+          <Button disabled={migrationBusy} onClick={() => setMigrationRefs([])}>
+            {t.documentsClearSelection}
+          </Button>
         )}
-      </Modal>
-      <Modal
-        title={t.documentsMigrateTitle}
-        open={migrationConfirm}
-        onOk={() => void startMigration()}
-        onCancel={() => setMigrationConfirm(false)}
-        okText={t.documentsMigrateConfirm}
-        cancelText={t.cancel}
-      >
-        <p>{t.documentsMigrateDescription}</p>
-      </Modal>
-      {migrationError && <Alert type="error" title={migrationError} />}
-      {migrationSkipped.length > 0 && (
-        <Alert
-          type="warning"
-          title={t.documentsSkipped}
-          description={
+        <Button onClick={() => void showMigrationList()}>
+          {t.documentsMigrationTasks}
+        </Button>
+        <Modal
+          title={t.documentsMigrationTasks}
+          open={migrationListOpen}
+          onCancel={() => setMigrationListOpen(false)}
+          footer={null}
+        >
+          {migrationListError ? (
+            <p>{t.documentsMigrationTasksError}</p>
+          ) : migrationList.length === 0 ? (
+            <p>{t.documentsMigrationTasksEmpty}</p>
+          ) : (
             <ul>
-              {migrationSkipped.map((item, index) => (
-                <li key={index}>
-                  {typeof item === "string"
-                    ? t.documentsSkippedReason.replace("{document}", item)
-                    : JSON.stringify(item)}
+              {migrationList.map((item) => (
+                <li key={item.task_id}>
+                  <Button
+                    type="link"
+                    onClick={() => openMigrationTask(item.task_id)}
+                  >
+                    {item.task_id}
+                  </Button>{" "}
+                  · {item.status} · {item.processed}/{item.total} ·{" "}
+                  {t.documentsMigrationFailures}: {item.failed_count}
+                  {item.status === "completed_with_errors" && (
+                    <Button onClick={() => void retryMigration(item.task_id)}>
+                      {t.documentsMigrationRetry}
+                    </Button>
+                  )}
                 </li>
               ))}
             </ul>
-          }
-        />
-      )}
-      {migrationTask && (
-        <p role="status">
-          {t.documentsMigrationStatus.replace("{status}", migrationTask.status)}{" "}
-          · {migrationTask.progress.processed}/{migrationTask.progress.total}
-          {migrationTask.truncated ? ` · ${t.documentsMigrationTruncated}` : ""}
-          {migrationTask.snapshot_id
-            ? ` · ${t.documentsMigrationSnapshot.replace("{snapshot}", migrationTask.snapshot_id)}`
-            : ""}
-        </p>
-      )}
-      {migrationTask && (migrationTask.failed?.length ?? 0) > 0 && (
-        <div>
-          <strong>{t.documentsMigrationFailures}</strong>
-          <ul>
-            {migrationTask.failed.map((item, index) => (
-              <li key={index}>
-                {item.doc_ref} · {item.code} · {item.detail}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-      {migrationTask?.status === "completed_with_errors" && !migrationBusy && (
-        <Button onClick={() => void retryMigration(migrationTask.task_id)}>
-          {t.documentsMigrationRetry}
-        </Button>
-      )}
-      {migrationTask?.snapshot_id && !migrationBusy && (
-        <DocumentTaskSnapshot
-          snapshotId={migrationTask.snapshot_id}
-          token={token}
-        />
-      )}
-      {migrationBusy && !migrationTask && (
-        <p role="status">{t.documentsMigrationSubmitting}</p>
-      )}
-      <small>{t.documentsMigrateHint}</small>
-    </div>
+          )}
+        </Modal>
+        <Modal
+          title={t.documentsMigrateTitle}
+          open={migrationConfirm}
+          onOk={() => void startMigration()}
+          onCancel={() => setMigrationConfirm(false)}
+          okText={t.documentsMigrateConfirm}
+          cancelText={t.cancel}
+        >
+          <p>{t.documentsMigrateDescription}</p>
+        </Modal>
+        <small>{t.documentsMigrateHint}</small>
+      </div>
+    </>
   );
 }

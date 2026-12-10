@@ -72,6 +72,7 @@ export function DocumentBrowser({
       ? identity.permissions.includes("knowledge.edit")
       : identity?.role === "admin" || projectRow?.my_role === "admin";
 
+  const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [search, setSearch] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategoryRef, setSelectedCategoryRef] = useState<string>();
@@ -125,13 +126,14 @@ export function DocumentBrowser({
     );
   }, [categories, activeSearch]);
 
-  const linkedCategory = reader.target
-    ? filteredCategories.find((category) =>
-        category.documents.some(
-          (row) => parseRef(row.ref)?.id === reader.target?.path,
-        ),
-      )
-    : undefined;
+  const linkedCategory =
+    !selectedCategoryRef && reader.target
+      ? filteredCategories.find((category) =>
+          category.documents.some(
+            (row) => parseRef(row.ref)?.id === reader.target?.path,
+          ),
+        )
+      : undefined;
   const selectedCategory =
     filteredCategories.find((row) => row.ref === selectedCategoryRef) ??
     linkedCategory ??
@@ -226,43 +228,30 @@ export function DocumentBrowser({
               }}
             />
           )}
-          <div className="documents-grid">
-            <div className="documents-tree">
-              <CategoryTree
-                messages={t}
-                categories={filteredCategories}
-                listState={listState}
-                refresh={refreshCategories}
-                search={search}
-                setSearch={(value) => {
-                  setSearch(value);
-                  if (!value.trim()) setSearchQuery("");
-                }}
-                selectedRef={selectedCategory?.ref}
-                selectCategory={selectCategory}
-                migrationDisabled={migrationDisabled}
-                migrationRefs={migrationRefs}
-                setMigrationRefs={setMigrationRefs}
-              />
-            </div>
+          <div
+            className="documents-grid"
+            data-tree-collapsed={treeCollapsed}
+            data-reading={reader.target !== null}
+          >
+            <CategoryTree
+              collapsed={treeCollapsed}
+              onToggle={() => setTreeCollapsed((collapsed) => !collapsed)}
+              messages={t}
+              categories={filteredCategories}
+              listState={listState}
+              refresh={refreshCategories}
+              search={search}
+              setSearch={(value) => {
+                setSearch(value);
+                if (!value.trim()) setSearchQuery("");
+              }}
+              selectedRef={selectedCategory?.ref}
+              selectCategory={selectCategory}
+              migrationDisabled={migrationDisabled}
+              migrationRefs={migrationRefs}
+              setMigrationRefs={setMigrationRefs}
+            />
             <div className="documents-list">
-              {selectedCategory && (
-                <DocumentList
-                  category={selectedCategory}
-                  search={activeSearch}
-                  messages={t}
-                  migrationDisabled={migrationDisabled}
-                  migrationRefs={migrationRefs}
-                  setMigrationRefs={setMigrationRefs}
-                  documentStates={documentStates}
-                  onOpenDocument={(path, rev) => {
-                    setSelectedCategoryRef(selectedCategory.ref);
-                    void openDocument(path, rev);
-                  }}
-                />
-              )}
-            </div>
-            <div className="documents-reading">
               {selectedCategory && !reader.target && (
                 <>
                   <h2>{selectedCategory.name}</h2>
@@ -281,6 +270,34 @@ export function DocumentBrowser({
                     </p>
                   )}
                 </>
+              )}
+              {selectedCategory && (
+                <DocumentList
+                  category={selectedCategory}
+                  search={activeSearch}
+                  messages={t}
+                  migrationDisabled={migrationDisabled}
+                  migrationRefs={migrationRefs}
+                  setMigrationRefs={setMigrationRefs}
+                  documentStates={documentStates}
+                  onOpenDocument={(path, rev) => {
+                    setSelectedCategoryRef(selectedCategory.ref);
+                    void openDocument(path, rev);
+                  }}
+                />
+              )}
+            </div>
+            <div className="documents-reading">
+              {reader.target && (
+                <Button
+                  className="documents-back-to-list"
+                  onClick={() => {
+                    if (selectedCategory) selectCategory(selectedCategory);
+                    else reader.closeDocument();
+                  }}
+                >
+                  {t.documentsBackToList}
+                </Button>
               )}
               <DocumentReader
                 reader={reader}

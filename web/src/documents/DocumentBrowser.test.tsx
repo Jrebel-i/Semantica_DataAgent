@@ -203,3 +203,50 @@ test("MigrationBar opens confirmation and can clear the shared selection", async
   expect(row.checked).toBe(false);
   expect(screen.getByText("已选 0 篇")).toBeTruthy();
 });
+
+test("collapsing the category tree leaves the current list and selection available", async () => {
+  setup();
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 guides/first.md",
+  });
+  fireEvent.click(row);
+  const toggle = screen.getByRole("button", { name: "收起分类树" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+  fireEvent.click(toggle);
+  expect(
+    screen.queryByRole("listbox", { name: messages.navigationDocuments }),
+  ).toBeNull();
+  expect(row.checked).toBe(true);
+  expect(screen.getByText("已选 1 篇")).toBeTruthy();
+
+  const expand = screen.getByRole("button", { name: "展开分类树" });
+  expect(expand.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(expand);
+  expect(
+    screen
+      .getByRole("option", { name: /Policy/ })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
+});
+
+test("returning to the document list clears the reader and preserves migration selection", async () => {
+  setup("document:finance/budget.md");
+  expect(
+    await screen.findByRole("heading", { name: "finance/budget.md" }),
+  ).toBeTruthy();
+  const back = screen.getByRole("button", { name: "返回文档列表" });
+  fireEvent.click(back);
+
+  expect(screen.queryByRole("article")).toBeNull();
+  const row = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 budget.md",
+  });
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole("button", { name: "budget.md" }));
+  expect(
+    await screen.findByRole("heading", { name: "finance/budget.md" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "返回文档列表" }));
+  expect(row.checked).toBe(true);
+});

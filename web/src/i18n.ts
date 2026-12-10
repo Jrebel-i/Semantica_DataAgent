@@ -199,6 +199,9 @@ const messages = {
     documentsUploadHint:
       "全部业务 md 文档（含已迁移），上传写入源目录 knowledge/",
     documentsAddCategory: "新增分类",
+    documentsCollapseTree: "收起分类树",
+    documentsExpandTree: "展开分类树",
+    documentsBackToList: "返回文档列表",
     documentsUpload: "上传文档",
     documentCount: "{count} 篇",
     documentSelect: "选择 {path}",
@@ -2017,6 +2020,9 @@ const messages = {
     documentsUploadHint:
       "All business markdown documents (including migrated documents); uploads are written to knowledge/ in the source directory.",
     documentsAddCategory: "Add category",
+    documentsCollapseTree: "Collapse category tree",
+    documentsExpandTree: "Expand category tree",
+    documentsBackToList: "Back to document list",
     documentsUpload: "Upload document",
     documentCount: "{count} documents",
     documentSelect: "Select {path}",

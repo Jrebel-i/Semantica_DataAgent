@@ -1,7 +1,8 @@
-import { Input } from "antd";
+import { Button, Input } from "antd";
 import {
   useCallback,
   useEffect,
+  useId,
   useState,
   type Dispatch,
   type SetStateAction,
@@ -149,6 +150,8 @@ export function useDocumentCategories({
 }
 
 interface CategoryTreeProps {
+  collapsed: boolean;
+  onToggle: () => void;
   messages: Messages;
   categories: Category[];
   listState?: ListStateKind;
@@ -163,6 +166,8 @@ interface CategoryTreeProps {
 }
 
 export function CategoryTree({
+  collapsed,
+  onToggle,
   messages: t,
   categories,
   listState,
@@ -175,81 +180,94 @@ export function CategoryTree({
   migrationRefs,
   setMigrationRefs,
 }: CategoryTreeProps) {
+  const treeId = useId();
   return (
     <>
-      <Input
-        allowClear
-        aria-label={t.searchDocuments}
-        data-zone-search="true"
-        placeholder={t.searchDocuments}
-        value={search}
-        onChange={(event) => setSearch(event.target.value)}
-      />
-      {listState && (
-        <ListState
-          kind={listState}
-          messages={t}
-          onRetry={refresh}
-          onClearSearch={search ? () => setSearch("") : undefined}
+      <div className="documents-tree-head">
+        <Button
+          aria-controls={treeId}
+          aria-expanded={!collapsed}
+          onClick={onToggle}
+        >
+          {collapsed ? t.documentsExpandTree : t.documentsCollapseTree}
+        </Button>
+      </div>
+      <div className="documents-tree" id={treeId} hidden={collapsed}>
+        <Input
+          allowClear
+          aria-label={t.searchDocuments}
+          data-zone-search="true"
+          placeholder={t.searchDocuments}
+          value={search}
+          onChange={(event) => setSearch(event.target.value)}
         />
-      )}
-      <ul
-        className="zone-category-list"
-        role="listbox"
-        aria-label={t.navigationDocuments}
-      >
-        {categories.map((category) => {
-          const refs = category.documents
-            .filter((row) => documentMigrationState(row) === "pending")
-            .map((row) => row.ref);
-          const allSelected =
-            refs.length > 0 && refs.every((ref) => migrationRefs.includes(ref));
-          return (
-            <li key={category.ref}>
-              <div className="documents-category">
-                <input
-                  type="checkbox"
-                  aria-label={t.documentSelectAll.replace(
-                    "{category}",
-                    category.name,
-                  )}
-                  disabled={migrationDisabled || refs.length === 0}
-                  checked={allSelected}
-                  onChange={(event) =>
-                    setMigrationRefs((previous) =>
-                      event.target.checked
-                        ? Array.from(new Set([...previous, ...refs]))
-                        : previous.filter((ref) => !refs.includes(ref)),
-                    )
-                  }
-                />
-                <button
-                  type="button"
-                  role="option"
-                  aria-selected={selectedRef === category.ref}
-                  onKeyDown={focusAdjacentOption}
-                  onClick={() => selectCategory(category)}
-                >
-                  {category.name}{" "}
-                  <span className="muted">
-                    {t.documentCount.replace(
-                      "{count}",
-                      String(category.documents.length),
+        {listState && (
+          <ListState
+            kind={listState}
+            messages={t}
+            onRetry={refresh}
+            onClearSearch={search ? () => setSearch("") : undefined}
+          />
+        )}
+        <ul
+          className="zone-category-list"
+          role="listbox"
+          aria-label={t.navigationDocuments}
+        >
+          {categories.map((category) => {
+            const refs = category.documents
+              .filter((row) => documentMigrationState(row) === "pending")
+              .map((row) => row.ref);
+            const allSelected =
+              refs.length > 0 &&
+              refs.every((ref) => migrationRefs.includes(ref));
+            return (
+              <li key={category.ref}>
+                <div className="documents-category">
+                  <input
+                    type="checkbox"
+                    aria-label={t.documentSelectAll.replace(
+                      "{category}",
+                      category.name,
                     )}
-                  </span>
-                </button>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
-      {!listState && categories.length === 0 && (
-        <ListState
-          kind="empty"
-          messages={t}
-          onClearSearch={search ? () => setSearch("") : undefined}
-        />
-      )}
+                    disabled={migrationDisabled || refs.length === 0}
+                    checked={allSelected}
+                    onChange={(event) =>
+                      setMigrationRefs((previous) =>
+                        event.target.checked
+                          ? Array.from(new Set([...previous, ...refs]))
+                          : previous.filter((ref) => !refs.includes(ref)),
+                      )
+                    }
+                  />
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={selectedRef === category.ref}
+                    onKeyDown={focusAdjacentOption}
+                    onClick={() => selectCategory(category)}
+                  >
+                    {category.name}{" "}
+                    <span className="muted">
+                      {t.documentCount.replace(
+                        "{count}",
+                        String(category.documents.length),
+                      )}
+                    </span>
+                  </button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+        {!listState && categories.length === 0 && (
+          <ListState
+            kind="empty"
+            messages={t}
+            onClearSearch={search ? () => setSearch("") : undefined}
+          />
+        )}
+      </div>
     </>
   );
 }
