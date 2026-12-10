@@ -6276,6 +6276,11 @@
             "title": "Failed",
             "type": "array"
           },
+          "failed_count": {
+            "default": 0,
+            "title": "Failed Count",
+            "type": "integer"
+          },
           "finished_at": {
             "anyOf": [
               {
@@ -24456,6 +24461,57 @@
           }
         ],
         "summary": "Get Document Migration Task"
+      }
+    },
+    "/api/v1/projects/{project_id}/migrate-documents/{task_id}/retry": {
+      "post": {
+        "operationId": "retry_document_migration_api_v1_projects__project_id__migrate_documents__task_id__retry_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "task_id",
+            "required": true,
+            "schema": {
+              "title": "Task Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Retry Document Migration"
       }
     },
     "/api/v1/projects/{project_id}/migration-snapshot": {

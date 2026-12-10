@@ -609,7 +609,7 @@ def test_api_denies_reader_and_handles_empty_storage(migration_api_client):
     assert ctx.model_calls == []
 
 
-def test_invalid_model_output_fails_without_partial_obligations(
+def test_invalid_model_output_preserves_successful_obligations(
     migration_api_client, monkeypatch
 ):
     from semantica_dataagent.db import MigrationManifest, MigrationObligation, sessions
@@ -636,18 +636,21 @@ def test_invalid_model_output_fails_without_partial_obligations(
     assert response.status_code == 200, response.text
     task_id = response.json()["task_id"]
     status = ctx.client.get(f"{ROOT}/{task_id}", headers=ctx.admin).json()
-    assert status["status"] == "failed"
-    assert status["progress"] == {"processed": 1, "total": 2}
-    assert status["error"] == "Document migration model returned invalid statements"
+    assert status["status"] == "completed_with_errors"
+    assert status["progress"] == {"processed": 2, "total": 2}
     assert status["failed"] == [
-        {"doc_ref": RETURNS, "code": "migration_failed", "detail": status["error"]}
+        {
+            "doc_ref": RETURNS,
+            "code": "model_invalid",
+            "detail": "Document migration model returned invalid statements",
+        }
     ]
     assert (
         ctx.client.get(ROOT, headers=ctx.admin).json()["items"][0]["failed_count"] == 1
     )
     with sessions()() as db:
-        assert db.get(MigrationManifest, task_id).state == "abandoned"
-        assert db.scalars(select(MigrationObligation)).all() == []
+        assert db.get(MigrationManifest, task_id).state == "scanned"
+        assert len(db.scalars(select(MigrationObligation)).all()) == 1
 
 
 def test_structured_authority_document_is_only_context(
@@ -1042,3 +1045,119 @@ def test_migration_ledger_paginates_equal_timestamps_and_recovers(migration_api_
     assert (
         ctx.client.get(f"{ROOT}/a", headers=ctx.admin).json()["status"] == "incomplete"
     )
+
+
+def test_isolates_failed_document_and_keeps_success(migration_api_client, monkeypatch):
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    ctx.docs[RETURNS] = _doc(RETURNS, FIELD_BASED_RULE)
+    original = document_migration.extract_observations
+
+    def extract(target, *args):
+        if target["ref"] == ORDERS:
+            raise document_migration.MigrationTaskError("invalid statements")
+        return original(target, *args)
+
+    monkeypatch.setattr(document_migration, "extract_observations", extract)
+    task_id = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS, RETURNS]}
+    ).json()["task_id"]
+    task = ctx.client.get(f"{ROOT}/{task_id}", headers=ctx.admin).json()
+    assert task["status"] == "completed_with_errors"
+    assert task["progress"] == {"processed": 2, "total": 2}
+    assert task["failed"] == [
+        {"doc_ref": ORDERS, "code": "model_invalid", "detail": "invalid statements"}
+    ]
+
+
+def test_all_documents_fail_and_retry_creates_new_run(
+    migration_api_client, monkeypatch
+):
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    original = document_migration.extract_observations
+
+    def fail(*args):
+        raise document_migration.MigrationTaskError("invalid statements")
+
+    monkeypatch.setattr(document_migration, "extract_observations", fail)
+    old_id = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    ).json()["task_id"]
+    old = ctx.client.get(f"{ROOT}/{old_id}", headers=ctx.admin).json()
+    assert old["status"] == "failed"
+    assert old["progress"]["processed"] == 1
+    assert old["failed"][0]["code"] == "model_invalid"
+    assert (
+        ctx.client.get(ROOT, headers=ctx.admin).json()["items"][0]["failed_count"] == 1
+    )
+    monkeypatch.setattr(document_migration, "extract_observations", original)
+    response = ctx.client.post(f"{ROOT}/{old_id}/retry", headers=ctx.admin)
+    assert response.status_code == 200
+    new_id = response.json()["task_id"]
+    assert new_id != old_id
+    assert (
+        ctx.client.get(f"{ROOT}/{new_id}", headers=ctx.admin).json()["status"]
+        == "completed"
+    )
+    assert ctx.client.get(f"{ROOT}/{old_id}", headers=ctx.admin).json() == old
+    assert (
+        ctx.client.post(f"{ROOT}/{new_id}/retry", headers=ctx.admin).status_code == 409
+    )
+
+
+def test_retry_closure_limit_returns_structured_error(
+    migration_api_client, monkeypatch
+):
+    from semantica_dataagent.db import DocumentMigrationRun, sessions
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    monkeypatch.setattr(
+        document_migration,
+        "extract_observations",
+        lambda *a: (_ for _ in ()).throw(
+            document_migration.MigrationTaskError("invalid statements")
+        ),
+    )
+    task_id = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    ).json()["task_id"]
+    with sessions().begin() as db:
+        db.get(DocumentMigrationRun, task_id).config_snapshot_json = '{"limit": 1}'
+    ctx.docs[ORDERS] = _doc(ORDERS, "[[returns]]")
+    ctx.docs[RETURNS] = _doc(RETURNS, FIELD_BASED_RULE)
+    response = ctx.client.post(f"{ROOT}/{task_id}/retry", headers=ctx.admin)
+    assert response.status_code == 409
+    assert response.json()["code"] == "closure_too_many"
+    assert response.json()["counts"] == {"roots": 1, "closure": 1, "limit": 1}
+
+
+def test_retry_resolves_changed_references_but_only_processes_failed_roots(
+    migration_api_client, monkeypatch
+):
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    ctx.docs[RETURNS] = _doc(RETURNS, FIELD_BASED_RULE)
+    original = document_migration.extract_observations
+
+    def extract(target, *args):
+        if target["ref"] == ORDERS:
+            raise document_migration.MigrationTaskError("invalid statements")
+        return original(target, *args)
+
+    monkeypatch.setattr(document_migration, "extract_observations", extract)
+    old_id = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS, RETURNS]}
+    ).json()["task_id"]
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE + "\n[[returns]]")
+    monkeypatch.setattr(document_migration, "extract_observations", original)
+    ctx.model_calls.clear()
+    response = ctx.client.post(f"{ROOT}/{old_id}/retry", headers=ctx.admin)
+    assert response.status_code == 200
+    task = ctx.client.get(
+        f"{ROOT}/{response.json()['task_id']}", headers=ctx.admin
+    ).json()
+    assert task["status"] == "completed"
+    assert task["counts"]["closure"] == 1
+    assert [call["target"]["ref"] for call in ctx.model_calls] == [ORDERS]

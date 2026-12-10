@@ -289,7 +289,7 @@ export function ZonePage({
   const [migrationTaskId, setMigrationTaskId] = useState<string | null>(null);
   const [migrationListOpen, setMigrationListOpen] = useState(false);
   const [migrationList, setMigrationList] = useState<
-    Array<{ task_id: string; status: string; processed: number; total: number }>
+    Array<{ task_id: string; status: string; processed: number; total: number; failed_count: number }>
   >([]);
   const [migrationListError, setMigrationListError] = useState(false);
 
@@ -427,7 +427,7 @@ export function ZonePage({
           sessionStorage.removeItem(key);
           setMigrationTaskId(null);
           setMigrationBusy(false);
-          if (task.status !== "completed")
+          if (task.status !== "completed" && task.status !== "completed_with_errors")
             setMigrationError(task.error || "迁移未完成");
           setCategoriesRetry((value) => value + 1);
           return;
@@ -447,6 +447,33 @@ export function ZonePage({
       window.clearTimeout(migrationTimer.current);
     };
   }, [project, zone, token, migrationTaskId]);
+
+  const retryMigration = async (taskId: string) => {
+    const generation = migrationGeneration.current;
+    setMigrationError("");
+    try {
+      const response = await fetch(`/api/v1/projects/${encodeURIComponent(project)}/migrate-documents/${encodeURIComponent(taskId)}/retry`, {
+        method: "POST", headers: { Authorization: `Bearer ${token}` },
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.detail || `Retry failed (${response.status})`);
+      if (generation !== migrationGeneration.current) return;
+      setMigrationTask(null);
+      setMigrationListOpen(false);
+      sessionStorage.setItem(`document-migration:${project}`, result.task_id);
+      setMigrationTaskId(result.task_id);
+    } catch (error) {
+      if (generation === migrationGeneration.current)
+        setMigrationError(error instanceof Error ? error.message : "Retry failed");
+    }
+  };
+
+  const openMigrationTask = (taskId: string) => {
+    setMigrationListOpen(false);
+    setMigrationError("");
+    sessionStorage.setItem(`document-migration:${project}`, taskId);
+    setMigrationTaskId(taskId);
+  };
 
   const showMigrationList = async () => {
     setMigrationListOpen(true);
@@ -2108,8 +2135,9 @@ export function ZonePage({
                         <ul>
                           {migrationList.map((item) => (
                             <li key={item.task_id}>
-                              {item.task_id} · {item.status} · {item.processed}/
-                              {item.total}
+                              <Button type="link" onClick={() => openMigrationTask(item.task_id)}>{item.task_id}</Button> · {item.status} · {item.processed}/
+                              {item.total} · {t.documentsMigrationFailures}: {item.failed_count}
+                              {item.status === "completed_with_errors" && <Button onClick={() => void retryMigration(item.task_id)}>{t.documentsMigrationRetry}</Button>}
                             </li>
                           ))}
                         </ul>
@@ -2192,6 +2220,14 @@ export function ZonePage({
                         ? ` · ${t.documentsMigrationSnapshot.replace("{snapshot}", migrationTask.snapshot_id)}`
                         : ""}
                     </p>
+                  )}
+                  {migrationTask && (migrationTask.failed?.length ?? 0) > 0 && (
+                    <div><strong>{t.documentsMigrationFailures}</strong><ul>
+                      {migrationTask.failed.map((item, index) => <li key={index}>{item.doc_ref} · {item.code} · {item.detail}</li>)}
+                    </ul></div>
+                  )}
+                  {migrationTask?.status === "completed_with_errors" && !migrationBusy && (
+                    <Button onClick={() => void retryMigration(migrationTask.task_id)}>{t.documentsMigrationRetry}</Button>
                   )}
                   {migrationTask?.snapshot_id && !migrationBusy && (
                     <DocumentTaskSnapshot

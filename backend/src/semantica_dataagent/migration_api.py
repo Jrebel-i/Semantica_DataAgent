@@ -1136,6 +1136,118 @@ def migrate_documents(
     )
 
 
+@router.post("/api/v1/projects/{project_id}/migrate-documents/{task_id}/retry")
+def retry_document_migration(
+    project_id: str,
+    task_id: str,
+    background_tasks: BackgroundTasks,
+    requester: Annotated[Requester, Depends(_write_requester)],
+):
+    scope = _resolve_project_context(project_id, requester)
+    require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION)
+    with sessions()() as db:
+        old = db.get(DocumentMigrationRun, task_id)
+        if old is None or old.project_id != scope.project_id:
+            raise HTTPException(404, "Document migration task not found")
+        if old.status in ("queued", "running"):
+            raise HTTPException(409, "Document migration task is still running")
+        refs = list(
+            dict.fromkeys(
+                item["doc_ref"]
+                for item in json.loads(old.failed_json)
+                if item.get("doc_ref")
+            )
+        )
+        if not refs:
+            raise HTTPException(409, "No failed documents to retry")
+        generation = old.generation
+        config_json = old.config_snapshot_json
+        config = json.loads(config_json)
+        unavailable = document_migration.unavailable_categories(db, scope.project_id)
+    limit = config.get("limit", scope.migration_max_documents)
+    try:
+        with project_context.bind_generation(scope.project_id, generation):
+            roots = document_migration.read_roots(refs, scope.project_id, unavailable)
+            accepted, _ = document_migration.partition_documents(
+                roots.values(), unavailable
+            )
+            docs, truncated = document_migration.resolve_closure(
+                accepted, scope.project_id, roots=roots, limit=limit
+            )
+    except document_migration.ClosureTooMany as exc:
+        return JSONResponse(
+            status_code=409,
+            content=DocumentMigrationError(
+                code="closure_too_many",
+                detail=str(exc),
+                counts={
+                    "roots": len(refs),
+                    "closure": exc.total - len(refs),
+                    "limit": limit,
+                },
+            ).model_dump(),
+        )
+    except document_migration.DocumentTooLarge as exc:
+        return JSONResponse(
+            status_code=422,
+            content=DocumentMigrationError(
+                code="document_too_large", detail=exc.ref, counts={}
+            ).model_dump(),
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (StorageUnavailable, source_freeze.CategoryFreezeRecordError):
+        return JSONResponse(
+            status_code=503,
+            content=DocumentMigrationError(
+                code="storage_unavailable",
+                detail="Document migration source is unavailable",
+                counts={},
+            ).model_dump(),
+        )
+    eligible, _ = document_migration.partition_documents(docs, unavailable)
+    targets = [ref for ref in eligible if ref in refs]
+    if not targets:
+        raise HTTPException(409, "No failed documents to retry")
+    new_id = uuid4().hex
+    now_ns = time.time_ns()
+    with sessions().begin() as db:
+        db.add(
+            DiscoveryRun(
+                id=new_id,
+                project_id=scope.project_id,
+                status="running",
+                mine_query_history=False,
+                probe_relationships=False,
+                seed_eval_drafts=False,
+                trigger_type=DOCUMENT_MIGRATION_SOURCE,
+                created_by=requester.id,
+                candidates_recalled=len(targets),
+                config_snapshot=json.dumps(
+                    {"targets": targets, "truncated": truncated}
+                ),
+            )
+        )
+        db.add(
+            DocumentMigrationRun(
+                task_id=new_id,
+                project_id=scope.project_id,
+                generation=generation,
+                status="queued",
+                created_at_ns=now_ns,
+                updated_at_ns=now_ns,
+                roots_json=json.dumps(refs),
+                closure_json=json.dumps([doc["ref"] for doc in docs]),
+                total=len(targets),
+                processed=0,
+                failed_json="[]",
+                config_snapshot_json=config_json,
+            )
+        )
+    background_tasks.add_task(document_migration.execute_task, new_id, docs, generation)
+    return {"task_id": new_id}
+
+
 class DocumentMigrationProgress(BaseModel):
     processed: int
     total: int
@@ -1154,6 +1266,7 @@ class DocumentMigrationTask(BaseModel):
     ]
     counts: dict[str, int] = {}
     failed: list[dict[str, str]] = []
+    failed_count: int = 0
     progress: DocumentMigrationProgress
     obligations_created: int
     truncated: bool
@@ -1276,6 +1389,7 @@ def get_document_migration_task(
             if ledger
             else {},
             failed=json.loads(ledger.failed_json) if ledger else [],
+            failed_count=len(json.loads(ledger.failed_json)) if ledger else 0,
             task_id=task.id,
             snapshot_id=snapshot.snapshot_id if snapshot is not None else None,
             status=ledger.status if ledger else task.status,
