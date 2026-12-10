@@ -4,6 +4,7 @@ import { copyText } from "./chat/sse";
 import type { components } from "./api";
 import type { Messages } from "./i18n";
 import type { TableSummary } from "./tableDetail";
+import { hrefFor } from "./refs";
 
 type ConceptList = components["schemas"]["ConceptList"];
 type ConceptDetail = components["schemas"]["ConceptDetail"];
@@ -251,6 +252,7 @@ export function KnowledgeConceptDetail({
   onProposeCorrection,
   messages: t,
   readOnly = false,
+  showSpecTabs = false,
 }: {
   conceptRef: string;
   token: string;
@@ -262,9 +264,11 @@ export function KnowledgeConceptDetail({
   onProposeCorrection: (ref: string, name: string) => void;
   messages: Messages;
   readOnly?: boolean;
+  showSpecTabs?: boolean;
 }) {
   const [detail, setDetail] = useState<ConceptDetail | null | undefined>();
   const [allSynonyms, setAllSynonyms] = useState(false);
+  const [specTab, setSpecTab] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -295,149 +299,379 @@ export function KnowledgeConceptDetail({
   const synonyms = detail.synonyms ?? [];
   const documents = detail.documents ?? [];
 
+  const tabs = showSpecTabs && (
+    <div
+      className="concept-tabs"
+      role="tablist"
+      aria-label={t.conceptDetailTab}
+    >
+      <button
+        type="button"
+        role="tab"
+        aria-selected={!specTab}
+        onClick={() => setSpecTab(false)}
+      >
+        {t.conceptDetailTab}
+      </button>
+      <button
+        type="button"
+        role="tab"
+        aria-selected={specTab}
+        onClick={() => setSpecTab(true)}
+      >
+        {t.conceptSpecTab}
+      </button>
+    </div>
+  );
+  if (showSpecTabs && specTab)
+    return (
+      <>
+        {tabs}
+        <ConceptSpecPanel
+          detail={detail}
+          project={project}
+          onOpenDocument={onOpenDocument}
+          messages={t}
+        />
+      </>
+    );
+
   return (
-    <article className="knowledge-concept">
-      <header className="detail-header">
-        <div>
-          <h1 className="detail-title">{detail.name}</h1>
-          {detail.description && (
-            <p className="detail-subtitle">{detail.description}</p>
-          )}
-        </div>
-        <div>
-          <Tag>{conceptSourceText(detail.source, t)}</Tag>
-          {!readOnly && (
-            <Button
-              onClick={() => onProposeCorrection(detail.ref, detail.name)}
-            >
-              {t.proposeCorrection}
-            </Button>
-          )}
-        </div>
-      </header>
-      {synonyms.length > 0 && (
-        <section className="detail-section">
-          <h2 className="detail-section-title">{t.conceptSynonyms}</h2>
-          <ul className="concept-synonyms">
-            {(allSynonyms ? synonyms : synonyms.slice(0, SHOWN_SYNONYMS)).map(
-              (synonym, index) => (
-                <li key={index}>{synonym}</li>
-              ),
+    <>
+      {tabs}
+      <article className="knowledge-concept">
+        <header className="detail-header">
+          <div>
+            <h1 className="detail-title">{detail.name}</h1>
+            {detail.description && (
+              <p className="detail-subtitle">{detail.description}</p>
             )}
-          </ul>
-          {synonyms.length > SHOWN_SYNONYMS && (
-            <button
-              className="tree-doc-link concept-synonym-toggle"
-              type="button"
-              aria-expanded={allSynonyms}
-              onClick={() => setAllSynonyms(!allSynonyms)}
-            >
-              {allSynonyms ? t.collapseMessage : t.expandMessage}
-            </button>
+          </div>
+          <div>
+            <Tag>{conceptSourceText(detail.source, t)}</Tag>
+            {!readOnly && (
+              <Button
+                onClick={() => onProposeCorrection(detail.ref, detail.name)}
+              >
+                {t.proposeCorrection}
+              </Button>
+            )}
+          </div>
+        </header>
+        {synonyms.length > 0 && (
+          <section className="detail-section">
+            <h2 className="detail-section-title">{t.conceptSynonyms}</h2>
+            <ul className="concept-synonyms">
+              {(allSynonyms ? synonyms : synonyms.slice(0, SHOWN_SYNONYMS)).map(
+                (synonym, index) => (
+                  <li key={index}>{synonym}</li>
+                ),
+              )}
+            </ul>
+            {synonyms.length > SHOWN_SYNONYMS && (
+              <button
+                className="tree-doc-link concept-synonym-toggle"
+                type="button"
+                aria-expanded={allSynonyms}
+                onClick={() => setAllSynonyms(!allSynonyms)}
+              >
+                {allSynonyms ? t.collapseMessage : t.expandMessage}
+              </button>
+            )}
+          </section>
+        )}
+        <section className="detail-section">
+          <h2 className="detail-section-title">{t.conceptMappedFields}</h2>
+          {detail.maps_to.length === 0 ? (
+            <p className="muted">{t.conceptNoMappings}</p>
+          ) : (
+            <ul className="concept-items">
+              {detail.maps_to.map((mapping) => {
+                const target = mappingTarget(mapping.ref, tables);
+                return (
+                  <li key={mapping.ref}>
+                    <div className="concept-item-heading">
+                      {target ? (
+                        <button
+                          className="concept-mapping-link"
+                          type="button"
+                          onClick={() =>
+                            onSelectTable(target.table, target.field)
+                          }
+                        >
+                          {mapping.name}
+                        </button>
+                      ) : (
+                        <strong>{mapping.name}</strong>
+                      )}
+                      {mapping.is_primary && (
+                        <Tag>{t.conceptPreferredField}</Tag>
+                      )}
+                    </div>
+                    {mapping.description && (
+                      <div>
+                        <span className="muted">{t.conceptMappingNote}</span>{" "}
+                        {mapping.description}
+                      </div>
+                    )}
+                    {mapping.condition && (
+                      <div>
+                        <span className="muted">{t.conceptCondition}</span>{" "}
+                        <code>{mapping.condition}</code>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
           )}
+        </section>
+        <section className="detail-section">
+          <h2 className="detail-section-title">{t.conceptMetrics}</h2>
+          {detail.metrics.length === 0 ? (
+            <p className="muted">{t.conceptNoMetrics}</p>
+          ) : (
+            <ul className="concept-items">
+              {detail.metrics.map((metric) => (
+                <li key={metric.ref}>
+                  {onOpenMetric ? (
+                    <button
+                      className="concept-mapping-link"
+                      type="button"
+                      onClick={() => onOpenMetric(metric.ref)}
+                    >
+                      {metric.name}
+                    </button>
+                  ) : (
+                    <strong>{metric.name}</strong>
+                  )}
+                  <dl className="concept-metric-details">
+                    <dt>{t.conceptExpression}</dt>
+                    <dd>
+                      <ConceptExpression
+                        expression={metric.expression}
+                        messages={t}
+                      />
+                    </dd>
+                    <dt>{t.conceptDialect}</dt>
+                    <dd>{metric.dialect}</dd>
+                    {metric.grain && (
+                      <>
+                        <dt>{t.conceptGrain}</dt>
+                        <dd>{grainText(metric.grain, t)}</dd>
+                      </>
+                    )}
+                  </dl>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+        {documents.length > 0 && (
+          <section className="detail-section">
+            <h2 className="detail-section-title">
+              {t.conceptRelatedDocuments}
+            </h2>
+            <ul className="concept-items">
+              {documents.map((document) => (
+                <li key={document.ref}>
+                  <button
+                    className="concept-mapping-link"
+                    type="button"
+                    title={document.ref}
+                    onClick={() => onOpenDocument(document.ref)}
+                  >
+                    {document.name}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
+      </article>
+    </>
+  );
+}
+
+type SpecFields = {
+  display_name?: string | null;
+  origin?: string | null;
+  platform_scope?: string[] | null;
+  boundary_notes?: string[] | null;
+  generation_status?: string | null;
+  generation_note?: string | null;
+  ai_context?: string | { instructions?: string; examples?: string[] } | null;
+  certification?: object | null;
+  review_status?: string | null;
+  evidence?:
+    | { doc_ref: string; statement?: string | null; status?: string | null }[]
+    | null;
+};
+
+function ConceptSpecPanel({
+  detail,
+  project,
+  onOpenDocument,
+  messages: t,
+}: {
+  detail: ConceptDetail;
+  project: string;
+  onOpenDocument: (ref: string) => void;
+  messages: Messages;
+}) {
+  const spec = detail as unknown as SpecFields & {
+    name: string;
+    synonyms?: string[];
+  };
+  const context =
+    typeof spec.ai_context === "string"
+      ? { instructions: spec.ai_context }
+      : spec.ai_context;
+  const origins: Record<string, string> = {
+    dtb: t.conceptOriginDtb,
+    migration: t.conceptOriginMigration,
+    manual: t.conceptOriginManual,
+    override: t.conceptOriginOverride,
+  };
+  const statuses = [
+    ["untracked", t.conceptReviewUntracked],
+    ["current", t.conceptReviewCurrent],
+    ["pending", t.conceptReviewPending],
+    ["incompatible", t.conceptReviewIncompatible],
+  ];
+  const current = spec.certification
+    ? (spec.review_status ?? "untracked")
+    : "untracked";
+  return (
+    <article className="knowledge-concept concept-spec">
+      {spec.generation_status === "fallback" && (
+        <div className="concept-spec-warning" role="alert">
+          <strong>{t.conceptFallbackWarning}</strong>
+          {spec.generation_note && <p>{spec.generation_note}</p>}
+        </div>
+      )}
+      <section className="detail-section">
+        <h2 className="detail-section-title">{t.conceptIdentity}</h2>
+        {spec.display_name && (
+          <p>
+            <strong>{t.conceptDisplayName}: </strong>
+            {spec.display_name}
+          </p>
+        )}
+        {spec.name && (
+          <p>
+            <strong>{t.conceptName}: </strong>
+            {spec.name}
+          </p>
+        )}
+        {!!spec.synonyms?.length && (
+          <p>
+            <strong>{t.conceptSynonyms}: </strong>
+            {spec.synonyms.map((item, i) => (
+              <Tag key={i}>{item}</Tag>
+            ))}
+          </p>
+        )}
+        <p>
+          <strong>{t.conceptPlatformScope}: </strong>
+          {spec.platform_scope?.length
+            ? spec.platform_scope.map((item, i) => <Tag key={i}>{item}</Tag>)
+            : t.conceptPlatformGeneral}
+        </p>
+      </section>
+      {spec.origin && (
+        <section className="detail-section">
+          <h2 className="detail-section-title">{t.conceptOrigin}</h2>
+          <Tag>{spec.origin}</Tag> {origins[spec.origin]}
+        </section>
+      )}
+      {!!spec.boundary_notes?.length && (
+        <section className="detail-section">
+          <h2 className="detail-section-title">{t.conceptBoundary}</h2>
+          <ul className="concept-items">
+            {spec.boundary_notes.map((note, i) => (
+              <li key={i}>⚠️ {note}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {(context?.instructions || !!context?.examples?.length) && (
+        <section className="detail-section">
+          <details>
+            <summary className="detail-section-title">
+              {t.conceptAiContext}
+            </summary>
+            {context.instructions && <p>{context.instructions}</p>}
+            {!!context.examples?.length && (
+              <ul>
+                {context.examples.map((example, i) => (
+                  <li key={i}>{example}</li>
+                ))}
+              </ul>
+            )}
+          </details>
         </section>
       )}
       <section className="detail-section">
-        <h2 className="detail-section-title">{t.conceptMappedFields}</h2>
-        {detail.maps_to.length === 0 ? (
-          <p className="muted">{t.conceptNoMappings}</p>
-        ) : (
+        <h2 className="detail-section-title">{t.conceptCertification}</h2>
+        <ul className="concept-review-list">
+          {statuses.map(([status, description]) => (
+            <li key={status} className={current === status ? "is-current" : ""}>
+              <strong>{status}</strong> — {description}
+            </li>
+          ))}
+        </ul>
+      </section>
+      {!!spec.evidence?.length && (
+        <section className="detail-section">
+          <h2 className="detail-section-title">{t.conceptEvidence}</h2>
           <ul className="concept-items">
-            {detail.maps_to.map((mapping) => {
-              const target = mappingTarget(mapping.ref, tables);
+            {spec.evidence.map((evidence, i) => {
+              const href = hrefFor(evidence.doc_ref, { project });
               return (
-                <li key={mapping.ref}>
-                  <div className="concept-item-heading">
-                    {target ? (
-                      <button
-                        className="concept-mapping-link"
-                        type="button"
-                        onClick={() =>
-                          onSelectTable(target.table, target.field)
+                <li key={i}>
+                  {href ? (
+                    <a
+                      href={href}
+                      onClick={(event) => {
+                        if (
+                          !event.ctrlKey &&
+                          !event.metaKey &&
+                          !event.shiftKey &&
+                          !event.altKey
+                        ) {
+                          event.preventDefault();
+                          onOpenDocument(evidence.doc_ref);
                         }
-                      >
-                        {mapping.name}
-                      </button>
-                    ) : (
-                      <strong>{mapping.name}</strong>
-                    )}
-                    {mapping.is_primary && <Tag>{t.conceptPreferredField}</Tag>}
-                  </div>
-                  {mapping.description && (
-                    <div>
-                      <span className="muted">{t.conceptMappingNote}</span>{" "}
-                      {mapping.description}
-                    </div>
+                      }}
+                    >
+                      {evidence.doc_ref}
+                    </a>
+                  ) : (
+                    evidence.doc_ref
+                  )}{" "}
+                  {evidence.status && (
+                    <Tag
+                      color={
+                        evidence.status === "fresh"
+                          ? "green"
+                          : evidence.status === "stale"
+                            ? "gold"
+                            : undefined
+                      }
+                    >
+                      {evidence.status}
+                    </Tag>
                   )}
-                  {mapping.condition && (
-                    <div>
-                      <span className="muted">{t.conceptCondition}</span>{" "}
-                      <code>{mapping.condition}</code>
-                    </div>
+                  {evidence.statement && (
+                    <p>
+                      {Array.from(evidence.statement).slice(0, 200).join("")}
+                      {Array.from(evidence.statement).length > 200 ? "…" : ""}
+                    </p>
                   )}
                 </li>
               );
             })}
-          </ul>
-        )}
-      </section>
-      <section className="detail-section">
-        <h2 className="detail-section-title">{t.conceptMetrics}</h2>
-        {detail.metrics.length === 0 ? (
-          <p className="muted">{t.conceptNoMetrics}</p>
-        ) : (
-          <ul className="concept-items">
-            {detail.metrics.map((metric) => (
-              <li key={metric.ref}>
-                {onOpenMetric ? (
-                  <button
-                    className="concept-mapping-link"
-                    type="button"
-                    onClick={() => onOpenMetric(metric.ref)}
-                  >
-                    {metric.name}
-                  </button>
-                ) : (
-                  <strong>{metric.name}</strong>
-                )}
-                <dl className="concept-metric-details">
-                  <dt>{t.conceptExpression}</dt>
-                  <dd>
-                    <ConceptExpression
-                      expression={metric.expression}
-                      messages={t}
-                    />
-                  </dd>
-                  <dt>{t.conceptDialect}</dt>
-                  <dd>{metric.dialect}</dd>
-                  {metric.grain && (
-                    <>
-                      <dt>{t.conceptGrain}</dt>
-                      <dd>{grainText(metric.grain, t)}</dd>
-                    </>
-                  )}
-                </dl>
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
-      {documents.length > 0 && (
-        <section className="detail-section">
-          <h2 className="detail-section-title">{t.conceptRelatedDocuments}</h2>
-          <ul className="concept-items">
-            {documents.map((document) => (
-              <li key={document.ref}>
-                <button
-                  className="concept-mapping-link"
-                  type="button"
-                  title={document.ref}
-                  onClick={() => onOpenDocument(document.ref)}
-                >
-                  {document.name}
-                </button>
-              </li>
-            ))}
           </ul>
         </section>
       )}

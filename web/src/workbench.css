@@ -6831,3 +6831,11 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 }
 
 .zone-graph-count { margin-left: auto; }
+
+.concept-tabs { display: flex; gap: 16px; border-bottom: 1px solid var(--line); margin: 12px 0; }
+.concept-tabs button { border: 0; background: transparent; color: inherit; padding: 8px 2px; cursor: pointer; }
+.concept-tabs button[aria-selected="true"] { border-bottom: 2px solid var(--accent); font-weight: 600; }
+.concept-spec-warning { padding: 12px; color: #a8071a; background: #fff1f0; border: 1px solid #ffa39e; }
+.concept-spec-warning p { margin: 8px 0 0; }
+.concept-review-list { padding-left: 20px; }
+.concept-review-list .is-current { font-weight: 700; }
