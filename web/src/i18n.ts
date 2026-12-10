@@ -110,6 +110,10 @@ const messages = {
     ontologyEdgeDependsOn: "依赖",
     ontologyEdgeLineage: "血缘",
     ontologyEdgeJoin: "关联",
+    ontologyEdgeDerivedFrom: "DERIVED_FROM",
+    ontologyGraphShowDocuments: "显示来源文档",
+    ontologyGraphSourceDocument: "来源文档",
+    ontologyGraphOpenDocument: "打开原文档",
     ontologyGraphCardinality: "基数",
     sourceInstanceScope: "实例 {instance} 的源文件",
     modelSectionNotWired:
@@ -1803,6 +1807,10 @@ const messages = {
     ontologyEdgeDependsOn: "Depends on",
     ontologyEdgeLineage: "Lineage",
     ontologyEdgeJoin: "Join",
+    ontologyEdgeDerivedFrom: "DERIVED_FROM",
+    ontologyGraphShowDocuments: "Show source documents",
+    ontologyGraphSourceDocument: "Source document",
+    ontologyGraphOpenDocument: "Open original document",
     ontologyGraphCardinality: "Cardinality",
     sourceInstanceScope: "Source files for instance {instance}",
     modelSectionNotWired:

@@ -42,6 +42,7 @@ type Props = {
   kinds?: string;
   limit?: number;
   onlyMapped?: boolean;
+  includeDocuments?: boolean;
   onlyRenderVisibleElements?: boolean;
   className?: string;
   onSelect?: (node: OntologyGraphNode) => void;
@@ -55,6 +56,7 @@ function graphUrl({
   limit,
   expand,
   onlyMapped,
+  includeDocuments,
 }: {
   project: string;
   focus?: string;
@@ -63,6 +65,7 @@ function graphUrl({
   limit: number;
   expand: string[];
   onlyMapped?: boolean;
+  includeDocuments?: boolean;
 }) {
   const params = new URLSearchParams();
   if (project) params.set("project", project);
@@ -72,6 +75,7 @@ function graphUrl({
   }
   if (kinds) params.set("kinds", kinds);
   if (onlyMapped) params.set("mapped", "only");
+  if (includeDocuments) params.set("include_documents", "true");
   if (expand.length) params.set("expand", expand.join(","));
   params.set("limit", String(limit));
   return `/api/v1/ontology-graph?${params}`;
@@ -177,6 +181,7 @@ export function OntologyGraph({
   kinds,
   limit = 200,
   onlyMapped = false,
+  includeDocuments = false,
   onlyRenderVisibleElements = true,
   className,
   onSelect,
@@ -210,6 +215,7 @@ export function OntologyGraph({
       limit,
       expand: [],
       onlyMapped,
+      includeDocuments,
     });
     void fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
@@ -240,6 +246,7 @@ export function OntologyGraph({
     depth,
     focus,
     generation,
+    includeDocuments,
     kinds,
     limit,
     onlyMapped,
@@ -274,6 +281,7 @@ export function OntologyGraph({
         limit,
         expand: [...nextExpanded].sort(),
         onlyMapped,
+        includeDocuments,
       });
       void fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
@@ -300,7 +308,17 @@ export function OntologyGraph({
           if (scope.current === expectedScope) setExpandingTable(null);
         });
     },
-    [depth, expandedTables, focus, kinds, limit, onlyMapped, project, token],
+    [
+      depth,
+      expandedTables,
+      focus,
+      includeDocuments,
+      kinds,
+      limit,
+      onlyMapped,
+      project,
+      token,
+    ],
   );
 
   const labels = useMemo(
@@ -310,11 +328,13 @@ export function OntologyGraph({
       dependsOn: messages.ontologyEdgeDependsOn,
       lineage: messages.ontologyEdgeLineage,
       join: messages.ontologyEdgeJoin,
+      derivedFrom: messages.ontologyEdgeDerivedFrom,
       suppressed: messages.ontologyGraphSuppressedEdge,
       cardinality: messages.ontologyGraphCardinality,
     }),
     [
       messages.ontologyEdgeDependsOn,
+      messages.ontologyEdgeDerivedFrom,
       messages.ontologyEdgeHasField,
       messages.ontologyEdgeJoin,
       messages.ontologyEdgeLineage,

@@ -59,6 +59,7 @@ type ZoneSelection = InspectorSelection &
     | { kind: "metric" }
     | { kind: "category"; category: Category }
     | { kind: "document"; document: Document }
+    | { kind: "sourceDocument" }
   );
 
 interface CorrectionTarget {
@@ -530,6 +531,7 @@ export function ZonePage({
     return () => controller.abort();
   }, [zone, section, project, token, generation]);
   const [onlyMapped, setOnlyMapped] = useState(true);
+  const [showSourceDocuments, setShowSourceDocuments] = useState(false);
   const [tableView, setTableView] = useState<"list" | "graph">("graph");
   const documentTarget = useRef<{ path: string; rev?: string } | null>(null);
   const [correctionTarget, setCorrectionTarget] =
@@ -963,10 +965,15 @@ export function ZonePage({
     ["table", "field", "concept", "metric"].includes(initialKind)
       ? initialRef
       : undefined;
+  const sourceDocumentHref =
+    selection?.kind === "sourceDocument"
+      ? hrefFor(selection.ref, { project })
+      : null;
   const selectGraphNode = (node: OntologyGraphNode) => {
     const kind = node.kind;
     if (
       kind !== "table" &&
+      kind !== "document" &&
       kind !== "field" &&
       kind !== "concept" &&
       kind !== "metric"
@@ -982,7 +989,7 @@ export function ZonePage({
     setSelection({
       ref: node.ref,
       label: node.name,
-      kind,
+      kind: kind === "document" ? "sourceDocument" : kind,
       generation,
     });
   };
@@ -1261,8 +1268,20 @@ export function ZonePage({
                     />
                     只显示已映射表
                   </label>
-                  <label title="接口未提供来源文档关系">
-                    <input type="checkbox" disabled /> 显示来源文档
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={showSourceDocuments}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        setShowSourceDocuments(checked);
+                        if (!checked && selection?.kind === "sourceDocument") {
+                          setDrawerOpen(false);
+                          setSelection(null);
+                        }
+                      }}
+                    />{" "}
+                    {t.ontologyGraphShowDocuments}
                   </label>
                   {graphCounts && (
                     <span className="zone-graph-count">
@@ -1279,6 +1298,35 @@ export function ZonePage({
                 >
                   {drawerOpen && (
                     <>
+                      {selection?.kind === "sourceDocument" && (
+                        <section className="zone-detail">
+                          <p className="muted">
+                            {t.ontologyGraphSourceDocument}
+                          </p>
+                          <h2>{selection.label}</h2>
+                          <p>
+                            <code>{selection.ref}</code>
+                          </p>
+                          {sourceDocumentHref && (
+                            <a
+                              href={sourceDocumentHref}
+                              onClick={(event) => {
+                                if (
+                                  event.ctrlKey ||
+                                  event.metaKey ||
+                                  event.shiftKey ||
+                                  event.altKey
+                                )
+                                  return;
+                                event.preventDefault();
+                                navigate(sourceDocumentHref);
+                              }}
+                            >
+                              {t.ontologyGraphOpenDocument}
+                            </a>
+                          )}
+                        </section>
+                      )}
                       {selection?.kind === "concept" && (
                         <KnowledgeConceptDetail
                           conceptRef={selection.ref}
@@ -1501,6 +1549,7 @@ export function ZonePage({
                     generation={generation}
                     focus={graphFocus}
                     onlyMapped={onlyMapped}
+                    includeDocuments={showSourceDocuments}
                     onSelect={selectGraphNode}
                   />
                 )}
