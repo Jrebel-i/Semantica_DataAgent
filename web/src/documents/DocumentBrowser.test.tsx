@@ -56,6 +56,21 @@ const categories = [
       },
     ],
   },
+  {
+    ref: "category:batch",
+    name: "Batch",
+    description: "Batch overview",
+    documents: [
+      { ref: "document:batch/a.md", path: "a.md" },
+      { ref: "document:batch/b.md", path: "b.md" },
+      {
+        ref: "document:batch/c.md",
+        path: "c.md",
+        migration_state: "settled",
+      },
+      { ref: "document:batch/d.md", path: "d.md" },
+    ],
+  },
 ];
 
 afterEach(() => {
@@ -244,6 +259,39 @@ test("empty search results offer a clear action", async () => {
   );
   expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
   vi.useRealTimers();
+});
+
+test("shift-click selects the pending range from the last clicked row", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  fireEvent.click(screen.getByRole("option", { name: /Batch/ }));
+  const a = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 a.md",
+  });
+  const b = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 b.md",
+  });
+  const c = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 c.md",
+  });
+  const d = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 d.md",
+  });
+
+  fireEvent.click(a);
+  fireEvent.click(d, { shiftKey: true });
+  expect(a.checked).toBe(true);
+  expect(b.checked).toBe(true);
+  expect(c.checked).toBe(false);
+  expect(c.disabled).toBe(true);
+  expect(d.checked).toBe(true);
+  expect(screen.getByText("已选 3 篇")).toBeTruthy();
+
+  fireEvent.click(a, { shiftKey: true });
+  expect(a.checked).toBe(false);
+  expect(b.checked).toBe(false);
+  expect(d.checked).toBe(false);
+  expect(screen.getByText("已选 0 篇")).toBeTruthy();
 });
 
 test("DocumentList shows directory rows and lets users select only pending documents", async () => {

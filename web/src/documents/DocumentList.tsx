@@ -2,6 +2,7 @@ import { Tag } from "antd";
 import {
   Fragment,
   useMemo,
+  useRef,
   useState,
   type Dispatch,
   type ReactNode,
@@ -76,6 +77,12 @@ function buildDocumentTree(
   return toNodes(root);
 }
 
+function flattenDocumentTree(nodes: DocumentTreeNode[]): CategoryDocument[] {
+  return nodes.flatMap((node) =>
+    node.kind === "file" ? [node.document] : flattenDocumentTree(node.children),
+  );
+}
+
 function documentTreeIndent(depth: number) {
   return 6 + depth * 14;
 }
@@ -146,7 +153,7 @@ type DocumentRowProps = Pick<
   checked: boolean;
   migrationDisabled: boolean;
   state?: Document["state"];
-  onCheck: (checked: boolean) => void;
+  onCheck: (checked: boolean, shiftKey: boolean) => void;
 };
 
 function DocumentRow({
@@ -173,7 +180,12 @@ function DocumentRow({
         disabled={
           migrationDisabled || documentMigrationState(row) !== "pending"
         }
-        onChange={(event) => onCheck(event.target.checked)}
+        onChange={(event) =>
+          onCheck(
+            event.target.checked,
+            (event.nativeEvent as MouseEvent).shiftKey === true,
+          )
+        }
       />
       <button
         type="button"
@@ -212,6 +224,7 @@ export function DocumentList({
     "retired",
   ]);
   const [sort, setSort] = useState<DocumentSort>("path");
+  const anchorRef = useRef<string | null>(null);
   const nodes = useMemo(
     () =>
       buildDocumentTree(
@@ -222,7 +235,51 @@ export function DocumentList({
       ),
     [category, search, statuses, sort],
   );
+  const visibleDocuments = useMemo(
+    () => flattenDocumentTree(nodes),
+    [nodes],
+  );
   const selectedRefs = new Set(migrationRefs);
+  const selectDocument = (
+    document: CategoryDocument,
+    checked: boolean,
+    shiftKey: boolean,
+  ) => {
+    const anchor = anchorRef.current;
+    if (shiftKey && anchor && anchor !== document.ref) {
+      const refs = visibleDocuments.map((row) => row.ref);
+      const anchorIndex = refs.indexOf(anchor);
+      const targetIndex = refs.indexOf(document.ref);
+      if (anchorIndex >= 0 && targetIndex >= 0) {
+        const [start, end] =
+          anchorIndex < targetIndex
+            ? [anchorIndex, targetIndex]
+            : [targetIndex, anchorIndex];
+        const range = visibleDocuments
+          .slice(start, end + 1)
+          .filter((row) => documentMigrationState(row) === "pending")
+          .map((row) => row.ref);
+        setMigrationRefs((previous) => {
+          const next = new Set(previous);
+          for (const ref of range) {
+            if (checked) next.add(ref);
+            else next.delete(ref);
+          }
+          return Array.from(next);
+        });
+        anchorRef.current = document.ref;
+        return;
+      }
+    }
+    setMigrationRefs((previous) =>
+      checked
+        ? previous.includes(document.ref)
+          ? previous
+          : [...previous, document.ref]
+        : previous.filter((item) => item !== document.ref),
+    );
+    anchorRef.current = document.ref;
+  };
   const renderNodes = (items: DocumentTreeNode[], depth: number): ReactNode =>
     items.map((node) =>
       node.kind === "directory" ? (
@@ -249,14 +306,9 @@ export function DocumentList({
           state={documentStates[node.document.ref]}
           messages={t}
           onOpenDocument={onOpenDocument}
-          onCheck={(checked) => {
-            const { ref } = node.document;
-            setMigrationRefs((previous) =>
-              checked
-                ? [...previous, ref]
-                : previous.filter((item) => item !== ref),
-            );
-          }}
+          onCheck={(checked, shiftKey) =>
+            selectDocument(node.document, checked, shiftKey)
+          }
         />
       ),
     );
