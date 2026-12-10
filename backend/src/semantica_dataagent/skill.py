@@ -44,7 +44,7 @@ def _read_source(project_type: str) -> str:
 
 def read_skill(
     project_type: str = WAREHOUSE,
-    mode: project_context.RetrievalMode = "hybrid",
+    mode: project_context.RetrievalMode = "rag",
     *,
     exclusive: bool = False,
 ) -> str:
@@ -52,17 +52,7 @@ def read_skill(
     start_marker = "<!-- discovery:start -->\n"
     end_marker = "<!-- discovery:end -->\n"
     if mode != "structured" and not exclusive:
-        original = text.replace(start_marker, "").replace(end_marker, "")
-        if mode == "docs" and project_type == WAREHOUSE:
-            heading = "## Retrieval order\n"
-            return original.replace(
-                heading,
-                heading
-                + "\nThis project returns document matches for every `search_knowledge` scope. "
-                "Use `docs` for document discovery and the table and SQL tools below to verify structure.\n",
-                1,
-            )
-        return original
+        return text.replace(start_marker, "").replace(end_marker, "")
     start = text.index(start_marker)
     end = text.index(end_marker, start) + len(end_marker)
     if exclusive:

@@ -49,7 +49,7 @@ def _snapshot(client, project):
         "generation": settings["assessment"]["generation"],
         "effective_mode": settings.get("effective_mode")
         or settings["settings"].get("knowledge_retrieval_mode")
-        or "hybrid",
+        or "rag",
         "settings": settings["settings"],
         "settings_sha256": _digest(settings["settings"]),
         "settings_version_fingerprint": versions[0]["fingerprint"]
@@ -559,9 +559,9 @@ def run_paired(args):
     diagnostic_comparisons = {
         f"{before}_to_{after}": _comparison(arms[before], arms[after])
         for before, after in (
-            ("docs", "hybrid"),
+            ("rag", "hybrid"),
             ("hybrid", "structured"),
-            ("docs", "structured"),
+            ("rag", "structured"),
         )
         if before in arms and after in arms
     }
