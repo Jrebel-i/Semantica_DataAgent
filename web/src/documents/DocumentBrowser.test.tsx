@@ -330,7 +330,7 @@ test("DocumentList sorts by path or updated time", async () => {
 test("DocumentRow shows updated time, size and section count", async () => {
   setup();
   await screen.findByRole("button", { name: "first.md" });
-  const row = screen.getByTitle("guides/first.md").closest(".documents-row")!;
+  const row = screen.getByTitle("guides/first.md").closest(".documents-row") as HTMLElement;
   expect(row.querySelector("time")?.getAttribute("datetime")).toBe(
     "2026-01-01T00:00:00Z",
   );

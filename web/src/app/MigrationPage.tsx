@@ -121,8 +121,12 @@ function ProjectMigrationPage({
       const documents: PageData["documents"] = [];
       let cursor: string | null = null;
       do {
-        const query = cursor ? "?cursor=" + encodeURIComponent(cursor) : "";
-        const page = await read<Schema["DocumentMigrationList"]>(
+        const query: string = cursor
+          ? "?cursor=" + encodeURIComponent(cursor)
+          : "";
+        const page: Schema["DocumentMigrationList"] | null = await read<
+          Schema["DocumentMigrationList"]
+        >(
           projectPath + "/migrate-documents" + query,
           [403],
         );
