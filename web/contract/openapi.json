@@ -26139,6 +26139,55 @@
         "summary": "Put Settings"
       }
     },
+    "/api/v1/settings/ontology-schema": {
+      "get": {
+        "operationId": "ontology_schema_api_v1_settings_ontology_schema_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "project",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Project"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Ontology Schema"
+      }
+    },
     "/api/v1/shared/{share_id}": {
       "get": {
         "operationId": "shared_conversation_detail_api_v1_shared__share_id__get",
