@@ -1,0 +1,252 @@
+// @vitest-environment jsdom
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from "@testing-library/react";
+import { afterEach, expect, test, vi } from "vitest";
+import { ZonePage } from "../app/ZonePage";
+import { getMessages } from "../i18n";
+
+const messages = getMessages("zh");
+const categories = [
+  {
+    ref: "category:policy",
+    name: "Policy",
+    description: "Policy overview",
+    documents: [
+      { ref: "document:policy/guides/first.md", path: "guides/first.md" },
+      {
+        ref: "document:policy/second.md",
+        path: "second.md",
+        migration_state: "settled",
+      },
+    ],
+  },
+  {
+    ref: "category:finance",
+    name: "Finance",
+    description: "Finance overview",
+    documents: [{ ref: "document:finance/budget.md", path: "budget.md" }],
+  },
+];
+
+afterEach(() => {
+  cleanup();
+  sessionStorage.clear();
+  vi.unstubAllGlobals();
+});
+
+function setup(
+  initialRef?: string,
+  readDocument?: (ref: string) => Promise<Response>,
+) {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  vi.stubGlobal("matchMedia", () => ({
+    matches: false,
+    addListener() {},
+    removeListener() {},
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects") {
+        return Response.json([
+          {
+            id: "default",
+            name: "Default",
+            type: "warehouse",
+            status: "active",
+            permissions: [],
+            my_role: "member",
+          },
+        ]);
+      }
+      if (url.pathname === "/api/v1/categories")
+        return Response.json(categories);
+      if (url.pathname.endsWith("/category-freezes"))
+        return Response.json({ categories: [] });
+      if (url.pathname === "/api/v1/document") {
+        const ref = url.searchParams.get("doc_id")!;
+        if (readDocument) return readDocument(ref);
+        return documentResponse(ref);
+      }
+      return Response.json([]);
+    }),
+  );
+  return render(
+    <ZonePage
+      zone="documents"
+      token="token"
+      project="default"
+      messages={messages}
+      initialRef={initialRef}
+      onProjectChange={() => {}}
+      navigate={() => {}}
+    />,
+  );
+}
+
+function documentResponse(ref: string) {
+  return Response.json({
+    ref,
+    path: ref.slice("document:".length),
+    category: ref.split(":")[1].split("/")[0],
+    content: "**Document body**",
+    generated: false,
+  });
+}
+
+test("DocumentBrowser switches the list and category overview together", async () => {
+  setup();
+  const tree = await screen.findByRole("listbox", {
+    name: messages.navigationDocuments,
+  });
+  const finance = await within(tree).findByRole("option", { name: /Finance/ });
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "budget.md" })).toBeNull();
+
+  fireEvent.click(finance);
+  expect(finance.getAttribute("aria-selected")).toBe("true");
+  expect(screen.getByText("Finance overview")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "budget.md" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "first.md" })).toBeNull();
+});
+
+test("CategoryTree displays counts and selects pending documents from another category", async () => {
+  setup();
+  const tree = await screen.findByRole("listbox", {
+    name: messages.navigationDocuments,
+  });
+  expect(
+    await within(tree).findByRole("option", { name: /Policy.*2 篇/ }),
+  ).toBeTruthy();
+  fireEvent.click(within(tree).getByRole("checkbox", { name: "全选 Finance" }));
+  expect(screen.getByText("已选 1 篇")).toBeTruthy();
+  fireEvent.click(within(tree).getByRole("option", { name: /Finance/ }));
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 budget.md" })
+      .checked,
+  ).toBe(true);
+});
+
+test("DocumentList shows directory rows and lets users select only pending documents", async () => {
+  setup();
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 guides/first.md",
+  });
+  expect(screen.getByText("guides")).toBeTruthy();
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 second.md" })
+      .disabled,
+  ).toBe(true);
+  fireEvent.click(row);
+  expect(row.checked).toBe(true);
+  expect(screen.getByText("已选 1 篇")).toBeTruthy();
+});
+
+test("DocumentReader and its header show the newest document and its Markdown", async () => {
+  let finishFirst: (response: Response) => void = () => {};
+  const first = new Promise<Response>((resolve) => {
+    finishFirst = resolve;
+  });
+  setup(undefined, async (ref) =>
+    ref.endsWith("first.md") ? first : documentResponse(ref),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  fireEvent.click(screen.getByRole("button", { name: "second.md" }));
+  const article = await screen.findByRole("article");
+  expect(
+    within(article).getByRole("heading", { name: "policy/second.md" }),
+  ).toBeTruthy();
+  expect(
+    within(article).getByText("Document body", { selector: "strong" }),
+  ).toBeTruthy();
+  await act(async () => {
+    finishFirst(documentResponse("document:policy/guides/first.md"));
+  });
+  expect(
+    within(article).getByRole("heading", { name: "policy/second.md" }),
+  ).toBeTruthy();
+});
+
+test("MigrationBar opens confirmation and can clear the shared selection", async () => {
+  setup();
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 guides/first.md",
+  });
+  fireEvent.click(row);
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.documentsMigrate }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    within(dialog).getByText(messages.documentsMigrateDescription),
+  ).toBeTruthy();
+  fireEvent.click(within(dialog).getByRole("button", { name: /取\s*消/ }));
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.documentsClearSelection }),
+  );
+  expect(row.checked).toBe(false);
+  expect(screen.getByText("已选 0 篇")).toBeTruthy();
+});
+
+test("collapsing the category tree leaves the current list and selection available", async () => {
+  setup();
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 guides/first.md",
+  });
+  fireEvent.click(row);
+  const toggle = screen.getByRole("button", { name: "收起分类树" });
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+
+  fireEvent.click(toggle);
+  expect(
+    screen.queryByRole("listbox", { name: messages.navigationDocuments }),
+  ).toBeNull();
+  expect(row.checked).toBe(true);
+  expect(screen.getByText("已选 1 篇")).toBeTruthy();
+
+  const expand = screen.getByRole("button", { name: "展开分类树" });
+  expect(expand.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(expand);
+  expect(
+    screen
+      .getByRole("option", { name: /Policy/ })
+      .getAttribute("aria-selected"),
+  ).toBe("true");
+});
+
+test("returning to the document list clears the reader and preserves migration selection", async () => {
+  setup("document:finance/budget.md");
+  expect(
+    await screen.findByRole("heading", { name: "finance/budget.md" }),
+  ).toBeTruthy();
+  const back = screen.getByRole("button", { name: "返回文档列表" });
+  fireEvent.click(back);
+
+  expect(screen.queryByRole("article")).toBeNull();
+  const row = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 budget.md",
+  });
+  fireEvent.click(row);
+  fireEvent.click(screen.getByRole("button", { name: "budget.md" }));
+  expect(
+    await screen.findByRole("heading", { name: "finance/budget.md" }),
+  ).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "返回文档列表" }));
+  expect(row.checked).toBe(true);
+});
