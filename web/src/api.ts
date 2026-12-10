@@ -1464,6 +1464,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/metrics/{ref}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Metric Detail */
+        get: operations["metric_detail_api_v1_metrics__ref__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/migrations/categories/{category}/release": {
         parameters: {
             query?: never;
@@ -5263,6 +5280,12 @@ export interface components {
         /** DocumentSummary */
         DocumentSummary: {
             coexistence?: components["schemas"]["DocumentCoexistence"] | null;
+            /**
+             * Migration State
+             * @default pending
+             * @enum {string}
+             */
+            migration_state: "pending" | "scanned" | "settled";
             /** Path */
             path: string;
             /** Ref */
@@ -5291,6 +5314,12 @@ export interface components {
             knowledge_ref?: string | null;
             /** Knowledge Refs */
             knowledge_refs?: string[] | null;
+            /**
+             * Migration State
+             * @default pending
+             * @enum {string}
+             */
+            migration_state: "pending" | "scanned" | "settled";
             /** Path */
             path: string;
             /** Ref */
@@ -6322,6 +6351,93 @@ export interface components {
             role: "user" | "admin";
             /** User Id */
             user_id: string;
+        };
+        /** MetricDetail */
+        MetricDetail: {
+            /** Aggregation */
+            aggregation?: string | null;
+            /** Canonical Sql */
+            canonical_sql?: {
+                [key: string]: unknown;
+            } | null;
+            /** Certification */
+            certification?: {
+                [key: string]: unknown;
+            } | null;
+            /** Class */
+            class?: (1 | 2 | 3) | null;
+            /** Concept Ref */
+            concept_ref?: string | null;
+            /** Currency */
+            currency?: string | null;
+            /** Datatype */
+            datatype?: string | null;
+            /** Dependencies */
+            dependencies?: {
+                [key: string]: unknown;
+            } | null;
+            /** Description */
+            description?: string | null;
+            /** Desired Direction */
+            desired_direction?: string | null;
+            /** Dialect */
+            dialect?: string | null;
+            /** Dtb Baseline Hash */
+            dtb_baseline_hash?: string | null;
+            /** Evidence */
+            evidence?: components["schemas"]["EvidenceDeclaration"][];
+            /** Expression */
+            expression?: string | null;
+            /** Fields */
+            fields?: string[];
+            /** Filter Conditions */
+            filter_conditions?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Generation Note */
+            generation_note?: string | null;
+            /** Generation Status */
+            generation_status?: string | null;
+            /** Grain */
+            grain?: string | {
+                [key: string]: unknown;
+            } | null;
+            /** Name */
+            name: string;
+            /** Origin */
+            origin?: string | null;
+            /** Pitfall Notes */
+            pitfall_notes?: string[];
+            /** Provenance */
+            provenance?: {
+                [key: string]: unknown;
+            } | null;
+            /** Ref */
+            ref: string;
+            /** Result Alias */
+            result_alias?: string | null;
+            /** Review Status */
+            review_status?: string | null;
+            /** Source Tables */
+            source_tables?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Supported Dimensions */
+            supported_dimensions?: string[];
+            /** Table Refs */
+            table_refs?: string[];
+            /** Time Semantics */
+            time_semantics?: {
+                [key: string]: unknown;
+            } | null;
+            /** Unit */
+            unit?: string | null;
+            /** Unsupported Dimensions */
+            unsupported_dimensions?: {
+                [key: string]: unknown;
+            }[] | null;
+            /** Verified By Human */
+            verified_by_human?: boolean | null;
         };
         /** MetricList */
         MetricList: {
@@ -11940,6 +12056,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MetricList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    metric_detail_api_v1_metrics__ref__get: {
+        parameters: {
+            query?: {
+                project?: string | null;
+                project_id?: string | null;
+            };
+            header?: never;
+            path: {
+                ref: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetricDetail"];
                 };
             };
             /** @description Validation Error */
