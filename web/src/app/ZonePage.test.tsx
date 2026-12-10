@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { readFileSync } from "node:fs";
 import {
   act,
   cleanup,
@@ -1026,4 +1027,104 @@ test("文档树按列表状态多选，搜索可清除，三个区不显示常�
     ).toBeNull();
     next.unmount();
   }
+});
+
+test("文档树按目录层级渲染并缩进，长文件名省略且保留完整路径", async () => {
+  const longPath =
+    "orders/a-very-long-document-name-that-needs-ellipsis-in-the-tree.md";
+  const rows = [
+    { ref: "document:policy/orders/policy.md", path: "orders/policy.md" },
+    {
+      ref: `document:policy/${longPath}`,
+      path: longPath,
+    },
+    {
+      ref: "document:policy/orders/payment/rules.md",
+      path: "orders/payment/rules.md",
+    },
+    { ref: "document:policy/readme.md", path: "readme.md" },
+  ];
+  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+    const url = new URL(String(input), "http://localhost");
+    if (url.pathname === "/api/v1/projects")
+      return Response.json([project("warehouse")]);
+    if (url.pathname === "/api/v1/categories")
+      return Response.json([
+        {
+          ref: "category:policy",
+          name: "Policy",
+          description: "",
+          documents: rows,
+        },
+      ]);
+    if (url.pathname.endsWith("/category-freezes"))
+      return Response.json({ categories: [] });
+    return Response.json([]);
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const view = renderZone("documents", "token");
+  await screen.findByRole("checkbox", { name: "选择 orders/policy.md" });
+
+  const directories = Array.from(
+    view.container.querySelectorAll<HTMLElement>(".documents-directory"),
+  );
+  expect(directories.map((node) => node.textContent)).toEqual([
+    expect.stringContaining("orders"),
+    expect.stringContaining("payment"),
+  ]);
+  const [orders, payment] = directories;
+  expect(orders.dataset.depth).toBe("0");
+  expect(payment.dataset.depth).toBe("1");
+  expect(orders.style.paddingLeft).toBe("6px");
+  expect(payment.style.paddingLeft).toBe("20px");
+  expect(orders.textContent).toContain("3 篇");
+  expect(payment.textContent).toContain("1 篇");
+
+  const row = (path: string) =>
+    view.container.querySelector<HTMLElement>(
+      `[data-document-path="${path}"]`,
+    )!;
+  expect(row("orders/policy.md").dataset.depth).toBe("1");
+  expect(row("orders/payment/rules.md").dataset.depth).toBe("2");
+  expect(row("readme.md").dataset.depth).toBe("0");
+  expect(row("orders/policy.md").style.paddingLeft).toBe("20px");
+  expect(row("orders/payment/rules.md").style.paddingLeft).toBe("34px");
+  expect(
+    Array.from(
+      view.container.querySelectorAll<HTMLElement>(
+        ".documents-directory, .documents-row",
+      ),
+    ).map(
+      (node) =>
+        node.dataset.documentPath ??
+        node.querySelector(".documents-directory-name")?.textContent,
+    ),
+  ).toEqual([
+    "orders",
+    "payment",
+    "orders/payment/rules.md",
+    longPath,
+    "orders/policy.md",
+    "readme.md",
+  ]);
+
+  const longName = row(longPath).querySelector<HTMLElement>(
+    ".zone-document-name",
+  )!;
+  expect(longName.textContent).toBe(longPath);
+  expect(longName.getAttribute("title")).toBe(longPath);
+  const css = readFileSync(`${process.cwd()}/src/workbench.css`, "utf8");
+  const nameRule =
+    css.match(/\.documents-row \.zone-document-name\s*\{([^}]*)\}/)?.[1] ?? "";
+  expect(nameRule).toContain("white-space: nowrap");
+  expect(nameRule).toContain("overflow: hidden");
+  expect(nameRule).toContain("text-overflow: ellipsis");
+  expect(css).toMatch(/\.documents-row\s*\{\s*border:\s*0;/);
+  expect(css).toMatch(/\.documents-row:hover\s*\{[^}]*background:/);
+
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: "选择 orders/policy.md" }),
+  );
+  expect(row("orders/policy.md").className).toContain("is-selected");
+  view.unmount();
 });
