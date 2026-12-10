@@ -39,9 +39,9 @@ from .permissions import (
 )
 from .semantic_overrides import scrub_document_model_text
 
-MAX_DOCUMENTS = 50
+MAX_DOCUMENTS = project_context.DEFAULT_MIGRATION_MAX_DOCUMENTS
 MAX_DEPTH = 5
-_MAX_REFERENCE_LOOKUPS = MAX_DOCUMENTS * 4
+_REFERENCE_LOOKUPS_PER_DOCUMENT = 4
 _MAX_TARGET_CHARS = 12_000
 _MAX_DOCUMENT_CHARS = 120_000
 _MAX_CONTEXT_CHARS = 12_000
@@ -80,6 +80,18 @@ logger = logging.getLogger(__name__)
 
 class MigrationTaskError(ValueError):
     """A migration failure safe to expose through task status."""
+
+
+class ClosureTooMany(ValueError):
+    def __init__(self, ref, total, limit):
+        self.total = total
+        super().__init__(f"Document closure exceeds {limit} documents at {ref}")
+
+
+class DocumentTooLarge(ValueError):
+    def __init__(self, ref):
+        self.ref = ref
+        super().__init__(f"Document {ref} exceeds the migration model input limit")
 
 
 def unavailable_categories(db, project_id):
@@ -168,7 +180,7 @@ def _read_document(ref, project_id):
     )
 
 
-def resolve_closure(refs, project_id, *, roots=None):
+def resolve_closure(refs, project_id, *, roots=None, limit=MAX_DOCUMENTS):
     """Read visible linked documents in breadth-first order, up to five hops."""
     if roots is None:
         roots = read_roots(refs, project_id, ())
@@ -176,13 +188,16 @@ def resolve_closure(refs, project_id, *, roots=None):
     queue = deque(depths)
     docs = []
     beyond_depth = set()
+    # Skipped roots count toward the submission limit without starting a walk.
+    counted = set(roots)
     lookups = len(roots)
+    lookup_limit = limit * _REFERENCE_LOOKUPS_PER_DOCUMENT
     while queue:
         ref = queue.popleft()
         depth = depths[ref]
         doc = roots.get(ref)
         if doc is None:
-            if lookups >= _MAX_REFERENCE_LOOKUPS:
+            if lookups >= lookup_limit:
                 raise ValueError("Document closure exceeds the reference lookup limit")
             lookups += 1
             try:
@@ -190,8 +205,11 @@ def resolve_closure(refs, project_id, *, roots=None):
             except (project_context.RetrievalForbidden, document_api.DocumentNotFound):
                 continue
         docs.append(doc)
-        if len(docs) > MAX_DOCUMENTS:
-            raise ValueError(f"Document closure exceeds {MAX_DOCUMENTS} documents")
+        counted.add(ref)
+        if len(counted) > limit:
+            raise ClosureTooMany(ref, len(counted), limit)
+        if len(doc["content"]) > _MAX_DOCUMENT_CHARS:
+            raise DocumentTooLarge(ref)
         for linked in _linked_refs(doc):
             if linked in depths:
                 continue

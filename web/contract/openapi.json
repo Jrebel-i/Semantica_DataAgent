@@ -6076,6 +6076,42 @@
         "title": "DocumentLink",
         "type": "object"
       },
+      "DocumentMigrationError": {
+        "properties": {
+          "code": {
+            "enum": [
+              "selection_too_many",
+              "closure_too_many",
+              "document_too_large",
+              "no_readable_generation",
+              "storage_unavailable",
+              "permission_denied"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "description": "Closure counts newly discovered references, excluding selected roots.",
+            "title": "Counts",
+            "type": "object"
+          },
+          "detail": {
+            "description": "Document reference for document_too_large",
+            "title": "Detail",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "detail",
+          "counts"
+        ],
+        "title": "DocumentMigrationError",
+        "type": "object"
+      },
       "DocumentMigrationProgress": {
         "properties": {
           "processed": {
@@ -6102,7 +6138,6 @@
               "pattern": "^document:[^/\\s]+/[^\\s]+$",
               "type": "string"
             },
-            "maxItems": 50,
             "minItems": 1,
             "title": "Document Refs",
             "type": "array"
@@ -6222,6 +6257,30 @@
           "finished_at"
         ],
         "title": "DocumentMigrationTask",
+        "type": "object"
+      },
+      "DocumentMigrationValidationError": {
+        "properties": {
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "required": [
+          "detail"
+        ],
+        "title": "DocumentMigrationValidationError",
         "type": "object"
       },
       "DocumentSummary": {
@@ -24109,19 +24168,41 @@
             "description": "Successful Response"
           },
           "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentMigrationError"
+                }
+              }
+            },
             "description": "Migration permission required"
           },
           "422": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/DocumentMigrationError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/DocumentMigrationValidationError"
+                    }
+                  ],
+                  "title": "Response 422 Migrate Documents Api V1 Projects  Project Id  Migrate Documents Post"
                 }
               }
             },
-            "description": "Validation Error"
+            "description": "Invalid migration submission or no readable generation"
           },
           "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentMigrationError"
+                }
+              }
+            },
             "description": "Storage unavailable"
           }
         },

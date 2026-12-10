@@ -1,7 +1,6 @@
 import logging
 
 import pytest
-
 from semantica_dataagent import document_migration
 
 
@@ -566,7 +565,11 @@ def test_api_rejects_closure_over_fifty_without_creating_task(migration_api_clie
         ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
     )
     assert response.status_code == 422, response.text
-    assert response.json()["detail"] == "Document closure exceeds 50 documents"
+    assert response.json() == {
+        "code": "closure_too_many",
+        "detail": "Document closure exceeds 50 documents at document:sales/link-49.md",
+        "counts": {"roots": 1, "closure": 50, "limit": 50},
+    }
     assert ctx.model_calls == []
     with sessions()() as db:
         assert db.scalars(select(DiscoveryRun)).all() == []
@@ -796,3 +799,173 @@ def test_markdown_reference_links_resolve_without_code_examples():
         RETURNS,
         "document:sales/returns_%282025%29.md",
     ]
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(None, 50), ("1", 1), ("500", 500)])
+def test_migration_limit_configuration(raw, expected):
+    from semantica_dataagent import project_context
+
+    assert project_context.parse_migration_max_documents(raw) == expected
+
+
+@pytest.mark.parametrize("raw", ["0", "501", "1.5", "abc", ""])
+def test_invalid_migration_limit_configuration(raw):
+    from semantica_dataagent import project_context
+
+    with pytest.raises(ValueError, match="migration_max_documents.*1 to 500"):
+        project_context.parse_migration_max_documents(raw)
+
+
+def test_submission_accepts_more_than_default_when_configured(migration_api_client):
+    ctx = migration_api_client
+    refs = [f"document:sales/root-{i}.md" for i in range(51)]
+    response = ctx.client.post(ROOT, headers=ctx.admin, json={"document_refs": refs})
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "selection_too_many"
+    assert response.json()["counts"] == {"roots": 51, "limit": 50}
+    assert not ctx.graph_calls
+
+    response = ctx.client.put(
+        "/api/v1/settings?project=default",
+        headers=ctx.admin,
+        json={"values": {"migration_max_documents": "51"}},
+    )
+    assert response.status_code == 200, response.text
+    for ref in refs:
+        ctx.docs[ref] = _doc(ref, RULE, knowledge=[{"ref": "knowledge:existing"}])
+    response = ctx.client.post(ROOT, headers=ctx.admin, json={"document_refs": refs})
+    assert response.status_code == 200, response.text
+    assert response.json()["skipped"] == refs
+
+
+@pytest.mark.parametrize(
+    ("url", "wrapped"),
+    [
+        ("/api/v1/settings?project=default", True),
+        ("/api/v1/projects/default/retrieval", False),
+    ],
+)
+def test_migration_limit_setting_put_and_read_back(migration_api_client, url, wrapped):
+    ctx = migration_api_client
+    key = "migration_max_documents"
+
+    def put(value):
+        values = {key: value}
+        return ctx.client.put(
+            url, headers=ctx.admin, json={"values": values} if wrapped else values
+        )
+
+    assert put("501").status_code == 422
+    response = put("1")
+    assert response.status_code == 200, response.text
+    read = ctx.client.get("/api/v1/settings?project=default", headers=ctx.admin)
+    assert read.json()[key] == "1"
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS] * 51}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["accepted"] == [ORDERS]
+
+
+@pytest.mark.parametrize(
+    ("code", "status", "counts"),
+    [
+        ("selection_too_many", 422, {"roots": 2, "limit": 1}),
+        ("closure_too_many", 422, {"roots": 2, "closure": 2, "limit": 3}),
+        ("document_too_large", 422, {}),
+        ("no_readable_generation", 422, {}),
+        ("storage_unavailable", 503, {}),
+        ("permission_denied", 403, {}),
+    ],
+)
+def test_submission_error_contract(
+    migration_api_client, monkeypatch, code, status, counts
+):
+    from semantica_dataagent import knowledge, project_context
+    from semantica_dataagent.db import DiscoveryRun, GenerationPointer, sessions
+    from semantica_dataagent.storage_errors import StorageUnavailable
+    from sqlalchemy import delete, select
+
+    ctx = migration_api_client
+    headers = ctx.admin
+    refs = [ORDERS]
+    ctx.docs[ORDERS] = _doc(ORDERS, "[[returns]]")
+    ctx.docs[RETURNS] = _doc(
+        RETURNS, "x" * 120001 if code == "document_too_large" else RULE
+    )
+    if code in {"selection_too_many", "closure_too_many"}:
+        refs = [ORDERS, RETURNS, ORDERS]
+        ctx.docs[RETURNS]["knowledge"] = [{"ref": "knowledge:returns"}]
+        with sessions().begin() as db:
+            project_context.write_project_setting_value(
+                db, "default", "migration_max_documents", str(counts["limit"])
+            )
+        if code == "closure_too_many":
+            ctx.docs[ORDERS]["content"] += "\n[[one]] [[two]] [[three]]"
+            for name in ("one", "two", "three"):
+                ref = f"document:sales/{name}.md"
+                ctx.docs[ref] = _doc(ref, RULE)
+    elif code == "no_readable_generation":
+        with sessions().begin() as db:
+            db.execute(delete(GenerationPointer))
+    elif code == "storage_unavailable":
+
+        def unavailable(_):
+            raise StorageUnavailable("graph disconnected")
+
+        monkeypatch.setattr(knowledge, "_read_graph", unavailable)
+    elif code == "permission_denied":
+        headers = ctx.reader
+
+    response = ctx.client.post(ROOT, headers=headers, json={"document_refs": refs})
+    assert response.status_code == status, response.text
+    payload = response.json()
+    assert payload.keys() == {"code", "detail", "counts"}
+    assert payload["code"] == code
+    assert payload["counts"] == counts
+    assert payload["detail"]
+    if code == "closure_too_many":
+        assert "document:sales/two.md" in payload["detail"]
+    if code == "document_too_large":
+        assert payload["detail"] == RETURNS
+    if code in {"selection_too_many", "permission_denied"}:
+        assert not ctx.graph_calls
+    assert not ctx.model_calls
+    with sessions()() as db:
+        assert db.scalars(select(DiscoveryRun)).all() == []
+
+
+@pytest.mark.parametrize(
+    ("limit", "missing", "allowed"),
+    [(1, 3, True), (1, 4, False), (51, 203, True), (51, 204, False)],
+)
+def test_reference_lookup_budget_scales_with_limit(
+    monkeypatch, limit, missing, allowed
+):
+    from semantica_dataagent.document_api import DocumentNotFound
+
+    root = _doc(ORDERS, " ".join(f"[[missing-{i}]]" for i in range(missing)))
+
+    def read(ref, project_id):
+        raise DocumentNotFound(ref)
+
+    monkeypatch.setattr(document_migration, "_read_document", read)
+    if allowed:
+        assert document_migration.resolve_closure(
+            [ORDERS], "p", roots={ORDERS: root}, limit=limit
+        ) == ([root], False)
+    else:
+        with pytest.raises(ValueError, match="reference lookup limit"):
+            document_migration.resolve_closure(
+                [ORDERS], "p", roots={ORDERS: root}, limit=limit
+            )
+
+
+def test_closure_deduplicates_root_also_referenced(monkeypatch):
+    docs = {ORDERS: _doc(ORDERS, "[[returns]]"), RETURNS: _doc(RETURNS, "")}
+    monkeypatch.setattr(
+        document_migration, "_read_document", lambda ref, project_id: docs[ref]
+    )
+    result, _ = document_migration.resolve_closure([ORDERS, RETURNS], "p", limit=2)
+    assert [doc["ref"] for doc in result] == [ORDERS, RETURNS]
