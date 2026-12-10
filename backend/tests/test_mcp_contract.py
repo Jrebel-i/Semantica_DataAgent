@@ -85,6 +85,7 @@ def call_registered(server, name, arguments):
         ("search_knowledge", {"query": "load_orders", "scope": "all"}),
         ("lookup_dim_values", {"table": "shop.orders", "keyword": "paid"}),
         ("list_categories", {}),
+        ("list_documents", {}),
         ("get_lineage", {"table": "shop.orders"}),
     ],
 )

@@ -17,6 +17,7 @@ TOOL_ARGUMENTS = {
     "search_knowledge": {"query": "sales", "scope": "all", "top_k": 1},
     "lookup_dim_values": {"table": "shop.orders", "keyword": "paid"},
     "list_categories": {},
+    "list_documents": {},
     "read_category_index": {"category": "metrics"},
     "read_document": {"doc_id": "document:metrics/sales.md"},
     "read_concept": {"ref": "concept:orders"},

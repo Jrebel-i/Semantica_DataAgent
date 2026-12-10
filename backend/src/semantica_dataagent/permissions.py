@@ -44,6 +44,7 @@ MCP_TOOL_PERMISSIONS: dict[str, str] = {
     "search_knowledge": "knowledge.query",
     "lookup_dim_values": "knowledge.read",
     "list_categories": "knowledge.read",
+    "list_documents": "knowledge.read",
     "read_category_index": "knowledge.read",
     "read_document": "knowledge.read",
     "read_concept": "knowledge.read",

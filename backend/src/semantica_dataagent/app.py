@@ -1459,6 +1459,7 @@ app.include_router(task_router)
 app.include_router(ontology_graph_router)
 
 from .document_api import list_categories as _list_categories
+from .document_api import list_documents as _list_documents
 from .document_api import read_category_index as _read_category_index
 from .document_api import read_document as _read_document
 from .document_api import router as document_router
@@ -1640,6 +1641,11 @@ def lookup_dim_values(
 def list_categories() -> list[dict]:
     """List knowledge categories in the caller's project."""
     return _list_categories(project_id=_mcp_project_arg(), include_coexistence=False)
+
+
+def list_documents(category: str | None = None) -> list[dict]:
+    """List current-generation documents by category for bounded retrieval, without content."""
+    return _list_documents(category, project_id=_mcp_project_arg())
 
 
 def read_category_index(category: str) -> dict:
@@ -1841,6 +1847,7 @@ def create_mcp():
     server.tool()(lookup_dim_values)
     server.tool()(list_categories)
     server.tool()(read_category_index)
+    server.tool()(list_documents)
     server.tool()(read_document)
     server.tool()(read_concept)
     server.tool()(read_metric)

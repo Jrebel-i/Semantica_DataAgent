@@ -677,3 +677,89 @@ def test_removed_rule_keeps_legacy_anchor_read_only_and_history_accessible(
     assert historical["state"]["lifecycle"] == "retired"
     assert historical["content"] == "# rule: policy\n\n新版"
     assert "coexistence" not in historical
+
+
+def test_list_documents_returns_visible_documents_and_filters_category(
+    monkeypatch, tmp_path
+):
+    from semantica_dataagent import app, document_api, migration_category_state
+    from test_mcp_contract import call_registered
+
+    values = {"knowledge_generation": "stale", "source_directory": str(tmp_path)}
+    monkeypatch.setattr(document_api.knowledge, "settings", lambda *args: values)
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda values: values)
+    decision = migration_category_state.ReadDecision(
+        "test", "structured", False, "admitted", None, frozenset({"private"})
+    )
+    monkeypatch.setattr(
+        migration_category_state, "read_policy", lambda *a, **kw: decision
+    )
+    docs = [
+        {"ref": "document:public/a.md", "path": "a.md", "category": "public"},
+        {"ref": "document:other/b.md", "path": "b.md", "category": "other"},
+        {
+            "ref": "document:private/hidden.md",
+            "path": "hidden.md",
+            "category": "private",
+        },
+        {
+            "ref": "document:private/generated.md",
+            "path": "generated.md",
+            "category": "private",
+            "generated": True,
+        },
+    ]
+
+    def execute(graph, query, params):
+        assert graph["knowledge_generation"] == "test"
+        assert params["generation"] == "test"
+        return [{"doc": doc} for doc in docs]
+
+    monkeypatch.setattr(document_api.knowledge, "execute", execute)
+    server = app.create_mcp()
+    result = call_registered(server, "list_documents", {})
+    assert not result.isError
+    assert sorted(result.structuredContent["result"], key=lambda row: row["ref"]) == [
+        {
+            "ref": "document:other/b.md",
+            "path": "b.md",
+            "category": "other",
+            "generated": False,
+        },
+        {
+            "ref": "document:private/generated.md",
+            "path": "generated.md",
+            "category": "private",
+            "generated": True,
+        },
+        {
+            "ref": "document:public/a.md",
+            "path": "a.md",
+            "category": "public",
+            "generated": False,
+        },
+    ]
+    filtered = call_registered(server, "list_documents", {"category": "private"})
+    assert not filtered.isError
+    assert filtered.structuredContent["result"] == [
+        {
+            "ref": "document:private/generated.md",
+            "path": "generated.md",
+            "category": "private",
+            "generated": True,
+        }
+    ]
+
+
+def test_list_documents_requires_a_readable_generation(monkeypatch):
+    from semantica_dataagent import document_api, migration_category_state
+
+    monkeypatch.setattr(document_api.knowledge, "settings", dict)
+    decision = migration_category_state.ReadDecision(
+        None, "unavailable", False, "unavailable", None
+    )
+    monkeypatch.setattr(
+        migration_category_state, "read_policy", lambda *a, **kw: decision
+    )
+    with pytest.raises(migration_category_state.NoReadableGeneration):
+        document_api.list_documents()
