@@ -13,14 +13,12 @@ import type { Messages } from "../i18n";
 export function useDocumentMigration({
   project,
   token,
-  zone,
   migrationRefs,
   setMigrationRefs,
   onCompleted,
 }: {
   project: string;
   token: string;
-  zone: string;
   migrationRefs: string[];
   setMigrationRefs: Dispatch<SetStateAction<string[]>>;
   onCompleted: () => void;
@@ -45,8 +43,8 @@ export function useDocumentMigration({
   >([]);
   const [migrationListError, setMigrationListError] = useState(false);
 
-  const migrationScope = useRef({ project, zone, token });
-  migrationScope.current = { project, zone, token };
+  const migrationScope = useRef({ project, token });
+  migrationScope.current = { project, token };
   const migrationGeneration = useRef(0);
   const migrationTimer = useRef<number | undefined>(undefined);
   useEffect(() => {
@@ -58,24 +56,19 @@ export function useDocumentMigration({
     setMigrationError("");
     setMigrationSkipped([]);
     setMigrationListOpen(false);
-    setMigrationTaskId(
-      zone === "documents"
-        ? sessionStorage.getItem(`document-migration:${project}`)
-        : null,
-    );
+    setMigrationTaskId(sessionStorage.getItem(`document-migration:${project}`));
     return () => {
       window.clearTimeout(migrationTimer.current);
       if (migrationGeneration.current === generation)
         migrationGeneration.current++;
     };
-  }, [project, zone, token]);
+  }, [project, token]);
   const startMigration = async () => {
     const generation = migrationGeneration.current;
-    const scope = { project, zone, token };
+    const scope = { project, token };
     const valid = () =>
       generation === migrationGeneration.current &&
       migrationScope.current.project === scope.project &&
-      migrationScope.current.zone === scope.zone &&
       migrationScope.current.token === scope.token;
     const base = `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents`;
     setMigrationConfirm(false);
@@ -150,7 +143,6 @@ export function useDocumentMigration({
   useEffect(() => {
     if (
       !migrationTaskId ||
-      zone !== "documents" ||
       sessionStorage.getItem(`document-migration:${project}`) !==
         migrationTaskId
     )
@@ -199,7 +191,7 @@ export function useDocumentMigration({
       active = false;
       window.clearTimeout(migrationTimer.current);
     };
-  }, [project, zone, token, migrationTaskId, onCompleted]);
+  }, [project, token, migrationTaskId, onCompleted]);
 
   const retryMigration = async (taskId: string) => {
     const generation = migrationGeneration.current;

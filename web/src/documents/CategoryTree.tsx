@@ -4,7 +4,6 @@ import {
   useEffect,
   useState,
   type Dispatch,
-  type ReactNode,
   type SetStateAction,
 } from "react";
 import type { components } from "../api";
@@ -161,7 +160,6 @@ interface CategoryTreeProps {
   migrationDisabled: boolean;
   migrationRefs: string[];
   setMigrationRefs: Dispatch<SetStateAction<string[]>>;
-  children?: (category: Category) => ReactNode;
 }
 
 export function CategoryTree({
@@ -176,7 +174,6 @@ export function CategoryTree({
   migrationDisabled,
   migrationRefs,
   setMigrationRefs,
-  children,
 }: CategoryTreeProps) {
   return (
     <>
@@ -242,7 +239,6 @@ export function CategoryTree({
                   </span>
                 </button>
               </div>
-              {children?.(category)}
             </li>
           );
         })}

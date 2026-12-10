@@ -1,18 +1,10 @@
-import { categoryKey, CategoryTree, focusAdjacentOption, freezesForCategory, useDocumentCategories } from "../documents/CategoryTree";
-import { DocumentReader, useDocumentReader } from "../documents/DocumentReader";
-import { categoryMatchesSearch, DocumentList, visibleDocumentsFor } from "../documents/DocumentList";
+import { DocumentBrowser } from "../documents/DocumentBrowser";
+import { focusAdjacentOption } from "../documents/CategoryTree";
+import { ZoneHeader } from "./ZoneHeader";
 import { ModelLists } from "./ModelLists";
-import { MigrationBar, useDocumentMigration } from "../documents/MigrationBar";
-import { UploadDialog } from "../source/UploadDialog";
 import { EffectivePage } from "./EffectivePage";
 import { ModelObjectDetail } from "./ModelObjectDetail";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input } from "antd";
 import { BookOutlined } from "@ant-design/icons";
 import { OntologySchemaPanel } from "./OntologySchemaPanel";
@@ -32,8 +24,6 @@ import {
   type TableSummary,
 } from "../tableDetail";
 import type { Messages } from "../i18n";
-import { markdownWriteLockMessage } from "../httpErrors";
-import type { Category } from "../knowledge/types";
 import { ListState, type ListStateKind } from "./ListState";
 import type { InspectorSelection } from "./InspectorPanel";
 import { OntologyGraph } from "./OntologyGraph";
@@ -50,14 +40,12 @@ import { useTablePage } from "./useTablePage";
 
 export type ZoneId = "model" | "documents" | "datasource";
 
-
 type ZoneSelection = InspectorSelection &
   (
     | { kind: "table"; table?: TableSummary }
     | { kind: "concept" }
     | { kind: "field" }
     | { kind: "metric" }
-    | { kind: "category"; category: Category }
     | { kind: "sourceDocument" }
   );
 
@@ -66,29 +54,6 @@ interface CorrectionTarget {
   label?: string;
   category?: string;
   sourceGenerated?: boolean;
-}
-
-function ZoneHeader({
-  title,
-  hint,
-  total,
-  children,
-}: {
-  children?: React.ReactNode;
-  title: string;
-  hint: string;
-  total?: number;
-}) {
-  return (
-    <header className="zone-header">
-      <div>
-        <h1>{title}</h1>
-        <p className="muted">{hint}</p>
-      </div>
-      {total !== undefined && <span className="zone-total">{total}</span>}
-      {children}
-    </header>
-  );
 }
 
 function datasourceTableHref(row: TableSummary, project: string) {
@@ -103,24 +68,7 @@ function tablePullHistoryHref(row: TableSummary | null, project: string) {
   return `/datasource?${params}`;
 }
 
-export function ZonePage({
-  zone,
-  token,
-  messages: t,
-  project,
-  onProjectChange,
-  initialRef,
-  initialField,
-  initialFrom,
-  instanceId,
-  initialCategory,
-  canTriggerPull,
-  generation,
-  modelSection = "concepts",
-  originHref,
-  onReturnToOrigin,
-  navigate,
-}: {
+interface ZonePageProps {
   zone: ZoneId;
   token: string;
   messages: Messages;
@@ -137,39 +85,35 @@ export function ZonePage({
   originHref?: string;
   onReturnToOrigin?: () => void;
   navigate: (path: string) => void;
-}) {
+}
+
+export function ZonePage(props: ZonePageProps) {
+  if (props.zone === "documents")
+    return <DocumentBrowser key={props.project} {...props} />;
+  return <DataZonePage {...props} zone={props.zone} />;
+}
+
+function DataZonePage({
+  zone,
+  token,
+  messages: t,
+  project,
+  onProjectChange,
+  initialRef,
+  initialField,
+  initialFrom,
+  instanceId,
+  canTriggerPull,
+  generation,
+  modelSection = "concepts",
+  originHref,
+  onReturnToOrigin,
+  navigate,
+}: ZonePageProps & { zone: "model" | "datasource" }) {
   const { projects, loaded } = useProjects(token);
   const projectRow = projects.find((row) => row.id === project);
   const documentProject = projectRow?.type === "document";
-  const [identity, setIdentity] = useState<{
-    permissions?: string[];
-    role?: string;
-  } | null>(null);
-  const [uploadMode, setUploadMode] = useState<"upload" | "category" | null>(
-    null,
-  );
-  const [migrationRefs, setMigrationRefs] = useState<string[]>([]);
-  useEffect(() => {
-    if (zone !== "documents") return;
-    let active = true;
-    setIdentity(null);
-    void fetch("/api/v1/me", { headers: { Authorization: `Bearer ${token}` } })
-      .then((response) => (response.ok ? response.json() : null))
-      .then((value) => {
-        if (active) setIdentity(value);
-      })
-      .catch(() => {});
-    return () => {
-      active = false;
-    };
-  }, [token, zone]);
-  const canEditKnowledge = Array.isArray(projectRow?.permissions)
-    ? projectRow.permissions.includes("knowledge.edit")
-    : identity?.permissions
-      ? identity.permissions.includes("knowledge.edit")
-      : identity?.role === "admin" || projectRow?.my_role === "admin";
   const section = zone === "model" ? modelSection : null;
-  const [search, setSearch] = useState("");
   const [graphSearch, setGraphSearch] = useState("");
   const [databaseDrawer, setDatabaseDrawer] = useState<{
     database: Database;
@@ -236,20 +180,6 @@ export function ZonePage({
   const selectedTable =
     selection?.kind === "table" ? (selection.table ?? null) : null;
   const conceptRef = selection?.kind === "concept" ? selection.ref : null;
-  const categoryData = useDocumentCategories({
-    project, token, generation, documentProject, enabled: zone === "documents" && loaded,
-  });
-  const { categories, freezes, refresh: refreshCategories } = categoryData;
-  const selectedCategory =
-    selection?.kind === "category"
-      ? (categories.find((item) => item.ref === selection.ref) ??
-        selection.category ??
-        null)
-      : null;
-  const reader = useDocumentReader({
-    project, token, generation, enabled: zone === "documents" && loaded, initialRef,
-  });
-  const { document, documentStates, openDocument } = reader;
   const [onlyMapped, setOnlyMapped] = useState(false);
   const [graphCounts, setGraphCounts] = useState<{
     concepts: number;
@@ -292,10 +222,6 @@ export function ZonePage({
   const [tableDetail, setTableDetail] = useState<TableDetail | null>(null);
   const [tableDetailLoading, setTableDetailLoading] = useState(false);
   const [tableDetailError, setTableDetailError] = useState(false);
-  const migration = useDocumentMigration({
-    project, zone, token, migrationRefs, setMigrationRefs, onCompleted: refreshCategories,
-  });
-  const { migrationBusy } = migration;
   const projectGeneration = useRef(0);
   const tableRequest = useRef(0);
   const deepLinkedField = useRef<HTMLTableRowElement>(null);
@@ -317,12 +243,10 @@ export function ZonePage({
   useEffect(() => {
     projectGeneration.current += 1;
     tableRequest.current += 1;
-    setSearch("");
     setGraphSearch("");
     setDatabaseDrawer(null);
     setPullsOpen(false);
     setDrawerOpen(false);
-    setUploadMode(null);
     setSelection(null);
     setTableDetail(null);
     setTableDetailLoading(false);
@@ -332,11 +256,10 @@ export function ZonePage({
   }, [generation, project, token, zone]);
 
   useEffect(() => {
-    if (!initialRef || !loaded || (documentProject && zone !== "documents"))
-      return;
+    if (!initialRef || !loaded || documentProject) return;
     const parsed = parseRef(initialRef);
     if (!parsed) return;
-      if (zone === "model") {
+    if (zone === "model") {
       if (section === "tables" || section === "graph") {
         const parts = tablePartsFromRef(initialRef);
         if (parts) {
@@ -444,7 +367,7 @@ export function ZonePage({
   }
 
   useEffect(() => {
-    if (selection || initialRef || search || reader.target) return;
+    if (selection || initialRef) return;
     if (zone === "model" && section === "concepts" && concepts.items?.[0]) {
       const first = concepts.items[0];
       setSelection({
@@ -454,50 +377,14 @@ export function ZonePage({
         generation,
       });
     }
-    if (zone === "documents" && categories.length) {
-      const category = initialCategory
-        ? categories.find((row) => categoryKey(row) === initialCategory)
-        : categories[0];
-      if (category) selectCategory(category);
-    }
     // Seed the first readable object; detail navigation owns subsequent selection.
-  }, [
-    categories,
-    concepts.items,
-    generation,
-    initialCategory,
-    initialRef,
-    section,
-    search,
-    selection,
-    zone,
-  ]);
-
-  function selectCategory(category: Category) {
-    reader.closeDocument();
-    setSelection({
-      ref: category.ref,
-      label: category.name,
-      kind: "category",
-      category,
-      generation,
-      sourceCommit: freezesForCategory(freezes ?? [], category)?.source_commit,
-    });
-  }
-
-  const filteredCategories = useMemo(() => {
-    if (!search.trim()) return categories;
-    return categories.filter((category) =>
-      categoryMatchesSearch(category, search) || visibleDocumentsFor(category, search).length > 0,
-    );
-  }, [categories, search]);
+  }, [concepts.items, generation, initialRef, section, selection, zone]);
 
   const projectSelector = (
     <ProjectSelector
       token={token}
       value={project}
       onChange={(next) => {
-        setSearch("");
         setSelection(null);
         onProjectChange(next);
       }}
@@ -506,7 +393,7 @@ export function ZonePage({
     />
   );
 
-  if (loaded && documentProject && zone !== "documents") {
+  if (loaded && documentProject) {
     return (
       <div className="zone-page">
         <ZoneHeader
@@ -593,33 +480,18 @@ export function ZonePage({
           ? kind === "more-error"
             ? tablePage.loadMore
             : tablePage.retryFirstPage
-          : zone === "model"
-            ? kind === "more-error"
-              ? concepts.showMore
-              : concepts.retryFirstPage
-            : () => refreshCategories()
+          : kind === "more-error"
+            ? concepts.showMore
+            : concepts.retryFirstPage
       }
-      onClearSearch={search ? () => setSearch("") : undefined}
     />
   );
 
   return (
     <div className="zone-page">
       <ZoneHeader
-        title={
-          zone === "model"
-            ? modelTitle
-            : zone === "documents"
-              ? t.zoneDocuments
-              : t.zoneDatasource
-        }
-        hint={
-          zone === "model"
-            ? modelHint
-            : zone === "documents"
-              ? t.zoneDocumentsHint
-              : t.zoneDatasourceHint
-        }
+        title={zone === "model" ? modelTitle : t.zoneDatasource}
+        hint={zone === "model" ? modelHint : t.zoneDatasourceHint}
         total={
           zone === "datasource"
             ? instanceId
@@ -629,27 +501,18 @@ export function ZonePage({
                   (tablePage.loading && tablePage.items.length === 0)
                 ? undefined
                 : tablePage.total
-            : zone === "model"
-              ? section === "concepts" &&
+            : section === "concepts" &&
                 !concepts.firstPageFailed &&
                 !concepts.forbidden &&
                 !(concepts.loading && !concepts.items?.length)
-                ? concepts.total
-                : undefined
-              : categoryData.listState
-                ? undefined
-                : filteredCategories.reduce(
-                    (sum, category) => sum + category.documents.length,
-                    0,
-                  )
+              ? concepts.total
+              : undefined
         }
       >
         {projectSelector}
       </ZoneHeader>
       <div className="zone-workspace">
-        <div
-          className={`zone-main${zone === "documents" ? " zone-documents" : ""}`}
-        >
+        <div className="zone-main">
           {zone === "model" &&
             (section === "tables" || section === "graph") && (
               <>
@@ -671,7 +534,7 @@ export function ZonePage({
                         setShowSourceDocuments(checked);
                         if (!checked && selection?.kind === "sourceDocument") {
                           setDrawerOpen(false);
-                          setSelection(null);
+                      setSelection(null);
                         }
                       }}
                     />{" "}
@@ -1352,124 +1215,6 @@ export function ZonePage({
             </>
           )}
 
-          {zone === "documents" && (
-            <>
-              <div className="documents-uploader">
-                <span className="documents-upload-hint">
-                  {t.documentsUploadHint}
-                </span>
-                {canEditKnowledge && (
-                  <Button
-                    disabled={documentProject}
-                    onClick={() => setUploadMode("category")}
-                  >
-                    {t.documentsAddCategory}
-                  </Button>
-                )}
-                {canEditKnowledge && (
-                  <span
-                    title={
-                      documentProject
-                        ? t.zoneDocumentProjectUnavailable
-                        : undefined
-                    }
-                  >
-                    <Button
-                      type="primary"
-                      disabled={documentProject}
-                      onClick={() => setUploadMode("upload")}
-                    >
-                      {t.documentsUpload}
-                    </Button>
-                  </span>
-                )}
-              </div>
-              {uploadMode && (
-                <UploadDialog
-                  projectId={project}
-                  token={token}
-                  messages={t}
-                  useCategoryRefs
-                  focusNewCategory={uploadMode === "category"}
-                  defaultCategory={
-                    document?.category ?? (selectedCategory ? categoryKey(selectedCategory) : "")
-                  }
-                  onCancel={() => setUploadMode(null)}
-                  onSuccess={() => {
-                    setUploadMode(null);
-                    refreshCategories();
-                  }}
-                />
-              )}
-              <div className="documents-grid">
-                <div className="documents-tree">
-                  <CategoryTree
-                    messages={t}
-                    categories={filteredCategories}
-                    listState={categoryData.listState}
-                    refresh={refreshCategories}
-                    search={search}
-                    setSearch={setSearch}
-                    selectedRef={selectedCategory?.ref}
-                    selectCategory={selectCategory}
-                    migrationDisabled={documentProject || migrationBusy}
-                    migrationRefs={migrationRefs}
-                    setMigrationRefs={setMigrationRefs}
-                  >
-                    {(category) => (
-                      <DocumentList
-                        category={category}
-                        search={search}
-                        messages={t}
-                        migrationDisabled={documentProject || migrationBusy}
-                        migrationRefs={migrationRefs}
-                        setMigrationRefs={setMigrationRefs}
-                        documentStates={documentStates}
-                        onOpenDocument={openDocument}
-                      />
-                    )}
-                  </CategoryTree>
-                  <MigrationBar token={token} messages={t} migration={migration} />
-                </div>
-                <div className="documents-reading">
-                  {selectedCategory && !reader.target && (
-                    <>
-                      <h2>{selectedCategory.name}</h2>
-                      {selectedCategory.description && (
-                        <p>{selectedCategory.description}</p>
-                      )}
-                      {(() => {
-                        const freeze = freezesForCategory(
-                          freezes ?? [],
-                          selectedCategory,
-                        );
-                        return freeze?.write_locked ? (
-                          <p className="zone-frozen-reason">
-                            {markdownWriteLockMessage(
-                              {
-                                code: `category_${freeze.state}`,
-                                source_commit: freeze.source_commit,
-                              },
-                              t,
-                            )}
-                          </p>
-                        ) : null;
-                      })()}
-                    </>
-                  )}
-                  <DocumentReader
-                    reader={reader}
-                    token={token}
-                    project={project}
-                    categories={categories}
-                    freezes={freezes}
-                    messages={t}
-                    navigate={navigate}
-                  />
-                </div>
-              </div>
-            </>
-          )}
         </div>
       </div>
       <CorrectionDraftDrawer
