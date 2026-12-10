@@ -11,6 +11,8 @@ import {
   useState,
 } from "react";
 import { Alert, Button, Input, Modal, Tag } from "antd";
+import { BookOutlined } from "@ant-design/icons";
+import { OntologySchemaPanel } from "./OntologySchemaPanel";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
 import {
   KnowledgeConceptDetail,
@@ -452,6 +454,7 @@ export function ZonePage({
   const [expandAll, setExpandAll] = useState(0);
   const [pullsOpen, setPullsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [schemaOpen, setSchemaOpen] = useState(false);
   const [selection, setSelection] = useState<ZoneSelection | null>(null);
   const metricRef = selection?.kind === "metric" ? selection.ref : undefined;
   const [metricConcept, setMetricConcept] = useState<string>();
@@ -1112,6 +1115,14 @@ export function ZonePage({
                     />{" "}
                     {t.ontologyGraphShowDocuments}
                   </label>
+                  <Button
+                    className="ontology-schema-button"
+                    aria-label={t.ontologySchemaTitle}
+                    icon={<BookOutlined />}
+                    onClick={() => setSchemaOpen(true)}
+                  >
+                    {t.ontologySchemaTitle}
+                  </Button>
                   {graphCounts && (
                     <span className="zone-graph-count">
                       {graphCounts.truncated ? "当前显示" : "共"}{" "}
@@ -1119,6 +1130,13 @@ export function ZonePage({
                     </span>
                   )}
                 </div>
+                <OntologySchemaPanel
+                  open={schemaOpen}
+                  project={project}
+                  token={token}
+                  messages={t}
+                  onClose={() => setSchemaOpen(false)}
+                />
                 <DetailDrawer
                   open={drawerOpen}
                   project={project}

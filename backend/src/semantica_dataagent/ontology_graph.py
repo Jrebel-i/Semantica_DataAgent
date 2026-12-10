@@ -11,6 +11,7 @@ MAPS_TO edges whose field is absent are excluded. ``truncated`` is true when a c
 is hit or any edge is hidden.
 """
 
+import json
 from collections import defaultdict, deque
 from typing import Annotated
 from urllib.parse import quote
@@ -20,6 +21,7 @@ from pydantic import BaseModel, ConfigDict
 
 from . import knowledge, project_context
 from .auth import current_user
+from .db import ProjectSetting, sessions
 from .project_api import project_permission_scope
 from .project_context import ProjectContext
 
@@ -629,4 +631,20 @@ def ontology_graph(
         total_nodes=total_nodes,
         hidden_edges=hidden_edges,
     )
+    return result
+
+
+@router.get("/api/v1/settings/ontology-schema")
+def ontology_schema(
+    _: Annotated[str, Depends(current_user)],
+    scope: Annotated[ProjectContext, Depends(project_permission_scope("project.settings", allow_frozen=True))],
+):
+    result = {}
+    with sessions()() as db:
+        for key in ("ontology_template", "semantic_template"):
+            row = db.get(ProjectSetting, (scope.project_id, key))
+            try:
+                result[key] = json.loads(row.value) if row else None
+            except (ValueError, TypeError):
+                result[key] = None
     return result

@@ -6839,3 +6839,17 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 .concept-spec-warning p { margin: 8px 0 0; }
 .concept-review-list { padding-left: 20px; }
 .concept-review-list .is-current { font-weight: 700; }
+
+.ontology-schema-panel .detail-drawer { width: min(520px, 100%); z-index: 11; }
+.ontology-schema-intro { background: var(--panel); padding: 12px; border: 1px solid var(--line); }
+.ontology-schema-tabs { display: flex; gap: 8px; }
+.ontology-schema-tabs button { flex: 1; }
+.ontology-schema-tabs small { display: block; }
+.ontology-schema-panel table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.ontology-schema-panel th, .ontology-schema-panel td { padding: 8px; text-align: left; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.ontology-schema-panel dl div { margin: 10px 0; }
+.ontology-schema-panel dt { font-weight: 600; }
+.ontology-schema-panel dd { margin-left: 0; }
+
+.zone-l0a-actions .ontology-schema-button { margin-left: auto; }
+.zone-l0a-actions .ontology-schema-button + .zone-graph-count { margin-left: 0; }
