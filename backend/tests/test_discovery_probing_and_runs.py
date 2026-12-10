@@ -213,10 +213,12 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("DATAAGENT_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("DATAAGENT_PROJECTS_ROOT", str(tmp_path / "projects"))
     monkeypatch.setenv("DATAAGENT_AGENT_MODE", "local")
+    from semantica_dataagent import source_directory
     from semantica_dataagent.app import app
     from semantica_dataagent.cli import initialize
     from semantica_dataagent.db import Setting, User, digest, sessions
 
+    monkeypatch.setattr(source_directory, "PROJECT_ROOT", tmp_path / "application")
     admin_token = initialize()
     with sessions().begin() as db:
         owner_id = (
@@ -3097,9 +3099,8 @@ def test_verified_fk_merged_when_llm_bundles_with_pending_override(
     ("describe_fails", "reason"),
     [
         (True, "读取项目知识库目录失败"),
-        (False, "当前项目暂无已构建物理表，请先构建知识库"),
     ],
-    ids=["unreadable", "empty"],
+    ids=["unreadable"],
 )
 def test_run_stops_before_fetch_without_built_tables(
     env, monkeypatch, describe_fails, reason
@@ -6959,3 +6960,70 @@ def test_document_reconciliation_records_invalid_metric_expression(
         assert report["decision"] == "rejected"
         assert report["errors"][0].startswith("invalid_expression")
         assert db.query(CorrectionProposal).count() == 0
+
+
+def test_empty_catalog_document_discovery_keeps_concepts_and_rejects_metrics(
+    document_discovery, monkeypatch
+):
+    from semantica_dataagent import knowledge
+
+    env, _ = document_discovery
+    monkeypatch.setattr(knowledge, "describe", lambda **_: [])
+    run = _run_document_discovery(env, lambda _: _document_drafts())
+    assert run["status"] in {"completed", "partial"}, run
+    assert run["proposals_created"] == 1
+    by_target = {candidate["target"]: candidate for candidate in run["candidates"]}
+    assert by_target["concept:created-orders"]["decision"] == "proposed"
+    assert by_target["metric:order_count"]["decision"] == "rejected"
+    assert "requires_physical_schema" in by_target["metric:order_count"]["reason"]
+    assert "requires_physical_schema" in run["error"]
+
+
+def test_upload_without_physical_tables_extracts_concept_and_reports_metric(
+    tmp_path, monkeypatch
+):
+    from test_auto_build import configure_upload_window, upload
+    from test_upload_extraction import _jobs, _mock_extraction_graph, _publish, _start
+
+    from semantica_dataagent import (
+        corrections,
+        discovery_doc_source,
+        knowledge_synthesizer,
+        source_directory,
+        upload_extraction,
+    )
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    monkeypatch.setattr(source_directory, "PROJECT_ROOT", tmp_path / "application")
+    _init_git_source_dir(tmp_path / "sources")
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        response = upload(
+            client,
+            auth,
+            "default",
+            "definitions.md",
+            "# Orders\n\nOrders are created purchases.",
+        )
+        assert response.status_code == 200, response.text
+        _publish(tmp_path / "sources", 1, build_type="full")
+        assert upload_extraction.post_build_hook() == 1
+        (path,) = _jobs(client)
+        real_doc_gate = discovery_doc_source.run_l1_gate
+        real_corrections_gate = corrections.run_l1_gate
+        _mock_extraction_graph(monkeypatch, path, page_size=20)
+        monkeypatch.setattr(discovery_doc_source, "run_l1_gate", real_doc_gate)
+        monkeypatch.setattr(corrections, "run_l1_gate", real_corrections_gate)
+        monkeypatch.setattr(
+            knowledge_synthesizer, "invoke_llm_json", lambda *args: _document_drafts()
+        )
+        assert upload_extraction.work_once()
+        job = _jobs(client)[path]
+        assert job["status"] == "succeeded", job
+        assert "requires_physical_schema" in job["message"]
+        with sessions()() as db:
+            proposals = db.query(CorrectionProposal).all()
+            assert [p.target for p in proposals] == ["concept:created-orders"]
+            patch = json.loads(proposals[0].structured_patch)
+            assert not patch["concepts"]["created-orders"].get("maps_to")

@@ -283,8 +283,17 @@ def _submit_draft(
     evidence: dict[str, Any],
     existing: Mapping[str, Any],
     concepts: set[str],
+    physical_schema_available: bool = True,
 ) -> DocumentDraft:
     target = f"{kind}:{slug}"
+    if kind == "metric" and not physical_schema_available:
+        return DocumentDraft(
+            kind,
+            target,
+            evidence,
+            "rejected",
+            "requires_physical_schema: 指标需要物理结构",
+        )
     submission: dict[str, Any] = {}
     if evidence.get("plan_id"):
         submission["plan_id"] = evidence["plan_id"]
@@ -493,6 +502,7 @@ class _Reconciliation:
     event_id: str
     source_type: str
     observe_only: bool = False
+    physical_schema_available: bool = True
 
     def definition(self, target: str) -> dict:
         rows = knowledge.execute(
@@ -814,6 +824,7 @@ class _Reconciliation:
                         evidence=evidence,
                         existing=existing,
                         concepts=concepts,
+                        physical_schema_available=self.physical_schema_available,
                     )
         except (ValueError, TypeError) as exc:
             draft = DocumentDraft(
@@ -928,6 +939,7 @@ def _process_batch(
             evidence=candidate.evidence,
             existing=existing,
             concepts=concepts,
+            physical_schema_available=reconciliation.physical_schema_available,
         )
 
 
@@ -1235,6 +1247,7 @@ def run_document_source(
         run_id,
         "markdown_upload" if doc_path is not None else "document_discovery",
         observe_only=observe_only,
+        physical_schema_available=bool(tables),
     )
     with (
         project_context.bind_generation(project_id, project.generation),
@@ -1368,6 +1381,13 @@ def run_document_source(
                 )
             )
             result.drafts.extend(batch_drafts)
+            result.errors.extend(
+                f"{draft.target}: {draft.reason}"
+                for draft in batch_drafts
+                if draft.decision == "rejected"
+                and draft.reason
+                and "requires_physical_schema" in draft.reason
+            )
             if output.get("coverage_complete") is True:
                 scan_page.observe(batch, output["proposals"], batch_drafts, incomplete)
         if observe_only:

@@ -902,9 +902,12 @@ def _process_page(job: Job) -> None:
         if row is None or row.status != "running":
             return
         row.updated_at = datetime.now(UTC)
-        if result.errors:
+        fatal_errors = [
+            error for error in result.errors if "requires_physical_schema" not in error
+        ]
+        if fatal_errors:
             row.status = "failed"
-            row.message = "；".join(result.errors)
+            row.message = "；".join(fatal_errors)
             return
         snapshot = db.get(KnowledgeGeneration, generation)
         if snapshot is None or snapshot.deleting:
@@ -918,6 +921,7 @@ def _process_page(job: Job) -> None:
                     "target": draft.target,
                     "decision": draft.decision,
                     "proposal_id": draft.proposal_id,
+                    "reason": draft.reason,
                 }
             )
         for chunk in result.page:
@@ -935,7 +939,10 @@ def _process_page(job: Job) -> None:
                 )
             )
         row.model_batches = {}
-        row.message = result.message
+        reported_errors = list(
+            dict.fromkeys([*progress.get("errors", []), *result.errors])
+        )
+        row.message = "；".join([result.message, *reported_errors])
         if result.next_cursor is not None:
             row.model_batches = {
                 "progress": {
@@ -944,6 +951,7 @@ def _process_page(job: Job) -> None:
                         "remaining_chars": budget.remaining_chars,
                     },
                     "concepts": sorted(earlier_concepts),
+                    "errors": reported_errors,
                 }
             }
             row.status = "queued"
