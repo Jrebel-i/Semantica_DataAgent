@@ -5528,9 +5528,7 @@ def test_document_discovery_deduplicates_pending_rejection_and_yaml(document_dis
     after_yaml = _run_document_discovery(env, synthesize)
     assert after_yaml["proposals_created"] == 0
     assert after_yaml["duplicates_skipped"] == 2
-    assert all(
-        "model/overrides" in item["reason"] for item in after_yaml["candidates"]
-    )
+    assert all("model/overrides" in item["reason"] for item in after_yaml["candidates"])
 
 
 @pytest.mark.parametrize(
@@ -5606,6 +5604,8 @@ def test_document_discovery_budgets_batches_and_scrubs_chunks(document_discovery
         "doc_characters_sent": {"count": 92, "of": 130},
         "doc_llm_batches": {"count": 2, "of": 2},
         "doc_drafts_discarded": {"count": 0, "of": 0},
+        "reference_skipped": {"count": 0, "of": 0},
+        "references_truncated": {"count": 0, "of": 1},
     }
     assert "文档块 3/4，文档字符 92/130" in run["summary"]
 
@@ -5715,6 +5715,7 @@ def test_document_discovery_redacts_external_model_payload(
         "concepts",
         "tables",
         "evidence_locations",
+        "references",
     }
     assert payload["chunks"][0].startswith("正文 ")
     assert payload["sections"][0].startswith("章节 ")
@@ -7027,3 +7028,61 @@ def test_upload_without_physical_tables_extracts_concept_and_reports_metric(
             assert [p.target for p in proposals] == ["concept:created-orders"]
             patch = json.loads(proposals[0].structured_patch)
             assert not patch["concepts"]["created-orders"].get("maps_to")
+
+
+def test_document_discovery_injects_references(
+    document_discovery, document_model_payloads, monkeypatch
+):
+    from semantica_dataagent import document_migration
+
+    env, rows = document_discovery
+    rows[0]["content"] = "[Refund](refund.md#Refund)"
+    monkeypatch.setattr(
+        document_migration,
+        "_read_document",
+        lambda ref, project_id: {
+            "ref": ref,
+            "category": "metrics",
+            "path": "refund.md",
+            "content": "# Refund\n退款规则",
+            "sections": [
+                {
+                    "ref": "section:refund",
+                    "section_path": ["Refund"],
+                    "line_start": 1,
+                    "line_end": 2,
+                }
+            ],
+        },
+    )
+    assert _run_document_discovery(env, None)["status"] == "completed"
+    assert document_model_payloads[0]["references"] == [
+        {
+            "doc_ref": "document:metrics/refund.md",
+            "section_ref": ["section:refund"],
+            "title": "Refund",
+            "content": "# Refund\n退款规则",
+            "source_chunk_ref": rows[0]["chunk_ref"],
+        }
+    ]
+
+
+def test_document_discovery_reference_switch_off(
+    document_discovery, document_model_payloads, monkeypatch
+):
+    from semantica_dataagent import document_migration
+    from semantica_dataagent.db import Setting, sessions
+
+    env, rows = document_discovery
+    rows[0]["content"] = "[Refund](refund.md)"
+    with sessions().begin() as db:
+        db.merge(Setting(key="doc_source_reference_max_docs", value="0"))
+    monkeypatch.setattr(
+        document_migration,
+        "_read_document",
+        lambda *args: pytest.fail("disabled recall must not read documents"),
+    )
+    run = _run_document_discovery(env, None)
+    assert run["status"] == "completed"
+    assert "references" not in document_model_payloads[0]
+    assert "reference_skipped" not in run["stage_counts"]

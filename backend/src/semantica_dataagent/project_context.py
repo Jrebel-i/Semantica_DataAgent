@@ -649,6 +649,11 @@ RETRIEVAL_MODE_KEY = "knowledge_retrieval_mode"
 STRUCTURED_CATEGORIES_KEY = "structured_categories"
 COVERAGE_THRESHOLD_KEY = "structured_coverage_threshold"
 DEFAULT_COVERAGE_THRESHOLD = 0.8
+REFERENCE_SETTINGS = {
+    "doc_source_reference_max_docs": (8, 50),
+    "doc_source_reference_max_chars": (6000, 24000),
+    "doc_source_reference_depth": (2, 5),
+}
 MIGRATION_MAX_DOCUMENTS_KEY = "migration_max_documents"
 DEFAULT_MIGRATION_MAX_DOCUMENTS = 50
 RETRIEVAL_SETTING_KEYS = frozenset(
@@ -657,6 +662,7 @@ RETRIEVAL_SETTING_KEYS = frozenset(
         STRUCTURED_CATEGORIES_KEY,
         COVERAGE_THRESHOLD_KEY,
         MIGRATION_MAX_DOCUMENTS_KEY,
+        *REFERENCE_SETTINGS,
     }
 )
 
@@ -837,6 +843,19 @@ def parse_migration_max_documents(raw: str | None) -> int:
     return value
 
 
+def parse_reference_setting(key: str, raw: str | None) -> int:
+    default, maximum = REFERENCE_SETTINGS[key]
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except (ValueError, TypeError):
+        raise ValueError(f"{key} must be an integer from 0 to {maximum}") from None
+    if not 0 <= value <= maximum:
+        raise ValueError(f"{key} must be an integer from 0 to {maximum}")
+    return value
+
+
 def validate_retrieval_settings(values: Mapping[str, str | None]) -> None:
     mode = values.get(RETRIEVAL_MODE_KEY)
     if mode and mode not in get_args(RetrievalMode):
@@ -844,6 +863,8 @@ def validate_retrieval_settings(values: Mapping[str, str | None]) -> None:
     parse_structured_categories(values.get(STRUCTURED_CATEGORIES_KEY))
     parse_coverage_threshold(values.get(COVERAGE_THRESHOLD_KEY))
     parse_migration_max_documents(values.get(MIGRATION_MAX_DOCUMENTS_KEY))
+    for key in REFERENCE_SETTINGS:
+        parse_reference_setting(key, values.get(key))
 
 
 PROJECT_SETTING_KEYS = frozenset(
