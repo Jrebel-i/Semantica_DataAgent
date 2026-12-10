@@ -14,6 +14,22 @@ _LINK = re.compile(
 )
 
 
+IMPLICIT_HINTS = ("参见", "详见", "参照", "口径见")
+IMPLICIT_PATTERNS = (re.compile(r"同[^\n。；]*口径"), re.compile(r"按[^\n。；]*执行"))
+
+
+def implicit_request(chunks, static_references, *, enabled=True):
+    if not enabled or static_references:
+        return None
+    if any(
+        any(hint in chunk["content"] for hint in IMPLICIT_HINTS)
+        or any(pattern.search(chunk["content"]) for pattern in IMPLICIT_PATTERNS)
+        for chunk in chunks
+    ):
+        return {"reason": "implicit_agent"}
+    return None
+
+
 @dataclass(frozen=True)
 class Reference:
     ref: str
@@ -67,15 +83,23 @@ def _anchor(doc, hint):
     for section in sections:
         title = " / ".join(section.get("section_path") or [])
         text = normalize(title)
-        if wanted and text and (wanted in text or text in wanted):
+        if hint == section.get("ref") or (
+            wanted and text and (wanted in text or text in wanted)
+        ):
             return section
     return sections[0]
 
 
-def recall(chunks, read, *, max_docs, max_chars, depth):
+def recall(chunks, read, *, max_docs, max_chars, depth, additional_references=()):
     if not max_docs or not depth:
         return [], 0, False
     seeds = [ref for chunk in chunks for ref in references_in_chunk(chunk)]
+    seeds.extend(
+        Reference(
+            item["doc_ref"], item.get("section_ref") or "", chunks[0]["chunk_ref"]
+        )
+        for item in additional_references
+    )
     hints = {}
     for item in seeds:
         hints.setdefault(item.ref, []).append(item)
