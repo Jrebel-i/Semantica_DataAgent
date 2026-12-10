@@ -130,6 +130,7 @@ def test_writes_ontology_nodes_and_validated_edges_with_provenance():
             "name": "订单",
             "description": "零售订单",
             "synonyms": ["交易"],
+            "mapping_refs": [FIELD, FIELD, TABLE, MISSING],
             "source": "ossie",
             "class": 3,
             "origin": "dtb",
