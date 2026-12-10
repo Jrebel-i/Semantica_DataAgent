@@ -60,6 +60,7 @@ DEFAULT_EVAL_ALLOWED_TOOLS: frozenset[str] = frozenset(
         "search_knowledge",
         "lookup_dim_values",
         "list_categories",
+        "list_documents",
         "read_category_index",
         "read_document",
         "read_concept",

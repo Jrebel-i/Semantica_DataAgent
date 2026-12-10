@@ -17,6 +17,7 @@ TOOL_PROJECT_TYPES: dict[str, tuple[str, ...]] = {
     "search_knowledge": (WAREHOUSE, DOCUMENT),
     "lookup_dim_values": (WAREHOUSE,),
     "list_categories": (WAREHOUSE, DOCUMENT),
+    "list_documents": (WAREHOUSE, DOCUMENT),
     "read_category_index": (WAREHOUSE, DOCUMENT),
     "read_document": (WAREHOUSE, DOCUMENT),
     "read_concept": (WAREHOUSE,),

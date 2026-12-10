@@ -137,6 +137,40 @@ class DocumentNotFound(ValueError):
     """The requested document does not exist in the readable generation."""
 
 
+def list_documents(category: str | None = None, project_id=None) -> list[dict]:
+    """List visible documents in the current readable generation without content."""
+    values = (
+        knowledge.settings()
+        if project_id in (None, project_context.DEFAULT_PROJECT_ID)
+        else knowledge.settings(project_id)
+    )
+    project = project_context.from_values(values)
+    decision = migration_category_state.read_policy(project, category=None)
+    if decision.generation is None:
+        raise migration_category_state.NoReadableGeneration()
+    if project.generation != decision.generation:
+        values = project_context.with_generation(values, decision.generation)
+    rows = knowledge.execute(
+        knowledge.read_graph(values),
+        """MATCH (d:SDAEntity:SDADocument {generation:$generation})
+        RETURN d { .ref, .path, .category, .generated } AS doc
+        ORDER BY d.category, d.path, d.ref""",
+        {"generation": decision.generation},
+    )
+    return [
+        {
+            "ref": doc["ref"],
+            "path": doc["path"],
+            "category": doc["category"],
+            "generated": bool(doc.get("generated")),
+        }
+        for row in rows
+        if (doc := row["doc"])
+        and (category is None or doc.get("category") == category)
+        and decision.document_visible(doc)
+    ]
+
+
 def read_document(
     doc_id: str,
     section: str | None = None,

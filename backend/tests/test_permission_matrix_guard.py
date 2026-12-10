@@ -470,6 +470,7 @@ def _assert_mcp_role_matrix(client, tokens_by_role, project_id, monkeypatch):
         "search_knowledge": {"query": "orders", "scope": "tables"},
         "lookup_dim_values": {"table": "demo.orders", "keyword": "test"},
         "list_categories": {},
+        "list_documents": {},
         "read_category_index": {"category": "metrics"},
         "read_document": {"doc_id": "document:metrics/orders.md"},
         "read_concept": {"ref": "concept:orders"},
