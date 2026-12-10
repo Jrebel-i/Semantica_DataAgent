@@ -656,6 +656,7 @@ REFERENCE_SETTINGS = {
     "doc_source_reference_max_chars": (6000, 24000),
     "doc_source_reference_depth": (2, 5),
 }
+AGENT_SETTINGS = {"doc_source_agent_wallclock_seconds": (600, 60, 3600), "doc_source_agent_max_rounds": (20, 1, 100)}
 MIGRATION_MAX_DOCUMENTS_KEY = "migration_max_documents"
 DEFAULT_MIGRATION_MAX_DOCUMENTS = 50
 MODE_POLICY_KEY = "knowledge_mode_policy"
@@ -671,6 +672,7 @@ RETRIEVAL_SETTING_KEYS = frozenset(
         COVERAGE_THRESHOLD_KEY,
         MIGRATION_MAX_DOCUMENTS_KEY,
         *REFERENCE_SETTINGS,
+        *AGENT_SETTINGS,
     }
 )
 
@@ -871,6 +873,19 @@ def parse_reference_setting(key: str, raw: str | None) -> int:
     return value
 
 
+def parse_agent_setting(key: str, raw: str | None) -> int:
+    default, minimum, maximum = AGENT_SETTINGS[key]
+    if raw is None:
+        return default
+    try:
+        value = int(raw)
+    except (ValueError, TypeError):
+        raise ValueError(f"{key} must be an integer from {minimum} to {maximum}") from None
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{key} must be an integer from {minimum} to {maximum}")
+    return value
+
+
 def validate_retrieval_settings(values: Mapping[str, str | None]) -> None:
     if MODE_POLICY_KEY in values:
         parse_mode_policy(values[MODE_POLICY_KEY])
@@ -882,6 +897,8 @@ def validate_retrieval_settings(values: Mapping[str, str | None]) -> None:
     parse_migration_max_documents(values.get(MIGRATION_MAX_DOCUMENTS_KEY))
     for key in REFERENCE_SETTINGS:
         parse_reference_setting(key, values.get(key))
+    for key in AGENT_SETTINGS:
+        parse_agent_setting(key, values.get(key))
 
 
 PROJECT_SETTING_KEYS = frozenset(

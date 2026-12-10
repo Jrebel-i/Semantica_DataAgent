@@ -21,6 +21,10 @@ from . import (
     discovery_plans,
     document_migration,
     document_reference_recall,
+    document_reference_agent,
+    document_api,
+    concept_api,
+    table_api,
     knowledge,
     knowledge_synthesizer,
     project_context,
@@ -1296,6 +1300,31 @@ def run_document_source(
                     max_chars=reference_config["doc_source_reference_max_chars"],
                     depth=reference_config["doc_source_reference_depth"],
                 )
+                static_refs = [ref for chunk in batch for ref in document_reference_recall.references_in_chunk(chunk)]
+                request = document_reference_recall.implicit_request(batch, static_refs)
+                if request:
+                    subject = project_context.mcp_retrieval_subject()
+                    tools = {
+                        "list_documents": lambda category=None: document_api.list_documents(category, project_id=project_id),
+                        "search_knowledge": lambda query: table_api.search_knowledge_with_meta(query, "docs", project_id=project_id, subject=subject).hits,
+                        "read_document": lambda ref, section_ref=None: document_api.read_document(ref, project_id=project_id, section_ref=section_ref, subject=subject, include_coexistence=False, persist_policy=False),
+                        "read_concept": lambda ref: concept_api.get_concept_detail(project, ref, subject=subject).model_dump(mode="json"),
+                    }
+                    try:
+                        agent_refs = document_reference_agent.run(
+                            batch, provider, tools,
+                            max_rounds=project_context.parse_agent_setting("doc_source_agent_max_rounds", project.values.get("doc_source_agent_max_rounds")),
+                            wallclock_seconds=project_context.parse_agent_setting("doc_source_agent_wallclock_seconds", project.values.get("doc_source_agent_wallclock_seconds")),
+                        )
+                        references, skipped, truncated = document_reference_recall.recall(
+                            batch, lambda ref: document_migration._read_document(ref, project_id),
+                            max_docs=reference_config["doc_source_reference_max_docs"],
+                            max_chars=reference_config["doc_source_reference_max_chars"],
+                            depth=reference_config["doc_source_reference_depth"],
+                            additional_references=agent_refs,
+                        )
+                    except Exception:
+                        result.errors.append("隐式引用检索失败")
                 payload["references"] = references
                 reference_skipped += skipped
                 references_truncated |= truncated
