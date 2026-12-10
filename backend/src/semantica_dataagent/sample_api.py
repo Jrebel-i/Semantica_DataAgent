@@ -475,7 +475,7 @@ def _runtime(user: Requester, project_id: str | None = None):
     with sessions()() as db:
         secret = db.get(PersonalDtbToken, user.id)
     if secret is None:
-        raise ToolInvalidInput("请先在个人设置中保存 DTB / AI Gov Dev Key")
+        raise ToolInvalidInput("请先在个人设置中保存 AI Gov Dev Key")
     return plugin, config, decrypt(secret.encrypted_token)
 
 
@@ -521,7 +521,7 @@ async def _run_sql(
             )
     except ExecutorAuthenticationError as exc:
         raise ToolInvalidInput(
-            "DTB / AI Gov 认证或授权失败，请在个人设置中检查 Dev Key 及托管 SK"
+            "AI Gov 认证或授权失败，请在个人设置中检查 Dev Key 及托管 SK"
         ) from exc
     except TimeoutError:
         raise _sample_failure(
@@ -570,7 +570,7 @@ async def sample_table_data(
     The server selects only the requested columns (all fields by default, at
     most 30), asks the DTB partition metadata for the latest partition of
     partitioned tables (falling back to knowledge metadata), and applies a row
-    limit of at most 20. It uses the caller's saved DTB token and the configured
+    limit of at most 20. It uses the caller's saved AI Gov Dev Key and the configured
     DTB executor. No confirmation is required, but every attempt that reaches
     execution is audited as a sample.
     """

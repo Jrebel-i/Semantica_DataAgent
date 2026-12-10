@@ -1488,11 +1488,11 @@ const messages = {
       "当前为文档型项目，不支持查询历史挖掘与数据探活。仅数仓型项目支持冷启动知识发现。",
     discoveryArchivedReadonly:
       "当前为归档项目，已暂停配置修改与知识发现运行触发；仅可查看历史配置与运行记录。",
-    discoveryDtbReady: "个人 DTB 令牌已就绪",
-    discoveryDtbMissingTitle: "尚未配置个人 DTB 令牌",
+    discoveryDtbReady: "个人 AI Gov Dev Key 已就绪",
+    discoveryDtbMissingTitle: "尚未配置个人 AI Gov Dev Key",
     discoveryDtbMissingDesc:
-      "启用外键探活或检查已保存的查询历史源时，需要配置个人 DTB 令牌。历史挖掘和历史工单提案使用服务账号。",
-    discoveryGoPersonalSettings: "前往个人设置配置 DTB 令牌",
+      "启用外键探活或检查已保存的查询历史源时，需要配置个人 AI Gov Dev Key。历史挖掘和历史工单提案使用服务账号。",
+    discoveryGoPersonalSettings: "前往个人设置配置 AI Gov Dev Key",
     discoveryConfigTitle: "查询历史源与数据探活配置",
     discoveryPresetLabel: "查询历史预设模板",
     discoveryPresetDoris: "Doris 审计日志",
@@ -1535,13 +1535,13 @@ const messages = {
     discoveryScopeMineHistory:
       "查询历史挖掘与大模型归纳（指标口径 / 过滤约束 / 表与文档说明）",
     discoveryScopeProbeRelationships:
-      "启用外键关系数据探活（可选增强，使用您的个人 DTB 令牌执行分区裁剪只读核验）",
+      "启用外键关系数据探活（可选增强，使用您的个人 AI Gov Dev Key 执行分区裁剪只读核验）",
     discoveryScopeSeedEvalDrafts:
       "同步生成历史工单案例提案（默认关闭，进入纠错审批后入库辅助检索）",
     discoveryBudgetOverridesTitle: "本次运行局部预算覆盖（留空沿用项目配置）",
     discoveryOverridePrefix: "本次覆盖：",
     discoveryTriggerButton: "触发知识发现运行",
-    discoveryTriggerDisabledNoToken: "启用外键探活需先配置个人 DTB 令牌",
+    discoveryTriggerDisabledNoToken: "启用外键探活需先配置个人 AI Gov Dev Key",
     discoveryTriggerNeedScope: "请至少勾选一项知识发现步骤",
     discoveryRunsTitle: "知识发现运行记录",
     discoveryEmptyRuns: "暂无知识发现运行记录",
@@ -3256,11 +3256,12 @@ const messages = {
       "Document projects do not support query-history mining or data probing. Cold-start discovery is available for warehouse projects only.",
     discoveryArchivedReadonly:
       "This project is archived. Editing config and triggering new discovery runs are suspended; historical config and runs remain viewable.",
-    discoveryDtbReady: "Personal DTB token ready",
-    discoveryDtbMissingTitle: "Personal DTB token not configured",
+    discoveryDtbReady: "Personal AI Gov Dev Key ready",
+    discoveryDtbMissingTitle: "Personal AI Gov Dev Key not configured",
     discoveryDtbMissingDesc:
-      "A personal DTB token is required to probe foreign keys or check the saved query history source. History mining and historical ticket proposals use the service account.",
-    discoveryGoPersonalSettings: "Go to Personal Settings",
+      "A personal AI Gov Dev Key is required to probe foreign keys or check the saved query history source. History mining and historical ticket proposals use the service account.",
+    discoveryGoPersonalSettings:
+      "Go to Personal Settings to configure AI Gov Dev Key",
     discoveryConfigTitle: "Query History & Data Probing Config",
     discoveryPresetLabel: "Query history preset",
     discoveryPresetDoris: "Doris Audit Log",
@@ -3304,7 +3305,7 @@ const messages = {
     discoveryScopeMineHistory:
       "Mine query history & LLM synthesis (metrics, filter rules, tables & docs)",
     discoveryScopeProbeRelationships:
-      "Enable FK data probing (optional enhancement using your personal DTB token for partition-pruned read-only verification)",
+      "Enable FK data probing (optional enhancement using your personal AI Gov Dev Key for partition-pruned read-only verification)",
     discoveryScopeSeedEvalDrafts:
       "Seed historical ticket proposals for review (off by default)",
     discoveryBudgetOverridesTitle:
@@ -3312,7 +3313,7 @@ const messages = {
     discoveryOverridePrefix: "Override: ",
     discoveryTriggerButton: "Run discovery now",
     discoveryTriggerDisabledNoToken:
-      "Configure your personal DTB token to enable foreign-key probing",
+      "Configure your personal AI Gov Dev Key to enable foreign-key probing",
     discoveryTriggerNeedScope: "Select at least one discovery step",
     discoveryRunsTitle: "Discovery runs",
     discoveryEmptyRuns: "No discovery runs yet",

@@ -510,8 +510,8 @@ _READABILITY_FAILURES = {
     "timeout": ("timeout", "DTB 查询审计表可读性检查超时"),
 }
 _READABILITY_HTTP_DETAILS = {
-    400: "请在个人设置中配置有效的 DTB / AI Gov Dev Key",
-    401: "DTB / AI Gov Dev Key 失效，请在个人设置中更新",
+    400: "请在个人设置中配置有效的 AI Gov Dev Key",
+    401: "AI Gov Dev Key 失效，请在个人设置中更新",
     422: "发现查询配置无效，请重新保存发现配置",
     503: "当前项目的查询执行器不可用，请检查执行器配置",
 }

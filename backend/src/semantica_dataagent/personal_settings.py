@@ -38,6 +38,7 @@ class DtbTokenStatus(BaseModel):
     masked_preview: str | None = None
 
 
+# 路径 /api/v1/me/dtb-token 命名历史遗留，实际语义是「个人 AI Gov Dev Key」（配合 Gov 网关 X-Agent-Key）。
 @router.get("/api/v1/me/dtb-token", response_model=DtbTokenStatus)
 def token_status(user: Annotated[Requester, Depends(current_requester)]):
     with sessions()() as db:
@@ -50,6 +51,7 @@ def token_status(user: Annotated[Requester, Depends(current_requester)]):
         )
 
 
+# 路径 /api/v1/me/dtb-token 命名历史遗留，实际语义是「个人 AI Gov Dev Key」（配合 Gov 网关 X-Agent-Key）。
 @router.put("/api/v1/me/dtb-token", response_model=DtbTokenStatus)
 def save_token(
     body: DtbTokenInput, user: Annotated[Requester, Depends(current_requester)]

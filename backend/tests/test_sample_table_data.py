@@ -1,4 +1,4 @@
-"""MCP sampling through system-generated SQL and the caller's DTB token."""
+"""MCP sampling through system-generated SQL and the caller's AI Gov Dev Key."""
 
 import asyncio
 import json
@@ -443,7 +443,7 @@ def test_sample_without_dtb_token_is_invalid_input(client, table_metadata):
         result = call(client, "sample_table_data", {"table": "shop.orders"})
         assert result.isError
         assert result.structuredContent["code"] == "invalid_input"
-        assert "Dev Key" in result.structuredContent["message"]
+        assert "AI Gov Dev Key" in result.structuredContent["message"]
         assert not fake.calls
         c, headers, _ = client
         audit = c.get("/api/v1/query-audit", headers=headers).json()
@@ -506,7 +506,7 @@ def test_sample_without_token_or_partition_reports_missing_token(client, fact_me
         result = call(client, "sample_table_data", {"table": "dm.sales_fact"})
         assert result.isError
         assert result.structuredContent["code"] == "invalid_input"
-        assert "Dev Key" in result.structuredContent["message"]
+        assert "AI Gov Dev Key" in result.structuredContent["message"]
         assert not fake.calls
     finally:
         fake.close()

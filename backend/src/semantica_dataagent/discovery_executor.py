@@ -89,9 +89,9 @@ class DiscoverySqlValidationError(DiscoveryExecutionError):
 
 
 class DiscoveryTokenMissingError(DiscoveryExecutionError):
-    """Raised when the triggering caller has not configured a personal DTB / AI Gov Dev Key."""
+    """Raised when the triggering caller has not configured a personal AI Gov Dev Key."""
 
-    def __init__(self, detail: str = "请先在个人设置中保存 DTB / AI Gov Dev Key"):
+    def __init__(self, detail: str = "请先在个人设置中保存 AI Gov Dev Key"):
         super().__init__(detail, status_code=400, category="missing_token")
 
 
@@ -107,7 +107,7 @@ class DiscoveryHistoryKeyMissingError(DiscoveryExecutionError):
 class DiscoveryAuthenticationError(DiscoveryExecutionError):
     """Raised when the gateway rejects the credential (401)."""
 
-    def __init__(self, detail: str = "DTB / AI Gov Dev Key 失效，请在个人设置中更新"):
+    def __init__(self, detail: str = "AI Gov Dev Key 失效，请在个人设置中更新"):
         super().__init__(detail, status_code=401, category="authentication")
 
 
@@ -628,7 +628,10 @@ def _build_query_history_sample_sql(
 
 
 def require_personal_dtb_token(owner_id: str) -> str:
-    """Decrypt and return the caller's personal DTB token, or raise 400 if absent."""
+    """Decrypt and return the caller's personal AI Gov Dev Key, or raise 400 if absent.
+
+    命名历史遗留，实际语义是「个人 AI Gov Dev Key」（配合 Gov 网关 X-Agent-Key）。
+    """
     with sessions()() as db:
         secret = db.get(PersonalDtbToken, owner_id)
     if secret is None or not secret.encrypted_token:
@@ -637,7 +640,7 @@ def require_personal_dtb_token(owner_id: str) -> str:
         token = decrypt(secret.encrypted_token)
     except Exception:  # noqa: BLE001 - never expose crypto internals
         raise DiscoveryTokenMissingError(
-            "个人 DTB / AI Gov Dev Key 无法解密，请重新保存"
+            "个人 AI Gov Dev Key 无法解密，请重新保存"
         ) from None
     if not token:
         raise DiscoveryTokenMissingError()
@@ -670,7 +673,7 @@ def resolve_executor_plugin(
 def resolve_discovery_dtb_runtime(
     owner_id: str, project_id: str | None = None
 ) -> tuple[Any, dict[str, Any], str]:
-    """Validate personal DTB token (400) and configured executor plugin (503)."""
+    """Validate personal AI Gov Dev Key (400) and configured executor plugin (503)."""
     token = require_personal_dtb_token(owner_id)
     plugin, config = resolve_executor_plugin(project_id=project_id)
     return plugin, config, token
@@ -737,7 +740,7 @@ async def execute_readonly_dtb_query(
 ) -> DiscoveryQueryResult:
     """Execute one controlled read-only SELECT with QueryAudit.
 
-    Without an explicit runtime, use the caller's personal DTB token.
+    Without an explicit runtime, use the caller's personal AI Gov Dev Key.
     Raw external platform errors, credentials, cookies, and stack traces are never propagated.
     """
     ensure_readonly_select_sql(sql, dialect="doris", require_limit=require_limit)

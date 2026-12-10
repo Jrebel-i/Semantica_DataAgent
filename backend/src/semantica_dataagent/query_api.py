@@ -1019,7 +1019,7 @@ async def _execute(
         )
         secret = db.get(PersonalDtbToken, user.id)
         if secret is None:
-            raise HTTPException(400, "请先在个人设置中保存 DTB / AI Gov Dev Key")
+            raise HTTPException(400, "请先在个人设置中保存 AI Gov Dev Key")
         token = decrypt(secret.encrypted_token)
         sql = row.sql
         is_conversation_query = row.conversation_id is not None
@@ -1122,7 +1122,7 @@ async def _execute(
         raise _annotate_query_failure(
             HTTPException(
                 401,
-                str(exc) or "DTB / AI Gov Dev Key 失效，请在个人设置中更新",
+                str(exc) or "AI Gov Dev Key 失效，请在个人设置中更新",
             ),
             stage,
             category,
@@ -1893,7 +1893,7 @@ async def download(
                 )
             secret = db.get(PersonalDtbToken, user.id)
             if secret is None:
-                raise HTTPException(400, "请先在个人设置中保存 DTB / AI Gov Dev Key")
+                raise HTTPException(400, "请先在个人设置中保存 AI Gov Dev Key")
             key, token = row.query_key, decrypt(secret.encrypted_token)
     if denial is not None:
         _audit_download(

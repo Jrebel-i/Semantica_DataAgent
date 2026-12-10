@@ -616,7 +616,7 @@ test.each([
   },
 );
 
-test("missing personal DTB token allows history runs and blocks only optional FK probing", async () => {
+test("missing personal AI Gov Dev Key allows history runs and blocks only optional FK probing", async () => {
   const fetchMock = vi.fn(async (input: string, init?: RequestInit) => {
     if (input === "/api/v1/projects") return Response.json(projects);
     if (input === "/api/v1/providers") return Response.json([]);
@@ -645,9 +645,9 @@ test("missing personal DTB token allows history runs and blocks only optional FK
     />,
   );
 
-  expect(await screen.findByText("尚未配置个人 DTB 令牌")).toBeTruthy();
+  expect(await screen.findByText("尚未配置个人 AI Gov Dev Key")).toBeTruthy();
   const settingsLink = screen.getByRole("link", {
-    name: "前往个人设置配置 DTB 令牌",
+    name: "前往个人设置配置 AI Gov Dev Key",
   });
   expect(settingsLink.getAttribute("href")).toBe("/personal-settings");
   fireEvent.click(settingsLink);
@@ -660,7 +660,9 @@ test("missing personal DTB token allows history runs and blocks only optional FK
   const fk = screen.getByRole("checkbox", { name: /启用外键关系数据探活/ });
   fireEvent.click(fk);
   expect(triggerBtn.disabled).toBe(true);
-  expect(screen.getByText("启用外键探活需先配置个人 DTB 令牌")).toBeTruthy();
+  expect(
+    screen.getByText("启用外键探活需先配置个人 AI Gov Dev Key"),
+  ).toBeTruthy();
   fireEvent.click(fk);
   expect(triggerBtn.disabled).toBe(false);
   fireEvent.click(triggerBtn);
@@ -857,7 +859,7 @@ test("switching from Self-Evolution tab to Cold-Start Discovery tab loads discov
   expect(
     await screen.findByRole("button", { name: "保存发现配置" }),
   ).toBeTruthy();
-  expect(screen.getByText("个人 DTB 令牌已就绪")).toBeTruthy();
+  expect(screen.getByText("个人 AI Gov Dev Key 已就绪")).toBeTruthy();
   expect(screen.getByText("查询记录")).toBeTruthy();
 });
 
@@ -895,7 +897,7 @@ test("DTB audit filters round trip and checking the saved source reports denial"
   );
 
   render(<DiscoveryPage token="token" messages={getMessages("zh")} />);
-  await screen.findByText("个人 DTB 令牌已就绪");
+  await screen.findByText("个人 AI Gov Dev Key 已就绪");
   const preset = screen.getByLabelText("查询历史预设模板");
   expect(screen.queryByRole("option", { name: "DTB 查询审计表" })).toBeTruthy();
   fireEvent.change(preset, { target: { value: "dtb_execute_query_audit" } });
