@@ -1,3 +1,4 @@
+import { ModelLists } from "./ModelLists";
 import { DocumentTaskSnapshot } from "./DocumentTaskSnapshot";
 import { UploadDialog } from "../source/UploadDialog";
 import { EffectivePage } from "./EffectivePage";
@@ -1596,25 +1597,44 @@ export function ZonePage({
           )}
 
           {zone === "model" &&
-            (section === "metrics" ||
-              section === "overrides" ||
-              section === "knowledge") && (
-              <>
-                {conceptRef ? (
-                  <ModelObjectDetail
-                    key={JSON.stringify([conceptRef, initialFrom])}
-                    from={initialFrom}
-                    token={token}
-                    project={project}
-                    modelRef={conceptRef}
-                    messages={t}
-                    onKnowledgeRef={setKnowledgeRef}
-                  />
-                ) : (
-                  <Alert type="info" title={t.modelSectionNotWired} />
-                )}
-              </>
-            )}
+            (section === "metrics" || section === "overrides") &&
+            (conceptRef ? (
+              <ModelObjectDetail
+                key={JSON.stringify([conceptRef, initialFrom])}
+                from={initialFrom}
+                token={token}
+                project={project}
+                modelRef={conceptRef}
+                messages={t}
+                onKnowledgeRef={setKnowledgeRef}
+              />
+            ) : (
+              <ModelLists
+                key={`${project}:${section}`}
+                section={section}
+                token={token}
+                project={project}
+                messages={t}
+              />
+            ))}
+
+          {zone === "model" && section === "knowledge" && (
+            <>
+              {conceptRef ? (
+                <ModelObjectDetail
+                  key={JSON.stringify([conceptRef, initialFrom])}
+                  from={initialFrom}
+                  token={token}
+                  project={project}
+                  modelRef={conceptRef}
+                  messages={t}
+                  onKnowledgeRef={setKnowledgeRef}
+                />
+              ) : (
+                <Alert type="info" title={t.modelSectionNotWired} />
+              )}
+            </>
+          )}
 
           {zone === "datasource" && loaded && (
             <>

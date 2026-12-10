@@ -529,3 +529,135 @@ def metric_detail(
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+class MetricSummary(BaseModel):
+    ref: str
+    name: str
+    concept_ref: str | None = None
+    dialect: str
+    expression: str
+    mapping_state: Literal["mapped", "unmapped", "dangling"]
+
+
+class MetricList(BaseModel):
+    items: list[MetricSummary]
+    total: int
+
+
+class OverrideSummary(BaseModel):
+    section: str
+    target: str
+    source: str
+    status: str
+
+
+class OverrideList(BaseModel):
+    items: list[OverrideSummary]
+    total: int
+
+
+@router.get("/api/v1/metrics", response_model=MetricList)
+def list_metrics(
+    _: Annotated[str, Depends(current_user)],
+    scope: Annotated[ProjectContext, Depends(_warehouse_scope)],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+    cursor: Annotated[int | None, Query(ge=1)] = None,
+) -> MetricList:
+    page = cursor if cursor is not None else page
+    store = knowledge.read_graph(scope.values)
+    params = {"generation": scope.generation}
+    counts = knowledge.execute(
+        store,
+        "MATCH (m:SDAMetricDefinition {generation: $generation}) RETURN count(m) AS total",
+        params,
+    )
+    total = counts[0]["total"] if counts else 0
+    rows = (
+        knowledge.execute(
+            store,
+            """
+MATCH (m:SDAMetricDefinition {generation: $generation})
+WITH m ORDER BY m.name, m.ref SKIP $offset LIMIT $limit
+OPTIONAL MATCH (c:SDAConcept {generation: $generation})-[:HAS_METRIC]->(m)
+OPTIONAL MATCH (c)-[:MAPS_TO]->(target {generation: $generation})
+WHERE target:SDAField OR target:SDATable
+RETURN m.ref AS ref, coalesce(m.name, m.ref) AS name, m.concept_ref AS concept_ref,
+       m.dialect AS dialect, m.expression AS expression, c.mapping_refs AS mapping_refs,
+       collect(DISTINCT target.ref) AS target_refs, count(DISTINCT target) AS maps_to_count
+ORDER BY name, ref
+""",
+            {**params, "offset": (page - 1) * page_size, "limit": page_size},
+        )
+        if (page - 1) * page_size < total
+        else []
+    )
+    return MetricList(
+        items=[
+            MetricSummary.model_validate(
+                {
+                    **row,
+                    "mapping_state": _mapping_state(
+                        row.get("mapping_refs"),
+                        row.get("target_refs"),
+                        row.get("maps_to_count", 0),
+                    )[0],
+                }
+            )
+            for row in rows
+        ],
+        total=total,
+    )
+
+
+@router.get("/api/v1/overrides", response_model=OverrideList)
+def list_overrides(
+    _: Annotated[str, Depends(current_user)],
+    scope: Annotated[ProjectContext, Depends(_warehouse_scope)],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=200)] = 50,
+    cursor: Annotated[int | None, Query(ge=1)] = None,
+) -> OverrideList:
+    from . import semantic_overrides
+
+    page = cursor if cursor is not None else page
+    root = semantic_overrides._resolve_project_source_dir(scope.project_id)
+    from .db import Build
+
+    with sessions()() as db:
+        build = (
+            db.query(Build)
+            .filter_by(
+                project_id=scope.project_id,
+                generation=scope.generation,
+                status="succeeded",
+            )
+            .order_by(Build.id.desc())
+            .first()
+        )
+        commit = build.source_commit if build else None
+        stale = (
+            {
+                (item["kind"], item["key"])
+                for item in json.loads(build.stale_overrides or "[]")
+            }
+            if build
+            else set()
+        )
+    document = (
+        semantic_overrides.read_model_overrides_at(root, commit)
+        if root and commit
+        else {}
+    )
+    rows = [
+        OverrideSummary(
+            section=section,
+            target=key,
+            source=str(semantic_overrides.override_entry_path(section, key)),
+            status="applied",
+        )
+        for section, kind in (("concepts", "concept"), ("metrics", "metric"))
+        for key in sorted(document.get(section, {}))
+        if (kind, key) not in stale
+    ]
+    offset = (page - 1) * page_size
+    return OverrideList(items=rows[offset : offset + page_size], total=len(rows))
