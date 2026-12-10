@@ -7,7 +7,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 
 from . import coverage, project_context, source_freeze
 from .db import (
@@ -206,7 +206,19 @@ def admission_detail(
         obligations[obligation.category].append(obligation)
     snapshot_rulings = defaultdict(list)
     for ruling in db.scalars(
-        select(MigrationAdjudication).filter_by(**scope, scope="snapshot")
+        select(MigrationAdjudication).where(
+            MigrationAdjudication.project_id == snapshot.project_id,
+            or_(
+                and_(
+                    MigrationAdjudication.snapshot_id == snapshot.snapshot_id,
+                    MigrationAdjudication.scope == "snapshot",
+                ),
+                and_(
+                    MigrationAdjudication.scope == "project",
+                    MigrationAdjudication.kind == "empty_category",
+                ),
+            ),
+        )
     ):
         if snapshot_adjudication_effective(ruling, snapshot):
             snapshot_rulings[ruling.category].append(ruling)

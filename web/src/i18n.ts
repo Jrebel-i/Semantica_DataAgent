@@ -267,6 +267,7 @@ const messages = {
     migrationTitle: "迁移与冻结",
     migrationHint: "查看覆盖率、冻结和迁移状态，处理待处置陈述。",
     migrationSnapshot: "迁移快照",
+    migrationDocumentSnapshots: "文档迁移快照",
     migrationTargetGeneration: "目标代",
     migrationNoSnapshot: "当前知识代还没有迁移快照。",
     migrationRescanRequired: "此快照需要从第 0 页重新扫描。",
@@ -2073,6 +2074,7 @@ const messages = {
     migrationHint:
       "Check coverage, freezes and migration status, and resolve outstanding statements.",
     migrationSnapshot: "Migration snapshot",
+    migrationDocumentSnapshots: "Document migration snapshot",
     migrationTargetGeneration: "Target generation",
     migrationNoSnapshot:
       "The current generation has no migration snapshot yet.",

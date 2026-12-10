@@ -75,7 +75,6 @@ def inherit_obligations(db, snapshot, units):
         )
         .where(
             MigrationObligation.project_id == project_id,
-            MigrationManifest.source_type.is_(None),
         )
         .order_by(MigrationManifest.snapshot_at_ns, MigrationObligation.snapshot_id)
     )
