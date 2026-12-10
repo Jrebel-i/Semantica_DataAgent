@@ -3504,6 +3504,20 @@ SOURCE_WEIGHTS = {
 }
 MAPPING_EXPANSION_LIMIT = 200
 SearchScope = Literal["tables", "fields", "docs", "tasks", "concepts", "metrics", "all"]
+ALL_SEARCH_SCOPES = tuple(name for name in get_args(SearchScope) if name != "all")
+_MODE_ALLOWED_SCOPES = {
+    "rag": frozenset({"docs", "tables", "fields", "tasks"}),
+    "hybrid": frozenset(ALL_SEARCH_SCOPES),
+    "structured": frozenset({"tables", "fields", "tasks", "concepts", "metrics"}),
+}
+
+
+def allowed_scopes(mode: project_context.RetrievalMode) -> frozenset[str]:
+    """Scopes a retrieval mode permits for explicit requests and ``all``."""
+    try:
+        return _MODE_ALLOWED_SCOPES[mode]
+    except KeyError:
+        raise ValueError(f"Invalid retrieval mode: {mode}") from None
 
 
 def fuse(sources, limit, weights=None):
@@ -3858,10 +3872,12 @@ def _search_with_policy(
         values = project_context.with_generation(values, decision.generation)
         project = project_context.from_values(values)
     effective_mode = decision.mode
-    if effective_mode == "docs":
-        scope = "docs"
-    elif effective_mode == "structured" and scope == "docs":
-        raise project_context.RetrievalForbidden("Document search is disabled")
+    allowed = allowed_scopes(effective_mode)
+    if scope != "all" and scope not in allowed:
+        raise project_context.RetrievalForbidden(
+            f"scope '{scope}' is not available in '{effective_mode}' mode; "
+            f"allowed scopes: {', '.join(sorted(allowed))}"
+        )
     if category is not None and scope not in ("docs", "all"):
         raise ValueError("category requires docs or all scope")
     hidden = sorted(decision.hidden_categories)
@@ -3869,15 +3885,19 @@ def _search_with_policy(
         category = None
     from .semantic_overrides import OVERRIDE_METRICS_SOURCE_KEY
 
-    excluded_source = None if effective_mode == "docs" else OVERRIDE_METRICS_SOURCE_KEY
+    # Metric override sources duplicate metrics only while metrics are in the
+    # search surface; RAG keeps them visible as ordinary documents.
+    excluded_source = None if effective_mode == "rag" else OVERRIDE_METRICS_SOURCE_KEY
     vector = np.array(embed(values, [query])[0], dtype=np.float32)
     generation = project.generation
     candidate_limit = top_k * 3
     graph_limit = max(50, top_k)
-    scopes = {
-        "all": ["tables", "fields", "tasks", "docs", "concepts", "metrics"],
-        "fields": ["fields", "concepts"],
-    }.get(scope, [scope])
+    if scope == "all":
+        scopes = [name for name in ALL_SEARCH_SCOPES if name in allowed]
+    elif scope == "fields":
+        scopes = ["fields", "concepts"]
+    else:
+        scopes = [scope]
     # Fields, documents and Concepts can all seed graph recall of a table.
     search_scopes = (
         ["tables", "fields", "docs", "concepts"] if scope == "tables" else scopes
