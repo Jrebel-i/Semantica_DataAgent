@@ -1,4 +1,4 @@
-import { Alert, Button, Empty, Skeleton } from "antd";
+import { Alert, Button, Skeleton } from "antd";
 import type { Messages } from "../i18n";
 
 export type ListStateKind =
@@ -66,13 +66,13 @@ export function ListState({
     return <Alert type="warning" title={messages.listNoPermission} />;
   }
   return (
-    <Empty
-      image={Empty.PRESENTED_IMAGE_SIMPLE}
-      description={emptyLabel ?? messages.listEmpty}
-    >
+    <div className="empty-state" role="status">
+      <span>{emptyLabel ?? messages.listEmpty}</span>
       {onClearSearch ? (
-        <Button onClick={onClearSearch}>{messages.clearSearch}</Button>
+        <Button size="small" onClick={onClearSearch}>
+          {messages.clearSearch}
+        </Button>
       ) : undefined}
-    </Empty>
+    </div>
   );
 }
