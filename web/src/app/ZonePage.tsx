@@ -286,6 +286,13 @@ export function ZonePage({
   >(null);
   const [migrationError, setMigrationError] = useState("");
   const [migrationSkipped, setMigrationSkipped] = useState<string[]>([]);
+  const [migrationTaskId, setMigrationTaskId] = useState<string | null>(null);
+  const [migrationListOpen, setMigrationListOpen] = useState(false);
+  const [migrationList, setMigrationList] = useState<
+    Array<{ task_id: string; status: string; processed: number; total: number }>
+  >([]);
+  const [migrationListError, setMigrationListError] = useState(false);
+
   const migrationScope = useRef({ project, zone, token });
   migrationScope.current = { project, zone, token };
   const migrationGeneration = useRef(0);
@@ -299,6 +306,12 @@ export function ZonePage({
     setMigrationTask(null);
     setMigrationError("");
     setMigrationSkipped([]);
+    setMigrationListOpen(false);
+    setMigrationTaskId(
+      zone === "documents"
+        ? sessionStorage.getItem(`document-migration:${project}`)
+        : null,
+    );
     return () => {
       window.clearTimeout(migrationTimer.current);
       window.clearTimeout(migrationDeadline.current);
@@ -373,54 +386,83 @@ export function ZonePage({
       if (!valid()) return;
       setMigrationSkipped(result.skipped);
       setMigrationRefs([]);
-      let expired = false;
-      migrationDeadline.current = window.setTimeout(() => {
-        if (!valid()) return;
-        expired = true;
-        window.clearTimeout(migrationTimer.current);
-        setMigrationError("迁移任务轮询超时，请稍后查看结果");
-        setMigrationBusy(false);
-        setCategoriesRetry((value) => value + 1);
-      }, 600000);
-      const poll = async () => {
-        if (!valid() || expired) return;
-        try {
-          const status = await fetch(
-            `${base}/${encodeURIComponent(result.task_id)}`,
-            { headers: { Authorization: `Bearer ${token}` } },
-          );
-          if (!status.ok)
-            throw new Error(`任务状态查询失败 (${status.status})`);
-          const task: components["schemas"]["DocumentMigrationTask"] =
-            await status.json();
-          if (!valid() || expired) return;
-          setMigrationTask(task);
-          if (task.status !== "running") {
-            window.clearTimeout(migrationDeadline.current);
-            setMigrationBusy(false);
-            if (task.status !== "completed")
-              setMigrationError(task.error || "迁移未完成");
-            setCategoriesRetry((value) => value + 1);
-            return;
-          }
-          migrationTimer.current = window.setTimeout(poll, 3000);
-        } catch (error) {
-          if (!valid() || expired) return;
-          window.clearTimeout(migrationDeadline.current);
-          setMigrationError(
-            error instanceof Error ? error.message : "任务状态查询失败",
-          );
-          setMigrationBusy(false);
-          setCategoriesRetry((value) => value + 1);
-        }
-      };
-      void poll();
+      sessionStorage.setItem(`document-migration:${project}`, result.task_id);
+      setMigrationTaskId(result.task_id);
     } catch (error) {
       if (!valid()) return;
       setMigrationError(
         error instanceof Error ? error.message : "迁移提交失败",
       );
       setMigrationBusy(false);
+    }
+  };
+
+  useEffect(() => {
+    if (
+      !migrationTaskId ||
+      zone !== "documents" ||
+      sessionStorage.getItem(`document-migration:${project}`) !==
+        migrationTaskId
+    )
+      return;
+    let active = true;
+    const key = `document-migration:${project}`;
+    const base = `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents`;
+    setMigrationBusy(true);
+    const poll = async () => {
+      try {
+        const response = await fetch(
+          `${base}/${encodeURIComponent(migrationTaskId)}`,
+          {
+            headers: { Authorization: `Bearer ${token}` },
+          },
+        );
+        if (!response.ok)
+          throw new Error(`任务状态查询失败 (${response.status})`);
+        const task: components["schemas"]["DocumentMigrationTask"] =
+          await response.json();
+        if (!active) return;
+        setMigrationTask(task);
+        if (task.status !== "running" && (task.status as string) !== "queued") {
+          sessionStorage.removeItem(key);
+          setMigrationTaskId(null);
+          setMigrationBusy(false);
+          if (task.status !== "completed")
+            setMigrationError(task.error || "迁移未完成");
+          setCategoriesRetry((value) => value + 1);
+          return;
+        }
+        migrationTimer.current = window.setTimeout(poll, 3000);
+      } catch (error) {
+        if (!active) return;
+        setMigrationError(
+          error instanceof Error ? error.message : "任务状态查询失败",
+        );
+        setMigrationBusy(false);
+      }
+    };
+    void poll();
+    return () => {
+      active = false;
+      window.clearTimeout(migrationTimer.current);
+    };
+  }, [project, zone, token, migrationTaskId]);
+
+  const showMigrationList = async () => {
+    setMigrationListOpen(true);
+    setMigrationListError(false);
+    try {
+      const response = await fetch(
+        `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents`,
+        {
+          headers: { Authorization: `Bearer ${token}` },
+        },
+      );
+      if (!response.ok) throw new Error();
+      const data = await response.json();
+      setMigrationList(data.items);
+    } catch {
+      setMigrationListError(true);
     }
   };
 
@@ -2049,6 +2091,30 @@ export function ZonePage({
                         {t.documentsClearSelection}
                       </Button>
                     )}
+                    <Button onClick={() => void showMigrationList()}>
+                      {t.documentsMigrationTasks}
+                    </Button>
+                    <Modal
+                      title={t.documentsMigrationTasks}
+                      open={migrationListOpen}
+                      onCancel={() => setMigrationListOpen(false)}
+                      footer={null}
+                    >
+                      {migrationListError ? (
+                        <p>{t.documentsMigrationTasksError}</p>
+                      ) : migrationList.length === 0 ? (
+                        <p>{t.documentsMigrationTasksEmpty}</p>
+                      ) : (
+                        <ul>
+                          {migrationList.map((item) => (
+                            <li key={item.task_id}>
+                              {item.task_id} · {item.status} · {item.processed}/
+                              {item.total}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </Modal>
                     <small>{t.documentsMigrateHint}</small>
                   </div>
                 </div>

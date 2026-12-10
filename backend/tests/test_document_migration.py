@@ -639,6 +639,12 @@ def test_invalid_model_output_fails_without_partial_obligations(
     assert status["status"] == "failed"
     assert status["progress"] == {"processed": 1, "total": 2}
     assert status["error"] == "Document migration model returned invalid statements"
+    assert status["failed"] == [
+        {"doc_ref": RETURNS, "code": "migration_failed", "detail": status["error"]}
+    ]
+    assert (
+        ctx.client.get(ROOT, headers=ctx.admin).json()["items"][0]["failed_count"] == 1
+    )
     with sessions()() as db:
         assert db.get(MigrationManifest, task_id).state == "abandoned"
         assert db.scalars(select(MigrationObligation)).all() == []
@@ -969,3 +975,70 @@ def test_closure_deduplicates_root_also_referenced(monkeypatch):
     )
     result, _ = document_migration.resolve_closure([ORDERS, RETURNS], "p", limit=2)
     assert [doc["ref"] for doc in result] == [ORDERS, RETURNS]
+
+
+def test_migration_ledger_lists_completed_task_and_empty_project(migration_api_client):
+    ctx = migration_api_client
+    assert ctx.client.get(ROOT, headers=ctx.admin).json()["items"] == []
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    response = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 200
+    task_id = response.json()["task_id"]
+    items = ctx.client.get(ROOT, headers=ctx.admin).json()["items"]
+    assert len(items) == 1
+    assert (
+        items[0]["task_id"],
+        items[0]["status"],
+        items[0]["processed"],
+        items[0]["total"],
+    ) == (task_id, "completed", 1, 1)
+    detail = ctx.client.get(f"{ROOT}/{task_id}", headers=ctx.admin).json()
+    assert detail["counts"]["roots"] == 1
+    assert detail["counts"]["closure"] == 0
+    assert detail["failed"] == []
+
+
+def test_migration_ledger_paginates_equal_timestamps_and_recovers(migration_api_client):
+    from semantica_dataagent.db import DiscoveryRun, DocumentMigrationRun, sessions
+    from semantica_dataagent.discovery_runner import recover_interrupted_discovery_runs
+
+    ctx = migration_api_client
+    with sessions().begin() as db:
+        for task_id in ("a", "b", "c"):
+            db.add(
+                DiscoveryRun(
+                    id=task_id,
+                    project_id="default",
+                    trigger_type="document_migration",
+                    status="running" if task_id == "a" else "completed",
+                )
+            )
+            db.add(
+                DocumentMigrationRun(
+                    task_id=task_id,
+                    project_id="default",
+                    generation="pointer",
+                    status="queued" if task_id == "a" else "completed",
+                    created_at_ns=1,
+                    updated_at_ns=1,
+                    roots_json="[]",
+                    closure_json="[]",
+                    total=0,
+                    processed=0,
+                    failed_json="[]",
+                    config_snapshot_json="{}",
+                )
+            )
+    first = ctx.client.get(ROOT, params={"limit": 2}, headers=ctx.admin).json()
+    assert [item["task_id"] for item in first["items"]] == ["c", "b"]
+    second = ctx.client.get(
+        ROOT, params={"limit": 2, "cursor": first["next_cursor"]}, headers=ctx.admin
+    ).json()
+    assert [item["task_id"] for item in second["items"]] == ["a"]
+    assert second["next_cursor"] is None
+    recover_interrupted_discovery_runs()
+    assert (
+        ctx.client.get(f"{ROOT}/a", headers=ctx.admin).json()["status"] == "incomplete"
+    )

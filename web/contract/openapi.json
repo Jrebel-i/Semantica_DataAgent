@@ -6112,6 +6112,72 @@
         "title": "DocumentMigrationError",
         "type": "object"
       },
+      "DocumentMigrationList": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentMigrationListItem"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "DocumentMigrationList",
+        "type": "object"
+      },
+      "DocumentMigrationListItem": {
+        "properties": {
+          "created_at_ns": {
+            "title": "Created At Ns",
+            "type": "integer"
+          },
+          "failed_count": {
+            "title": "Failed Count",
+            "type": "integer"
+          },
+          "processed": {
+            "title": "Processed",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          },
+          "total": {
+            "title": "Total",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task_id",
+          "status",
+          "total",
+          "processed",
+          "failed_count",
+          "created_at_ns"
+        ],
+        "title": "DocumentMigrationListItem",
+        "type": "object"
+      },
       "DocumentMigrationProgress": {
         "properties": {
           "processed": {
@@ -6180,6 +6246,14 @@
       },
       "DocumentMigrationTask": {
         "properties": {
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "default": {},
+            "title": "Counts",
+            "type": "object"
+          },
           "error": {
             "anyOf": [
               {
@@ -6190,6 +6264,17 @@
               }
             ],
             "title": "Error"
+          },
+          "failed": {
+            "default": [],
+            "items": {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            "title": "Failed",
+            "type": "array"
           },
           "finished_at": {
             "anyOf": [
@@ -6228,8 +6313,10 @@
           },
           "status": {
             "enum": [
+              "queued",
               "running",
               "completed",
+              "completed_with_errors",
               "failed",
               "incomplete"
             ],
@@ -13025,7 +13112,7 @@
             "anyOf": [
               {
                 "enum": [
-                  "docs",
+                  "rag",
                   "hybrid",
                   "structured"
                 ],
@@ -13220,11 +13307,19 @@
           },
           "effective_mode": {
             "enum": [
-              "docs",
+              "rag",
               "hybrid",
               "structured"
             ],
             "title": "Effective Mode",
+            "type": "string"
+          },
+          "policy": {
+            "enum": [
+              "manual",
+              "follow_migration"
+            ],
+            "title": "Policy",
             "type": "string"
           },
           "settings": {
@@ -13242,6 +13337,7 @@
         "required": [
           "settings",
           "effective_mode",
+          "policy",
           "assessment",
           "verified"
         ],
@@ -13264,7 +13360,7 @@
           },
           "effective_mode": {
             "enum": [
-              "docs",
+              "rag",
               "hybrid",
               "structured"
             ],
@@ -13278,6 +13374,14 @@
           "id": {
             "title": "Id",
             "type": "integer"
+          },
+          "policy": {
+            "enum": [
+              "manual",
+              "follow_migration"
+            ],
+            "title": "Policy",
+            "type": "string"
           },
           "previous_settings": {
             "additionalProperties": {
@@ -13301,6 +13405,7 @@
         "required": [
           "settings",
           "effective_mode",
+          "policy",
           "assessment",
           "verified",
           "id",
@@ -24143,6 +24248,76 @@
       }
     },
     "/api/v1/projects/{project_id}/migrate-documents": {
+      "get": {
+        "operationId": "list_document_migration_tasks_api_v1_projects__project_id__migrate_documents_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 20,
+              "maximum": 100,
+              "minimum": 1,
+              "title": "Limit",
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentMigrationList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "List Document Migration Tasks"
+      },
       "post": {
         "operationId": "migrate_documents_api_v1_projects__project_id__migrate_documents_post",
         "parameters": [
@@ -25989,7 +26164,7 @@
               "anyOf": [
                 {
                   "enum": [
-                    "docs",
+                    "rag",
                     "hybrid",
                     "structured"
                   ],

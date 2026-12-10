@@ -26,6 +26,7 @@ from . import (
 from .db import (
     DOCUMENT_MIGRATION_SOURCE,
     DiscoveryRun,
+    DocumentMigrationRun,
     MigrationManifest,
     MigrationUnit,
     generation_pointer,
@@ -468,6 +469,10 @@ def _start_task(task_id, docs, generation):
         if db.get(MigrationManifest, task_id) is not None:
             return None
         _check_task(db, task, generation)
+        ledger = db.get(DocumentMigrationRun, task_id)
+        if ledger:
+            ledger.status = "running"
+            ledger.updated_at_ns = time.time_ns()
         metadata = json.loads(task.config_snapshot)
         targets = set(metadata["targets"])
         categories = sorted({doc["category"] for doc in docs if doc["ref"] in targets})
@@ -521,11 +526,16 @@ def _commit_task(task_id, units):
         snapshot.state = "scanned"
         task.proposals_created = len(known)
         task.status = "completed"
+        ledger = db.get(DocumentMigrationRun, task_id)
+        if ledger:
+            ledger.status = "completed"
+            ledger.updated_at_ns = time.time_ns()
         task.finished_at = datetime.now(UTC)
 
 
 def execute_task(task_id, docs, generation):
     error = "Document migration extraction failed"
+    target = None
     try:
         started = _start_task(task_id, docs, generation)
         if started is None:
@@ -546,9 +556,10 @@ def execute_task(task_id, docs, generation):
                     raise MigrationTaskError(
                         "Document migration has no configured model"
                     )
-                for target in docs:
-                    if target["ref"] not in targets:
+                for doc in docs:
+                    if doc["ref"] not in targets:
                         continue
+                    target = doc
                     with sessions()() as db:
                         task = db.get(DiscoveryRun, task_id)
                         _check_task(db, task, generation)
@@ -566,6 +577,11 @@ def execute_task(task_id, docs, generation):
                     )
                     with sessions().begin() as db:
                         db.get(DiscoveryRun, task_id).candidates_passed = len(units)
+                        ledger = db.get(DocumentMigrationRun, task_id)
+                        if ledger:
+                            ledger.processed = len(units)
+                            ledger.updated_at_ns = time.time_ns()
+                    target = None
         _commit_task(task_id, units)
         return
     except BackgroundAuthorizationError as exc:
@@ -583,6 +599,20 @@ def execute_task(task_id, docs, generation):
             and task.status == "running"
         ):
             task.status = "failed"
+            ledger = db.get(DocumentMigrationRun, task_id)
+            if ledger:
+                ledger.status = "failed"
+                ledger.updated_at_ns = time.time_ns()
+                if target is not None:
+                    ledger.failed_json = json.dumps(
+                        [
+                            {
+                                "doc_ref": target["ref"],
+                                "code": "migration_failed",
+                                "detail": error,
+                            }
+                        ]
+                    )
             task.error = error
             task.finished_at = datetime.now(UTC)
             if snapshot is not None and snapshot.state == "scanning":

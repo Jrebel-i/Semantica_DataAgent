@@ -6,6 +6,7 @@ from threading import Lock
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -1110,6 +1111,29 @@ class EvolutionRound(Base):
 
 
 DOCUMENT_MIGRATION_SOURCE = "document_migration"
+
+
+class DocumentMigrationRun(Base):
+    __tablename__ = "document_migration_runs"
+    __table_args__ = (
+        Index(
+            "ix_document_migration_runs_project_created",
+            "project_id",
+            text("created_at_ns DESC"),
+        ),
+    )
+    task_id: Mapped[str] = mapped_column(primary_key=True)
+    project_id: Mapped[str]
+    generation: Mapped[str | None]
+    status: Mapped[str]
+    created_at_ns: Mapped[int] = mapped_column(BigInteger)
+    updated_at_ns: Mapped[int] = mapped_column(BigInteger)
+    roots_json: Mapped[str]
+    closure_json: Mapped[str]
+    total: Mapped[int]
+    processed: Mapped[int] = mapped_column(default=0, server_default="0")
+    failed_json: Mapped[str] = mapped_column(default="[]", server_default="[]")
+    config_snapshot_json: Mapped[str]
 
 
 class DiscoveryRun(Base):

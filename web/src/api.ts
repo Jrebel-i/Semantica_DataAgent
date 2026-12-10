@@ -2066,7 +2066,8 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /** List Document Migration Tasks */
+        get: operations["list_document_migration_tasks_api_v1_projects__project_id__migrate_documents_get"];
         put?: never;
         /** Migrate Documents */
         post: operations["migrate_documents_api_v1_projects__project_id__migrate_documents_post"];
@@ -5101,6 +5102,28 @@ export interface components {
              */
             detail: string;
         };
+        /** DocumentMigrationList */
+        DocumentMigrationList: {
+            /** Items */
+            items: components["schemas"]["DocumentMigrationListItem"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** DocumentMigrationListItem */
+        DocumentMigrationListItem: {
+            /** Created At Ns */
+            created_at_ns: number;
+            /** Failed Count */
+            failed_count: number;
+            /** Processed */
+            processed: number;
+            /** Status */
+            status: string;
+            /** Task Id */
+            task_id: string;
+            /** Total */
+            total: number;
+        };
         /** DocumentMigrationProgress */
         DocumentMigrationProgress: {
             /** Processed */
@@ -5124,8 +5147,22 @@ export interface components {
         };
         /** DocumentMigrationTask */
         DocumentMigrationTask: {
+            /**
+             * Counts
+             * @default {}
+             */
+            counts: {
+                [key: string]: number;
+            };
             /** Error */
             error: string | null;
+            /**
+             * Failed
+             * @default []
+             */
+            failed: {
+                [key: string]: string;
+            }[];
             /** Finished At */
             finished_at: string | null;
             /** Obligations Created */
@@ -5142,7 +5179,7 @@ export interface components {
              * Status
              * @enum {string}
              */
-            status: "running" | "completed" | "failed" | "incomplete";
+            status: "queued" | "running" | "completed" | "completed_with_errors" | "failed" | "incomplete";
             /** Task Id */
             task_id: string;
             /** Truncated */
@@ -7344,7 +7381,7 @@ export interface components {
             /** Generation */
             generation: string | null;
             /** Mode */
-            mode: ("docs" | "hybrid" | "structured") | "unavailable";
+            mode: ("rag" | "hybrid" | "structured") | "unavailable";
             /** Reason */
             reason: string;
             /** Source Doc Readable */
@@ -7403,7 +7440,12 @@ export interface components {
              * Effective Mode
              * @enum {string}
              */
-            effective_mode: "docs" | "hybrid" | "structured";
+            effective_mode: "rag" | "hybrid" | "structured";
+            /**
+             * Policy
+             * @enum {string}
+             */
+            policy: "manual" | "follow_migration";
             /** Settings */
             settings: {
                 [key: string]: string;
@@ -7425,11 +7467,16 @@ export interface components {
              * Effective Mode
              * @enum {string}
              */
-            effective_mode: "docs" | "hybrid" | "structured";
+            effective_mode: "rag" | "hybrid" | "structured";
             /** Fingerprint */
             fingerprint: string;
             /** Id */
             id: number;
+            /**
+             * Policy
+             * @enum {string}
+             */
+            policy: "manual" | "follow_migration";
             /** Previous Settings */
             previous_settings: {
                 [key: string]: string;
@@ -13398,6 +13445,40 @@ export interface operations {
             };
         };
     };
+    list_document_migration_tasks_api_v1_projects__project_id__migrate_documents_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentMigrationList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     migrate_documents_api_v1_projects__project_id__migrate_documents_post: {
         parameters: {
             query?: never;
@@ -14592,7 +14673,7 @@ export interface operations {
                 top_k?: number;
                 /** @description Valid with effective docs or all scope. In structured mode selects the rollout policy while structural recall remains category-independent. In hybrid all, metrics match categories of fresh direct evidence. */
                 category?: string | null;
-                mode?: ("docs" | "hybrid" | "structured") | null;
+                mode?: ("rag" | "hybrid" | "structured") | null;
                 project?: string | null;
             };
             header?: never;
