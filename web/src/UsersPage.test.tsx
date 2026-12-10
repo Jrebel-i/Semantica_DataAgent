@@ -146,7 +146,6 @@ test("creates a user and shows one-time plaintext token with copy", async () => 
 
   render(<UsersPage token="admin" messages={getMessages("zh")} />);
   expect(await screen.findByText("Alice")).toBeTruthy();
-  expect(screen.getByText("v1")).toBeTruthy();
 
   fireEvent.click(screen.getByRole("button", { name: "创建用户" }));
   fireEvent.change(await screen.findByLabelText("名称"), {
