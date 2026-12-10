@@ -17,11 +17,13 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import math
 import os
 import re
 import secrets
 import shutil
+import threading
 import time
 import uuid
 from collections.abc import Iterable, Mapping
@@ -656,9 +658,15 @@ REFERENCE_SETTINGS = {
 }
 MIGRATION_MAX_DOCUMENTS_KEY = "migration_max_documents"
 DEFAULT_MIGRATION_MAX_DOCUMENTS = 50
+MODE_POLICY_KEY = "knowledge_mode_policy"
+ModePolicy = Literal["manual", "follow_migration"]
+logger = logging.getLogger(__name__)
+_mode_observations: dict[str, RetrievalMode] = {}
+_mode_observations_lock = threading.Lock()
 RETRIEVAL_SETTING_KEYS = frozenset(
     {
         RETRIEVAL_MODE_KEY,
+        MODE_POLICY_KEY,
         STRUCTURED_CATEGORIES_KEY,
         COVERAGE_THRESHOLD_KEY,
         MIGRATION_MAX_DOCUMENTS_KEY,
@@ -676,6 +684,13 @@ def _parse_retrieval_mode(raw: str | None) -> RetrievalMode:
     if mode not in get_args(RetrievalMode):
         raise ValueError("Invalid knowledge_retrieval_mode")
     return mode
+
+
+def parse_mode_policy(raw: str | None) -> ModePolicy:
+    policy = raw if raw is not None else "follow_migration"
+    if policy not in get_args(ModePolicy):
+        raise ValueError("Invalid knowledge_mode_policy")
+    return policy
 
 
 def read_retrieval_mode(project_id: str) -> RetrievalMode:
@@ -857,6 +872,8 @@ def parse_reference_setting(key: str, raw: str | None) -> int:
 
 
 def validate_retrieval_settings(values: Mapping[str, str | None]) -> None:
+    if MODE_POLICY_KEY in values:
+        parse_mode_policy(values[MODE_POLICY_KEY])
     mode = values.get(RETRIEVAL_MODE_KEY)
     if mode and mode not in get_args(RetrievalMode):
         raise ValueError("Invalid knowledge_retrieval_mode")
@@ -1088,6 +1105,27 @@ class ProjectContext:
         return _parse_retrieval_mode(self._values.get(RETRIEVAL_MODE_KEY))
 
     @property
+    def mode_policy(self) -> ModePolicy:
+        return parse_mode_policy(self._values.get(MODE_POLICY_KEY))
+
+    @property
+    def policy_mode(self) -> RetrievalMode:
+        if self.mode_policy == "manual":
+            return self.configured_retrieval_mode
+        states = self._values.get("_migration_states", {})
+        adopted = {
+            name for name, entry in states.items() if entry["state"] == "adopted"
+        }
+        if any(entry["state"] == "degraded" for entry in states.values()):
+            return "hybrid"
+        if not adopted:
+            return "rag"
+        admitted = self._values.get("_migration_admitted", frozenset())
+        if adopted - admitted:
+            return "hybrid"
+        return "structured"
+
+    @property
     def structured_categories(self) -> frozenset[str]:
         return parse_structured_categories(self._values.get(STRUCTURED_CATEGORIES_KEY))
 
@@ -1114,29 +1152,55 @@ class ProjectContext:
     @property
     def active_structured_categories(self) -> frozenset[str]:
         if self.migration_exclusive:
+            if self.mode_policy == "follow_migration":
+                states = self._values.get("_migration_states", {})
+                return frozenset(
+                    name
+                    for name in self._values.get("_migration_admitted", ())
+                    if states.get(name, {}).get("state") == "adopted"
+                )
             return frozenset()
         if evaluation_search_mode(self.project_id, None) is not None:
             return frozenset()
-        if self.configured_retrieval_mode != "structured":
+        if self.policy_mode != "structured":
             return frozenset()
+        if self.mode_policy == "follow_migration":
+            states = self._values.get("_migration_states", {})
+            return frozenset(
+                name
+                for name in self._values.get("_migration_admitted", ())
+                if states.get(name, {}).get("state") == "adopted"
+            )
         return self.retrieval_gate.admitted_categories
 
     @property
     def retrieval_mode(self) -> RetrievalMode:
         if self.migration_exclusive:
-            return "hybrid"
+            if (
+                self.mode_policy == "follow_migration"
+                and "_migration_states" in self._values
+            ):
+                return self.policy_mode
+            configured = self.configured_retrieval_mode
+            return "hybrid" if configured == "structured" else configured
         sample = evaluation_search_mode(self.project_id, None)
         if sample is not None:
             return sample
-        configured = self.configured_retrieval_mode
+        configured = self.policy_mode
         if configured == "structured" and not self.active_structured_categories:
             return "hybrid"
         return configured
 
     def search_mode_before_gate(self, requested: RetrievalMode | None) -> RetrievalMode:
         """Resolve the sampling mode before category gating is applied."""
-        configured = self.configured_retrieval_mode
+        configured = self.policy_mode
         if self.migration_exclusive:
+            if (
+                self.mode_policy == "follow_migration"
+                and "_migration_states" in self._values
+            ):
+                return configured
+            configured = self.configured_retrieval_mode
             return "hybrid" if configured == "structured" else configured
         sample = evaluation_search_mode(self.project_id, requested)
         if sample is not None and (
@@ -1153,7 +1217,10 @@ class ProjectContext:
         mode = self.search_mode_before_gate(requested)
         if mode != "structured":
             return mode, frozenset()
-        if evaluation_search_mode(self.project_id, requested) == "structured":
+        if (
+            not self.migration_exclusive
+            and evaluation_search_mode(self.project_id, requested) == "structured"
+        ):
             return mode, frozenset({category}) if category is not None else frozenset()
         rollout = self.active_structured_categories
         if not rollout or (category is not None and category not in rollout):
@@ -1167,7 +1234,10 @@ class ProjectContext:
 
     def uses_structured_evidence(self, categories: Iterable[str]) -> bool:
         return self.retrieval_mode == "structured" and (
-            evaluation_search_mode(self.project_id, None) == "structured"
+            (
+                not self.migration_exclusive
+                and evaluation_search_mode(self.project_id, None) == "structured"
+            )
             or self.active_structured_categories.issuperset(categories)
         )
 
@@ -1317,7 +1387,12 @@ def current_project(
     conversation: Any = None,
 ) -> ProjectContext:
     """Load the resolved project's values and metadata."""
-    from .migration_category_state import category_states, managed_categories
+    from .migration_category_state import (
+        admitted_categories,
+        category_states,
+        eligible,
+        managed_categories,
+    )
 
     resolved = resolve_project_id(
         project_id, request=request, token=token, conversation=conversation
@@ -1327,15 +1402,15 @@ def current_project(
         if project is None:
             raise ProjectNotFound(resolved)
         values = _read_settings(db, resolved)
-        values["_migration_exclusive"] = bool(
-            managed_categories(category_states(db, resolved))
-        )
+        states = category_states(db, resolved)
+        values["_migration_states"] = states
+        values["_migration_exclusive"] = bool(managed_categories(states))
     generation = read_generation(resolved, values.get(GENERATION_KEY))
     if generation is not None:
         values[GENERATION_KEY] = generation
     values = normalize_values(values)
     values["_project_type"] = project.type
-    return ProjectContext(
+    context = ProjectContext(
         resolved,
         values,
         project.name,
@@ -1343,6 +1418,44 @@ def current_project(
         project.status,
         _trusted_project_type=True,
     )
+    if context.mode_policy == "follow_migration" and any(
+        entry["state"] == "adopted" for entry in states.values()
+    ):
+        with sessions()() as db:
+            if eligible(db, resolved, generation, exclusive=True):
+                values["_migration_admitted"] = admitted_categories(
+                    db, context, generation
+                )
+    if read_purpose(resolved) == "runtime" and bound_generation(resolved) is None:
+        _observe_mode(context)
+    return context
+
+
+def _observe_mode(project: ProjectContext) -> None:
+    """Log transitions observed in this process, excluding evaluation samples."""
+    mode = project.policy_mode
+    if mode == "structured" and not project.active_structured_categories:
+        mode = "hybrid"
+    with _mode_observations_lock:
+        previous = _mode_observations.get(project.project_id)
+        _mode_observations[project.project_id] = mode
+        if previous is not None and previous != mode:
+            reason = (
+                "manual_settings"
+                if project.mode_policy == "manual"
+                else {
+                    "rag": "no_adopted",
+                    "hybrid": "admission_lost",
+                    "structured": "all_admitted",
+                }[mode]
+            )
+            logger.info(
+                "retrieval_mode_changed project_id=%s from=%s to=%s reason=%s",
+                project.project_id,
+                previous,
+                mode,
+                reason,
+            )
 
 
 def project_status(project_id: str = DEFAULT_PROJECT_ID, db=None) -> str:

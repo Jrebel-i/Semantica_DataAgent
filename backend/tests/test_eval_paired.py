@@ -67,6 +67,7 @@ def _source_chain_client(monkeypatch, root, *, structured=False):
     if structured:
         values.update(
             {
+                "knowledge_mode_policy": "manual",
                 "knowledge_retrieval_mode": "structured",
                 "structured_categories": '["model"]',
             }
@@ -611,7 +612,8 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         item = report["comparisons"][key]
         assert item["deltas_pp"] == deltas
         assert item["thresholds_pp"] == {
-            "pass_rate_min": -1.0, "clarification_rate_max": 2.0
+            "pass_rate_min": -1.0,
+            "clarification_rate_max": 2.0,
         }
         assert [row["id"] for row in item["questions"]] == ["d01", "nt03"]
         assert f"## {key}\n" in markdown

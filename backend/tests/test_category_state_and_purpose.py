@@ -148,10 +148,14 @@ def test_rest_adopt_degrade_and_restore(serving, monkeypatch, caplog, failure):
             )
         )
     assert _status(serving)["category_state"] == "pending"
-    assert _status(serving)["mode"] == "hybrid"
+    assert _status(serving)["mode"] == "rag"
     assert _search(serving).status_code == 200
     _adopt(serving)
     assert _state()[CATEGORY]["state"] == "adopted"
+    assert project_context.current_project().retrieval_mode == "structured"
+    assert client.get("/api/v1/projects/default/retrieval", headers=headers).json()[
+        "effective_mode"
+    ] == "structured"
     assert _state()[CATEGORY]["generation"] == GEN
     assert _state()["other"] == untouched
     assert _status(serving) == {
@@ -185,6 +189,10 @@ def test_rest_adopt_degrade_and_restore(serving, monkeypatch, caplog, failure):
     if failure != "admission_lost":
         assert result.json()["code"] == "no_readable_generation"
     assert _state()[CATEGORY]["state"] == "degraded"
+    assert project_context.current_project().retrieval_mode == "hybrid"
+    assert client.get("/api/v1/projects/default/retrieval", headers=headers).json()[
+        "effective_mode"
+    ] == "hybrid"
     assert _state()[CATEGORY]["updated_by"] == "system"
     assert _state()["other"] == untouched
     assert "Migration admission lost" in caplog.text
