@@ -276,11 +276,16 @@ export function DocumentList({
     () =>
       buildDocumentTree(
         visibleDocumentsFor(category, search).filter((row) =>
-          statuses.includes(documentStatusGroup(row)),
+          statuses.includes(
+            documentStatusGroup({
+              ...row,
+              state: documentStates[row.ref],
+            }),
+          ),
         ),
         sort,
       ),
-    [category, search, statuses, sort],
+    [category, documentStates, search, statuses, sort],
   );
   const visibleDocuments = useMemo(
     () => flattenDocumentTree(nodes),
@@ -365,6 +370,10 @@ export function DocumentList({
     { value: "migrated", label: t.documentsFilterMigrated },
     { value: "retired", label: t.documentsFilterRetired },
   ];
+  const sortOptions: { value: DocumentSort; label: string }[] = [
+    { value: "path", label: t.documentsSortPath },
+    { value: "updated", label: t.documentsSortUpdated },
+  ];
   return (
     <>
       <div
@@ -390,17 +399,23 @@ export function DocumentList({
             </label>
           ))}
         </div>
-        <label className="documents-sort">
-          {t.documentsSortBy}
-          <select
-            aria-label={t.documentsSortBy}
-            value={sort}
-            onChange={(event) => setSort(event.target.value as DocumentSort)}
-          >
-            <option value="path">{t.documentsSortPath}</option>
-            <option value="updated">{t.documentsSortUpdated}</option>
-          </select>
-        </label>
+        <div
+          className="documents-sort"
+          role="group"
+          aria-label={t.documentsSortBy}
+        >
+          <span>{t.documentsSortBy}</span>
+          {sortOptions.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={sort === option.value}
+              onClick={() => setSort(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
       </div>
       {nodes.length > 0 ? (
         <div

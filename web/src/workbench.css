@@ -2342,6 +2342,44 @@ button.clarification-option-toggle:hover {
   max-height: 320px;
   overflow: auto;
 }
+.doc-layout {
+  display: grid;
+  grid-template-areas: "content toc";
+  grid-template-columns: minmax(0, 1fr) 200px;
+  align-items: start;
+  gap: 12px;
+}
+.doc-layout .doc-content { grid-area: content; margin-top: 0; }
+.document-toc {
+  grid-area: toc;
+  position: sticky;
+  top: 0;
+  max-height: 70vh;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 12px;
+}
+.document-toc summary { cursor: pointer; font-weight: 600; }
+.document-toc ul { margin: 6px 0 0; padding-left: 16px; }
+.document-toc li[data-level="2"] { margin-left: 8px; }
+.document-toc li[data-level="3"] { margin-left: 16px; }
+.document-toc li[data-level="4"] { margin-left: 24px; }
+.document-toc a { color: inherit; text-decoration: none; }
+.document-toc a:hover { text-decoration: underline; }
+@media (min-width: 1201px) {
+  .document-toc details > ul { display: block; }
+  .document-toc summary { display: none; }
+}
+@media (max-width: 1200px) {
+  .doc-layout {
+    grid-template-areas: "toc" "content";
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .document-toc { position: static; max-height: none; }
+}
 .doc-content pre {
   margin: 0;
   white-space: pre;
@@ -6825,7 +6863,8 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 .documents-filter-chip { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font-size: 12px; cursor: pointer; }
 .documents-filter-chip:has(input:checked) { background: var(--accent-bg); border-color: var(--accent); }
 .documents-sort { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
-.documents-sort select { padding: 2px 4px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: inherit; font: inherit; }
+.documents-sort button { padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); color: inherit; font: inherit; cursor: pointer; }
+.documents-sort button[aria-pressed="true"] { background: var(--accent-bg); border-color: var(--accent); }
 .documents-category:hover, .documents-category button[aria-selected="true"] { background: var(--sub); }
 .documents-category button { flex: 1; display: flex; justify-content: space-between; gap: 8px; border: 0; background: transparent; cursor: pointer; font-weight: 600; text-align: left; }
 .documents-directory { display: flex; align-items: center; gap: 6px; padding: 4px 5px; color: var(--muted); font-size: 12px; font-weight: 600; }

@@ -195,16 +195,36 @@ function isSeparator(line: string) {
 
 type Block =
   | { kind: "code"; lines: string[]; language: string }
-  | { kind: "heading"; level: number; text: string }
+  | { kind: "heading"; level: number; text: string; id: string }
   | { kind: "table"; header: string[]; align: string[]; rows: string[][] }
   | { kind: "list"; ordered: boolean; items: { text: string; depth: number }[] }
   | { kind: "quote"; lines: string[] }
   | { kind: "rule" }
   | { kind: "paragraph"; lines: string[] };
 
+function plainHeading(text: string) {
+  return text
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/__([^_]+)__/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+}
+
+function headingSlug(text: string) {
+  const slug = plainHeading(text)
+    .trim()
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/[\s-]+/g, "-")
+    .replace(/^-|-$/g, "");
+  return slug || "section";
+}
+
 function blocks(text: string): Block[] {
   const lines = text.replace(/\r\n/g, "\n").split("\n");
   const result: Block[] = [];
+  const usedHeadingIds = new Set<string>();
   let index = 0;
   while (index < lines.length) {
     const line = lines[index];
@@ -226,10 +246,16 @@ function blocks(text: string): Block[] {
     }
     const heading = /^\s*(#{1,4})\s+(.*)$/.exec(line);
     if (heading) {
+      const base = headingSlug(heading[2]);
+      let id = base;
+      let suffix = 2;
+      while (usedHeadingIds.has(id)) id = `${base}-${suffix++}`;
+      usedHeadingIds.add(id);
       result.push({
         kind: "heading",
         level: heading[1].length,
         text: heading[2],
+        id,
       });
       index += 1;
       continue;
@@ -332,7 +358,7 @@ function renderBlock(
   if (block.kind === "heading") {
     const Tag = `h${block.level}` as "h1" | "h2" | "h3" | "h4";
     return (
-      <Tag key={index}>
+      <Tag key={index} id={block.id}>
         <Inline text={block.text} />
       </Tag>
     );
@@ -418,5 +444,25 @@ export function Markdown({
         renderBlock(block, index, messages),
       )}
     </div>
+  );
+}
+
+export type MarkdownHeading = {
+  level: number;
+  text: string;
+  id: string;
+};
+
+export function markdownHeadings(text: string): MarkdownHeading[] {
+  return blocks(text || "").flatMap((block) =>
+    block.kind === "heading"
+      ? [
+          {
+            level: block.level,
+            text: plainHeading(block.text),
+            id: block.id,
+          },
+        ]
+      : [],
   );
 }

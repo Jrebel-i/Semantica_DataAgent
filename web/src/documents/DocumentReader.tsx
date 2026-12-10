@@ -1,9 +1,9 @@
 import { Alert, Button, Tag } from "antd";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../api";
 import { ListState } from "../app/ListState";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
-import { Markdown } from "../Markdown";
+import { Markdown, markdownHeadings } from "../Markdown";
 import { markdownWriteLockMessage } from "../httpErrors";
 import type { Messages } from "../i18n";
 import type { Category, Document } from "../knowledge/types";
@@ -276,6 +276,10 @@ export function DocumentReader({
   const [correctionDocument, setCorrectionDocument] = useState<Document | null>(
     null,
   );
+  const headings = useMemo(
+    () => markdownHeadings(document?.content ?? ""),
+    [document],
+  );
   const correctionOpen = document !== null && correctionDocument === document;
   return (
     <>
@@ -301,8 +305,37 @@ export function DocumentReader({
               <code>{document.content_sha256}</code>
             </p>
           )}
-          <div className="doc-content">
-            <Markdown text={document.content} messages={t} />
+          <div className="doc-layout">
+            {headings.length > 0 && (
+              <nav className="document-toc" aria-label={t.documentToc}>
+                <details>
+                  <summary>{t.documentToc}</summary>
+                  <ul>
+                    {headings.map((heading) => (
+                      <li key={heading.id} data-level={heading.level}>
+                        <a
+                          href={`#${heading.id}`}
+                          onClick={(event) => {
+                            event.preventDefault();
+                            globalThis.document
+                              .getElementById(heading.id)
+                              ?.scrollIntoView({
+                                behavior: "smooth",
+                                block: "start",
+                              });
+                          }}
+                        >
+                          {heading.text}
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              </nav>
+            )}
+            <div className="doc-content">
+              <Markdown text={document.content} messages={t} />
+            </div>
           </div>
         </article>
       )}

@@ -213,15 +213,15 @@ test("DocumentList filters documents by migration status", async () => {
   setup();
   await screen.findByRole("button", { name: "first.md" });
 
-  fireEvent.click(screen.getByRole("checkbox", { name: "已迁移" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "已迁移文档" }));
   expect(screen.queryByRole("button", { name: "second.md" })).toBeNull();
   expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描文档" }));
   expect(screen.queryByRole("button", { name: "first.md" })).toBeNull();
   expect(screen.getByText(messages.listEmpty)).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描文档" }));
   expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
 });
 
@@ -238,9 +238,7 @@ test("DocumentList sorts by path or updated time", async () => {
       .map((button) => button.getAttribute("aria-label"));
 
   expect(names()).toEqual(["alpha.md", "zulu.md"]);
-  fireEvent.change(screen.getByRole("combobox", { name: "排序" }), {
-    target: { value: "updated" },
-  });
+  fireEvent.click(screen.getByRole("button", { name: "按更新时间" }));
   expect(names()).toEqual(["zulu.md", "alpha.md"]);
 });
 
@@ -345,6 +343,36 @@ test("DocumentReader and its header show the newest document and its Markdown", 
   expect(
     within(article).getByRole("heading", { name: "policy/second.md" }),
   ).toBeTruthy();
+});
+
+test("DocumentReader builds a TOC from headings and scrolls to its anchors", async () => {
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  setup(undefined, async (ref) =>
+    Response.json({
+      ref,
+      path: ref.slice("document:".length),
+      category: "policy",
+      content: "# Overview\n\n## Details\n\n## Overview\n",
+      generated: false,
+    }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  const toc = await screen.findByRole("navigation", {
+    name: messages.documentToc,
+  });
+  const links = within(toc).getAllByRole("link");
+  expect(links.map((link) => link.textContent)).toEqual([
+    "Overview",
+    "Details",
+    "Overview",
+  ]);
+  const duplicateId = links[2].getAttribute("href")!.slice(1);
+  expect(duplicateId).toBe("overview-2");
+  expect(document.getElementById(duplicateId)).toBeTruthy();
+
+  fireEvent.click(links[2]);
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
 });
 
 test("MigrationBar opens confirmation and can clear the shared selection", async () => {
