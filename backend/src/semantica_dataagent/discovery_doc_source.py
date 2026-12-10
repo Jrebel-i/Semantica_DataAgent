@@ -19,6 +19,8 @@ from . import (
     coverage,
     discovery_context,
     discovery_plans,
+    document_migration,
+    document_reference_recall,
     knowledge,
     knowledge_synthesizer,
     project_context,
@@ -1215,6 +1217,12 @@ def run_document_source(
         len(chunk["content"]) + len(chunk["section"]) for chunk in clean_chunks
     )
     sent_chars = attempted = completed = 0
+    reference_skipped = 0
+    references_truncated = False
+    reference_config = {
+        key: project_context.parse_reference_setting(key, project.values.get(key))
+        for key in project_context.REFERENCE_SETTINGS
+    }
     concepts = {item["ref"].removeprefix("concept:") for item in known_concepts}
     concepts.update(
         slug for slug, entry in existing["concepts"].items() if entry.get("name")
@@ -1263,6 +1271,17 @@ def run_document_source(
                 "concepts": concept_context,
                 "tables": table_context,
             }
+            if reference_config["doc_source_reference_max_docs"]:
+                references, skipped, truncated = document_reference_recall.recall(
+                    batch,
+                    lambda ref: document_migration._read_document(ref, project_id),
+                    max_docs=reference_config["doc_source_reference_max_docs"],
+                    max_chars=reference_config["doc_source_reference_max_chars"],
+                    depth=reference_config["doc_source_reference_depth"],
+                )
+                payload["references"] = references
+                reference_skipped += skipped
+                references_truncated |= truncated
             attempted += 1
             sent_chars += sum(map(len, payload["chunks"])) + sum(
                 map(len, payload["sections"])
@@ -1405,6 +1424,11 @@ def run_document_source(
             "of": len(result.drafts) + budget.discarded,
         },
     )
+    if reference_config["doc_source_reference_max_docs"]:
+        result.counts.update(
+            reference_skipped={"count": reference_skipped, "of": reference_skipped},
+            references_truncated={"count": int(references_truncated), "of": 1},
+        )
     result.message = (
         f"文档块 {len(chunks)}/{total}，文档字符 {sent_chars}/{available_chars}"
     )

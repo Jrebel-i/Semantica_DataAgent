@@ -131,29 +131,56 @@ def _link_targets(content):
                     yield target, True
 
 
+def _resolve_link_target(doc, target, wiki=False):
+    target = target.strip().split("#", 1)[0]
+    if target.startswith("document:"):
+        category, sep, path = target.removeprefix("document:").partition("/")
+        return (
+            doc_ref(unquote(category), unquote(path))
+            if sep and category and path
+            else None
+        )
+    try:
+        url = urlsplit(target)
+    except ValueError:
+        return None
+    if url.scheme or url.netloc:
+        return None
+    path = unquote(url.path)
+    if wiki and path and not path.endswith(".md"):
+        path += ".md"
+    if not path.endswith(".md"):
+        return None
+    path = posixpath.normpath(posixpath.join(posixpath.dirname(doc["path"]), path))
+    if path != ".." and not path.startswith(("../", "/")):
+        return doc_ref(doc["category"], path)
+    return None
+
+
 def _linked_refs(doc):
     for target, wiki in _link_targets(doc["content"]):
-        target = target.strip()
-        target = target.split("#", 1)[0]
-        if target.startswith("document:"):
-            category, sep, path = target.removeprefix("document:").partition("/")
-            if sep and category and path:
-                yield doc_ref(unquote(category), unquote(path))
-            continue
-        try:
-            url = urlsplit(target)
-        except ValueError:
-            continue
-        if url.scheme or url.netloc:
-            continue
-        path = unquote(url.path)
-        if wiki and path and not path.endswith(".md"):
-            path += ".md"
-        if not path.endswith(".md"):
-            continue
-        path = posixpath.normpath(posixpath.join(posixpath.dirname(doc["path"]), path))
-        if path != ".." and not path.startswith(("../", "/")):
-            yield doc_ref(doc["category"], path)
+        ref = _resolve_link_target(doc, target, wiki)
+        if ref:
+            yield ref
+
+
+class ClosureQueue:
+    """Ordered BFS frontier shared by migration and extraction."""
+
+    def __init__(self, refs):
+        self.depths = dict.fromkeys(refs, 0)
+        self.queue = deque(self.depths)
+
+    def add(self, ref, depth):
+        if ref not in self.depths:
+            self.depths[ref] = depth
+            self.queue.append(ref)
+            return True
+        return False
+
+    def pop(self):
+        ref = self.queue.popleft()
+        return ref, self.depths[ref]
 
 
 def read_roots(refs, project_id, unavailable):
@@ -184,17 +211,16 @@ def resolve_closure(refs, project_id, *, roots=None, limit=MAX_DOCUMENTS):
     """Read visible linked documents in breadth-first order, up to five hops."""
     if roots is None:
         roots = read_roots(refs, project_id, ())
-    depths = dict.fromkeys(refs, 0)
-    queue = deque(depths)
+    frontier = ClosureQueue(refs)
+    depths = frontier.depths
     docs = []
     beyond_depth = set()
     # Skipped roots count toward the submission limit without starting a walk.
     counted = set(roots)
     lookups = len(roots)
     lookup_limit = limit * _REFERENCE_LOOKUPS_PER_DOCUMENT
-    while queue:
-        ref = queue.popleft()
-        depth = depths[ref]
+    while frontier.queue:
+        ref, depth = frontier.pop()
         doc = roots.get(ref)
         if doc is None:
             if lookups >= lookup_limit:
@@ -216,8 +242,7 @@ def resolve_closure(refs, project_id, *, roots=None, limit=MAX_DOCUMENTS):
             if depth == MAX_DEPTH:
                 beyond_depth.add(linked)
             else:
-                depths[linked] = depth + 1
-                queue.append(linked)
+                frontier.add(linked, depth + 1)
     return docs, bool(beyond_depth - depths.keys())
 
 
