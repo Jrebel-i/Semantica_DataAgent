@@ -1,5 +1,4 @@
 import pytest
-
 from semantica_dataagent import document_reference_recall as recall
 
 
@@ -65,7 +64,7 @@ def test_agent_round_limit():
     result = agent.run(
         [],
         None,
-        {"list_documents": lambda: []},
+        {"list_documents": list},
         max_rounds=2,
         wallclock_seconds=10,
         llm=llm,
@@ -76,6 +75,7 @@ def test_agent_round_limit():
 
 def test_agent_wallclock_returns_collected_references():
     import time
+
     from semantica_dataagent import document_reference_agent as agent
 
     def llm(*args):
@@ -150,3 +150,173 @@ def test_agent_references_share_recall_budget_and_deduplication():
         chunks, read, max_docs=2, max_chars=1, depth=1, additional_references=refs
     )
     assert documents == [] and truncated
+
+
+def test_repair_revalidates_and_defers_bad_output():
+    from semantica_dataagent import discovery_doc_source as source
+
+    chunk = {
+        "document_ref": "document:a",
+        "chunk_ref": "c",
+        "section_ref": "s",
+        "content": "真实引文",
+    }
+    original = {"action": "defer", "chunk_index": 0}
+    calls = []
+
+    class Reconciliation:
+        def process(self, item, *args):
+            calls.append(item)
+            if item.get("source_quote") != "真实引文":
+                return source.DocumentDraft(
+                    "override", "x", {}, "rejected", "source_quote_not_found"
+                )
+            return source.DocumentDraft("concept", "concept:x", {}, "proposed")
+
+    deferred = []
+    drafts = list(
+        source._process_batch(
+            {"proposals": [original]},
+            [chunk],
+            project_id="p",
+            run_id="r",
+            concepts=set(),
+            existing={},
+            budget=source._DraftBudget(),
+            reconciliation=Reconciliation(),
+            incomplete=set(),
+            repair=lambda item, chunk, reason: {
+                "action": "create",
+                "source_quote": "伪造",
+            },
+            deferred_items=deferred,
+        )
+    )
+    assert len(calls) == 1
+    assert calls[0]["source_quote"] == "伪造"
+    assert drafts[0].decision == "rejected"
+    assert deferred[0]["reason"]["code"] == "source_quote_not_found"
+
+
+def test_repair_agent_roundtrip_and_timeout():
+    from semantica_dataagent import document_reference_agent as agent
+
+    seen = []
+
+    def llm(provider, prompt, payload):
+        seen.append(payload)
+        if len(seen) == 1:
+            return {"tool": "list_documents", "args": {}}
+        return {"done": True, "proposal": {"action": "create", "source_quote": "原文"}}
+
+    result = agent.repair(
+        {"action": "defer"},
+        {"content": "原文"},
+        {"code": "defer"},
+        None,
+        {"list_documents": lambda: ["doc"]},
+        max_rounds=2,
+        wallclock_seconds=1,
+        llm=llm,
+    )
+    assert result["source_quote"] == "原文"
+    assert seen[1]["results"][0]["result"] == ["doc"]
+    assert (
+        agent.repair(
+            {},
+            {"content": "原文"},
+            {},
+            None,
+            {},
+            max_rounds=0,
+            wallclock_seconds=1,
+            llm=llm,
+        )
+        is None
+    )
+
+
+def test_repair_quote_and_location_pass_real_reconciliation(monkeypatch):
+    from semantica_dataagent import discovery_doc_source as source
+
+    chunk = {
+        "document_ref": "document:a",
+        "chunk_ref": "c",
+        "chunk_sha256": "hash",
+        "section_ref": "s",
+        "section": "标题",
+        "content": "真实引文",
+    }
+    reconciler = source._Reconciliation(
+        None, "p", "g", "r", "document_discovery", observe_only=True
+    )
+    monkeypatch.setattr(source._Reconciliation, "definition", lambda self, target: {})
+    base = {
+        "action": "create",
+        "chunk_index": 0,
+        "doc_ref": "document:a",
+        "section_ref": "s",
+        "statement": "真实引文",
+        "source_quote": "伪造",
+        "structured_patch": {"version": 1, "concepts": {"x": {"name": "X"}}},
+    }
+    assert reconciler.process(base, [chunk], {}, set()).reason.startswith(
+        "source_quote_not_found"
+    )
+    assert reconciler.process(
+        {**base, "source_quote": "真实引文", "section_ref": "wrong"}, [chunk], {}, set()
+    ).reason.startswith("evidence_not_locatable")
+    assert (
+        reconciler.process(
+            {**base, "source_quote": "真实引文"}, [chunk], {}, set()
+        ).decision
+        == "deduplicated"
+    )
+
+
+@pytest.mark.parametrize(
+    "trigger", ["defer", "conflict", "source_quote_not_found", "evidence_not_locatable"]
+)
+def test_repair_once_and_continue_batch(trigger):
+    from semantica_dataagent import discovery_doc_source as source
+
+    chunk = {"document_ref": "document:a", "chunk_ref": "c", "content": "原文"}
+    original = {
+        "action": trigger if trigger in {"defer", "conflict"} else "create",
+        "chunk_index": 0,
+        "tag": trigger,
+    }
+    other = {"action": "create", "chunk_index": 0, "tag": "other"}
+    calls = []
+
+    class Reconciliation:
+        def process(self, item, *args):
+            if item["tag"] == trigger:
+                return source.DocumentDraft(
+                    "override", "x", {}, "rejected", trigger + ": bad"
+                )
+            return source.DocumentDraft("concept", "concept:x", {}, "proposed")
+
+    def repair(item, part, reason):
+        calls.append((item, part, reason))
+        return {"action": "create", "tag": "fixed", "source_quote": "原文"}
+
+    deferred = []
+    drafts = list(
+        source._process_batch(
+            {"proposals": [original, other]},
+            [chunk],
+            project_id="p",
+            run_id="r",
+            concepts=set(),
+            existing={},
+            budget=source._DraftBudget(),
+            reconciliation=Reconciliation(),
+            incomplete=set(),
+            repair=repair,
+            deferred_items=deferred,
+        )
+    )
+    assert [draft.decision for draft in drafts] == ["proposed", "proposed"]
+    assert calls == [(original, chunk, {"code": trigger})]
+    assert deferred == []
