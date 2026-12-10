@@ -6,6 +6,7 @@ import logging
 import posixpath
 import re
 import time
+import unicodedata
 from collections import deque
 from datetime import UTC, datetime
 from urllib.parse import unquote, urlsplit
@@ -55,6 +56,25 @@ Return only a JSON object {"statements": ["exact quote", ...]} with at most 40
 distinct quotes of at most 500 characters each. Return [] when there are no rules.
 Do not assess whether a rule is already implemented or propose storage changes.
 """
+_QUOTE_RETRY_PROMPT = (
+    "引文必须来自原文，不要改写、不要省略。Copy every statement verbatim from the "
+    "target document, character for character, without paraphrasing or omission.\n"
+)
+_QUOTE_PUNCTUATION_FOLD = str.maketrans(
+    {
+        "、": ",",
+        "。": ".",
+        "「": '"',
+        "」": '"',
+        "『": '"',
+        "』": '"',
+        "“": '"',
+        "”": '"',
+        "‘": "'",
+        "’": "'",
+        "—": "-",
+    }
+)
 logger = logging.getLogger(__name__)
 
 
@@ -229,6 +249,97 @@ def _target_parts(content):
     yield content
 
 
+def normalize_quote_text(text):
+    """Fold width, whitespace, and punctuation so model quotes match the source.
+
+    Models often rewrite full-width punctuation as half-width, collapse line
+    breaks, or swap quote glyphs. Normalizing both the quote and the source part
+    tolerates those representation-only differences without accepting rewrites.
+    """
+    folded = unicodedata.normalize("NFKC", str(text or "")).translate(
+        _QUOTE_PUNCTUATION_FOLD
+    )
+    return " ".join(folded.split())
+
+
+def _first_difference_offset(normalized_quote, normalized_part):
+    """Return the index of the first quote character absent from a matching prefix."""
+    matched = 0
+    for end in range(1, len(normalized_quote) + 1):
+        if normalized_quote[:end] in normalized_part:
+            matched = end
+        else:
+            break
+    return matched
+
+
+def _statement_failure(quotes, normalized_part):
+    """Describe the first invalid statement, or return None when all are valid."""
+    if not isinstance(quotes, list):
+        return {
+            "kind": "statements-not-list",
+            "index": None,
+            "quote": None,
+            "raw": quotes,
+            "position": None,
+        }
+    if len(quotes) > _MAX_STATEMENTS:
+        return {
+            "kind": "too-many-statements",
+            "index": None,
+            "quote": None,
+            "raw": f"{len(quotes)} statements",
+            "position": None,
+        }
+    for index, quote in enumerate(quotes, start=1):
+        if not isinstance(quote, str):
+            return {
+                "kind": "not-a-string",
+                "index": index,
+                "quote": None,
+                "raw": quote,
+                "position": None,
+            }
+        stripped = quote.strip()
+        if not 1 <= len(stripped) <= 500:
+            return {
+                "kind": "length-out-of-range",
+                "index": index,
+                "quote": quote,
+                "raw": quote,
+                "position": None,
+            }
+        normalized_quote = normalize_quote_text(stripped)
+        if not normalized_quote or normalized_quote not in normalized_part:
+            return {
+                "kind": "quote-not-in-source",
+                "index": index,
+                "quote": quote,
+                "raw": quote,
+                "position": _first_difference_offset(normalized_quote, normalized_part),
+            }
+    return None
+
+
+def _log_statement_failure(failure):
+    output = str(
+        failure.get("quote") if failure.get("quote") is not None else failure.get("raw")
+    )[:120]
+    if failure.get("index") is None or failure.get("position") is None:
+        logger.warning(
+            "Document migration model output 失效（%s），输出前 120 字：%s",
+            failure["kind"],
+            output,
+        )
+        return
+    logger.warning(
+        "Document migration model output 失效：第 %d 条与原文首处差异位置 %d，输出前 120 字：%s",
+        failure["index"],
+        failure["position"],
+        output,
+    )
+
+
 def extract_observations(target, context, tables, provider):
     content = scrub_document_model_text(target["content"])
     context_limit = _MAX_CONTEXT_CHARS // max(1, len(context))
@@ -248,25 +359,24 @@ def extract_observations(target, context, tables, provider):
     ref = scrub_document_model_text(target["ref"])[:500]
     statements = {}
     for part in _target_parts(content):
+        normalized_part = normalize_quote_text(part)
+        payload = {"target": {"ref": ref, "content": part}, **payload_context}
         output = knowledge_synthesizer.invoke_llm_json(
-            provider,
-            _SYSTEM_PROMPT,
-            {"target": {"ref": ref, "content": part}, **payload_context},
+            provider, _SYSTEM_PROMPT, payload
         )
         quotes = output.get("statements") if isinstance(output, dict) else None
-        if (
-            not isinstance(quotes, list)
-            or len(quotes) > _MAX_STATEMENTS
-            or any(
-                not isinstance(quote, str)
-                or not 1 <= len(quote.strip()) <= 500
-                or quote.strip() not in part
-                for quote in quotes
+        failure = _statement_failure(quotes, normalized_part)
+        if failure is not None:
+            output = knowledge_synthesizer.invoke_llm_json(
+                provider, _SYSTEM_PROMPT + _QUOTE_RETRY_PROMPT, payload
             )
-        ):
-            raise MigrationTaskError(
-                "Document migration model returned invalid statements"
-            )
+            quotes = output.get("statements") if isinstance(output, dict) else None
+            failure = _statement_failure(quotes, normalized_part)
+            if failure is not None:
+                _log_statement_failure(failure)
+                raise MigrationTaskError(
+                    "Document migration model returned invalid statements"
+                )
         statements.update(dict.fromkeys(quote.strip() for quote in quotes))
 
     fingerprint = hashlib.sha256(target["content"].encode()).hexdigest()

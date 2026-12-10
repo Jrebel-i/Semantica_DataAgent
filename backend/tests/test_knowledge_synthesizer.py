@@ -527,7 +527,14 @@ def test_synthesizer_resolves_default_and_override_providers_and_raises_when_mis
 
 @pytest.mark.parametrize(
     ("env_value", "expected"),
-    [(None, 16384), ("32768", 32768), ("invalid", 16384), ("0", 16384), ("-1", 16384)],
+    [
+        (None, 32768),
+        ("32768", 32768),
+        ("8192", 8192),
+        ("invalid", 32768),
+        ("0", 32768),
+        ("-1", 32768),
+    ],
 )
 def test_anthropic_synthesis_request_max_tokens(monkeypatch, env_value, expected):
     from semantica_dataagent import knowledge_synthesizer
