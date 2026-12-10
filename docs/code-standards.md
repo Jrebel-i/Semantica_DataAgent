@@ -183,7 +183,6 @@ PYTHONPYCACHEPREFIX="$(mktemp -d)" uv run --directory backend pytest -p no:cache
 | `backend/tests/test_ossie_source.py::test_ossie_incremental_build_with_shared_table_models` | `d_year` 向量不应在 `vector_store.items` | #470 |
 | `backend/tests/test_issue_346.py::test_deleted_entity_drives_real_incremental_stage_dispatch[table/field]` | `assert not [False]` | #470 |
 | `backend/tests/test_knowledge_integration.py::test_build_and_retrieve_through_http` | `'weak' == 'strong'` | #470 |
-| `backend/tests/test_candidate_generation.py::test_candidate_generation_isolated_reuses_embedding_cache_and_tears_down` 与 `::test_orphan_candidate_cleanup_on_startup_and_project_deletion` | `KnowledgeGeneration` 无 `is_candidate` | #470 |
 | `backend/tests/test_discovery_probing_and_runs.py::test_alembic_0041_single_head_upgrade_downgrade_and_partial_unique_index` | 迁移头写死 `0054`，修复前为 `assert ['0058'] == ['0054']`；已由本票修复 | #535 |
 | `backend/tests/test_discovery_probing_and_runs.py::test_alembic_0052_discovery_audit_round_trip[False/True]` | 迁移头写死 `0054`，修复前为 `assert ['0058'] == ['0054']`；已由本票修复 | #535 |
 | `backend/tests/test_discovery_probing_and_runs.py::test_discovery_schedule_migration_round_trip[False/True]` | 迁移头写死 `0054`，修复前为 `assert ['0058'] == ['0054']`；已由本票修复 | #535 |

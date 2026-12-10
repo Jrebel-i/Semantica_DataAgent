@@ -2856,7 +2856,10 @@ def prune_generations(values):
         pointer = generation_pointer(db, project.project_id)
         rows = (
             db.query(KnowledgeGeneration)
-            .filter_by(project_id=project.project_id)
+            .filter(
+                KnowledgeGeneration.project_id == project.project_id,
+                KnowledgeGeneration.build_id.is_distinct_from(0),
+            )
             .order_by(KnowledgeGeneration.created_at.desc())
             .all()
         )
@@ -3148,8 +3151,25 @@ def candidate_generation(
 
 
 def cleanup_candidate_generations(project_id: str | None = None) -> int:
-    """Sweep leftover `.candidates` workdirs (L2 candidate generations are retired)."""
+    """Sweep orphan candidate generations left by crashes or project deletion."""
     cleaned = 0
+    handled: set[tuple[str, str]] = set()
+    with sessions()() as db:
+        query = db.query(KnowledgeGeneration).filter(KnowledgeGeneration.build_id == 0)
+        if project_id is not None:
+            query = query.filter(KnowledgeGeneration.project_id == project_id)
+        rows = [(row.name, row.project_id) for row in query.all()]
+
+    for cand_gen, pid in rows:
+        handled.add((pid, cand_gen))
+        try:
+            destroy_candidate_generation(cand_gen, pid)
+            cleaned += 1
+        except Exception:  # noqa: BLE001 - retry on next startup if storage is unreachable
+            logger.warning(
+                "Could not clean orphan candidate generation %s (%s)", cand_gen, pid
+            )
+
     root = project_context.projects_root()
     if root.exists():
         project_dirs = (
@@ -3161,8 +3181,19 @@ def cleanup_candidate_generations(project_id: str | None = None) -> int:
             cand_root = pdir / ".candidates"
             if not cand_root.is_dir():
                 continue
-            for item in cand_root.iterdir():
-                shutil.rmtree(item, ignore_errors=True)
+            pid = pdir.name
+            for entry in list(cand_root.iterdir()):
+                if not entry.is_dir():
+                    continue
+                if (pid, entry.name) in handled:
+                    continue
+                try:
+                    destroy_candidate_generation(entry.name, pid)
+                except Exception:  # noqa: BLE001 - best-effort sweep for filesystem-only orphans
+                    logger.warning(
+                        "Best-effort storage sweep skipped for orphan %s", entry.name
+                    )
+                    shutil.rmtree(entry, ignore_errors=True)
                 cleaned += 1
             with suppress(OSError):
                 cand_root.rmdir()

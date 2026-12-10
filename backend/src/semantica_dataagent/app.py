@@ -128,6 +128,7 @@ async def lifespan(application):
     await asyncio.to_thread(recover_interrupted_builds)
     await asyncio.to_thread(upload_extraction.reconcile_interrupted_uploads)
     await asyncio.to_thread(knowledge.cleanup_interrupted_generations)
+    await asyncio.to_thread(knowledge.cleanup_candidate_generations)
     from .corrections import recover_applying, recover_reverting
     from .discovery_runner import (
         discovery_dispatcher,
@@ -1127,6 +1128,7 @@ def list_generations(
                 ),
             )
             .filter(KnowledgeGeneration.project_id == project.project_id)
+            .filter(KnowledgeGeneration.build_id.is_distinct_from(0))
             .order_by(KnowledgeGeneration.created_at.desc())
             .all()
         )
