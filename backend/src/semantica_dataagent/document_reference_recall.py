@@ -14,6 +14,22 @@ _LINK = re.compile(
 )
 
 
+IMPLICIT_HINTS = ("参见", "详见", "参照", "口径见")
+IMPLICIT_PATTERNS = (re.compile(r"同[^\n。；]*口径"), re.compile(r"按[^\n。；]*执行"))
+
+
+def implicit_request(chunks, static_references, *, enabled=True):
+    if not enabled or static_references:
+        return None
+    if any(
+        any(hint in chunk["content"] for hint in IMPLICIT_HINTS)
+        or any(pattern.search(chunk["content"]) for pattern in IMPLICIT_PATTERNS)
+        for chunk in chunks
+    ):
+        return {"reason": "implicit_agent"}
+    return None
+
+
 @dataclass(frozen=True)
 class Reference:
     ref: str
