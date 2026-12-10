@@ -656,7 +656,10 @@ REFERENCE_SETTINGS = {
     "doc_source_reference_max_chars": (6000, 24000),
     "doc_source_reference_depth": (2, 5),
 }
-AGENT_SETTINGS = {"doc_source_agent_wallclock_seconds": (600, 60, 3600), "doc_source_agent_max_rounds": (20, 1, 100)}
+AGENT_SETTINGS = {
+    "doc_source_agent_wallclock_seconds": (600, 60, 3600),
+    "doc_source_agent_max_rounds": (20, 1, 100),
+}
 MIGRATION_MAX_DOCUMENTS_KEY = "migration_max_documents"
 DEFAULT_MIGRATION_MAX_DOCUMENTS = 50
 MODE_POLICY_KEY = "knowledge_mode_policy"
@@ -880,7 +883,9 @@ def parse_agent_setting(key: str, raw: str | None) -> int:
     try:
         value = int(raw)
     except (ValueError, TypeError):
-        raise ValueError(f"{key} must be an integer from {minimum} to {maximum}") from None
+        raise ValueError(
+            f"{key} must be an integer from {minimum} to {maximum}"
+        ) from None
     if not minimum <= value <= maximum:
         raise ValueError(f"{key} must be an integer from {minimum} to {maximum}")
     return value

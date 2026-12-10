@@ -7140,3 +7140,75 @@ def test_document_discovery_records_injected_reference_docs(
         for row in proposals:
             evidence = json.loads(row.gate_report)["evidence"]["trigger_evidence"]
             assert evidence["source_doc_refs"] == expected
+
+
+@pytest.mark.parametrize(
+    "text,disabled,expected",
+    [
+        ("参见退款规则", False, True),
+        ("普通说明", False, False),
+        ("参见 [退款](refund.md)", False, False),
+        ("参见退款规则", True, False),
+    ],
+)
+def test_implicit_reference_gate_in_discovery(
+    document_discovery, document_model_payloads, monkeypatch, text, disabled, expected
+):
+    from semantica_dataagent import document_reference_agent, document_migration
+    from semantica_dataagent.db import Setting, sessions
+
+    env, rows = document_discovery
+    for row in rows:
+        row["content"] = text
+    if disabled:
+        with sessions().begin() as db:
+            db.merge(Setting(key="doc_source_reference_max_docs", value="0"))
+    calls = []
+
+    def agent(*args, **kwargs):
+        calls.append(1)
+        return [{"doc_ref": "document:metrics/refund.md", "reason": "规则"}] * 2
+
+    monkeypatch.setattr(document_reference_agent, "run", agent)
+    monkeypatch.setattr(
+        document_migration,
+        "_read_document",
+        lambda *args: {
+            "content": "# Refund\n退款规则",
+            "sections": [
+                {
+                    "ref": "section:refund",
+                    "section_path": ["Refund"],
+                    "line_start": 1,
+                    "line_end": 2,
+                }
+            ],
+        },
+    )
+    assert _run_document_discovery(env, None)["status"] == "completed"
+    assert bool(calls) == expected
+    if expected:
+        assert len(document_model_payloads[0]["references"]) == 1
+        assert (
+            document_model_payloads[0]["references"][0]["doc_ref"]
+            == "document:metrics/refund.md"
+        )
+
+
+def test_implicit_reference_llm_failure_does_not_block(
+    document_discovery, document_model_payloads, monkeypatch
+):
+    from semantica_dataagent import document_reference_agent
+
+    env, rows = document_discovery
+    for row in rows:
+        row["content"] = "参见退款规则"
+
+    def fail(*args, **kwargs):
+        raise ValueError("bad response")
+
+    monkeypatch.setattr(document_reference_agent, "run", fail)
+    run = _run_document_discovery(env, None)
+    assert run["status"] in ("partial", "failed")
+    assert document_model_payloads[0]["references"] == []
+    assert "隐式引用检索失败" in str(run)

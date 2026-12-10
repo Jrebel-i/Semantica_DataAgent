@@ -20,11 +20,13 @@ def _call_before_deadline(fn, deadline):
         raise TimeoutError
     result = queue.Queue(maxsize=1)
     context = contextvars.copy_context()
+
     def call():
         try:
             result.put((True, context.run(fn)))
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- isolate untrusted tools and providers
             result.put((False, exc))
+
     threading.Thread(target=call, daemon=True).start()
     try:
         ok, value = result.get(timeout=remaining)
@@ -41,25 +43,46 @@ def run(chunks, provider, tools, *, max_rounds, wallclock_seconds, llm=None):
     results, references = [], []
     for _ in range(max_rounds):
         try:
-            response = _call_before_deadline(lambda: llm(provider, _PROMPT, {
-                "chunks": [chunk["content"] for chunk in chunks],
-                "tools": ["list_documents(category?)", "search_knowledge(query)",
-                          "read_document(ref, section_ref?)", "read_concept(ref)"],
-                "results": results,
-            }), deadline)
+            response = _call_before_deadline(
+                lambda: llm(
+                    provider,
+                    _PROMPT,
+                    {
+                        "chunks": [chunk["content"] for chunk in chunks],
+                        "tools": [
+                            "list_documents(category?)",
+                            "search_knowledge(query)",
+                            "read_document(ref, section_ref?)",
+                            "read_concept(ref)",
+                        ],
+                        "results": results,
+                    },
+                ),
+                deadline,
+            )
         except TimeoutError:
             break
         if not isinstance(response, dict):
-            raise ValueError("隐式引用检索返回无效 JSON")
+            raise TypeError("隐式引用检索返回无效 JSON")
         candidates = response.get("references", [])
         if not isinstance(candidates, list):
-            raise ValueError("隐式引用检索返回无效 references")
+            raise TypeError("隐式引用检索返回无效 references")
         for item in candidates:
-            if (isinstance(item, dict) and isinstance(item.get("doc_ref"), str)
-                    and item["doc_ref"].startswith("document:")
-                    and isinstance(item.get("reason"), str)
-                    and (item.get("section_ref") is None or isinstance(item["section_ref"], str))):
-                clean = {k: item[k] for k in ("doc_ref", "section_ref", "reason") if k in item}
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("doc_ref"), str)
+                and item["doc_ref"].startswith("document:")
+                and isinstance(item.get("reason"), str)
+                and (
+                    item.get("section_ref") is None
+                    or isinstance(item["section_ref"], str)
+                )
+            ):
+                clean = {
+                    k: item[k]
+                    for k in ("doc_ref", "section_ref", "reason")
+                    if k in item
+                }
                 if clean not in references:
                     references.append(clean)
         if response.get("done") is True:
@@ -67,11 +90,21 @@ def run(chunks, provider, tools, *, max_rounds, wallclock_seconds, llm=None):
         name, args = response.get("tool"), response.get("args")
         if name not in tools or not isinstance(args, dict):
             raise ValueError("隐式引用检索返回无效工具指令")
+        allowed = {
+            "list_documents": {"category"},
+            "search_knowledge": {"query"},
+            "read_document": {"ref", "section_ref"},
+            "read_concept": {"ref"},
+        }
+        if name not in allowed or args.keys() - allowed[name]:
+            raise ValueError("隐式引用检索返回无效工具参数")
         try:
-            value = _call_before_deadline(lambda: tools[name](**args), deadline)
+            value = _call_before_deadline(
+                lambda name=name, args=args: tools[name](**args), deadline
+            )
         except TimeoutError:
             break
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 -- isolate untrusted tools and providers
             value = {"error": type(exc).__name__}
         value = knowledge_synthesizer.scrub_evidence(value, scrub_document_model_text)
         results.append({"tool": name, "args": args, "result": value})

@@ -83,7 +83,9 @@ def _anchor(doc, hint):
     for section in sections:
         title = " / ".join(section.get("section_path") or [])
         text = normalize(title)
-        if hint == section.get("ref") or (wanted and text and (wanted in text or text in wanted)):
+        if hint == section.get("ref") or (
+            wanted and text and (wanted in text or text in wanted)
+        ):
             return section
     return sections[0]
 
@@ -93,7 +95,9 @@ def recall(chunks, read, *, max_docs, max_chars, depth, additional_references=()
         return [], 0, False
     seeds = [ref for chunk in chunks for ref in references_in_chunk(chunk)]
     seeds.extend(
-        Reference(item["doc_ref"], item.get("section_ref") or "", chunks[0]["chunk_ref"])
+        Reference(
+            item["doc_ref"], item.get("section_ref") or "", chunks[0]["chunk_ref"]
+        )
         for item in additional_references
     )
     hints = {}
