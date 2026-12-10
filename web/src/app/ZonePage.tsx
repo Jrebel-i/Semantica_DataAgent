@@ -1158,6 +1158,7 @@ export function ZonePage({
                       )}
                       {selection?.kind === "concept" && (
                         <KnowledgeConceptDetail
+                          key={selection.ref}
                           conceptRef={selection.ref}
                           showSpecTabs
                           token={token}
