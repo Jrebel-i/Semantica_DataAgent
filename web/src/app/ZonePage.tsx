@@ -1,3 +1,4 @@
+import { DocumentTaskSnapshot } from "./DocumentTaskSnapshot";
 import { UploadDialog } from "../source/UploadDialog";
 import { EffectivePage } from "./EffectivePage";
 import { ModelObjectDetail } from "./ModelObjectDetail";
@@ -952,10 +953,7 @@ export function ZonePage({
           : section === "overrides"
             ? t.modelOverrides
             : t.modelKnowledge;
-  const modelHint =
-    section === "tables" || section === "graph"
-      ? t.modelTablesHint
-      : t.zoneModelHint;
+  const modelHint = t.zoneModelHint;
   const initialKind = initialRef
     ? parseRef(initialRef)?.kind.toLowerCase()
     : undefined;
@@ -2035,7 +2033,7 @@ export function ZonePage({
                                   className="zone-document-name"
                                   title={row.path}
                                 >
-                                  {row.path}
+                                  {row.path.split("/").pop()}
                                 </span>
                                 {row.coexistence?.divergent === true && (
                                   <Tag color="orange">
@@ -2195,6 +2193,12 @@ export function ZonePage({
                         ? ` · 快照 ${migrationTask.snapshot_id}`
                         : ""}
                     </p>
+                  )}
+                  {migrationTask?.snapshot_id && !migrationBusy && (
+                    <DocumentTaskSnapshot
+                      snapshotId={migrationTask.snapshot_id}
+                      token={token}
+                    />
                   )}
                   {migrationBusy && !migrationTask && (
                     <p role="status">正在提交迁移任务…</p>

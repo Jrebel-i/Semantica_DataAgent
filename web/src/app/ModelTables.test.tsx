@@ -158,6 +158,8 @@ describe("ontology L0a tables", () => {
       generation: "gen-1",
     });
 
+    expect(screen.getByText(messages.zoneModelHint)).toBeTruthy();
+    expect(screen.queryByText(messages.modelTablesHint)).toBeNull();
     await switchToList();
     expect(screen.queryByText(messages.l0aReadonlyBadge)).toBeNull();
     expect(

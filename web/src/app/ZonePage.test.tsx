@@ -777,7 +777,7 @@ test.each([
     if (!historical) {
       fireEvent.click(await screen.findByRole("option", { name: /model/ }));
       const rowButton = screen.getByRole("button", {
-        name: /orders\/policy\.md/,
+        name: /policy\.md/,
       });
       expect(rowButton.textContent?.includes(messages.documentDivergence)).toBe(
         divergent,
@@ -1111,7 +1111,7 @@ test("文档树按目录层级渲染并缩进，长文件名省略且保留完�
   const longName = row(longPath).querySelector<HTMLElement>(
     ".zone-document-name",
   )!;
-  expect(longName.textContent).toBe(longPath);
+  expect(longName.textContent).toBe(longPath.split("/").pop());
   expect(longName.getAttribute("title")).toBe(longPath);
   const css = readFileSync(`${process.cwd()}/src/workbench.css`, "utf8");
   const nameRule =
