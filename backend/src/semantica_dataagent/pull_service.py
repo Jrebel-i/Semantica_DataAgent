@@ -16,6 +16,7 @@ from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.orm import Session
 
 from . import project_context
+from .api_time import as_utc
 from .db import (
     ChangeImpactRun,
     EntityHealthStatus,
@@ -247,10 +248,11 @@ def _capture_pull_dependencies(
         instance = db.get(ProjectPullInstance, (project_id, instance_id))
         if instance is None:
             raise PullInstanceNotFoundError(f"拉取器实例不存在：{instance_id}")
+        instance_created_at = as_utc(instance.created_at)
         runs = (
             select(ChangeImpactRun)
             .filter_by(project_id=project_id, instance_id=instance_id)
-            .where(ChangeImpactRun.created_at >= instance.created_at)
+            .where(ChangeImpactRun.created_at >= instance_created_at)
         )
         last_analyzed = db.scalar(
             runs.with_only_columns(ChangeImpactRun.head_commit)
@@ -281,7 +283,7 @@ def _capture_pull_dependencies(
                 )
                 .where(
                     PullRecord.id < record_id,
-                    PullRecord.started_at >= instance.created_at,
+                    PullRecord.started_at >= instance_created_at,
                     PullRecord.commit.is_not(None),
                 )
                 .order_by(PullRecord.id.desc())
@@ -398,7 +400,7 @@ def _finalize_instance_pull(
         needs_snapshot = (
             snapshot is None
             and inst is not None
-            and row.started_at >= inst.created_at
+            and as_utc(row.started_at) >= as_utc(inst.created_at)
             and not _registered_impact(db, row, commit)
         )
     if needs_snapshot:
@@ -414,7 +416,7 @@ def _finalize_instance_pull(
         if project is None or project.status in project_context.FROZEN_STATUSES:
             return
         inst = db.get(ProjectPullInstance, (project_id, instance_id))
-        if inst is None or row.started_at < inst.created_at:
+        if inst is None or as_utc(row.started_at) < as_utc(inst.created_at):
             row.status = "failed"
             row.finished_at = datetime.now(UTC)
             row.error = "拉取器实例已删除或重建"
