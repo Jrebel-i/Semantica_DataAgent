@@ -1,6 +1,6 @@
 import { DocumentMigrationTag } from "../documents/DocumentMigrationTag";
 import { ModelLists } from "./ModelLists";
-import { DocumentTaskSnapshot } from "./DocumentTaskSnapshot";
+import { MigrationBar, useDocumentMigration } from "../documents/MigrationBar";
 import { UploadDialog } from "../source/UploadDialog";
 import { EffectivePage } from "./EffectivePage";
 import { ModelObjectDetail } from "./ModelObjectDetail";
@@ -12,7 +12,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { Alert, Button, Input, Modal, Tag } from "antd";
+import { Alert, Button, Input, Tag } from "antd";
 import { BookOutlined } from "@ant-design/icons";
 import { OntologySchemaPanel } from "./OntologySchemaPanel";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
@@ -254,220 +254,6 @@ export function ZonePage({
     null,
   );
   const [migrationRefs, setMigrationRefs] = useState<string[]>([]);
-  const [migrationConfirm, setMigrationConfirm] = useState(false);
-  const [migrationBusy, setMigrationBusy] = useState(false);
-  const [migrationTask, setMigrationTask] = useState<
-    components["schemas"]["DocumentMigrationTask"] | null
-  >(null);
-  const [migrationError, setMigrationError] = useState("");
-  const [migrationSkipped, setMigrationSkipped] = useState<string[]>([]);
-  const [migrationTaskId, setMigrationTaskId] = useState<string | null>(null);
-  const [migrationListOpen, setMigrationListOpen] = useState(false);
-  const [migrationList, setMigrationList] = useState<
-    Array<{ task_id: string; status: string; processed: number; total: number; failed_count: number }>
-  >([]);
-  const [migrationListError, setMigrationListError] = useState(false);
-
-  const migrationScope = useRef({ project, zone, token });
-  migrationScope.current = { project, zone, token };
-  const migrationGeneration = useRef(0);
-  const migrationTimer = useRef<number | undefined>(undefined);
-  const migrationDeadline = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    const generation = ++migrationGeneration.current;
-    setMigrationRefs([]);
-    setMigrationConfirm(false);
-    setMigrationBusy(false);
-    setMigrationTask(null);
-    setMigrationError("");
-    setMigrationSkipped([]);
-    setMigrationListOpen(false);
-    setMigrationTaskId(
-      zone === "documents"
-        ? sessionStorage.getItem(`document-migration:${project}`)
-        : null,
-    );
-    return () => {
-      window.clearTimeout(migrationTimer.current);
-      window.clearTimeout(migrationDeadline.current);
-      if (migrationGeneration.current === generation)
-        migrationGeneration.current++;
-    };
-  }, [project, zone, token]);
-  const startMigration = async () => {
-    const generation = migrationGeneration.current;
-    const scope = { project, zone, token };
-    const valid = () =>
-      generation === migrationGeneration.current &&
-      migrationScope.current.project === scope.project &&
-      migrationScope.current.zone === scope.zone &&
-      migrationScope.current.token === scope.token;
-    const base = `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents`;
-    setMigrationConfirm(false);
-    setMigrationBusy(true);
-    setMigrationError("");
-    setMigrationSkipped([]);
-    setMigrationTask(null);
-    try {
-      const response = await fetch(base, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ document_refs: migrationRefs }),
-      });
-      if (!valid()) return;
-      if (!response.ok) {
-        const error: Partial<
-          components["schemas"]["DocumentMigrationError"]
-        > | null = await response.json().catch(() => null);
-        const { roots, closure, limit } = error?.counts ?? {};
-        const detail = typeof error?.detail === "string" ? error.detail : "";
-        switch (error?.code) {
-          case "selection_too_many":
-            if (typeof roots === "number" && typeof limit === "number")
-              throw new Error(`已选 ${roots} 篇，超过上限 ${limit} 篇`);
-            break;
-          case "closure_too_many":
-            if (
-              typeof roots === "number" &&
-              typeof closure === "number" &&
-              typeof limit === "number"
-            )
-              throw new Error(
-                `选择 ${roots} 篇，引用闭包带入 ${closure} 篇，合计超过上限 ${limit}`,
-              );
-            break;
-          case "document_too_large":
-            if (detail)
-              throw new Error(`文档 ${detail} 超过单篇上限，请拆分后再迁移`);
-            break;
-          case "no_readable_generation":
-            throw new Error("当前没有可读的知识代，请先完成构建");
-          case "storage_unavailable":
-            throw new Error("存储不可用，请稍后重试");
-          case "permission_denied":
-            throw new Error("无迁移权限");
-        }
-        throw new Error(
-          detail
-            ? `迁移提交失败：${detail}`
-            : `迁移提交失败 (${response.status})`,
-        );
-      }
-      const result: components["schemas"]["DocumentMigrationResponse"] =
-        await response.json();
-      if (!valid()) return;
-      setMigrationSkipped(result.skipped);
-      setMigrationRefs([]);
-      sessionStorage.setItem(`document-migration:${project}`, result.task_id);
-      setMigrationTaskId(result.task_id);
-    } catch (error) {
-      if (!valid()) return;
-      setMigrationError(
-        error instanceof Error ? error.message : "迁移提交失败",
-      );
-      setMigrationBusy(false);
-    }
-  };
-
-  useEffect(() => {
-    if (
-      !migrationTaskId ||
-      zone !== "documents" ||
-      sessionStorage.getItem(`document-migration:${project}`) !==
-        migrationTaskId
-    )
-      return;
-    let active = true;
-    const key = `document-migration:${project}`;
-    const base = `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents`;
-    setMigrationBusy(true);
-    const poll = async () => {
-      try {
-        const response = await fetch(
-          `${base}/${encodeURIComponent(migrationTaskId)}`,
-          {
-            headers: { Authorization: `Bearer ${token}` },
-          },
-        );
-        if (!response.ok)
-          throw new Error(`任务状态查询失败 (${response.status})`);
-        const task: components["schemas"]["DocumentMigrationTask"] =
-          await response.json();
-        if (!active) return;
-        setMigrationTask(task);
-        if (task.status !== "running" && (task.status as string) !== "queued") {
-          sessionStorage.removeItem(key);
-          setMigrationTaskId(null);
-          setMigrationBusy(false);
-          if (task.status !== "completed" && task.status !== "completed_with_errors")
-            setMigrationError(task.error || "迁移未完成");
-          setCategoriesRetry((value) => value + 1);
-          return;
-        }
-        migrationTimer.current = window.setTimeout(poll, 3000);
-      } catch (error) {
-        if (!active) return;
-        setMigrationError(
-          error instanceof Error ? error.message : "任务状态查询失败",
-        );
-        setMigrationBusy(false);
-      }
-    };
-    void poll();
-    return () => {
-      active = false;
-      window.clearTimeout(migrationTimer.current);
-    };
-  }, [project, zone, token, migrationTaskId]);
-
-  const retryMigration = async (taskId: string) => {
-    const generation = migrationGeneration.current;
-    setMigrationError("");
-    try {
-      const response = await fetch(`/api/v1/projects/${encodeURIComponent(project)}/migrate-documents/${encodeURIComponent(taskId)}/retry`, {
-        method: "POST", headers: { Authorization: `Bearer ${token}` },
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.detail || `Retry failed (${response.status})`);
-      if (generation !== migrationGeneration.current) return;
-      setMigrationTask(null);
-      setMigrationListOpen(false);
-      sessionStorage.setItem(`document-migration:${project}`, result.task_id);
-      setMigrationTaskId(result.task_id);
-    } catch (error) {
-      if (generation === migrationGeneration.current)
-        setMigrationError(error instanceof Error ? error.message : "Retry failed");
-    }
-  };
-
-  const openMigrationTask = (taskId: string) => {
-    setMigrationListOpen(false);
-    setMigrationError("");
-    sessionStorage.setItem(`document-migration:${project}`, taskId);
-    setMigrationTaskId(taskId);
-  };
-
-  const showMigrationList = async () => {
-    setMigrationListOpen(true);
-    setMigrationListError(false);
-    try {
-      const response = await fetch(
-        `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
-      if (!response.ok) throw new Error();
-      const data = await response.json();
-      setMigrationList(data.items);
-    } catch {
-      setMigrationListError(true);
-    }
-  };
-
   useEffect(() => {
     if (zone !== "documents") return;
     let active = true;
@@ -614,6 +400,11 @@ export function ZonePage({
   const [categoriesFailed, setCategoriesFailed] = useState(false);
   const [categoriesForbidden, setCategoriesForbidden] = useState(false);
   const [categoriesRetry, setCategoriesRetry] = useState(0);
+  const refreshCategories = useCallback(() => setCategoriesRetry((value) => value + 1), []);
+  const migration = useDocumentMigration({
+    project, zone, token, migrationRefs, setMigrationRefs, onCompleted: refreshCategories,
+  });
+  const { migrationBusy } = migration;
   const [documentLoading, setDocumentLoading] = useState(false);
   const [documentError, setDocumentError] = useState(false);
   const [freezes, setFreezes] = useState<FreezeView[] | null>(null);
@@ -2092,55 +1883,7 @@ export function ZonePage({
                       );
                     })}
                   </ul>
-                  <div className="documents-migrate">
-                    <span>
-                      {t.documentsSelected.replace(
-                        "{count}",
-                        String(migrationRefs.length),
-                      )}
-                    </span>
-                    <Button
-                      type="primary"
-                      disabled={migrationBusy || migrationRefs.length === 0}
-                      onClick={() => setMigrationConfirm(true)}
-                    >
-                      {t.documentsMigrate}
-                    </Button>
-                    {migrationRefs.length > 0 && (
-                      <Button
-                        disabled={migrationBusy}
-                        onClick={() => setMigrationRefs([])}
-                      >
-                        {t.documentsClearSelection}
-                      </Button>
-                    )}
-                    <Button onClick={() => void showMigrationList()}>
-                      {t.documentsMigrationTasks}
-                    </Button>
-                    <Modal
-                      title={t.documentsMigrationTasks}
-                      open={migrationListOpen}
-                      onCancel={() => setMigrationListOpen(false)}
-                      footer={null}
-                    >
-                      {migrationListError ? (
-                        <p>{t.documentsMigrationTasksError}</p>
-                      ) : migrationList.length === 0 ? (
-                        <p>{t.documentsMigrationTasksEmpty}</p>
-                      ) : (
-                        <ul>
-                          {migrationList.map((item) => (
-                            <li key={item.task_id}>
-                              <Button type="link" onClick={() => openMigrationTask(item.task_id)}>{item.task_id}</Button> · {item.status} · {item.processed}/
-                              {item.total} · {t.documentsMigrationFailures}: {item.failed_count}
-                              {item.status === "completed_with_errors" && <Button onClick={() => void retryMigration(item.task_id)}>{t.documentsMigrationRetry}</Button>}
-                            </li>
-                          ))}
-                        </ul>
-                      )}
-                    </Modal>
-                    <small>{t.documentsMigrateHint}</small>
-                  </div>
+                  <MigrationBar token={token} messages={t} migration={migration} />
                 </div>
                 <div className="documents-reading">
                   {selectedCategory && (
@@ -2167,72 +1910,6 @@ export function ZonePage({
                         ) : null;
                       })()}
                     </>
-                  )}
-                  <Modal
-                    title={t.documentsMigrateTitle}
-                    open={migrationConfirm}
-                    onOk={() => void startMigration()}
-                    onCancel={() => setMigrationConfirm(false)}
-                    okText={t.documentsMigrateConfirm}
-                    cancelText={t.cancel}
-                  >
-                    <p>{t.documentsMigrateDescription}</p>
-                  </Modal>
-                  {migrationError && (
-                    <Alert type="error" title={migrationError} />
-                  )}
-                  {migrationSkipped.length > 0 && (
-                    <Alert
-                      type="warning"
-                      title={t.documentsSkipped}
-                      description={
-                        <ul>
-                          {migrationSkipped.map((item, index) => (
-                            <li key={index}>
-                              {typeof item === "string"
-                                ? t.documentsSkippedReason.replace(
-                                    "{document}",
-                                    item,
-                                  )
-                                : JSON.stringify(item)}
-                            </li>
-                          ))}
-                        </ul>
-                      }
-                    />
-                  )}
-                  {migrationTask && (
-                    <p role="status">
-                      {t.documentsMigrationStatus.replace(
-                        "{status}",
-                        migrationTask.status,
-                      )}{" "}
-                      · {migrationTask.progress.processed}/
-                      {migrationTask.progress.total}
-                      {migrationTask.truncated
-                        ? ` · ${t.documentsMigrationTruncated}`
-                        : ""}
-                      {migrationTask.snapshot_id
-                        ? ` · ${t.documentsMigrationSnapshot.replace("{snapshot}", migrationTask.snapshot_id)}`
-                        : ""}
-                    </p>
-                  )}
-                  {migrationTask && (migrationTask.failed?.length ?? 0) > 0 && (
-                    <div><strong>{t.documentsMigrationFailures}</strong><ul>
-                      {migrationTask.failed.map((item, index) => <li key={index}>{item.doc_ref} · {item.code} · {item.detail}</li>)}
-                    </ul></div>
-                  )}
-                  {migrationTask?.status === "completed_with_errors" && !migrationBusy && (
-                    <Button onClick={() => void retryMigration(migrationTask.task_id)}>{t.documentsMigrationRetry}</Button>
-                  )}
-                  {migrationTask?.snapshot_id && !migrationBusy && (
-                    <DocumentTaskSnapshot
-                      snapshotId={migrationTask.snapshot_id}
-                      token={token}
-                    />
-                  )}
-                  {migrationBusy && !migrationTask && (
-                    <p role="status">{t.documentsMigrationSubmitting}</p>
                   )}
                   {documentLoading && <p className="muted">{t.listLoading}</p>}
                   {documentError && (
