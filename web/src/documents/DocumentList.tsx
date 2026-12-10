@@ -127,6 +127,7 @@ export function visibleDocumentsFor(category: Category, search: string) {
 
 export type DocumentStatusFilter = "pending" | "migrated" | "retired";
 export type DocumentSort = "path" | "updated";
+export type DocumentStates = Record<string, NonNullable<Document["state"]>>;
 
 export function documentStatusGroup(
   document: CategoryDocument,
@@ -135,6 +136,25 @@ export function documentStatusGroup(
   if (state === "retired") return "retired";
   if (state === "pending") return "pending";
   return "migrated";
+}
+
+export function resolvedDocument(
+  document: CategoryDocument,
+  documentStates: DocumentStates,
+): CategoryDocument {
+  const liveState = documentStates[document.ref];
+  return liveState ? { ...document, state: liveState } : document;
+}
+
+export function filteredDocumentsFor(
+  category: Category,
+  search: string,
+  statuses: DocumentStatusFilter[],
+  documentStates: DocumentStates,
+) {
+  return visibleDocumentsFor(category, search)
+    .map((row) => resolvedDocument(row, documentStates))
+    .filter((row) => statuses.includes(documentStatusGroup(row)));
 }
 
 function compareDocuments(
@@ -159,10 +179,12 @@ interface DocumentListProps {
   search: string;
   messages: Messages;
   onClearSearch: () => void;
+  statuses: DocumentStatusFilter[];
+  setStatuses: Dispatch<SetStateAction<DocumentStatusFilter[]>>;
   migrationDisabled: boolean;
   migrationRefs: string[];
   setMigrationRefs: Dispatch<SetStateAction<string[]>>;
-  documentStates: Record<string, NonNullable<Document["state"]>>;
+  documentStates: DocumentStates;
   onOpenDocument: (path: string, rev?: string) => void;
 }
 
@@ -174,7 +196,6 @@ type DocumentRowProps = Pick<
   depth: number;
   checked: boolean;
   migrationDisabled: boolean;
-  state?: Document["state"];
   onCheck: (checked: boolean, shiftKey: boolean) => void;
 };
 
@@ -183,7 +204,6 @@ function DocumentRow({
   depth,
   checked,
   migrationDisabled,
-  state,
   messages: t,
   onCheck,
   onOpenDocument,
@@ -224,32 +244,28 @@ function DocumentRow({
           </span>
           <span className="documents-row-meta">
             {row.updated_at && (
-              <time
-                dateTime={row.updated_at}
-                title={row.updated_at}
-              >
+              <time dateTime={row.updated_at} title={row.updated_at}>
                 {formatUpdatedAt(row.updated_at)}
               </time>
             )}
             {row.size_bytes !== null && row.size_bytes !== undefined && (
               <span>{formatFileSize(row.size_bytes)}</span>
             )}
-            {row.section_count !== null &&
-              row.section_count !== undefined && (
-                <span>
-                  {t.documentSectionCount.replace(
-                    "{count}",
-                    String(row.section_count),
-                  )}
-                </span>
-              )}
+            {row.section_count !== null && row.section_count !== undefined && (
+              <span>
+                {t.documentSectionCount.replace(
+                  "{count}",
+                  String(row.section_count),
+                )}
+              </span>
+            )}
           </span>
         </span>
         {row.coexistence?.divergent === true && (
           <Tag color="orange">{t.documentDivergence}</Tag>
         )}
       </button>
-      <DocumentMigrationTag document={{ ...row, state }} messages={t} />
+      <DocumentMigrationTag document={row} messages={t} />
     </div>
   );
 }
@@ -259,38 +275,25 @@ export function DocumentList({
   search,
   messages: t,
   onClearSearch,
+  statuses,
+  setStatuses,
   migrationDisabled,
   migrationRefs,
   setMigrationRefs,
   documentStates,
   onOpenDocument,
 }: DocumentListProps) {
-  const [statuses, setStatuses] = useState<DocumentStatusFilter[]>([
-    "pending",
-    "migrated",
-    "retired",
-  ]);
   const [sort, setSort] = useState<DocumentSort>("path");
   const anchorRef = useRef<string | null>(null);
   const nodes = useMemo(
     () =>
       buildDocumentTree(
-        visibleDocumentsFor(category, search).filter((row) =>
-          statuses.includes(
-            documentStatusGroup({
-              ...row,
-              state: documentStates[row.ref],
-            }),
-          ),
-        ),
+        filteredDocumentsFor(category, search, statuses, documentStates),
         sort,
       ),
     [category, documentStates, search, statuses, sort],
   );
-  const visibleDocuments = useMemo(
-    () => flattenDocumentTree(nodes),
-    [nodes],
-  );
+  const visibleDocuments = useMemo(() => flattenDocumentTree(nodes), [nodes]);
   const selectedRefs = new Set(migrationRefs);
   const selectDocument = (
     document: CategoryDocument,
@@ -355,7 +358,6 @@ export function DocumentList({
           depth={depth}
           checked={selectedRefs.has(node.document.ref)}
           migrationDisabled={migrationDisabled}
-          state={documentStates[node.document.ref]}
           messages={t}
           onOpenDocument={onOpenDocument}
           onCheck={(checked, shiftKey) =>

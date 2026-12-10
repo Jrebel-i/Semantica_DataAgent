@@ -73,6 +73,15 @@ const categories = [
       { ref: "document:batch/d.md", path: "d.md" },
     ],
   },
+  {
+    ref: "category:legacy",
+    name: "Legacy",
+    description: "Legacy overview",
+    documents: [
+      { ref: "document:legacy/old.md", path: "old.md" },
+      { ref: "document:legacy/new.md", path: "new.md" },
+    ],
+  },
 ];
 
 afterEach(() => {
@@ -184,6 +193,49 @@ test("CategoryTree displays counts and selects pending documents from another ca
   ).toBe(true);
 });
 
+test("category select-all only selects pending documents visible after search", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  const tree = screen.getByRole("listbox", {
+    name: messages.navigationDocuments,
+  });
+  fireEvent.click(within(tree).getByRole("option", { name: /Batch/ }));
+
+  vi.useFakeTimers();
+  fireEvent.change(
+    screen.getByRole("textbox", { name: messages.searchDocuments }),
+    { target: { value: "a.md" } },
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(200);
+  });
+  expect(screen.queryByRole("button", { name: "b.md" })).toBeNull();
+
+  fireEvent.click(within(tree).getByRole("checkbox", { name: "全选 Batch" }));
+  expect(screen.getByText("已选 1 篇")).toBeTruthy();
+
+  fireEvent.change(
+    screen.getByRole("textbox", { name: messages.searchDocuments }),
+    { target: { value: "" } },
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(200);
+  });
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 a.md" })
+      .checked,
+  ).toBe(true);
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 b.md" })
+      .checked,
+  ).toBe(false);
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 d.md" })
+      .checked,
+  ).toBe(false);
+  vi.useRealTimers();
+});
+
 test("document search echoes input immediately and filters after the debounce", async () => {
   setup();
   const search = await screen.findByRole("textbox", {
@@ -225,12 +277,45 @@ test("DocumentList filters documents by migration status", async () => {
   expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
 });
 
+test("retired documents show under the retired filter and cannot be selected", async () => {
+  setup(undefined, async (ref) => {
+    if (ref === "document:legacy/old.md") {
+      return Response.json({
+        ref,
+        path: "legacy/old.md",
+        category: "legacy",
+        content: "**Document body**",
+        generated: false,
+        state: { lifecycle: "retired" },
+      });
+    }
+    return documentResponse(ref);
+  });
+  await screen.findByRole("button", { name: "first.md" });
+  fireEvent.click(screen.getByRole("option", { name: /Legacy/ }));
+  fireEvent.click(screen.getByRole("button", { name: "old.md" }));
+  await screen.findByRole("heading", { name: "legacy/old.md" });
+  fireEvent.click(screen.getByRole("button", { name: "返回文档列表" }));
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描文档" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "已迁移文档" }));
+
+  const row = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 old.md",
+  });
+  expect(row.disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "new.md" })).toBeNull();
+  expect(
+    within(row.closest(".documents-row")!).getByText(
+      messages.documentMigrationRetired,
+    ),
+  ).toBeTruthy();
+});
+
 test("DocumentList sorts by path or updated time", async () => {
   setup();
   await screen.findByRole("button", { name: "first.md" });
-  fireEvent.click(
-    screen.getByRole("option", { name: /Archive/ }),
-  );
+  fireEvent.click(screen.getByRole("option", { name: /Archive/ }));
   const branch = screen.getByLabelText("Archive 目录");
   const names = () =>
     within(branch)
@@ -265,9 +350,7 @@ test("empty search results offer a clear action", async () => {
     vi.advanceTimersByTime(200);
   });
   expect(screen.getByText(messages.listEmpty)).toBeTruthy();
-  fireEvent.click(
-    screen.getByRole("button", { name: messages.clearSearch }),
-  );
+  fireEvent.click(screen.getByRole("button", { name: messages.clearSearch }));
   expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
   vi.useRealTimers();
 });

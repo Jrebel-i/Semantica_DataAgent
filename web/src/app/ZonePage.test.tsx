@@ -1086,7 +1086,7 @@ test("文档树按列表状态多选，搜索可清除，三个区不显示常�
   expect(
     screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 old.md" })
       .disabled,
-  ).toBe(false);
+  ).toBe(true);
   expect(
     screen.queryByRole("complementary", { name: messages.inspector }),
   ).toBeNull();
