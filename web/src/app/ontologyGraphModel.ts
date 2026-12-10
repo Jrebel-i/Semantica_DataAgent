@@ -11,6 +11,7 @@ export type OntologyLayoutLabels = {
   dependsOn: string;
   lineage: string;
   join: string;
+  derivedFrom: string;
   suppressed: string;
   cardinality: string;
 };
@@ -49,6 +50,7 @@ const NODE_WIDTH = {
   field: 170,
   concept: 190,
   metric: 190,
+  document: 210,
 } as const;
 const NODE_HEIGHT = { table: 82, field: 58, concept: 68, metric: 68 } as const;
 const X_GAP = 46;
@@ -182,7 +184,20 @@ export function ontologyGraphElements(
   const fieldStartY = tables.length
     ? tableStartY + tableRows * (NODE_HEIGHT.table + Y_GAP) + BAND_GAP
     : tableStartY;
-  placeGrid(fields, FIELD_COLUMNS, fieldStartY, positions, true);
+  const fieldRows = placeGrid(
+    fields,
+    FIELD_COLUMNS,
+    fieldStartY,
+    positions,
+    true,
+  );
+  const documents = graphNodes
+    .filter((node) => node.kind === "document")
+    .sort(byLayerThenRef);
+  const documentStartY = fields.length
+    ? fieldStartY + fieldRows * (NODE_HEIGHT.table + Y_GAP) + BAND_GAP
+    : fieldStartY;
+  placeGrid(documents, NODE_COLUMNS, documentStartY, positions);
 
   const nodes: OntologyFlowNode[] = graphNodes.map((node) => ({
     id: node.ref,
@@ -209,6 +224,7 @@ export function ontologyGraphElements(
     if (seenEdges.has(key)) continue;
     seenEdges.add(key);
     const state = ontologyEdgeState(edge);
+    const sourceDocument = edge.kind === "derived_from";
     const kindLabel = edgeKindLabel(edge.kind, labels);
     const labelText =
       edge.kind === "has_field"
@@ -231,10 +247,12 @@ export function ontologyGraphElements(
       style: {
         stroke: state.suppressed ? "var(--ink-4)" : "var(--ink-3)",
         strokeWidth: 1.5,
-        ...(state.suppressed ? { strokeDasharray: "6 4" } : {}),
+        ...(state.suppressed || sourceDocument
+          ? { strokeDasharray: "6 4" }
+          : {}),
       },
       markerEnd:
-        edge.kind === "join"
+        edge.kind === "join" || sourceDocument
           ? { type: MarkerType.ArrowClosed, color: "var(--ink-3)" }
           : undefined,
       focusable: false,
@@ -291,6 +309,8 @@ function edgeKindLabel(kind: string, labels: OntologyLayoutLabels): string {
       return labels.lineage;
     case "join":
       return labels.join;
+    case "derived_from":
+      return labels.derivedFrom;
     default:
       return kind;
   }

@@ -12169,6 +12169,7 @@ export interface operations {
                 expand?: string | null;
                 limit?: number;
                 mapped?: string | null;
+                include_documents?: boolean;
                 project?: string | null;
             };
             header?: never;

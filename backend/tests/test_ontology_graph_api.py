@@ -25,6 +25,7 @@ class FakeGraph:
         self.nodes = list(nodes)
         self.relationships = list(relationships)
         self.lineage = list(lineage)
+        self.documents = {}
         self.queries = []
 
     @staticmethod
@@ -38,6 +39,30 @@ class FakeGraph:
     def execute_query(self, query, parameters):
         assert parameters["generation"] == CURRENT
         self.queries.append(query)
+        if "RETURN count(DISTINCT d) AS count" in query:
+            return {
+                "success": True,
+                "records": [
+                    {
+                        "count": len(
+                            {d["ref"] for docs in self.documents.values() for d in docs}
+                        )
+                    }
+                ],
+            }
+        if "RETURN ref AS source, count, documents" in query:
+            return {
+                "success": True,
+                "records": [
+                    {
+                        "source": ref,
+                        "count": len(self.documents[ref]),
+                        "documents": self.documents[ref][: parameters["per_concept"]],
+                    }
+                    for ref in sorted(parameters["concepts"])
+                    if ref in self.documents
+                ],
+            }
         nodes = [
             node
             for node in self.nodes
@@ -971,3 +996,75 @@ def test_datasource_graph_requires_knowledge_read(graph_client, monkeypatch):
             ],
         }
     ]
+
+
+def test_source_documents_are_opt_in_and_only_linked_to_their_concept(
+    client, monkeypatch
+):
+    c, headers = client
+    graph = _default_graph()
+    source = "concept:sales"
+    target = "document:sales/orders.md"
+    graph.documents = {source: [{"ref": target, "name": "orders.md"}]}
+    _install_graph(monkeypatch, graph)
+
+    default = c.get("/api/v1/ontology-graph", headers=headers).json()
+    assert all(node["kind"] != "document" for node in default["nodes"])
+    assert all(edge["kind"] != "derived_from" for edge in default["edges"])
+
+    enabled = c.get(
+        "/api/v1/ontology-graph",
+        params={"include_documents": "true"},
+        headers=headers,
+    ).json()
+    assert [node for node in enabled["nodes"] if node["kind"] == "document"] == [
+        _view(target, "document", "orders.md", "L0b")
+    ]
+    assert [
+        (edge["source"], edge["target"])
+        for edge in enabled["edges"]
+        if edge["kind"] == "derived_from"
+    ] == [(source, target)]
+    assert enabled["total_nodes"] == default["total_nodes"] + 1
+
+
+def test_source_document_caps_report_omitted_edges(client, monkeypatch):
+    from semantica_dataagent import ontology_graph
+
+    c, headers = client
+    graph = _default_graph()
+    graph.documents = {
+        "concept:sales": [
+            {"ref": f"document:sales/orders-{i:02}.md", "name": f"orders-{i:02}.md"}
+            for i in range(12)
+        ],
+    }
+    _install_graph(monkeypatch, graph)
+    params = {"include_documents": "true", "kinds": "concept", "mapped": "only"}
+
+    response = c.get("/api/v1/ontology-graph", params=params, headers=headers)
+    assert response.status_code == 200
+    data = response.json()
+    edges = [edge for edge in data["edges"] if edge["kind"] == "derived_from"]
+    assert [edge["target"] for edge in edges] == [
+        f"document:sales/orders-{i:02}.md" for i in range(10)
+    ]
+    assert data["truncated"] is True
+    # Suppressed table/metric endpoints count in both views.
+    baseline = c.get(
+        "/api/v1/ontology-graph",
+        params={**params, "include_documents": "false"},
+        headers=headers,
+    ).json()
+    assert data["hidden_edges"] == baseline["hidden_edges"] + 2
+
+    monkeypatch.setattr(ontology_graph, "GRAPH_LIMIT", 3)
+    response = c.get("/api/v1/ontology-graph", params=params, headers=headers)
+    assert response.status_code == 200
+    data = response.json()
+    assert len(data["nodes"]) == 3
+    assert [
+        edge["target"] for edge in data["edges"] if edge["kind"] == "derived_from"
+    ] == ["document:sales/orders-00.md"]
+    assert data["truncated"] is True
+    assert data["hidden_edges"] == baseline["hidden_edges"] + 11

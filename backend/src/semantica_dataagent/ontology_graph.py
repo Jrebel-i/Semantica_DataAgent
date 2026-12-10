@@ -1,12 +1,14 @@
 """Read the active generation's ontology graph.
 
 ``total_nodes`` counts every table, field, concept and metric in the active
-generation before kind, focus, mapped or limit filtering. The overview orders default
-nodes by their relationship degree, then ref. ``hidden_edges`` counts edges
-with exactly one endpoint in the returned node set. In mapped=only overview,
-concept-to-field MAPS_TO edges whose field is absent are excluded. ``truncated`` is true when
-the filtered default node set exceeds ``limit``, an expanded table exceeds the
-300-field cap, or any edge is hidden.
+generation before kind, focus, mapped or limit filtering, plus source documents
+when requested. The overview orders default nodes by their relationship degree,
+then ref. Source documents attach to selected concepts as leaves, with up to
+``limit`` additional documents within the 500-node response cap.
+``hidden_edges`` counts edges with exactly one endpoint in the returned set, plus
+source document edges omitted by caps. In mapped=only overview, concept-to-field
+MAPS_TO edges whose field is absent are excluded. ``truncated`` is true when a cap
+is hit or any edge is hidden.
 """
 
 from collections import defaultdict, deque
@@ -53,6 +55,15 @@ class OntologyGraphView(BaseModel):
 NODE_KINDS = ("table", "concept", "metric", "field")
 DEFAULT_KINDS = frozenset(("table", "concept", "metric"))
 FIELD_LIMIT = 300
+GRAPH_LIMIT = 500
+DOCUMENTS_PER_CONCEPT = 10
+# Concept declarations already persist their doc_ref as evidence during builds.
+_SOURCE_DOCUMENTS = """
+MATCH (c)-[:HAS_EVIDENCE]->(e:SDAEvidence {
+    generation:$generation, status:'fresh'
+})
+MATCH (d:SDADocument {generation:$generation, ref:e.doc_ref})
+"""
 _KIND_LABELS = {
     "table": "SDATable",
     "concept": "SDAConcept",
@@ -403,6 +414,46 @@ def _focus_nodes(nodes: dict[str, dict], edges: list[dict], focus: str, depth: i
     return distances
 
 
+def _append_source_documents(graph, params, nodes, ordered_refs, document_budget):
+    concepts = [ref for ref in ordered_refs if nodes[ref]["kind"] == "concept"]
+    if not concepts:
+        return [], 0
+    rows = knowledge.execute(
+        graph,
+        """
+        UNWIND $concepts AS ref
+        MATCH (c:SDAConcept {generation:$generation, ref:ref})
+        CALL (c) {
+        """
+        + _SOURCE_DOCUMENTS
+        + """
+            WITH DISTINCT d
+            ORDER BY d.ref
+            RETURN count(d) AS count,
+                   collect(d{.ref, name:d.path})[..$per_concept] AS documents
+        }
+        RETURN ref AS source, count, documents
+        ORDER BY source
+        """,
+        {**params, "concepts": concepts, "per_concept": DOCUMENTS_PER_CONCEPT},
+    )
+    edges = {}
+    hidden = 0
+    for row in rows:
+        hidden += row["count"] - len(row["documents"])
+        for document in row["documents"]:
+            target = document["ref"]
+            if target not in nodes:
+                if document_budget == 0:
+                    hidden += 1
+                    continue
+                document_budget -= 1
+                nodes[target] = _node_view({**document, "layer": "L0b"}, "document")
+                ordered_refs.append(target)
+            _add_edge(edges, "derived_from", row["source"], target, {})
+    return list(edges.values()), hidden
+
+
 @router.get("/api/v1/ontology-graph", response_model=OntologyGraphView)
 def ontology_graph(
     _: Annotated[str, Depends(current_user)],
@@ -413,8 +464,9 @@ def ontology_graph(
     depth: Annotated[int, Query(ge=1, le=3)] = 1,
     kinds: str | None = None,
     expand: str | None = None,
-    limit: Annotated[int, Query(ge=1, le=500)] = 200,
+    limit: Annotated[int, Query(ge=1, le=GRAPH_LIMIT)] = 200,
     mapped: str | None = None,
+    include_documents: bool = False,
 ):
     requested_kinds = _parse_kinds(kinds)
     expanded_refs = _parse_expand(expand)
@@ -497,13 +549,35 @@ def ontology_graph(
         ordered_refs.extend(ref for ref in field_nodes if ref in distances)
         result["focus_found"] = True
 
+    document_edges = []
+    hidden_documents = 0
+    if include_documents:
+        document_count = knowledge.execute(
+            graph,
+            "MATCH (c:SDAConcept {generation:$generation}) "
+            + _SOURCE_DOCUMENTS
+            + "RETURN count(DISTINCT d) AS count",
+            params,
+        )
+        total_nodes += document_count[0]["count"]
+        if len(ordered_refs) > GRAPH_LIMIT:
+            ordered_refs = ordered_refs[:GRAPH_LIMIT]
+            node_truncated = True
+        document_edges, hidden_documents = _append_source_documents(
+            graph,
+            params,
+            nodes,
+            ordered_refs,
+            min(limit, GRAPH_LIMIT - len(ordered_refs)),
+        )
+
     selected = set(ordered_refs)
     returned_edges = [
         edge
         for edge in all_edges
         if edge["source"] in selected and edge["target"] in selected
     ]
-    hidden_edges = sum(
+    hidden_edges = hidden_documents + sum(
         1
         for edge in all_edges
         if (edge["source"] in selected) != (edge["target"] in selected)
@@ -519,7 +593,7 @@ def ontology_graph(
         edge.pop("_target_field", None)
     result.update(
         nodes=[nodes[ref] for ref in ordered_refs],
-        edges=returned_edges,
+        edges=[*returned_edges, *document_edges],
         truncated=node_truncated or field_cap_hit or hidden_edges > 0,
         total_nodes=total_nodes,
         hidden_edges=hidden_edges,

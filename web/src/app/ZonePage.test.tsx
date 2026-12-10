@@ -183,6 +183,91 @@ describe("ontology graph integration", () => {
     );
   });
 
+  test("source documents are opt-in and open the original document from the drawer", async () => {
+    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("react-flow__renderer") ? 1024 : 210;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("react-flow__renderer") ? 768 : 82;
+      },
+    });
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private callback: ResizeObserverCallback) {}
+        observe(target: Element) {
+          queueMicrotask(() =>
+            this.callback(
+              [{ target } as ResizeObserverEntry],
+              this as unknown as ResizeObserver,
+            ),
+          );
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const ref = "document:sales/orders.md";
+    const navigate = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/ontology-graph")
+          return Response.json(
+            url.searchParams.get("include_documents") === "true"
+              ? {
+                  ...graphReply,
+                  nodes: [
+                    ...graphReply.nodes,
+                    {
+                      ref,
+                      kind: "document",
+                      name: "orders.md",
+                      layer: "L0b",
+                      status: "active",
+                    },
+                  ],
+                }
+              : graphReply,
+          );
+        return Response.json([]);
+      }),
+    );
+    renderZone("model", "graph-token", { modelSection: "graph", navigate });
+
+    const toggle = screen.getByRole<HTMLInputElement>("checkbox", {
+      name: "显示来源文档",
+    });
+    expect(toggle.checked).toBe(false);
+    expect(toggle.disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: /orders.md/ })).toBeNull();
+    fireEvent.click(toggle);
+    fireEvent.click(await screen.findByRole("button", { name: /orders.md/ }));
+
+    const link = await screen.findByRole("link", { name: "打开原文档" });
+    expect(link.getAttribute("href")).toBe(
+      "/documents/sales/orders.md?project=default",
+    );
+    fireEvent.click(link);
+    expect(navigate).toHaveBeenCalledWith(
+      "/documents/sales/orders.md?project=default",
+    );
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: /orders.md/ })).toBeNull(),
+    );
+    expect(screen.queryByRole("link", { name: "打开原文档" })).toBeNull();
+  });
+
   test("datasource shows the graph and summary without a table list", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "http://localhost");

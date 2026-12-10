@@ -16,6 +16,7 @@ const labels: OntologyLayoutLabels = {
   dependsOn: "依赖",
   lineage: "血缘",
   join: "关联",
+  derivedFrom: "DERIVED_FROM",
   suppressed: "已抑制",
   cardinality: "基数",
 };
@@ -291,5 +292,40 @@ describe("ontologyGraphElements", () => {
     expect(edge.data?.labelText).toContain("many_to_one");
     expect(edge.style?.strokeDasharray).toBe("6 4");
     expect(edge.data?.title).toContain(labels.suppressed);
+  });
+});
+
+test("places source documents below graph nodes and uses a dashed provenance edge", () => {
+  const target = "document:sales/orders.md";
+  const { nodes, edges } = ontologyGraphElements(
+    {
+      ...base,
+      nodes: [
+        ...base.nodes,
+        {
+          ref: target,
+          kind: "document",
+          name: "orders.md",
+          layer: "L0b",
+          status: "active",
+        },
+      ],
+      edges: [
+        ...base.edges,
+        { kind: "derived_from", source: "concept:orders", target },
+      ],
+    },
+    labels,
+  );
+  expect(nodes.find((node) => node.id === target)?.position.y).toBeGreaterThan(
+    Math.max(
+      ...nodes
+        .filter((node) => node.id !== target)
+        .map((node) => node.position.y),
+    ),
+  );
+  expect(edges.find((edge) => edge.target === target)).toMatchObject({
+    style: { strokeDasharray: "6 4" },
+    data: { suppressed: false },
   });
 });

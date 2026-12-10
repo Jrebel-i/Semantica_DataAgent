@@ -2919,6 +2919,11 @@ button.clarification-option-toggle:hover {
   border-radius: 8px;
   background: var(--sub);
 }
+.ontology-node-card--document {
+  border-color: var(--orange);
+  border-style: dashed;
+  background: var(--orange-bg);
+}
 .ontology-node-kind {
   padding: 2px 7px;
   border-radius: 999px;

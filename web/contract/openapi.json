@@ -22234,6 +22234,16 @@
           },
           {
             "in": "query",
+            "name": "include_documents",
+            "required": false,
+            "schema": {
+              "default": false,
+              "title": "Include Documents",
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
             "name": "project",
             "required": false,
             "schema": {
