@@ -1447,6 +1447,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Metrics */
+        get: operations["list_metrics_api_v1_metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics/{ref}": {
         parameters: {
             query?: never;
@@ -1633,6 +1650,23 @@ export interface paths {
         };
         /** Ontology Graph */
         get: operations["ontology_graph_api_v1_ontology_graph_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/overrides": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Overrides */
+        get: operations["list_overrides_api_v1_overrides_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -6405,6 +6439,31 @@ export interface components {
             /** Verified By Human */
             verified_by_human?: boolean | null;
         };
+        /** MetricList */
+        MetricList: {
+            /** Items */
+            items: components["schemas"]["MetricSummary"][];
+            /** Total */
+            total: number;
+        };
+        /** MetricSummary */
+        MetricSummary: {
+            /** Concept Ref */
+            concept_ref?: string | null;
+            /** Dialect */
+            dialect: string;
+            /** Expression */
+            expression: string;
+            /**
+             * Mapping State
+             * @enum {string}
+             */
+            mapping_state: "mapped" | "unmapped" | "dangling";
+            /** Name */
+            name: string;
+            /** Ref */
+            ref: string;
+        };
         /** MetricVersionSnapshot */
         MetricVersionSnapshot: {
             build: components["schemas"]["ProvenanceBuild"] | null;
@@ -6506,6 +6565,24 @@ export interface components {
             total_nodes: number;
             /** Truncated */
             truncated: boolean;
+        };
+        /** OverrideList */
+        OverrideList: {
+            /** Items */
+            items: components["schemas"]["OverrideSummary"][];
+            /** Total */
+            total: number;
+        };
+        /** OverrideSummary */
+        OverrideSummary: {
+            /** Section */
+            section: string;
+            /** Source */
+            source: string;
+            /** Status */
+            status: string;
+            /** Target */
+            target: string;
         };
         /** PendingItem */
         PendingItem: {
@@ -11957,6 +12034,41 @@ export interface operations {
             };
         };
     };
+    list_metrics_api_v1_metrics_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+                cursor?: number | null;
+                project?: string | null;
+                project_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MetricList"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     metric_detail_api_v1_metrics__ref__get: {
         parameters: {
             query?: {
@@ -12461,6 +12573,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["OntologyGraphView"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_overrides_api_v1_overrides_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+                cursor?: number | null;
+                project?: string | null;
+                project_id?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverrideList"];
                 };
             };
             /** @description Validation Error */
