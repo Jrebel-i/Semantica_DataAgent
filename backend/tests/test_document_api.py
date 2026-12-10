@@ -473,10 +473,10 @@ def test_structured_source_fallback_requires_a_signed_section(tmp_path, monkeypa
     assert result["knowledge_ref"] == old_ref
 
 
-def test_structured_source_fallback_keeps_other_categories_readable(
+def test_structured_source_fallback_rejects_other_categories_without_evidence(
     tmp_path, monkeypatch
 ):
-    from semantica_dataagent import document_api
+    from semantica_dataagent import document_api, project_context
 
     root, old_ref = _seed_retired_rule(tmp_path)
     values = _structured_values(root, "语义覆盖指标")
@@ -485,9 +485,55 @@ def test_structured_source_fallback_keeps_other_categories_readable(
     monkeypatch.setattr(document_api.knowledge, "execute", lambda *_: [])
     _admit_structured_category(monkeypatch, "语义覆盖指标")
 
-    result = document_api.read_document(old_ref)
-    assert result["ref"] == old_ref
-    assert result["state"]["lifecycle"] == "retired"
+    with pytest.raises(project_context.RetrievalForbidden):
+        document_api.read_document(old_ref)
+
+
+@pytest.mark.parametrize("category", ["exclusive", "other"])
+@pytest.mark.parametrize("mode", ["structured", "hybrid", "rag"])
+def test_document_read_requires_evidence_only_in_structured(
+    tmp_path, monkeypatch, category, mode
+):
+    from semantica_dataagent import (
+        document_api,
+        migration_category_state,
+        project_context,
+    )
+
+    values = _structured_values(tmp_path, "exclusive")
+    values["knowledge_retrieval_mode"] = mode
+    _admit_structured_category(monkeypatch, "exclusive")
+    monkeypatch.setattr(document_api.knowledge, "settings", lambda *args: values)
+    monkeypatch.setattr(
+        migration_category_state,
+        "read_policy",
+        lambda *args, **kwargs: migration_category_state.ReadDecision(
+            "test", mode, True, "test", None
+        ),
+    )
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
+    doc = {
+        "ref": f"document:{category}/a.md",
+        "category": category,
+        "path": "a.md",
+        "content": "正文",
+    }
+
+    def execute(_graph, _query, params):
+        if (
+            params["structured"]
+            and not params["allowed_evidence"]
+            and category in params["rollout"]
+        ):
+            return []
+        return [{"doc": doc, "sections": []}]
+
+    monkeypatch.setattr(document_api.knowledge, "execute", execute)
+    if mode == "structured":
+        with pytest.raises(project_context.RetrievalForbidden):
+            document_api.read_document(doc["ref"])
+    else:
+        assert document_api.read_document(doc["ref"])["content"] == "正文"
 
 
 def test_read_document_by_legacy_anchor_returns_its_structured_identity(
