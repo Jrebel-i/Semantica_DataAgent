@@ -112,9 +112,9 @@ export function SkillsPage({
           data: new Uint8Array(await file.arrayBuffer()),
         })),
       );
-      const firstRoot = (
-        list[0].webkitRelativePath || list[0].name
-      ).split("/")[0];
+      const firstRoot = (list[0].webkitRelativePath || list[0].name).split(
+        "/",
+      )[0];
       const bytes = buildZipArchive(entries);
       await previewZipBytes(bytes, `${firstRoot || "skill"}.zip`);
     } catch (caught) {

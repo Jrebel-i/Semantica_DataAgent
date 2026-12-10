@@ -89,7 +89,9 @@ export function McpAccessPage({
   const claudeCommand = `claude mcp add --transport http ${SERVER_NAME} ${connectionUrl} --header "Authorization: Bearer ${displayToken}"`;
   const codexConfig = `[mcp_servers.${SERVER_NAME}]\nurl = "${connectionUrl}"\nhttp_headers = { "Authorization" = "Bearer ${displayToken}" }`;
   const masked = (value: string) =>
-    revealed || !effectiveToken ? value : value.split(effectiveToken).join(MASK);
+    revealed || !effectiveToken
+      ? value
+      : value.split(effectiveToken).join(MASK);
 
   async function copy(value: string, message: string) {
     setNotice("");
@@ -224,7 +226,11 @@ export function McpAccessPage({
             {saStatus.configured ? t.personalSaRotate : t.personalSaGenerate}
           </Button>
           {saStatus.configured && (
-            <Button danger loading={saBusy} onClick={() => void handleRevokeSa()}>
+            <Button
+              danger
+              loading={saBusy}
+              onClick={() => void handleRevokeSa()}
+            >
               {t.personalSaRevoke}
             </Button>
           )}

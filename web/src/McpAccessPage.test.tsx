@@ -207,30 +207,32 @@ test("generates, rotates, and revokes 1:1 personal SA in session mode and popula
     created_at?: string;
     last_used_at?: string | null;
   } = { configured: false };
-  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url === "/api/v1/me/sa" && (!init?.method || init.method === "GET")) {
-      return new Response(JSON.stringify(activeSa), { status: 200 });
-    }
-    if (url === "/api/v1/me/sa" && init?.method === "POST") {
-      activeSa = {
-        configured: true,
-        id: "sa-1",
-        masked_preview: "sda_sa_12345...cret",
-        created_at: "2026-12-07T10:00:00Z",
-        last_used_at: null,
-      };
-      return new Response(
-        JSON.stringify({ ...activeSa, token: "sda_sa_1234567890secret" }),
-        { status: 201 },
-      );
-    }
-    if (url === "/api/v1/me/sa" && init?.method === "DELETE") {
-      activeSa = { configured: false };
-      return new Response(null, { status: 204 });
-    }
-    return new Response(null, { status: 404 });
-  });
+  const fetcher = vi.fn(
+    async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/v1/me/sa" && (!init?.method || init.method === "GET")) {
+        return new Response(JSON.stringify(activeSa), { status: 200 });
+      }
+      if (url === "/api/v1/me/sa" && init?.method === "POST") {
+        activeSa = {
+          configured: true,
+          id: "sa-1",
+          masked_preview: "sda_sa_12345...cret",
+          created_at: "2026-12-07T10:00:00Z",
+          last_used_at: null,
+        };
+        return new Response(
+          JSON.stringify({ ...activeSa, token: "sda_sa_1234567890secret" }),
+          { status: 201 },
+        );
+      }
+      if (url === "/api/v1/me/sa" && init?.method === "DELETE") {
+        activeSa = { configured: false };
+        return new Response(null, { status: 204 });
+      }
+      return new Response(null, { status: 404 });
+    },
+  );
   vi.stubGlobal("fetch", fetcher);
 
   render(

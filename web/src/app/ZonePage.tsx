@@ -1533,7 +1533,7 @@ export function ZonePage({
                             );
                           }}
                         >
-                          在数据源中查看
+                          {t.viewInDtbData}
                         </a>
                       )}
                     </>
@@ -1714,15 +1714,15 @@ export function ZonePage({
               )}
               <section className="zone-instance-graph">
                 <div className="zone-instance-graph-head">
-                  <h2>物理层次图</h2>
-                  <span>实例 → 数据库</span>
+                  <h2>{t.physicalHierarchy}</h2>
+                  <span>{t.physicalHierarchyScope}</span>
                   <Input
-                    placeholder="定位表名"
+                    placeholder={t.locateTable}
                     value={graphSearch}
                     onChange={(event) => setGraphSearch(event.target.value)}
                   />
                   <Button onClick={() => setExpandAll((value) => value + 1)}>
-                    全部展开
+                    {t.expandAll}
                   </Button>
                 </div>
                 <PhysicalHierarchyGraph
@@ -1743,10 +1743,7 @@ export function ZonePage({
                   }}
                 />
               </section>
-              <p className="datasource-note">
-                每天随 DTB
-                拉取自动更新，属于事实数据；表的语义映射在本体语义区查看。
-              </p>
+              <p className="datasource-note">{t.datasourceNote}</p>
               <DetailDrawer
                 open={drawerOpen}
                 project={project}
@@ -1904,7 +1901,7 @@ export function ZonePage({
                           );
                         }}
                       >
-                        查看语义映射（本体语义）
+                        {t.viewSemanticMapping}
                       </a>
                     )}
                   </>
@@ -1917,14 +1914,14 @@ export function ZonePage({
             <>
               <div className="documents-uploader">
                 <span className="documents-upload-hint">
-                  全部业务 md 文档（含已迁移），上传写入源目录 knowledge/
+                  {t.documentsUploadHint}
                 </span>
                 {canEditKnowledge && (
                   <Button
                     disabled={documentProject}
                     onClick={() => setUploadMode("category")}
                   >
-                    新增分类
+                    {t.documentsAddCategory}
                   </Button>
                 )}
                 {canEditKnowledge && (
@@ -1940,7 +1937,7 @@ export function ZonePage({
                       disabled={documentProject}
                       onClick={() => setUploadMode("upload")}
                     >
-                      上传文档
+                      {t.documentsUpload}
                     </Button>
                   </span>
                 )}
@@ -1968,9 +1965,9 @@ export function ZonePage({
                 <div className="documents-tree">
                   <Input
                     allowClear
-                    aria-label={t.searchKnowledge}
+                    aria-label={t.searchDocuments}
                     data-zone-search="true"
-                    placeholder="搜索文档"
+                    placeholder={t.searchDocuments}
                     value={search}
                     onChange={(event) => setSearch(event.target.value)}
                   />
@@ -2024,7 +2021,10 @@ export function ZonePage({
                                     {node.name}
                                   </span>
                                   <span className="muted documents-directory-count">
-                                    {node.count} 篇
+                                    {t.documentCount.replace(
+                                      "{count}",
+                                      String(node.count),
+                                    )}
                                   </span>
                                 </div>
                                 {renderDocumentNodes(
@@ -2050,7 +2050,10 @@ export function ZonePage({
                             >
                               <input
                                 type="checkbox"
-                                aria-label={`选择 ${row.path}`}
+                                aria-label={t.documentSelect.replace(
+                                  "{path}",
+                                  row.path,
+                                )}
                                 checked={migrationRefs.includes(row.ref)}
                                 disabled={
                                   documentProject ||
@@ -2105,7 +2108,10 @@ export function ZonePage({
                           <div className="documents-category">
                             <input
                               type="checkbox"
-                              aria-label={`全选 ${category.name}`}
+                              aria-label={t.documentSelectAll.replace(
+                                "{category}",
+                                category.name,
+                              )}
                               disabled={
                                 documentProject ||
                                 migrationBusy ||
@@ -2138,13 +2144,19 @@ export function ZonePage({
                             >
                               {category.name}{" "}
                               <span className="muted">
-                                {category.documents.length} 篇
+                                {t.documentCount.replace(
+                                  "{count}",
+                                  String(category.documents.length),
+                                )}
                               </span>
                             </button>
                           </div>
                           <div
                             className="documents-branch"
-                            aria-label={`${category.name} 目录`}
+                            aria-label={t.documentDirectory.replace(
+                              "{category}",
+                              category.name,
+                            )}
                           >
                             {renderDocumentNodes(
                               buildDocumentTree(visibleDocuments),
@@ -2157,23 +2169,28 @@ export function ZonePage({
                     })}
                   </ul>
                   <div className="documents-migrate">
-                    <span>已选 {migrationRefs.length} 篇</span>
+                    <span>
+                      {t.documentsSelected.replace(
+                        "{count}",
+                        String(migrationRefs.length),
+                      )}
+                    </span>
                     <Button
                       type="primary"
                       disabled={migrationBusy || migrationRefs.length === 0}
                       onClick={() => setMigrationConfirm(true)}
                     >
-                      迁移到本体语义
+                      {t.documentsMigrate}
                     </Button>
                     {migrationRefs.length > 0 && (
                       <Button
                         disabled={migrationBusy}
                         onClick={() => setMigrationRefs([])}
                       >
-                        取消选择
+                        {t.documentsClearSelection}
                       </Button>
                     )}
-                    <small>基于数据源已冻结快照；结果出现在本体语义区</small>
+                    <small>{t.documentsMigrateHint}</small>
                   </div>
                 </div>
                 <div className="documents-reading">
@@ -2203,14 +2220,14 @@ export function ZonePage({
                     </>
                   )}
                   <Modal
-                    title="迁移到语义层"
+                    title={t.documentsMigrateTitle}
                     open={migrationConfirm}
                     onOk={() => void startMigration()}
                     onCancel={() => setMigrationConfirm(false)}
-                    okText="确认迁移"
-                    cancelText="取消"
+                    okText={t.documentsMigrateConfirm}
+                    cancelText={t.cancel}
                   >
-                    <p>引用闭包会自动包含，结果生成提案需审核后生效。</p>
+                    <p>{t.documentsMigrateDescription}</p>
                   </Modal>
                   {migrationError && (
                     <Alert type="error" title={migrationError} />
@@ -2218,13 +2235,16 @@ export function ZonePage({
                   {migrationSkipped.length > 0 && (
                     <Alert
                       type="warning"
-                      title="跳过的文档"
+                      title={t.documentsSkipped}
                       description={
                         <ul>
                           {migrationSkipped.map((item, index) => (
                             <li key={index}>
                               {typeof item === "string"
-                                ? `${item}：不符合迁移条件（已迁移、生成文档或分类不可用）`
+                                ? t.documentsSkippedReason.replace(
+                                    "{document}",
+                                    item,
+                                  )
                                 : JSON.stringify(item)}
                             </li>
                           ))}
@@ -2234,12 +2254,17 @@ export function ZonePage({
                   )}
                   {migrationTask && (
                     <p role="status">
-                      迁移状态：{migrationTask.status} ·{" "}
-                      {migrationTask.progress.processed}/
+                      {t.documentsMigrationStatus.replace(
+                        "{status}",
+                        migrationTask.status,
+                      )}{" "}
+                      · {migrationTask.progress.processed}/
                       {migrationTask.progress.total}
-                      {migrationTask.truncated ? " · 结果已截断" : ""}
+                      {migrationTask.truncated
+                        ? ` · ${t.documentsMigrationTruncated}`
+                        : ""}
                       {migrationTask.snapshot_id
-                        ? ` · 快照 ${migrationTask.snapshot_id}`
+                        ? ` · ${t.documentsMigrationSnapshot.replace("{snapshot}", migrationTask.snapshot_id)}`
                         : ""}
                     </p>
                   )}
@@ -2250,7 +2275,7 @@ export function ZonePage({
                     />
                   )}
                   {migrationBusy && !migrationTask && (
-                    <p role="status">正在提交迁移任务…</p>
+                    <p role="status">{t.documentsMigrationSubmitting}</p>
                   )}
                   {documentLoading && <p className="muted">{t.listLoading}</p>}
                   {documentError && (
@@ -2288,7 +2313,7 @@ export function ZonePage({
                               navigate("/model");
                             }}
                           >
-                            在本体语义中查看 ›
+                            {t.documentViewOntology}
                           </a>
                         )}
                         {document.generated && <Tag>{t.generatedReadOnly}</Tag>}

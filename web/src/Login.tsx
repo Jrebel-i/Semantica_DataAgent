@@ -1,13 +1,5 @@
 import { useEffect, useState } from "react";
-import {
-  Alert,
-  Button,
-  Card,
-  Divider,
-  Input,
-  Space,
-  Typography,
-} from "antd";
+import { Alert, Button, Card, Divider, Input, Space, Typography } from "antd";
 import type { Messages } from "./i18n";
 import { readErrorDetail } from "./httpErrors";
 
@@ -90,7 +82,10 @@ export function Login({
         }),
       });
       if (!response.ok) {
-        const detail = await readErrorDetail(response, messages.adminLoginFailed);
+        const detail = await readErrorDetail(
+          response,
+          messages.adminLoginFailed,
+        );
         setAdminError(detail);
         return;
       }
@@ -165,7 +160,9 @@ export function Login({
               type={dingtalkEnabled ? "default" : "primary"}
               block
               loading={adminLoading}
-              disabled={callbackLoading || !adminUsername.trim() || !adminPassword}
+              disabled={
+                callbackLoading || !adminUsername.trim() || !adminPassword
+              }
             >
               {messages.adminLoginSubmit}
             </Button>

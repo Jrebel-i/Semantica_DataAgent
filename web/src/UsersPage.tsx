@@ -154,12 +154,8 @@ export function UsersPage({
         setAllRoles(rolesList);
         setPermissionCatalog(catalog.permissions ?? []);
         setMcpToolCatalog(catalog.mcp_tools ?? []);
-        setProjectRoles(
-          rolesList.filter((item) => item.scope === "project"),
-        );
-        setPlatformRoles(
-          rolesList.filter((item) => item.scope === "platform"),
-        );
+        setProjectRoles(rolesList.filter((item) => item.scope === "project"));
+        setPlatformRoles(rolesList.filter((item) => item.scope === "platform"));
       }
     } catch {
       // ignore aux fetch errors

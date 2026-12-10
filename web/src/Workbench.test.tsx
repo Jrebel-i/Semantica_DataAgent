@@ -174,7 +174,7 @@ test("工作台三栏壳层提供问答、三区、治理、项目和设置入�
   expect(screen.getByRole("link", { name: "对话" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "本体语义" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "业务文档" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "数据源" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "DTB 数据" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "合并视图" })).toBeNull();
   expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
   expect(screen.getByRole("link", { name: "项目" })).toBeTruthy();
@@ -493,10 +493,14 @@ test("项目管理员可通过侧栏进入治理构建、数据源与项目列�
   expect(
     await screen.findByRole("heading", { level: 1, name: "构建记录" }),
   ).toBeTruthy();
-  fireEvent.click(screen.getByRole("link", { name: "数据源" }));
+  fireEvent.click(screen.getByRole("link", { name: "DTB 数据" }));
   expect(await screen.findByRole("link", { name: "浏览源文件" })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "源文件" }).getAttribute("href")).toBe("/source");
-  expect(screen.getByRole("navigation", { name: "面包屑导航" }).textContent).toBe("数据源 / 实例与表");
+  expect(
+    screen.getByRole("link", { name: "源文件" }).getAttribute("href"),
+  ).toBe("/source");
+  expect(
+    screen.getByRole("navigation", { name: "面包屑导航" }).textContent,
+  ).toBe("DTB 数据 / 实例与表");
 });
 
 test("中屏(769-1024px)支持中栏收起与展开，顶部栏展示面包屑与全局项目选择", async () => {
@@ -660,14 +664,12 @@ test("旧表入口重定向并保留项目与焦点", async () => {
   );
   vi.stubGlobal(
     "fetch",
-    vi
-      .fn()
-      .mockResolvedValue(
-        new Response("[]", {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        }),
-      ),
+    vi.fn().mockResolvedValue(
+      new Response("[]", {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    ),
   );
   render(<App />);
   await waitFor(() => expect(window.location.pathname).toBe("/model"));

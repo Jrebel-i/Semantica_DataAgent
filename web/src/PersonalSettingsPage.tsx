@@ -107,9 +107,7 @@ export function PersonalSettingsPage({
     void fetch("/api/v1/me/sa", {
       headers: { Authorization: `Bearer ${token}` },
     })
-      .then(async (r) =>
-        r.ok ? ((await r.json()) as PersonalSaStatus) : null,
-      )
+      .then(async (r) => (r.ok ? ((await r.json()) as PersonalSaStatus) : null))
       .then((data) => {
         if (data && typeof data.configured === "boolean") {
           setSaStatus(data);
@@ -235,7 +233,9 @@ export function PersonalSettingsPage({
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) {
-        throw new Error(await readErrorDetail(response, t.personalSaActionError));
+        throw new Error(
+          await readErrorDetail(response, t.personalSaActionError),
+        );
       }
       const data = (await response.json()) as PersonalSaStatus & {
         token: string;
@@ -262,7 +262,9 @@ export function PersonalSettingsPage({
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!response.ok) {
-        throw new Error(await readErrorDetail(response, t.personalSaActionError));
+        throw new Error(
+          await readErrorDetail(response, t.personalSaActionError),
+        );
       }
       setSaStatus({ configured: false });
       setSaPlaintext("");
@@ -397,7 +399,11 @@ export function PersonalSettingsPage({
             {saStatus.configured ? t.personalSaRotate : t.personalSaGenerate}
           </Button>
           {saStatus.configured && (
-            <Button danger loading={saBusy} onClick={() => void handleRevokeSa()}>
+            <Button
+              danger
+              loading={saBusy}
+              onClick={() => void handleRevokeSa()}
+            >
               {t.personalSaRevoke}
             </Button>
           )}
@@ -645,7 +651,9 @@ export function PersonalSettingsPage({
                 <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                   <code style={{ fontWeight: 600 }}>{item.name}</code>
                   {item.masked_preview && (
-                    <Tag style={{ fontFamily: "monospace", marginInlineEnd: 0 }}>
+                    <Tag
+                      style={{ fontFamily: "monospace", marginInlineEnd: 0 }}
+                    >
                       {item.masked_preview}
                     </Tag>
                   )}
@@ -675,7 +683,6 @@ export function PersonalSettingsPage({
           </div>
         )}
       </section>
-
     </div>
   );
 }
