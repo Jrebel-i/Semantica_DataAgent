@@ -703,17 +703,7 @@ export function App() {
               label: t.modelConcepts,
               matchPaths: ["/model/concept"],
             },
-            {
-              path: "/model/metrics",
-              label: t.modelMetrics,
-              matchPaths: ["/model/metric"],
-            },
-            {
-              path: "/model/overrides",
-              label: t.modelOverrides,
-              matchPaths: ["/model/override"],
-            },
-            { path: "/model/knowledge", label: t.modelKnowledge },
+            // 指标/覆盖/知识列表页尚未接线（#911），恢复时在此补回导航项。
           ],
         },
         {

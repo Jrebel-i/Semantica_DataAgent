@@ -186,11 +186,12 @@ describe("ontology L0a tables", () => {
     expect(screen.queryByText(messages.modelTablesHint)).toBeNull();
     await switchToList();
     expect(screen.queryByText(messages.l0aReadonlyBadge)).toBeNull();
+    // #863 已实现来源文档展示，复选框可用（#858 时代的 disabled 断言已过时，#918）。
     expect(
       screen
         .getByRole("checkbox", { name: "显示来源文档" })
         .hasAttribute("disabled"),
-    ).toBe(true);
+    ).toBe(false);
 
     fireEvent.click(await screen.findByRole("option", { name: /dw\.orders/ }));
     await waitFor(() =>
