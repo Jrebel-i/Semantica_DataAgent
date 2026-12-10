@@ -2,6 +2,21 @@ export type Language = "zh" | "en";
 
 const messages = {
   zh: {
+    semanticSpecAttributes: "属性详情",
+    semanticTabSpec: "语义规范",
+    semanticNotConfigured: "语义规范未配置",
+    semanticFallbackWarning: "回退指标：",
+    semanticSpecCalculation: "计算",
+    semanticSpecAlias: "查询结果别名，非源表字段",
+    semanticSpecSources: "数据源",
+    semanticSpecDimensions: "维度",
+    semanticSpecDimensionsEmpty: "维度能力未声明",
+    semanticSpecFilters: "必须携带的筛选",
+    semanticSpecTime: "时间语义",
+    semanticSpecSnapshotWarning: "禁止跨快照累计",
+    semanticSpecSql: "规范 SQL",
+    semanticSpecEquivalent: "等价写法",
+    semanticSpecPitfalls: "查询红线",
     ontologySchemaTitle: "本体规范",
     ontologySchemaIntro:
       "本知识库基于以下两层规范组织数据，AI 生成和人工审定均遵循此结构",
@@ -1781,6 +1796,21 @@ const messages = {
     backToWorkbench: "返回工作台",
   },
   en: {
+    semanticSpecAttributes: "Attributes",
+    semanticTabSpec: "Semantic specification",
+    semanticNotConfigured: "Semantic specification not configured",
+    semanticFallbackWarning: "Fallback metric:",
+    semanticSpecCalculation: "Calculation",
+    semanticSpecAlias: "Query result alias, not a source field",
+    semanticSpecSources: "Data sources",
+    semanticSpecDimensions: "Dimensions",
+    semanticSpecDimensionsEmpty: "Dimension capabilities not declared",
+    semanticSpecFilters: "Required filters",
+    semanticSpecTime: "Time semantics",
+    semanticSpecSnapshotWarning: "Cross-snapshot aggregation prohibited",
+    semanticSpecSql: "Canonical SQL",
+    semanticSpecEquivalent: "Equivalent forms",
+    semanticSpecPitfalls: "Query pitfalls",
     ontologySchemaTitle: "Ontology schema",
     ontologySchemaIntro:
       "This knowledge base organizes data using these two layers; AI generation and human review follow this structure.",
