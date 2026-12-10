@@ -448,6 +448,7 @@ def test_structured_source_fallback_requires_a_signed_section(tmp_path, monkeypa
 
     root, old_ref = _seed_retired_rule(tmp_path)
     values = _structured_values(root, "model")
+    values["knowledge_mode_policy"] = "manual"
     monkeypatch.setattr(document_api.knowledge, "settings", lambda: values)
     monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
     monkeypatch.setattr(document_api.knowledge, "execute", lambda *_: [])
@@ -480,6 +481,7 @@ def test_structured_source_fallback_rejects_other_categories_without_evidence(
 
     root, old_ref = _seed_retired_rule(tmp_path)
     values = _structured_values(root, "语义覆盖指标")
+    values["knowledge_mode_policy"] = "manual"
     monkeypatch.setattr(document_api.knowledge, "settings", lambda: values)
     monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
     monkeypatch.setattr(document_api.knowledge, "execute", lambda *_: [])
@@ -502,6 +504,10 @@ def test_document_read_requires_evidence_only_in_structured(
 
     values = _structured_values(tmp_path, "exclusive")
     values["knowledge_retrieval_mode"] = mode
+    if mode == "structured":
+        # R3 起默认 follow_migration 会把无已采纳分类的 mock 项目退化为 rag；
+        # 本用例验证 structured 门禁本身，显式锁定 manual（#909）。
+        values["knowledge_mode_policy"] = "manual"
     _admit_structured_category(monkeypatch, "exclusive")
     monkeypatch.setattr(document_api.knowledge, "settings", lambda *args: values)
     monkeypatch.setattr(
@@ -635,6 +641,60 @@ def test_mapped_markdown_has_consistent_list_and_detail_status(
     assert detail["coexistence"]["entries"][0].startswith("knowledge:orders/policy@")
     assert not rows[legacy["ref"]].get("coexistence")
     assert not document_api.read_document(legacy["ref"]).get("coexistence")
+
+
+def test_list_categories_includes_source_metadata_and_section_count(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import document_api
+
+    root = tmp_path / "source"
+    document_file = root / "knowledge" / "policy" / "guide.md"
+    document_file.parent.mkdir(parents=True)
+    document_file.write_text("# Guide\n\n" + "x" * 1024, encoding="utf-8")
+    document_file.touch()
+    document_file.chmod(0o644)
+
+    values = {"knowledge_generation": "test", "source_directory": str(root)}
+    monkeypatch.setattr(document_api.knowledge, "_project_settings", lambda _: values)
+    monkeypatch.setattr(document_api.knowledge, "read_graph", lambda _: None)
+    recorded = {}
+
+    def execute(_graph, query, params):
+        recorded["query"] = query
+        return [
+            {
+                "name": "policy",
+                "ref": "category:policy",
+                "docs": [
+                    {
+                        "ref": "document:policy/guide.md",
+                        "path": "guide.md",
+                        "category": "policy",
+                        "content": "# Guide",
+                        "section_count": 3,
+                    },
+                    {
+                        "ref": "document:policy/missing.md",
+                        "path": "missing.md",
+                        "category": "policy",
+                        "content": "# Missing",
+                    },
+                ],
+            }
+        ]
+
+    monkeypatch.setattr(document_api.knowledge, "execute", execute)
+    [category] = document_api.list_categories(include_coexistence=False)
+    rows = {row["path"]: row for row in category["documents"]}
+
+    assert "HAS_SECTION" in recorded["query"]
+    assert rows["guide.md"]["size_bytes"] == document_file.stat().st_size
+    assert rows["guide.md"]["section_count"] == 3
+    assert rows["guide.md"]["updated_at"].tzinfo is not None
+    assert rows["missing.md"]["size_bytes"] is None
+    assert rows["missing.md"]["updated_at"] is None
+    assert rows["missing.md"]["section_count"] is None
 
 
 @pytest.mark.parametrize("amount", ["amount", "net_amount"])

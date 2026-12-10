@@ -16,6 +16,7 @@ import {
 import {
   categoryMatchesSearch,
   DocumentList,
+  type DocumentStatusFilter,
   visibleDocumentsFor,
 } from "./DocumentList";
 import { DocumentReader, useDocumentReader } from "./DocumentReader";
@@ -75,6 +76,11 @@ export function DocumentBrowser({
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [search, setSearch] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
+  const [statuses, setStatuses] = useState<DocumentStatusFilter[]>([
+    "pending",
+    "migrated",
+    "retired",
+  ]);
   const [selectedCategoryRef, setSelectedCategoryRef] = useState<string>();
   const {
     categories,
@@ -106,6 +112,7 @@ export function DocumentBrowser({
   useEffect(() => {
     setSearch("");
     setSearchQuery("");
+    setStatuses(["pending", "migrated", "retired"]);
     setSelectedCategoryRef(undefined);
     setUploadMode(null);
   }, [project, token, generation]);
@@ -245,6 +252,9 @@ export function DocumentBrowser({
                 setSearch(value);
                 if (!value.trim()) setSearchQuery("");
               }}
+              activeSearch={activeSearch}
+              statuses={statuses}
+              documentStates={documentStates}
               selectedRef={selectedCategory?.ref}
               selectCategory={selectCategory}
               migrationDisabled={migrationDisabled}
@@ -276,6 +286,12 @@ export function DocumentBrowser({
                   category={selectedCategory}
                   search={activeSearch}
                   messages={t}
+                  onClearSearch={() => {
+                    setSearch("");
+                    setSearchQuery("");
+                  }}
+                  statuses={statuses}
+                  setStatuses={setStatuses}
                   migrationDisabled={migrationDisabled}
                   migrationRefs={migrationRefs}
                   setMigrationRefs={setMigrationRefs}

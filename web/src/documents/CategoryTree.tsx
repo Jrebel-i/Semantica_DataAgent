@@ -12,6 +12,11 @@ import { ListState, type ListStateKind } from "../app/ListState";
 import { documentMigrationState } from "../app/documentMigrationState";
 import type { Messages } from "../i18n";
 import type { Category } from "../knowledge/types";
+import {
+  filteredDocumentsFor,
+  type DocumentStates,
+  type DocumentStatusFilter,
+} from "./DocumentList";
 
 type FreezeView = components["schemas"]["CategoryFreezeView"];
 type FreezeMatrix = components["schemas"]["CategoryFreezeMatrix"];
@@ -158,6 +163,9 @@ interface CategoryTreeProps {
   refresh: () => void;
   search: string;
   setSearch: (search: string) => void;
+  activeSearch: string;
+  statuses: DocumentStatusFilter[];
+  documentStates: DocumentStates;
   selectedRef?: string;
   selectCategory: (category: Category) => void;
   migrationDisabled: boolean;
@@ -174,6 +182,9 @@ export function CategoryTree({
   refresh,
   search,
   setSearch,
+  activeSearch,
+  statuses,
+  documentStates,
   selectedRef,
   selectCategory,
   migrationDisabled,
@@ -215,7 +226,12 @@ export function CategoryTree({
           aria-label={t.navigationDocuments}
         >
           {categories.map((category) => {
-            const refs = category.documents
+            const refs = filteredDocumentsFor(
+              category,
+              activeSearch,
+              statuses,
+              documentStates,
+            )
               .filter((row) => documentMigrationState(row) === "pending")
               .map((row) => row.ref);
             const allSelected =

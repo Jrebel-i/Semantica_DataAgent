@@ -18,11 +18,18 @@ const categories = [
     name: "Policy",
     description: "Policy overview",
     documents: [
-      { ref: "document:policy/guides/first.md", path: "guides/first.md" },
+      {
+        ref: "document:policy/guides/first.md",
+        path: "guides/first.md",
+        updated_at: "2026-01-01T00:00:00Z",
+        size_bytes: 2048,
+        section_count: 3,
+      },
       {
         ref: "document:policy/second.md",
         path: "second.md",
         migration_state: "settled",
+        updated_at: "2026-06-01T00:00:00Z",
       },
     ],
   },
@@ -31,6 +38,49 @@ const categories = [
     name: "Finance",
     description: "Finance overview",
     documents: [{ ref: "document:finance/budget.md", path: "budget.md" }],
+  },
+  {
+    ref: "category:archive",
+    name: "Archive",
+    description: "Archive overview",
+    documents: [
+      {
+        ref: "document:archive/alpha.md",
+        path: "alpha.md",
+        updated_at: "2026-01-01T00:00:00Z",
+        migration_state: "settled",
+      },
+      {
+        ref: "document:archive/zulu.md",
+        path: "zulu.md",
+        updated_at: "2026-06-01T00:00:00Z",
+        migration_state: "settled",
+      },
+    ],
+  },
+  {
+    ref: "category:batch",
+    name: "Batch",
+    description: "Batch overview",
+    documents: [
+      { ref: "document:batch/a.md", path: "a.md" },
+      { ref: "document:batch/b.md", path: "b.md" },
+      {
+        ref: "document:batch/c.md",
+        path: "c.md",
+        migration_state: "settled",
+      },
+      { ref: "document:batch/d.md", path: "d.md" },
+    ],
+  },
+  {
+    ref: "category:legacy",
+    name: "Legacy",
+    description: "Legacy overview",
+    documents: [
+      { ref: "document:legacy/old.md", path: "old.md" },
+      { ref: "document:legacy/new.md", path: "new.md" },
+    ],
   },
 ];
 
@@ -143,6 +193,201 @@ test("CategoryTree displays counts and selects pending documents from another ca
   ).toBe(true);
 });
 
+test("category select-all only selects pending documents visible after search", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  const tree = screen.getByRole("listbox", {
+    name: messages.navigationDocuments,
+  });
+  fireEvent.click(within(tree).getByRole("option", { name: /Batch/ }));
+
+  vi.useFakeTimers();
+  fireEvent.change(
+    screen.getByRole("textbox", { name: messages.searchDocuments }),
+    { target: { value: "a.md" } },
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(200);
+  });
+  expect(screen.queryByRole("button", { name: "b.md" })).toBeNull();
+
+  fireEvent.click(within(tree).getByRole("checkbox", { name: "全选 Batch" }));
+  expect(screen.getByText("已选 1 篇")).toBeTruthy();
+
+  fireEvent.change(
+    screen.getByRole("textbox", { name: messages.searchDocuments }),
+    { target: { value: "" } },
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(200);
+  });
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 a.md" })
+      .checked,
+  ).toBe(true);
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 b.md" })
+      .checked,
+  ).toBe(false);
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 d.md" })
+      .checked,
+  ).toBe(false);
+  vi.useRealTimers();
+});
+
+test("document search echoes input immediately and filters after the debounce", async () => {
+  setup();
+  const search = await screen.findByRole("textbox", {
+    name: messages.searchDocuments,
+  });
+  await screen.findByRole("button", { name: "first.md" });
+
+  vi.useFakeTimers();
+  fireEvent.change(search, { target: { value: "budget" } });
+  expect((search as HTMLInputElement).value).toBe("budget");
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+
+  await act(async () => {
+    vi.advanceTimersByTime(199);
+  });
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+
+  await act(async () => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(screen.queryByRole("button", { name: "first.md" })).toBeNull();
+  expect(screen.getByRole("button", { name: "budget.md" })).toBeTruthy();
+  vi.useRealTimers();
+});
+
+test("DocumentList filters documents by migration status", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "已迁移文档" }));
+  expect(screen.queryByRole("button", { name: "second.md" })).toBeNull();
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描文档" }));
+  expect(screen.queryByRole("button", { name: "first.md" })).toBeNull();
+  expect(screen.getByText(messages.listEmpty)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描文档" }));
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+});
+
+test("retired documents show under the retired filter and cannot be selected", async () => {
+  setup(undefined, async (ref) => {
+    if (ref === "document:legacy/old.md") {
+      return Response.json({
+        ref,
+        path: "legacy/old.md",
+        category: "legacy",
+        content: "**Document body**",
+        generated: false,
+        state: { lifecycle: "retired" },
+      });
+    }
+    return documentResponse(ref);
+  });
+  await screen.findByRole("button", { name: "first.md" });
+  fireEvent.click(screen.getByRole("option", { name: /Legacy/ }));
+  fireEvent.click(screen.getByRole("button", { name: "old.md" }));
+  await screen.findByRole("heading", { name: "legacy/old.md" });
+  fireEvent.click(screen.getByRole("button", { name: "返回文档列表" }));
+
+  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描文档" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "已迁移文档" }));
+
+  const row = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 old.md",
+  });
+  expect(row.disabled).toBe(true);
+  expect(screen.queryByRole("button", { name: "new.md" })).toBeNull();
+  expect(
+    within(row.closest(".documents-row")!).getByText(
+      messages.documentMigrationRetired,
+    ),
+  ).toBeTruthy();
+});
+
+test("DocumentList sorts by path or updated time", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  fireEvent.click(screen.getByRole("option", { name: /Archive/ }));
+  const branch = screen.getByLabelText("Archive 目录");
+  const names = () =>
+    within(branch)
+      .getAllByRole("button")
+      .map((button) => button.getAttribute("aria-label"));
+
+  expect(names()).toEqual(["alpha.md", "zulu.md"]);
+  fireEvent.click(screen.getByRole("button", { name: "按更新时间" }));
+  expect(names()).toEqual(["zulu.md", "alpha.md"]);
+});
+
+test("DocumentRow shows updated time, size and section count", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  const row = screen.getByTitle("guides/first.md").closest(".documents-row")!;
+  expect(row.querySelector("time")?.getAttribute("datetime")).toBe(
+    "2026-01-01T00:00:00Z",
+  );
+  expect(within(row).getByText("2.0 KB")).toBeTruthy();
+  expect(within(row).getByText("3 节")).toBeTruthy();
+});
+
+test("empty search results offer a clear action", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  vi.useFakeTimers();
+  fireEvent.change(
+    screen.getByRole("textbox", { name: messages.searchDocuments }),
+    { target: { value: "nothing-matches" } },
+  );
+  await act(async () => {
+    vi.advanceTimersByTime(200);
+  });
+  expect(screen.getByText(messages.listEmpty)).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: messages.clearSearch }));
+  expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
+  vi.useRealTimers();
+});
+
+test("shift-click selects the pending range from the last clicked row", async () => {
+  setup();
+  await screen.findByRole("button", { name: "first.md" });
+  fireEvent.click(screen.getByRole("option", { name: /Batch/ }));
+  const a = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 a.md",
+  });
+  const b = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 b.md",
+  });
+  const c = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 c.md",
+  });
+  const d = screen.getByRole<HTMLInputElement>("checkbox", {
+    name: "选择 d.md",
+  });
+
+  fireEvent.click(a);
+  fireEvent.click(d, { shiftKey: true });
+  expect(a.checked).toBe(true);
+  expect(b.checked).toBe(true);
+  expect(c.checked).toBe(false);
+  expect(c.disabled).toBe(true);
+  expect(d.checked).toBe(true);
+  expect(screen.getByText("已选 3 篇")).toBeTruthy();
+
+  fireEvent.click(a, { shiftKey: true });
+  expect(a.checked).toBe(false);
+  expect(b.checked).toBe(false);
+  expect(d.checked).toBe(false);
+  expect(screen.getByText("已选 0 篇")).toBeTruthy();
+});
+
 test("DocumentList shows directory rows and lets users select only pending documents", async () => {
   setup();
   const row = await screen.findByRole<HTMLInputElement>("checkbox", {
@@ -181,6 +426,36 @@ test("DocumentReader and its header show the newest document and its Markdown", 
   expect(
     within(article).getByRole("heading", { name: "policy/second.md" }),
   ).toBeTruthy();
+});
+
+test("DocumentReader builds a TOC from headings and scrolls to its anchors", async () => {
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  setup(undefined, async (ref) =>
+    Response.json({
+      ref,
+      path: ref.slice("document:".length),
+      category: "policy",
+      content: "# Overview\n\n## Details\n\n## Overview\n",
+      generated: false,
+    }),
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  const toc = await screen.findByRole("navigation", {
+    name: messages.documentToc,
+  });
+  const links = within(toc).getAllByRole("link");
+  expect(links.map((link) => link.textContent)).toEqual([
+    "Overview",
+    "Details",
+    "Overview",
+  ]);
+  const duplicateId = links[2].getAttribute("href")!.slice(1);
+  expect(duplicateId).toBe("overview-2");
+  expect(document.getElementById(duplicateId)).toBeTruthy();
+
+  fireEvent.click(links[2]);
+  expect(scrollIntoView).toHaveBeenCalledTimes(1);
 });
 
 test("MigrationBar opens confirmation and can clear the shared selection", async () => {
