@@ -1,3 +1,4 @@
+import { categoryKey, DocumentReader, freezesForCategory, useDocumentReader } from "../documents/DocumentReader";
 import { DocumentMigrationTag } from "../documents/DocumentMigrationTag";
 import { ModelLists } from "./ModelLists";
 import { MigrationBar, useDocumentMigration } from "../documents/MigrationBar";
@@ -20,7 +21,6 @@ import {
   KnowledgeConceptDetail,
   useKnowledgeConcepts,
 } from "../KnowledgeConcepts";
-import { Markdown } from "../Markdown";
 import { PullsPanel } from "../PullsPanel";
 import { ProjectSelector, useProjects } from "../ProjectSelector";
 import { datasourceHrefFor, hrefFor, parseRef } from "../refs";
@@ -34,7 +34,7 @@ import {
 import type { Messages } from "../i18n";
 import { markdownWriteLockMessage } from "../httpErrors";
 import type { components } from "../api";
-import type { Category, Document } from "../knowledge/types";
+import type { Category } from "../knowledge/types";
 import { ListState, type ListStateKind } from "./ListState";
 import type { InspectorSelection } from "./InspectorPanel";
 import { OntologyGraph } from "./OntologyGraph";
@@ -62,7 +62,6 @@ type ZoneSelection = InspectorSelection &
     | { kind: "field" }
     | { kind: "metric" }
     | { kind: "category"; category: Category }
-    | { kind: "document"; document: Document }
     | { kind: "sourceDocument" }
   );
 
@@ -154,24 +153,6 @@ function buildDocumentTree(documents: CategoryDocument[]): DocumentTreeNode[] {
 function documentTreeIndent(depth: number) {
   return 6 + depth * 14;
 }
-
-function categoryKey(category: Category) {
-  return category.ref.startsWith("category:")
-    ? category.ref.slice("category:".length)
-    : category.name;
-}
-
-function freezesForCategory(
-  freezes: FreezeView[],
-  category: Category,
-): FreezeView | undefined {
-  const key = categoryKey(category).toLowerCase();
-  return freezes.find((row) => {
-    const frozenKey = row.category.toLowerCase();
-    return frozenKey === key || frozenKey === category.name.toLowerCase();
-  });
-}
-
 
 function ZoneHeader({
   title,
@@ -342,17 +323,16 @@ export function ZonePage({
     selection?.kind === "table" ? (selection.table ?? null) : null;
   const conceptRef = selection?.kind === "concept" ? selection.ref : null;
   const [categories, setCategories] = useState<Category[]>([]);
-  const [documentStates, setDocumentStates] = useState<
-    Record<string, NonNullable<Document["state"]>>
-  >({});
   const selectedCategory =
     selection?.kind === "category"
       ? (categories.find((item) => item.ref === selection.ref) ??
         selection.category ??
         null)
       : null;
-  const document =
-    selection?.kind === "document" ? (selection.document ?? null) : null;
+  const reader = useDocumentReader({
+    project, token, generation, enabled: zone === "documents" && loaded, initialRef,
+  });
+  const { document, documentStates, openDocument } = reader;
   const [onlyMapped, setOnlyMapped] = useState(false);
   const [graphCounts, setGraphCounts] = useState<{
     concepts: number;
@@ -389,7 +369,6 @@ export function ZonePage({
     return () => controller.abort();
   }, [zone, section, project, token, generation, onlyMapped]);
   const [showSourceDocuments, setShowSourceDocuments] = useState(false);
-  const documentTarget = useRef<{ path: string; rev?: string } | null>(null);
   const [correctionTarget, setCorrectionTarget] =
     useState<CorrectionTarget | null>(null);
   const [proposalStatus, setProposalStatus] = useState("");
@@ -405,12 +384,9 @@ export function ZonePage({
     project, zone, token, migrationRefs, setMigrationRefs, onCompleted: refreshCategories,
   });
   const { migrationBusy } = migration;
-  const [documentLoading, setDocumentLoading] = useState(false);
-  const [documentError, setDocumentError] = useState(false);
   const [freezes, setFreezes] = useState<FreezeView[] | null>(null);
   const projectGeneration = useRef(0);
   const categoriesRequest = useRef(0);
-  const documentRequest = useRef(0);
   const tableRequest = useRef(0);
   const deepLinkedField = useRef<HTMLTableRowElement>(null);
   const tableTarget = useRef<Parameters<typeof openTable> | null>(null);
@@ -431,7 +407,6 @@ export function ZonePage({
   useEffect(() => {
     projectGeneration.current += 1;
     categoriesRequest.current += 1;
-    documentRequest.current += 1;
     tableRequest.current += 1;
     setSearch("");
     setGraphSearch("");
@@ -444,10 +419,8 @@ export function ZonePage({
     setTableDetailLoading(false);
     setTableDetailError(false);
     setCorrectionTarget(null);
-    documentTarget.current = null;
     tableTarget.current = null;
     setCategories([]);
-    setDocumentStates({});
     setCategoriesFailed(false);
     setCategoriesForbidden(false);
     setFreezes(null);
@@ -540,8 +513,7 @@ export function ZonePage({
       return;
     const parsed = parseRef(initialRef);
     if (!parsed) return;
-    const kind = parsed.kind.toLowerCase();
-    if (zone === "model") {
+      if (zone === "model") {
       if (section === "tables" || section === "graph") {
         const parts = tablePartsFromRef(initialRef);
         if (parts) {
@@ -558,9 +530,6 @@ export function ZonePage({
         rev: parsed.rev,
         generation,
       });
-    }
-    if (zone === "documents" && kind === "document") {
-      void openDocument(parsed.id, parsed.rev);
     }
     if (zone === "datasource") {
       const parts = tablePartsFromRef(initialRef);
@@ -585,63 +554,6 @@ export function ZonePage({
       deepLinkedField.current.focus({ preventScroll: true });
     }
   }, [initialField, tableDetail]);
-
-  async function openDocument(path: string, rev?: string) {
-    const scope = projectGeneration.current;
-    const request = ++documentRequest.current;
-    documentTarget.current = { path, rev };
-    setSelection(null);
-    setDocumentLoading(true);
-    setDocumentError(false);
-    try {
-      const params = new URLSearchParams({
-        doc_id: `document:${path}`,
-        project,
-      });
-      if (rev) params.set("rev", rev);
-      const response = await fetch(`/api/v1/document?${params}`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (!response.ok) throw new Error(`document: ${response.status}`);
-      const row = (await response.json()) as Document;
-      if (
-        request !== documentRequest.current ||
-        scope !== projectGeneration.current
-      )
-        return;
-      // List eligibility stays on the summary contract. A regular read can
-      // supply a lifecycle label without fetching every document in the tree.
-      if (!rev && row.state) {
-        const state = row.state;
-        setDocumentStates((previous) => ({
-          ...previous,
-          [`document:${path}`]: state,
-        }));
-      }
-      setSelection({
-        ref: row.ref || `document:${row.path}`,
-        label: row.path,
-        kind: "document",
-        document: row,
-        knowledgeRef: row.knowledge_ref ?? undefined,
-        rev,
-        generation,
-        status: row.generated ? "inferred" : "verified",
-      });
-    } catch {
-      if (
-        request === documentRequest.current &&
-        scope === projectGeneration.current
-      )
-        setDocumentError(true);
-    } finally {
-      if (
-        request === documentRequest.current &&
-        scope === projectGeneration.current
-      )
-        setDocumentLoading(false);
-    }
-  }
 
   async function openTable(
     database: string,
@@ -709,7 +621,7 @@ export function ZonePage({
   }
 
   useEffect(() => {
-    if (selection || initialRef || search || documentTarget.current) return;
+    if (selection || initialRef || search || reader.target) return;
     if (zone === "model" && section === "concepts" && concepts.items?.[0]) {
       const first = concepts.items[0];
       setSelection({
@@ -739,9 +651,7 @@ export function ZonePage({
   ]);
 
   function selectCategory(category: Category) {
-    documentRequest.current += 1;
-    setDocumentLoading(false);
-    setDocumentError(false);
+    reader.closeDocument();
     setSelection({
       ref: category.ref,
       label: category.name,
@@ -1665,9 +1575,7 @@ export function ZonePage({
                   useCategoryRefs
                   focusNewCategory={uploadMode === "category"}
                   defaultCategory={
-                    selectedCategory
-                      ? categoryKey(selectedCategory)
-                      : (document?.category ?? "")
+                    document?.category ?? (selectedCategory ? categoryKey(selectedCategory) : "")
                   }
                   onCancel={() => setUploadMode(null)}
                   onSuccess={() => {
@@ -1886,7 +1794,7 @@ export function ZonePage({
                   <MigrationBar token={token} messages={t} migration={migration} />
                 </div>
                 <div className="documents-reading">
-                  {selectedCategory && (
+                  {selectedCategory && !reader.target && (
                     <>
                       <h2>{selectedCategory.name}</h2>
                       {selectedCategory.description && (
@@ -1911,201 +1819,15 @@ export function ZonePage({
                       })()}
                     </>
                   )}
-                  {documentLoading && <p className="muted">{t.listLoading}</p>}
-                  {documentError && (
-                    <Alert
-                      type="error"
-                      title={t.listFirstPageFailed}
-                      action={
-                        <Button
-                          size="small"
-                          onClick={() => {
-                            const target = documentTarget.current;
-                            if (target)
-                              void openDocument(target.path, target.rev);
-                          }}
-                        >
-                          {t.listRetry}
-                        </Button>
-                      }
-                    />
-                  )}
-                  {document && (
-                    <article className="zone-detail zone-document">
-                      <header className="zone-document-head">
-                        <h2>{document.path}</h2>
-                        {selection?.rev && <code>{selection.rev}</code>}
-                        <DocumentMigrationTag
-                          document={document}
-                          messages={t}
-                        />
-                        {document.coexistence && document.state?.lifecycle !== "retired" && (
-                          <a
-                            href="/model"
-                            onClick={(event) => {
-                              event.preventDefault();
-                              navigate("/model");
-                            }}
-                          >
-                            {t.documentViewOntology}
-                          </a>
-                        )}
-                        {document.generated && <Tag>{t.generatedReadOnly}</Tag>}
-                        {document.state?.lifecycle === "retired" && (
-                          <Tag>{t.documentRetired}</Tag>
-                        )}
-                      </header>
-                      {document.coexistence && (
-                        <>
-                          {document.coexistence.divergent !== false && (
-                            <Alert
-                              type="warning"
-                              title={
-                                document.coexistence.divergent
-                                  ? t.documentDivergence
-                                  : t.documentComparisonUnavailable
-                              }
-                            />
-                          )}
-                          <ul>
-                            {document.coexistence.entries.map((ref) => {
-                              const href = hrefFor(ref, { project });
-                              return (
-                                href && (
-                                  <li key={ref}>
-                                    <a href={href}>{ref}</a>
-                                  </li>
-                                )
-                              );
-                            })}
-                          </ul>
-                        </>
-                      )}
-                      {!selection?.rev &&
-                        document.state?.lifecycle !== "retired" &&
-                        (() => {
-                          const category = categories.find(
-                            (row) =>
-                              row.name === document.category ||
-                              categoryKey(row) === document.category,
-                          );
-                          const categoryId = parseRef(document.ref)?.id.split(
-                            "/",
-                          )[0];
-                          const freeze = category
-                            ? freezesForCategory(freezes ?? [], category)
-                            : freezes?.find(
-                                (row) =>
-                                  row.category === document.category ||
-                                  row.category === categoryId,
-                              );
-                          return freeze?.write_locked ? (
-                            <>
-                              <p className="zone-frozen-reason">
-                                {markdownWriteLockMessage(
-                                  {
-                                    code: `category_${freeze.state}`,
-                                    source_commit: freeze.source_commit,
-                                  },
-                                  t,
-                                )}
-                              </p>
-                              <Button disabled title={t.frozenEntryDisabled}>
-                                {t.proposeCorrection}
-                              </Button>
-                            </>
-                          ) : document.coexistence ? (
-                            <>
-                              {document.coexistence.entries.length > 0 && (
-                                <p>{t.structuredDocumentReadOnly}</p>
-                              )}
-                              <Button
-                                disabled
-                                title={
-                                  document.coexistence.entries.length > 0
-                                    ? t.structuredDocumentReadOnly
-                                    : t.documentComparisonUnavailable
-                                }
-                              >
-                                {t.proposeCorrection}
-                              </Button>
-                            </>
-                          ) : (
-                            <>
-                              {freezes === null && (
-                                <p className="muted">
-                                  {t.freezeStatusUnavailable}
-                                </p>
-                              )}
-                              <Button
-                                disabled={freezes === null}
-                                onClick={() =>
-                                  setCorrectionTarget({
-                                    target:
-                                      document.ref ||
-                                      `document:${document.path}`,
-                                    label: document.path,
-                                    sourceGenerated: document.generated,
-                                    category: "caliber",
-                                  })
-                                }
-                              >
-                                {t.proposeCorrection}
-                              </Button>
-                            </>
-                          );
-                        })()}
-                      {selection?.rev && (
-                        <Button
-                          onClick={() => {
-                            const target = documentTarget.current;
-                            if (target) {
-                              const current = hrefFor(
-                                `document:${target.path}`,
-                                {
-                                  project,
-                                },
-                              );
-                              if (current) navigate(current);
-                            }
-                          }}
-                        >
-                          {t.documentCurrentRevision}
-                        </Button>
-                      )}
-                      {!selection?.rev &&
-                        parseRef(document.knowledge_ref ?? "")?.rev && (
-                          <Button
-                            onClick={() => {
-                              const revision = parseRef(
-                                document.knowledge_ref ?? "",
-                              )?.rev;
-                              const target = documentTarget.current;
-                              if (target && revision) {
-                                const href = hrefFor(
-                                  `document:${target.path}`,
-                                  {
-                                    project,
-                                    rev: revision,
-                                  },
-                                );
-                                if (href) navigate(href);
-                              }
-                            }}
-                          >
-                            {t.documentRestoreRevision}
-                          </Button>
-                        )}
-                      {document.content_sha256 && (
-                        <p className="muted">
-                          <code>{document.content_sha256}</code>
-                        </p>
-                      )}
-                      <div className="doc-content">
-                        <Markdown text={document.content} messages={t} />
-                      </div>
-                    </article>
-                  )}
+                  <DocumentReader
+                    reader={reader}
+                    token={token}
+                    project={project}
+                    categories={categories}
+                    freezes={freezes}
+                    messages={t}
+                    navigate={navigate}
+                  />
                 </div>
               </div>
             </>
