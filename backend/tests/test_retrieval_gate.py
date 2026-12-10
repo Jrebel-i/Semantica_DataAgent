@@ -62,6 +62,7 @@ def test_category_admission(
     project = project_context.from_values(
         {
             "knowledge_generation": "test",
+            "knowledge_mode_policy": "manual",
             "knowledge_retrieval_mode": "structured",
             "structured_categories": '["orders"]',
         }
@@ -88,6 +89,7 @@ def test_coverage_read_failure_denies_admission(monkeypatch, caplog):
     project = project_context.from_values(
         {
             "knowledge_generation": "test",
+            "knowledge_mode_policy": "manual",
             "knowledge_retrieval_mode": "structured",
             "structured_categories": '["orders"]',
         }
@@ -134,6 +136,7 @@ def test_version_history_and_manual_restore(settings_client):
     settings = "/api/v1/settings"
     history = "/api/v1/projects/default/retrieval/history"
     initial = {
+        "knowledge_mode_policy": "follow_migration",
         "knowledge_retrieval_mode": "rag",
         "structured_categories": '["orders"]',
         "structured_coverage_threshold": "0.85",
@@ -182,7 +185,11 @@ def test_generation_bound_sampling_mode_overrides_only_read_only_project(
     requester = Requester(
         id="sample", role="eval", token="test", credential_type="eval"
     )
-    settings = {"knowledge_retrieval_mode": production, "knowledge_generation": "test"}
+    settings = {
+        "knowledge_mode_policy": "manual",
+        "knowledge_retrieval_mode": production,
+        "knowledge_generation": "test",
+    }
     project = project_context.from_values(settings, "sandbox")
     other = project_context.from_values(settings, "another-project")
     with bind_mcp_context(

@@ -106,6 +106,7 @@ def test_project_mode_and_category_resolution(
     project = project_context.from_values(
         {
             "knowledge_generation": "test",
+            "knowledge_mode_policy": "manual",
             "knowledge_retrieval_mode": configured,
             "structured_categories": '["in"]',
         }
@@ -118,6 +119,7 @@ def test_cross_category_evidence_rolls_back_as_a_unit(scanned_categories):
     project = project_context.from_values(
         {
             "knowledge_generation": "test",
+            "knowledge_mode_policy": "manual",
             "knowledge_retrieval_mode": "structured",
             "structured_categories": '["in"]',
         }
@@ -698,3 +700,106 @@ def test_structured_table_search_follows_effective_relationship_without_chunks(
     assert hits[0]["sources"] == ["exact"]
     if lifecycle == "active":
         assert hits[4]["sources"] == ["graph"]
+
+
+@pytest.mark.parametrize(
+    ("states", "admitted", "expected"),
+    [
+        ({}, [], "rag"),
+        ({"a": {"state": "adopted"}, "b": {"state": "adopted"}}, ["a"], "hybrid"),
+        ({"a": {"state": "adopted"}}, ["a"], "structured"),
+        ({"a": {"state": "adopted"}, "b": {"state": "degraded"}}, ["a"], "hybrid"),
+        ({"a": {"state": "adopted"}}, [], "hybrid"),
+        ({"a": {"state": "degraded"}}, [], "hybrid"),
+    ],
+)
+def test_follow_migration_progression_and_admission_loss(states, admitted, expected):
+    project = project_context.from_values(
+        {
+            "_migration_states": states,
+            "_migration_admitted": frozenset(admitted),
+        }
+    )
+    assert project.retrieval_mode == expected
+
+
+def test_manual_mode_ignores_migration_states(scanned_categories):
+    scanned_categories("a")
+    project = project_context.from_values(
+        {
+            "knowledge_mode_policy": "manual",
+            "knowledge_retrieval_mode": "structured",
+            "knowledge_generation": "test",
+            "_migration_states": {"a": {"state": "degraded"}},
+        }
+    )
+    assert project.retrieval_mode == "structured"
+
+
+def test_policy_settings_api(settings_client):
+    path = "/api/v1/projects/default/retrieval"
+    initial = settings_client.get(path)
+    assert initial.status_code == 200
+    assert initial.json()["policy"] == "follow_migration"
+    assert initial.json()["effective_mode"] == "rag"
+    response = settings_client.put(path, json={"knowledge_mode_policy": "invalid"})
+    assert response.status_code == 422
+    response = settings_client.put(
+        path,
+        json={"knowledge_mode_policy": "manual", "knowledge_retrieval_mode": "hybrid"},
+    )
+    assert response.status_code == 200
+    assert response.json()["policy"] == "manual"
+    assert response.json()["effective_mode"] == "hybrid"
+
+
+def test_mode_transition_log_only_on_change(caplog, monkeypatch):
+    import logging
+
+    monkeypatch.setattr(project_context, "_mode_observations", {})
+
+    def context(state, admitted):
+        return project_context.from_values(
+            {
+                "_migration_states": state,
+                "_migration_admitted": frozenset(admitted),
+            },
+            "transition-test",
+        )
+
+    rag = context({}, [])
+    structured = context({"a": {"state": "adopted"}}, ["a"])
+    lost = context({"a": {"state": "adopted"}}, [])
+    with caplog.at_level(logging.INFO, logger=project_context.__name__):
+        for project in (rag, rag, structured, structured, lost, lost):
+            project_context._observe_mode(project)
+    events = [
+        record.message
+        for record in caplog.records
+        if "retrieval_mode_changed" in record.message
+    ]
+    assert len(events) == 2
+    assert (
+        "project_id=transition-test from=rag to=structured reason=all_admitted"
+        in events[0]
+    )
+    assert (
+        "project_id=transition-test from=structured to=hybrid reason=admission_lost"
+        in events[1]
+    )
+
+
+def test_follow_migration_only_adopted_categories_are_active():
+    project = project_context.from_values(
+        {
+            "_migration_exclusive": True,
+            "_migration_states": {
+                "a": {"state": "adopted"},
+                "b": {"state": "pending"},
+            },
+            "_migration_admitted": frozenset({"a", "b"}),
+        }
+    )
+    assert project.retrieval_mode == "structured"
+    assert project.active_structured_categories == frozenset({"a"})
+    assert project.resolve_retrieval_mode(category="b") == "hybrid"

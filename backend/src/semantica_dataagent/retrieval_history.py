@@ -40,6 +40,7 @@ VERSIONS = sa.Table(
 class RetrievalSettingsView(BaseModel):
     settings: dict[str, str]
     effective_mode: project_context.RetrievalMode
+    policy: project_context.ModePolicy
     assessment: GateSnapshot
     verified: bool
 
@@ -59,6 +60,7 @@ class RetrievalSettingsConflict(ValueError):
 def settings(project: project_context.ProjectContext) -> dict[str, str]:
     return {
         project_context.RETRIEVAL_MODE_KEY: project.configured_retrieval_mode,
+        project_context.MODE_POLICY_KEY: project.mode_policy,
         project_context.STRUCTURED_CATEGORIES_KEY: json.dumps(
             sorted(project.structured_categories),
             ensure_ascii=False,
@@ -77,6 +79,7 @@ def view(project: project_context.ProjectContext) -> RetrievalSettingsView:
     )
     return RetrievalSettingsView(
         settings=settings(project),
+        policy=project.mode_policy,
         assessment=assessment,
         effective_mode=project.retrieval_mode,
         verified=configured != "structured" or bool(admitted and admitted == selected),
@@ -173,6 +176,9 @@ def history(
             actor_id=row["actor_id"],
             created_at=row["created_at"],
             settings=row["settings"],
+            policy=project_context.parse_mode_policy(
+                row["settings"].get(project_context.MODE_POLICY_KEY)
+            ),
             previous_settings=row["previous_settings"],
             effective_mode=row["effective_mode"],
             verified=row["verified"],
