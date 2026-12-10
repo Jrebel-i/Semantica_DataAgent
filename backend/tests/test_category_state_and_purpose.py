@@ -247,14 +247,14 @@ def test_settings_writes_and_first_adopt_are_atomic(serving):
         for entry in ("project", "global", "scoped_platform"):
             for proposed in ('["sales", "other"]', "[]", None):
                 response = put(
-                    entry, {LIST: proposed, "knowledge_retrieval_mode": "docs"}
+                    entry, {LIST: proposed, "knowledge_retrieval_mode": "rag"}
                 )
                 assert response.status_code == 409, response.text
             assert (
                 put(entry, {"structured_coverage_threshold": "0.9"}).status_code == 200
             )
         assert json.loads(current_list()) == [CATEGORY]
-        assert project_context.current_project().configured_retrieval_mode == "hybrid"
+        assert project_context.current_project().configured_retrieval_mode == "rag"
         if state == "adopted":
             _set_frozen(False)
             lifecycle.read_policy(project_context.current_project(), CATEGORY)

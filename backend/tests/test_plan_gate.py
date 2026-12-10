@@ -677,7 +677,7 @@ def _eval_headers(client, generation, *, baseline="published-orders"):
     return {
         **headers,
         EVAL_HEADER: issued.json()["token"],
-        EVAL_MODE_HEADER: "docs",
+        EVAL_MODE_HEADER: "rag",
         **({EVAL_BASELINE_HEADER: baseline} if baseline is not None else {}),
     }
 

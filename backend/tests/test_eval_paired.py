@@ -384,7 +384,7 @@ def test_release_evidence_requires_all_five_elements(missing, blocker):
         "baseline_generation": "published",
         "candidate_generation": "candidate",
         "source_commit": "abc123",
-        "actual_mode": "docs",
+        "actual_mode": "rag",
         "execution_environment": {"model": "m"},
     }
     evidence[missing] = None
@@ -408,7 +408,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
     plan_tokens = []
     methods = []
     settings = {
-        "knowledge_retrieval_mode": "docs",
+        "knowledge_retrieval_mode": "rag",
         "structured_categories": '["operations"]',
     }
 
@@ -431,7 +431,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
                 json={
                     "assessment": {"generation": "test_snapshot"},
                     "settings": settings,
-                    "effective_mode": "docs",
+                    "effective_mode": "rag",
                 },
             )
         if path.endswith("/retrieval/history"):
@@ -544,7 +544,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         return
     assert main(arguments) == 0
     expected_modes = [
-        mode for mode in ("docs", "hybrid", "structured") for _ in range(2 * repeat)
+        mode for mode in ("rag", "hybrid", "structured") for _ in range(2 * repeat)
     ]
     expected_modes *= 2
     assert seen_modes == expected_modes
@@ -567,7 +567,7 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
     )
     assert metadata["baseline_source_commit"] == "base-sha"
     assert metadata["candidate_read"] is True
-    assert metadata["actual_mode"] == "docs"
+    assert metadata["actual_mode"] == "rag"
     assert metadata["execution_environment"] == {
         "base_url": "http://test",
         "project": "default",
@@ -635,15 +635,15 @@ def test_paired_cli_outputs_question_deltas_and_never_writes_settings(
         else "candidate_double_read"
     )
     assert release["blockers"] == []
-    assert release["mode"] == "docs"
+    assert release["mode"] == "rag"
     assert report["evidence"] == {
         "baseline_generation": "test_snapshot",
         "candidate_generation": candidate,
         "source_commit": "candidate-sha" if candidate == "candidate" else "base-sha",
-        "actual_mode": "docs",
+        "actual_mode": "rag",
         "execution_environment": metadata["execution_environment"],
     }
-    assert report["candidate_modes"].keys() == {"docs", "hybrid", "structured"}
+    assert report["candidate_modes"].keys() == {"rag", "hybrid", "structured"}
     assert report["comparisons"]["published_to_candidate"]["thresholds_met"] == {
         "pass_rate": True,
         "clarification_rate": True,
@@ -685,10 +685,10 @@ class _PairedCLIHandler(BaseHTTPRequestHandler):
                 {
                     "assessment": {"generation": "test_snapshot"},
                     "settings": {
-                        "knowledge_retrieval_mode": "docs",
+                        "knowledge_retrieval_mode": "rag",
                         "structured_categories": '["operations"]',
                     },
-                    "effective_mode": "docs",
+                    "effective_mode": "rag",
                 },
             )
         if path.endswith("/retrieval/history"):
@@ -709,7 +709,7 @@ class _PairedCLIHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/v1/conversations/ask":
             mode = self.headers.get(EVAL_MODE_HEADER)
-            if mode == "docs":
+            if mode == "rag":
                 self.server.docs_asks += 1
             candidate = self.headers.get(EVAL_HEADER) == "test-eval-candidate"
             if candidate and mode in self.server.candidate_error_modes:
@@ -732,7 +732,7 @@ class _PairedCLIHandler(BaseHTTPRequestHandler):
                 else []
             )
             if (
-                mode == "docs"
+                mode == "rag"
                 and self.server.regress_after_docs_asks is not None
                 and self.server.docs_asks > self.server.regress_after_docs_asks
             ):
@@ -889,7 +889,7 @@ def test_paired_cli_process_reads_both_generations_and_returns_real_exit_code(tm
     assert candidate_report["release_gate"]["reason"] == "候选代双读达标"
     assert candidate_report["release_gate"]["blockers"] == []
     assert candidate_report["release_gate"]["source"] == "candidate_double_read"
-    assert candidate_report["release_gate"]["mode"] == "docs"
+    assert candidate_report["release_gate"]["mode"] == "rag"
     assert candidate_report["metadata"]["candidate_read"] is True
     assert candidate_report["evidence"]["source_commit"] == "candidate-sha"
     assert candidate_regressed_report["release_gate"]["passed"] is False
@@ -906,10 +906,10 @@ def test_candidate_three_mode_degradation_still_fails(tmp_path):
     report = json.loads((tmp_path / "three_modes.json").read_text())
     assert report["release_gate"]["passed"] is False
     assert report["release_gate"]["source"] == "candidate_double_read"
-    for mode in ("docs", "hybrid", "structured"):
+    for mode in ("rag", "hybrid", "structured"):
         key = (
             "published_to_candidate"
-            if mode == "docs"
+            if mode == "rag"
             else f"published_{mode}_to_candidate"
         )
         regression = report["comparisons"][key]["zero_regression"]
@@ -918,7 +918,7 @@ def test_candidate_three_mode_degradation_still_fails(tmp_path):
 
 
 def test_candidate_uncomparable_questions_refuse_release(tmp_path):
-    with _paired_cli_server(candidate_error_modes={"docs"}) as base_url:
+    with _paired_cli_server(candidate_error_modes={"rag"}) as base_url:
         result = _run_paired_cli(
             base_url,
             "candidate",

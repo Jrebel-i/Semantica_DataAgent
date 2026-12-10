@@ -612,7 +612,7 @@ def test_four_preset_roles_and_legacy_compat_paths_matrix(tmp_path: Path, monkey
         changed = c.put(
             retrieval,
             headers=_h(pm["token"]),
-            json={"knowledge_retrieval_mode": "docs"},
+            json={"knowledge_retrieval_mode": "hybrid"},
         )
         assert changed.status_code == 200, changed.text
         history = c.get(f"{retrieval}/history", headers=_h(pm["token"])).json()

@@ -81,7 +81,7 @@ class AgentTurnRequest:
     mounted_skills: tuple[Any, ...] = ()
     skill_secrets: dict[str, str] = field(default_factory=dict)
     mcp_eval_token: str | None = field(default=None, repr=False)
-    knowledge_retrieval_mode: RetrievalMode = "hybrid"
+    knowledge_retrieval_mode: RetrievalMode = "rag"
     migration_exclusive: bool = False
 
 

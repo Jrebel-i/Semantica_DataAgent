@@ -642,7 +642,7 @@ def discovery_config(project_id: str, db=None) -> dict[str, Any]:
     }
 
 
-RetrievalMode = Literal["docs", "hybrid", "structured"]
+RetrievalMode = Literal["rag", "hybrid", "structured"]
 ReadPurpose = Literal["runtime", "evaluation"]
 RETRIEVAL_MODES = get_args(RetrievalMode)
 RETRIEVAL_MODE_KEY = "knowledge_retrieval_mode"
@@ -672,7 +672,7 @@ if TYPE_CHECKING:
 
 
 def _parse_retrieval_mode(raw: str | None) -> RetrievalMode:
-    mode = raw or "hybrid"
+    mode = raw or "rag"
     if mode not in get_args(RetrievalMode):
         raise ValueError("Invalid knowledge_retrieval_mode")
     return mode
@@ -1134,7 +1134,7 @@ class ProjectContext:
         return configured
 
     def search_mode_before_gate(self, requested: RetrievalMode | None) -> RetrievalMode:
-        """Resolve request mode for cursor routing, which only distinguishes docs."""
+        """Resolve the sampling mode before category gating is applied."""
         configured = self.configured_retrieval_mode
         if self.migration_exclusive:
             return "hybrid" if configured == "structured" else configured
