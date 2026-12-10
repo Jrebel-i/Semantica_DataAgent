@@ -1,6 +1,7 @@
 """Snapshot-scoped migration status and page execution."""
 
 import json
+import time
 from collections import Counter
 from datetime import UTC, datetime
 from typing import Annotated, Literal
@@ -28,6 +29,7 @@ from .auth import Requester, bearer, current_requester, read_only_requester
 from .db import (
     DOCUMENT_MIGRATION_SOURCE,
     DiscoveryRun,
+    DocumentMigrationRun,
     KnowledgeGeneration,
     MigrationAdjudication,
     MigrationGenerationState,
@@ -1107,6 +1109,25 @@ def migrate_documents(
                 ),
             )
         )
+        now_ns = time.time_ns()
+        db.add(
+            DocumentMigrationRun(
+                task_id=task_id,
+                project_id=scope.project_id,
+                generation=generation,
+                status="queued",
+                created_at_ns=now_ns,
+                updated_at_ns=now_ns,
+                roots_json=json.dumps(refs),
+                closure_json=json.dumps([doc["ref"] for doc in docs]),
+                total=len(targets),
+                processed=0,
+                failed_json="[]",
+                config_snapshot_json=json.dumps(
+                    {"limit": limit, "truncated": truncated}
+                ),
+            )
+        )
     background_tasks.add_task(
         document_migration.execute_task, task_id, docs, generation
     )
@@ -1123,13 +1144,97 @@ class DocumentMigrationProgress(BaseModel):
 class DocumentMigrationTask(BaseModel):
     task_id: str
     snapshot_id: str | None
-    status: Literal["running", "completed", "failed", "incomplete"]
+    status: Literal[
+        "queued",
+        "running",
+        "completed",
+        "completed_with_errors",
+        "failed",
+        "incomplete",
+    ]
+    counts: dict[str, int] = {}
+    failed: list[dict[str, str]] = []
     progress: DocumentMigrationProgress
     obligations_created: int
     truncated: bool
     error: str | None
     started_at: UtcDatetime
     finished_at: UtcDatetime | None
+
+
+class DocumentMigrationListItem(BaseModel):
+    task_id: str
+    status: str
+    total: int
+    processed: int
+    failed_count: int
+    created_at_ns: int
+
+
+class DocumentMigrationList(BaseModel):
+    items: list[DocumentMigrationListItem]
+    next_cursor: str | None
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/migrate-documents",
+    response_model=DocumentMigrationList,
+)
+def list_document_migration_tasks(
+    project_id: str,
+    requester: Annotated[Requester, Depends(read_only_requester)],
+    limit: int = Query(20, ge=1, le=100),
+    cursor: str | None = None,
+):
+    scope = _resolve_project_context(project_id, requester, allow_frozen=True)
+    require_project_permission(
+        scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True
+    )
+    query = select(DocumentMigrationRun).where(
+        DocumentMigrationRun.project_id == scope.project_id
+    )
+    if cursor:
+        try:
+            timestamp, task_id = cursor.split(":", 1)
+            timestamp = int(timestamp)
+            if not task_id:
+                raise ValueError()
+        except ValueError as exc:
+            raise HTTPException(422, "Invalid cursor") from exc
+        query = query.where(
+            or_(
+                DocumentMigrationRun.created_at_ns < timestamp,
+                (DocumentMigrationRun.created_at_ns == timestamp)
+                & (DocumentMigrationRun.task_id < task_id),
+            )
+        )
+    with sessions()() as db:
+        rows = list(
+            db.scalars(
+                query.order_by(
+                    DocumentMigrationRun.created_at_ns.desc(),
+                    DocumentMigrationRun.task_id.desc(),
+                ).limit(limit + 1)
+            )
+        )
+        more = len(rows) > limit
+        rows = rows[:limit]
+        return {
+            "items": [
+                {
+                    "task_id": row.task_id,
+                    "status": row.status,
+                    "total": row.total,
+                    "processed": row.processed,
+                    "failed_count": len(json.loads(row.failed_json)),
+                    "created_at_ns": row.created_at_ns,
+                }
+                for row in rows
+            ],
+            "next_cursor": f"{rows[-1].created_at_ns}:{rows[-1].task_id}"
+            if more
+            else None,
+        }
 
 
 @router.get(
@@ -1158,12 +1263,25 @@ def get_document_migration_task(
         ):
             raise HTTPException(404, "Document migration task not found")
         snapshot = db.get(MigrationManifest, task_id)
+        ledger = db.get(DocumentMigrationRun, task_id)
+        roots = json.loads(ledger.roots_json) if ledger else []
+        closure = json.loads(ledger.closure_json) if ledger else []
+        config = json.loads(ledger.config_snapshot_json) if ledger else {}
         return DocumentMigrationTask(
+            counts={
+                "roots": len(roots),
+                "closure": len(set(closure) - set(roots)),
+                "limit": config.get("limit", 0),
+            }
+            if ledger
+            else {},
+            failed=json.loads(ledger.failed_json) if ledger else [],
             task_id=task.id,
             snapshot_id=snapshot.snapshot_id if snapshot is not None else None,
-            status=task.status,
+            status=ledger.status if ledger else task.status,
             progress=DocumentMigrationProgress(
-                processed=task.candidates_passed, total=task.candidates_recalled
+                processed=ledger.processed if ledger else task.candidates_passed,
+                total=ledger.total if ledger else task.candidates_recalled,
             ),
             obligations_created=task.proposals_created,
             truncated=json.loads(task.config_snapshot).get("truncated", False),

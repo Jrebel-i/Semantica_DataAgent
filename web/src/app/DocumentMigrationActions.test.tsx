@@ -13,6 +13,7 @@ import { ZonePage } from "./ZonePage";
 
 afterEach(() => {
   cleanup();
+  sessionStorage.clear();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -284,3 +285,21 @@ test.each([
     expect(await screen.findByText(message)).toBeTruthy();
   },
 );
+
+test("刷新后恢复项目任务轮询并在完成时清除记录", async () => {
+  sessionStorage.setItem("document-migration:default", "task");
+  const { fetchMock } = setup(async () => Response.json(task("completed")));
+  expect(await screen.findByText(/迁移状态：completed/)).toBeTruthy();
+  expect(sessionStorage.getItem("document-migration:default")).toBeNull();
+  expect(
+    fetchMock.mock.calls.some(([url]) =>
+      String(url).endsWith("/migrate-documents/task"),
+    ),
+  ).toBe(true);
+});
+
+test("任务列表展示空态", async () => {
+  setup(async () => Response.json({ items: [] }));
+  fireEvent.click(await screen.findByRole("button", { name: "迁移任务" }));
+  expect(await screen.findByText("暂无迁移任务")).toBeTruthy();
+});

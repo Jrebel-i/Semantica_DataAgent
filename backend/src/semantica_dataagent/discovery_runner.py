@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import threading
+import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
@@ -41,6 +42,7 @@ from .db import (
     CorrectionProposal,
     DiscoveryCandidate,
     DiscoveryRun,
+    DocumentMigrationRun,
     MigrationManifest,
     Project,
     ProjectDiscoveryConfig,
@@ -295,6 +297,11 @@ def recover_interrupted_discovery_runs() -> int:
                 ),
             )
             .values(state="abandoned")
+        )
+        db.execute(
+            update(DocumentMigrationRun)
+            .where(DocumentMigrationRun.status.in_(["queued", "running"]))
+            .values(status="incomplete", updated_at_ns=time.time_ns())
         )
         result = db.execute(
             update(DiscoveryRun)
