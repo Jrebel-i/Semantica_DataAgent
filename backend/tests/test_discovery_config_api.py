@@ -867,3 +867,46 @@ def test_readability_check_http_failures_suggest_doris(
         client.get(path, headers=_headers(token)).json()["preset"]
         == "dtb_execute_query_audit"
     )
+
+
+def test_document_project_concepts_are_read_only(env, monkeypatch):
+    from semantica_dataagent import concept_api, knowledge
+    from semantica_dataagent.semantic_overrides import run_l1_gate
+
+    client, token = env
+    project = _create_project(client, token, "文档概念", "document")
+    monkeypatch.setattr(knowledge, "read_graph", lambda _: object())
+    monkeypatch.setattr(knowledge, "execute", lambda *args: [{"total": 0}])
+    monkeypatch.setattr(
+        concept_api,
+        "get_concept_detail",
+        lambda scope, ref, **kwargs: concept_api.ConceptDetail(
+            ref=ref,
+            name="订单",
+            source="overrides",
+            maps_to=[],
+            metrics=[],
+            documents=[],
+        ),
+    )
+    response = client.get(
+        "/api/v1/concepts", params={"project": project}, headers=_headers(token)
+    )
+    assert response.status_code == 200, response.text
+    detail = client.get(
+        "/api/v1/concepts/concept:orders",
+        params={"project": project},
+        headers=_headers(token),
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["maps_to"] == []
+    gate = run_l1_gate(
+        target="concept:orders",
+        patch="",
+        reason="test",
+        structured_patch={"version": 1, "concepts": {"orders": {"name": "订单"}}},
+        target_kind="override",
+        project_id=project,
+    )
+    assert not gate.passed
+    assert any("Document project" in error for error in gate.errors)

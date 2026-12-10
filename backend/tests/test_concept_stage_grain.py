@@ -300,3 +300,13 @@ def test_build_reconcile_persists_relationship_cardinality(monkeypatch):
         "cardinality": "many_to_one",
         "cardinality_source": "ossie",
     }
+
+
+def test_unmapped_concept_is_written_without_mapping_edges():
+    storage = MetricStorage([])
+    write([Record("concept", CONCEPT)], GENERATION, storage)
+    assert (
+        storage.params_for("CREATE (n:SDAEntity:SDAConcept)")["rows"][0]["ref"]
+        == CONCEPT["ref"]
+    )
+    assert not any("MAPS_TO" in query for query, _ in storage.calls)

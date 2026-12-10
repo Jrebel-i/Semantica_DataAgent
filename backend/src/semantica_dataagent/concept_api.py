@@ -154,8 +154,6 @@ def _warehouse_scope(
         raise HTTPException(status_code=422, detail="请只提供一种项目选择")
     scope = project_scope(requester, project if project is not None else project_id)
     require_project_permission(scope, requester, "knowledge.read")
-    if scope.project_type == "document":
-        raise HTTPException(status_code=400, detail="文档型项目不支持概念浏览")
     return scope
 
 

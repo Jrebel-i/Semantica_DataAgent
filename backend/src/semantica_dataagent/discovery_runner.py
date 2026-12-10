@@ -1576,9 +1576,6 @@ async def _execute_discovery_run_async(
             exc_info=True,
         )
         catalog_error = "读取项目知识库目录失败"
-    else:
-        if not tables:
-            catalog_error = "当前项目暂无已构建物理表，请先构建知识库"
     if catalog_error is not None:
         _update_run_fields(
             run_id,
