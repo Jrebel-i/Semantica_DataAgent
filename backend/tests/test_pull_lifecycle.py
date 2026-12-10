@@ -7,13 +7,14 @@ import os
 import subprocess
 import sys
 import threading
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import ClassVar
 
 import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
+from sqlalchemy import text
 
 from semantica_dataagent import (
     plugins,
@@ -538,3 +539,114 @@ with source.repository(repo_path) as root:
         else:
             assert row.status == "failed"
             assert row.build_id is None
+
+
+_MIXED_TZ_BASE = datetime(2026, 12, 10, 8, 0, 0, 123456, tzinfo=UTC)
+
+
+def _stored_datetime(value: datetime, *, aware: bool) -> str:
+    if not aware:
+        value = value.replace(tzinfo=None)
+    return value.isoformat(sep=" ", timespec="microseconds")
+
+
+@pytest.mark.parametrize("started_aware", [False, True])
+@pytest.mark.parametrize("created_aware", [False, True])
+def test_finalize_instance_pull_compares_naive_and_aware_datetimes(
+    initialized_app_db, started_aware, created_aware
+):
+    del initialized_app_db  # fixture only initializes the database
+    created_at = _MIXED_TZ_BASE
+    record_times = {
+        "stale": _MIXED_TZ_BASE - timedelta(hours=1),
+        "fresh": _MIXED_TZ_BASE,
+    }
+    with sessions().begin() as db:
+        db.add(
+            ProjectPullInstance(
+                project_id="default",
+                id="inst-tz",
+                plugin_id="mem_stub",
+                display_name="TZ Inst",
+                created_at=created_at,
+                updated_at=created_at,
+            )
+        )
+        db.flush()
+        record_ids = {}
+        for key, started_at in record_times.items():
+            record = PullRecord(
+                project_id="default",
+                instance_id="inst-tz",
+                plugin_id="mem_stub",
+                trigger_type="manual",
+                status="running",
+                started_at=started_at,
+                tables=0,
+                tasks=0,
+                operation_id=key,
+            )
+            db.add(record)
+            db.flush()
+            record_ids[key] = record.id
+        # Simulate the production mix: rows written by migrations keep an explicit
+        # offset, while ORM-written rows are stored without tzinfo.
+        db.execute(
+            text(
+                "UPDATE project_pull_instances SET created_at = :ts, updated_at = :ts "
+                "WHERE project_id = 'default' AND id = 'inst-tz'"
+            ),
+            {"ts": _stored_datetime(created_at, aware=created_aware)},
+        )
+        for key, started_at in record_times.items():
+            db.execute(
+                text("UPDATE pull_records SET started_at = :ts WHERE id = :id"),
+                {
+                    "ts": _stored_datetime(started_at, aware=started_aware),
+                    "id": record_ids[key],
+                },
+            )
+
+    with sessions()() as db:
+        stored_instance = db.get(ProjectPullInstance, ("default", "inst-tz"))
+        assert (stored_instance.created_at.tzinfo is not None) is created_aware
+        for key in record_times:
+            stored_record = db.get(PullRecord, record_ids[key])
+            assert (stored_record.started_at.tzinfo is not None) is started_aware
+
+    try:
+        pull_service._finalize_instance_pull(
+            record_ids["stale"],
+            "b" * 40,
+            project_id="default",
+            instance_id="inst-tz",
+            table_count=1,
+            task_count=1,
+        )
+    except TypeError as exc:
+        pytest.fail(f"naive/aware datetime comparison raised: {exc}")
+
+    with sessions()() as db:
+        stale = db.get(PullRecord, record_ids["stale"])
+        assert stale.status == "failed"
+        assert stale.error == "拉取器实例已删除或重建"
+        assert stale.commit is None
+
+    try:
+        pull_service._finalize_instance_pull(
+            record_ids["fresh"],
+            "c" * 40,
+            project_id="default",
+            instance_id="inst-tz",
+            table_count=2,
+            task_count=2,
+        )
+    except TypeError as exc:
+        pytest.fail(f"naive/aware datetime comparison raised: {exc}")
+
+    with sessions()() as db:
+        fresh = db.get(PullRecord, record_ids["fresh"])
+        assert fresh.status == "succeeded"
+        assert fresh.commit == "c" * 40
+        assert fresh.build_id is not None
+        assert db.get(ProjectPullInstance, ("default", "inst-tz")).last_table_count == 2
