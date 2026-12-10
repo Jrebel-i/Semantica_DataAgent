@@ -1,20 +1,19 @@
 import { categoryKey, CategoryTree, focusAdjacentOption, freezesForCategory, useDocumentCategories } from "../documents/CategoryTree";
 import { DocumentReader, useDocumentReader } from "../documents/DocumentReader";
-import { DocumentMigrationTag } from "../documents/DocumentMigrationTag";
+import { categoryMatchesSearch, DocumentList, visibleDocumentsFor } from "../documents/DocumentList";
 import { ModelLists } from "./ModelLists";
 import { MigrationBar, useDocumentMigration } from "../documents/MigrationBar";
 import { UploadDialog } from "../source/UploadDialog";
 import { EffectivePage } from "./EffectivePage";
 import { ModelObjectDetail } from "./ModelObjectDetail";
 import {
-  Fragment,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { Alert, Button, Input, Tag } from "antd";
+import { Alert, Button, Input } from "antd";
 import { BookOutlined } from "@ant-design/icons";
 import { OntologySchemaPanel } from "./OntologySchemaPanel";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
@@ -48,7 +47,6 @@ import { DatasourceSummary } from "./DatasourceSummary";
 import type { OntologyGraphNode } from "./ontologyGraphModel";
 import type { ModelSection } from "./routes";
 import { useTablePage } from "./useTablePage";
-import { documentMigrationState } from "./documentMigrationState";
 
 export type ZoneId = "model" | "documents" | "datasource";
 
@@ -68,67 +66,6 @@ interface CorrectionTarget {
   label?: string;
   category?: string;
   sourceGenerated?: boolean;
-}
-
-type CategoryDocument = Category["documents"][number];
-type DocumentTreeFile = {
-  kind: "file";
-  name: string;
-  document: CategoryDocument;
-};
-type DocumentTreeDirectory = {
-  kind: "directory";
-  name: string;
-  count: number;
-  children: DocumentTreeNode[];
-};
-type DocumentTreeNode = DocumentTreeDirectory | DocumentTreeFile;
-
-function compareDocumentName(left: string, right: string) {
-  return left < right ? -1 : left > right ? 1 : 0;
-}
-
-function buildDocumentTree(documents: CategoryDocument[]): DocumentTreeNode[] {
-  interface Directory {
-    directories: Map<string, Directory>;
-    files: DocumentTreeFile[];
-  }
-  const root: Directory = { directories: new Map(), files: [] };
-  for (const document of documents) {
-    const segments = document.path.split("/").filter(Boolean);
-    const name = segments.pop() ?? document.path;
-    let directory = root;
-    for (const segment of segments) {
-      let child = directory.directories.get(segment);
-      if (!child) {
-        child = { directories: new Map(), files: [] };
-        directory.directories.set(segment, child);
-      }
-      directory = child;
-    }
-    directory.files.push({ kind: "file", name, document });
-  }
-  const toNodes = (directory: Directory): DocumentTreeNode[] => {
-    const directories = Array.from(directory.directories.entries())
-      .sort(([left], [right]) => compareDocumentName(left, right))
-      .map(([name, child]) => {
-        const children = toNodes(child);
-        const count = children.reduce(
-          (total, node) => total + (node.kind === "directory" ? node.count : 1),
-          0,
-        );
-        return { kind: "directory" as const, name, count, children };
-      });
-    const files = directory.files
-      .slice()
-      .sort((left, right) => compareDocumentName(left.name, right.name));
-    return [...directories, ...files];
-  };
-  return toNodes(root);
-}
-
-function documentTreeIndent(depth: number) {
-  return 6 + depth * 14;
 }
 
 function ZoneHeader({
@@ -549,15 +486,9 @@ export function ZonePage({
   }
 
   const filteredCategories = useMemo(() => {
-    const needle = search.trim().toLowerCase();
-    if (!needle) return categories;
-    return categories.filter(
-      (category) =>
-        category.name.toLowerCase().includes(needle) ||
-        category.ref.toLowerCase().includes(needle) ||
-        category.documents.some((row) =>
-          row.path.toLowerCase().includes(needle),
-        ),
+    if (!search.trim()) return categories;
+    return categories.filter((category) =>
+      categoryMatchesSearch(category, search) || visibleDocumentsFor(category, search).length > 0,
     );
   }, [categories, search]);
 
@@ -1485,136 +1416,18 @@ export function ZonePage({
                     migrationRefs={migrationRefs}
                     setMigrationRefs={setMigrationRefs}
                   >
-                    {(category) => {
-                      const needle = search.trim().toLowerCase();
-                      const categoryMatches =
-                        category.name.toLowerCase().includes(needle) ||
-                        category.ref.toLowerCase().includes(needle);
-                      const visibleDocuments = category.documents.filter(
-                        (row) =>
-                          !needle ||
-                          categoryMatches ||
-                          row.path.toLowerCase().includes(needle),
-                      );
-                      const renderDocumentNodes = (
-                        nodes: DocumentTreeNode[],
-                        depth: number,
-                        parentKey: string,
-                      ): React.ReactNode =>
-                        nodes.map((node) => {
-                          if (node.kind === "directory") {
-                            const key = `${parentKey}/${node.name}`;
-                            return (
-                              <Fragment key={key}>
-                                <div
-                                  className="documents-directory"
-                                  data-depth={depth}
-                                  style={{
-                                    paddingLeft: documentTreeIndent(depth),
-                                  }}
-                                >
-                                  <span className="documents-directory-name">
-                                    {node.name}
-                                  </span>
-                                  <span className="muted documents-directory-count">
-                                    {t.documentCount.replace(
-                                      "{count}",
-                                      String(node.count),
-                                    )}
-                                  </span>
-                                </div>
-                                {renderDocumentNodes(
-                                  node.children,
-                                  depth + 1,
-                                  key,
-                                )}
-                              </Fragment>
-                            );
-                          }
-                          const row = node.document;
-                          return (
-                            <div
-                              className={`documents-row${
-                                migrationRefs.includes(row.ref)
-                                  ? " is-selected"
-                                  : ""
-                              }`}
-                              key={row.ref}
-                              data-depth={depth}
-                              data-document-path={row.path}
-                              style={{ paddingLeft: documentTreeIndent(depth) }}
-                            >
-                              <input
-                                type="checkbox"
-                                aria-label={t.documentSelect.replace(
-                                  "{path}",
-                                  row.path,
-                                )}
-                                checked={migrationRefs.includes(row.ref)}
-                                disabled={
-                                  documentProject ||
-                                  migrationBusy ||
-                                  documentMigrationState(row) !== "pending"
-                                }
-                                onChange={(event) =>
-                                  setMigrationRefs((previous) =>
-                                    event.target.checked
-                                      ? [...previous, row.ref]
-                                      : previous.filter(
-                                          (ref) => ref !== row.ref,
-                                        ),
-                                  )
-                                }
-                              />
-                              <button
-                                type="button"
-                                className="zone-document-link"
-                                onClick={() => {
-                                  const parsed = parseRef(row.ref);
-                                  void openDocument(
-                                    parsed?.id ?? row.path,
-                                    parsed?.rev,
-                                  );
-                                }}
-                              >
-                                <span
-                                  className="zone-document-name"
-                                  title={row.path}
-                                >
-                                  {row.path.split("/").pop()}
-                                </span>
-                                {row.coexistence?.divergent === true && (
-                                  <Tag color="orange">
-                                    {t.documentDivergence}
-                                  </Tag>
-                                )}
-                              </button>
-                              <DocumentMigrationTag
-                                document={{
-                                  ...row,
-                                  state: documentStates[row.ref],
-                                }}
-                                messages={t}
-                              />
-                            </div>
-                          );
-                        });
-                      return (
-                          <div
-                            className="documents-branch"
-                            aria-label={t.documentDirectory.replace(
-                              "{category}",
-                              category.name,
-                            )}
-                          >
-                            {renderDocumentNodes(
-                              buildDocumentTree(visibleDocuments),
-                              0,
-                              category.ref,
-                            )}
-                          </div>
-                      );
-                    }}
+                    {(category) => (
+                      <DocumentList
+                        category={category}
+                        search={search}
+                        messages={t}
+                        migrationDisabled={documentProject || migrationBusy}
+                        migrationRefs={migrationRefs}
+                        setMigrationRefs={setMigrationRefs}
+                        documentStates={documentStates}
+                        onOpenDocument={openDocument}
+                      />
+                    )}
                   </CategoryTree>
                   <MigrationBar token={token} messages={t} migration={migration} />
                 </div>
