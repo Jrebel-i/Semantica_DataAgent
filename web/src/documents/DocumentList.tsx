@@ -141,7 +141,7 @@ export function documentStatusGroup(
 export function resolvedDocument(
   document: CategoryDocument,
   documentStates: DocumentStates,
-): CategoryDocument {
+): CategoryDocument & { state?: Document["state"] } {
   const liveState = documentStates[document.ref];
   return liveState ? { ...document, state: liveState } : document;
 }
