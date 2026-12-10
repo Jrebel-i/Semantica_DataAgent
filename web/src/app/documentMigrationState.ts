@@ -1,12 +1,12 @@
 import type { components } from "../api";
 
 type DocumentMigrationInput = {
-  state?: components["schemas"]["DocumentView"]["state"];
   coexistence?: components["schemas"]["DocumentView"]["coexistence"];
+  state?: components["schemas"]["DocumentView"]["state"];
+  migration_state?: components["schemas"]["DocumentView"]["migration_state"];
 };
 
 export function documentMigrationState(document: DocumentMigrationInput) {
   if (document.state?.lifecycle === "retired") return "retired";
-  if (document.coexistence) return "migrated";
-  return "pending";
+  return document.migration_state ?? "pending";
 }

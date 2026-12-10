@@ -179,7 +179,8 @@ function DocumentMigrationTag({
 }) {
   const state = documentMigrationState(document);
   const labels = {
-    migrated: messages.documentMigrationMigrated,
+    scanned: messages.documentMigrationScanned,
+    settled: messages.documentMigrationSettled,
     pending: messages.documentMigrationPending,
     retired: messages.documentMigrationRetired,
   };
@@ -188,9 +189,11 @@ function DocumentMigrationTag({
       color={
         state === "retired"
           ? "warning"
-          : state === "migrated"
+          : state === "settled"
             ? "success"
-            : undefined
+            : state === "scanned"
+              ? "processing"
+              : undefined
       }
     >
       {labels[state]}
@@ -2268,7 +2271,7 @@ export function ZonePage({
                           document={document}
                           messages={t}
                         />
-                        {documentMigrationState(document) === "migrated" && (
+                        {document.coexistence && document.state?.lifecycle !== "retired" && (
                           <a
                             href="/model"
                             onClick={(event) => {

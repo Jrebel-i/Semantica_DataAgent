@@ -38,6 +38,7 @@ test("document list and reading header show their migration states", async () =>
     ref: "document:policy/a.md",
     path: "a.md",
     coexistence: { entries: [], divergent: false },
+    migration_state: "scanned",
   };
   vi.stubGlobal(
     "fetch",
@@ -59,7 +60,11 @@ test("document list and reading header show their migration states", async () =>
             ref: "category:policy",
             name: "Policy",
             description: "",
-            documents: [row],
+            documents: [
+              row,
+              { ref: "document:policy/b.md", path: "b.md", migration_state: "settled" },
+              { ref: "document:policy/c.md", path: "c.md" },
+            ],
           },
         ]);
       if (path.endsWith("/category-freezes"))
@@ -86,7 +91,9 @@ test("document list and reading header show their migration states", async () =>
     />,
   );
   fireEvent.click(await screen.findByRole("option", { name: /Policy/ }));
-  expect(screen.getByText("已迁移")).toBeTruthy();
+  expect(screen.getByText("已扫描")).toBeTruthy();
+  expect(screen.getByText("已结算")).toBeTruthy();
+  expect(screen.getByText("未扫描")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "a.md" }));
   const article = (await screen.findByText("Document body")).closest(
     "article",

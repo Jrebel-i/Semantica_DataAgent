@@ -1,14 +1,16 @@
 """Knowledge category and document browsing for REST and MCP."""
 
 from dataclasses import asdict
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel
+from sqlalchemy import select
 
 from . import knowledge, migration_category_state, project_context
 from .auth import Requester, current_requester, current_user
+from .db import MigrationManifest, MigrationObligation, sessions
 from .document_coexistence import (
     DocumentCoexistence,
     compare_document,
@@ -29,10 +31,14 @@ from .reading_view import render_document_view
 router = APIRouter()
 
 
+MigrationState = Literal["pending", "scanned", "settled"]
+
+
 class DocumentSummary(BaseModel):
     ref: str
     path: str
     coexistence: DocumentCoexistence | None = None
+    migration_state: MigrationState = "pending"
 
 
 class CategoryView(BaseModel):
@@ -68,6 +74,49 @@ class DocumentView(BaseModel):
     knowledge: list[dict] | None = None
     state: dict | None = None
     coexistence: DocumentCoexistence | None = None
+    migration_state: MigrationState = "pending"
+
+
+def document_migration_states(
+    project: ProjectContext, refs: set[str]
+) -> dict[str, MigrationState]:
+    """Derive document states from retained valid obligations and current admission."""
+    if not refs:
+        return {}
+    with sessions()() as db:
+        obligations = db.execute(
+            select(MigrationObligation.doc_ref, MigrationObligation.category)
+            .join(
+                MigrationManifest,
+                MigrationManifest.snapshot_id == MigrationObligation.snapshot_id,
+            )
+            .where(
+                MigrationObligation.project_id == project.project_id,
+                MigrationManifest.project_id == project.project_id,
+                MigrationManifest.state != "abandoned",
+                MigrationObligation.doc_ref.in_(refs),
+            )
+        ).all()
+        if not obligations:
+            return {}
+        states = migration_category_state.category_states(db, project.project_id)
+        adopted = {
+            name for name, entry in states.items() if entry["state"] == "adopted"
+        }
+        admitted = (
+            migration_category_state.admitted_categories(
+                db, project, project.generation
+            )
+            if adopted
+            else frozenset()
+        )
+        result: dict[str, MigrationState] = {}
+        for ref, category in obligations:
+            if ref not in result:
+                result[ref] = "scanned"
+            if category in adopted and category in admitted:
+                result[ref] = "settled"
+        return result
 
 
 def _discovery_project(project_id) -> ProjectContext:
@@ -474,7 +523,13 @@ def categories_route(
         ProjectContext, Depends(project_permission_scope("knowledge.read"))
     ],
 ):
-    return list_categories(scope.project_id)
+    result = list_categories(scope.project_id)
+    refs = {doc["ref"] for category in result for doc in category["documents"]}
+    states = document_migration_states(scope, refs)
+    for category in result:
+        for doc in category["documents"]:
+            doc["migration_state"] = states.get(doc["ref"], "pending")
+    return result
 
 
 @router.get("/api/v1/category-index", response_model=DocumentView)
@@ -518,7 +573,7 @@ def document_route(
             status_code=422, detail="Specify either section or section_ref"
         )
     try:
-        return read_document(
+        result = read_document(
             doc_id,
             section,
             scope.project_id,
@@ -528,6 +583,11 @@ def document_route(
             subject=project_context.evidence_subject(requester),
             expected_purpose="runtime",
         )
+        ref = result.get("doc_ref") or result["ref"]
+        result["migration_state"] = document_migration_states(scope, {ref}).get(
+            ref, "pending"
+        )
+        return result
     except project_context.RetrievalForbidden:
         raise
     except ValueError as exc:

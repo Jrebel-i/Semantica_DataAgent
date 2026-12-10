@@ -4,21 +4,20 @@ import { documentMigrationState } from "./documentMigrationState";
 describe("document migration state", () => {
   test.each([
     [
-      "retired takes priority over a mapping",
-      {
-        state: { lifecycle: "retired" },
-        coexistence: { entries: [], divergent: false },
-      },
+      "retired takes priority",
+      { state: { lifecycle: "retired" }, migration_state: "settled" },
       "retired",
     ],
-    ["mapped", { coexistence: { entries: [], divergent: false } }, "migrated"],
+    ["pending", { migration_state: "pending" }, "pending"],
+    ["scanned", { migration_state: "scanned" }, "scanned"],
+    ["settled", { migration_state: "settled" }, "settled"],
+    ["missing", {}, "pending"],
     [
-      "unmapped",
-      { state: { lifecycle: "active" }, coexistence: null },
+      "coexistence does not imply migration",
+      { coexistence: { entries: [] as string[], divergent: false } },
       "pending",
     ],
-    ["missing fields", {}, "pending"],
-  ])("%s", (_name, document, expected) => {
+  ] as const)("%s", (_name, document, expected) => {
     expect(documentMigrationState(document)).toBe(expected);
   });
 });

@@ -1018,6 +1018,7 @@ test("文档树按列表状态多选，搜索可清除，三个区不显示常�
     { ref: "document:policy/a.md", path: "a.md" },
     {
       ref: "document:policy/b.md",
+      migration_state: "scanned",
       path: "b.md",
       coexistence: { entries: [], divergent: false },
     },
