@@ -1,17 +1,19 @@
 import { theme as antdTheme, type ThemeConfig } from "antd";
 
 export const palette = {
-  paper: "#F7F8F7",
+  paper: "#EEF1F5",
   surface: "#FFFFFF",
-  ink: "#1A1F1C",
-  inkMuted: "#5C6660",
-  line: "#D8DED9",
-  primary: "#2F5D50",
-  verified: "#2F6B4F",
-  inferred: "#8A6A1F",
-  stale: "#7A5A4A",
-  conflicted: "#A63B2E",
+  ink: "#202733",
+  inkMuted: "#627083",
+  line: "#DCE2EA",
+  primary: "#315AC7",
+  verified: "#1E7B56",
+  inferred: "#9D5E10",
+  stale: "#627083",
+  conflicted: "#A73742",
 } as const;
+
+export const radius = 10;
 
 export const FONT_SANS_STACK =
   '"IBM Plex Sans SC", "IBM Plex Sans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif';
@@ -43,7 +45,7 @@ export const antThemeConfig: ThemeConfig = {
     colorBgLayout: palette.paper,
     colorBgContainer: palette.surface,
     colorBgElevated: palette.surface,
-    borderRadius: 2,
+    borderRadius: radius,
     controlHeight: 32,
     fontFamily: FONT_SANS_STACK,
     fontFamilyCode: FONT_MONO_STACK,
@@ -77,11 +79,12 @@ export const darkAntThemeConfig: ThemeConfig = {
     colorBgLayout: "#151B24",
     colorBgContainer: "#202733",
     colorBgElevated: "#202733",
-    borderRadius: 10,
-    controlHeight: 38,
+    borderRadius: radius,
+    controlHeight: 32,
     fontFamily: FONT_SANS_STACK,
     fontFamilyCode: FONT_MONO_STACK,
-    fontSize: 14,
+    fontSize: typography.interfaceSize,
+    lineHeight: typography.interfaceLineHeight,
   },
   components: {
     Button: { primaryShadow: "none" },

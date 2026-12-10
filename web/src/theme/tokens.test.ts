@@ -12,16 +12,16 @@ import {
 const css = readFileSync(new URL("./theme.css", import.meta.url), "utf8");
 
 const paletteCases = [
-  ["纸", palette.paper, "#F7F8F7"],
+  ["纸", palette.paper, "#EEF1F5"],
   ["面", palette.surface, "#FFFFFF"],
-  ["墨", palette.ink, "#1A1F1C"],
-  ["静墨", palette.inkMuted, "#5C6660"],
-  ["线", palette.line, "#D8DED9"],
-  ["主操作", palette.primary, "#2F5D50"],
-  ["可信", palette.verified, "#2F6B4F"],
-  ["推导", palette.inferred, "#8A6A1F"],
-  ["过期", palette.stale, "#7A5A4A"],
-  ["冲突", palette.conflicted, "#A63B2E"],
+  ["墨", palette.ink, "#202733"],
+  ["静墨", palette.inkMuted, "#627083"],
+  ["线", palette.line, "#DCE2EA"],
+  ["主操作", palette.primary, "#315AC7"],
+  ["可信", palette.verified, "#1E7B56"],
+  ["推导", palette.inferred, "#9D5E10"],
+  ["过期", palette.stale, "#627083"],
+  ["冲突", palette.conflicted, "#A73742"],
 ] as const;
 
 test.each(paletteCases)("%s 色值为 %s", (_name, actual, expected) => {
@@ -85,8 +85,8 @@ test("component tokens keep the registry surface quiet", () => {
 });
 
 test("theme CSS mirrors palette, reading typography, focus and reduced motion", () => {
-  expect(css).toContain("--sda-color-paper: #f7f8f7;");
-  expect(css).toContain("--sda-color-conflicted: #a63b2e;");
+  expect(css).toContain("--sda-color-paper: #eef1f5;");
+  expect(css).toContain("--sda-color-conflicted: #a73742;");
   expect(css).toContain("--sda-interface-font-size: 13px;");
   expect(css).toContain("--sda-reading-line-height: 1.75;");
   expect(css).toContain(".sda-reading");
