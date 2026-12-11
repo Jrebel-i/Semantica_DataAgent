@@ -13,16 +13,17 @@ is hit or any edge is hidden.
 
 import json
 from collections import defaultdict, deque
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 
-from . import knowledge, project_context
-from .auth import current_user
-from .db import ProjectSetting, sessions
+from . import knowledge, project_context, template_contract
+from .auth import Requester, current_requester, current_user
+from .db import sessions
 from .project_api import project_permission_scope
+from .project_audit import actor_name, record_project_audit
 from .project_context import ProjectContext
 
 router = APIRouter()
@@ -52,6 +53,19 @@ class OntologyGraphView(BaseModel):
     total_nodes: int
     hidden_edges: int
     focus_found: bool
+
+
+class TemplatePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fields: list[dict[str, Any]]
+
+
+class TemplateUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ontology_template: TemplatePayload | None = None
+    semantic_template: TemplatePayload | None = None
 
 
 NODE_KINDS = ("table", "concept", "metric", "field")
@@ -637,14 +651,100 @@ def ontology_graph(
 @router.get("/api/v1/settings/ontology-schema")
 def ontology_schema(
     _: Annotated[str, Depends(current_user)],
-    scope: Annotated[ProjectContext, Depends(project_permission_scope("project.settings", allow_frozen=True))],
+    scope: Annotated[
+        ProjectContext,
+        Depends(project_permission_scope("project.settings", allow_frozen=True)),
+    ],
 ):
-    result = {}
     with sessions()() as db:
-        for key in ("ontology_template", "semantic_template"):
-            row = db.get(ProjectSetting, (scope.project_id, key))
-            try:
-                result[key] = json.loads(row.value) if row else None
-            except (ValueError, TypeError):
-                result[key] = None
+        result = {}
+        for key in template_contract.TEMPLATE_KEYS:
+            document = template_contract.read_active_template(db, scope.project_id, key)
+            result[key] = (
+                template_contract.template_view(document) if document else None
+            )
     return result
+
+
+@router.put("/api/v1/settings/ontology-schema")
+def update_ontology_schema(
+    body: TemplateUpdate,
+    scope: Annotated[
+        ProjectContext, Depends(project_permission_scope("project.settings"))
+    ],
+    requester: Annotated[Requester, Depends(current_requester)],
+):
+    updates = {}
+    for key in template_contract.TEMPLATE_KEYS:
+        payload = getattr(body, key)
+        if payload is not None:
+            updates[key] = payload.fields
+    if not updates:
+        raise HTTPException(status_code=422, detail="No template provided")
+    with sessions().begin() as db:
+        current = {
+            key: template_contract.load_active_template_for_write(
+                db, scope.project_id, key
+            )
+            for key in updates
+        }
+        prepared: dict[str, dict[str, Any]] = {}
+        try:
+            for key, fields in updates.items():
+                prepared[key] = template_contract.prepare_template_update(
+                    key,
+                    fields,
+                    current[key],
+                    actor_id=requester.id,
+                )
+            if template_contract.SEMANTIC_TEMPLATE_KEY in prepared:
+                ontology = prepared.get(template_contract.ONTOLOGY_TEMPLATE_KEY)
+                if ontology is None:
+                    ontology = template_contract.read_active_template(
+                        db,
+                        scope.project_id,
+                        template_contract.ONTOLOGY_TEMPLATE_KEY,
+                    )
+                if ontology is not None:
+                    semantic = prepared[template_contract.SEMANTIC_TEMPLATE_KEY]
+                    semantic.setdefault("references", {})[
+                        "shared_structures_version"
+                    ] = ontology["template_version"]
+                    errors = template_contract.validate_template_document(
+                        template_contract.SEMANTIC_TEMPLATE_KEY, semantic
+                    )
+                    if errors:
+                        raise template_contract.TemplateContractError(errors)
+        except template_contract.TemplateContractError as exc:
+            raise HTTPException(status_code=422, detail=exc.errors) from None
+
+        actor = actor_name(db, requester)
+        for key, document in prepared.items():
+            spec = template_contract.TEMPLATE_SPECS[key]
+            diff = template_contract.template_diff(current[key], document)
+            project_context.write_project_setting_value(
+                db,
+                scope.project_id,
+                key,
+                json.dumps(document, ensure_ascii=False),
+            )
+            record_project_audit(
+                db,
+                project_id=scope.project_id,
+                actor_id=requester.id,
+                actor_name=actor,
+                action=spec.audit_action,
+                detail={
+                    "before_version": current[key]["template_version"],
+                    "after_version": document["template_version"],
+                    "diff": diff,
+                    "before": current[key],
+                    "after": document,
+                },
+            )
+        return {
+            key: template_contract.template_view(
+                template_contract.read_active_template(db, scope.project_id, key)
+            )
+            for key in template_contract.TEMPLATE_KEYS
+        }

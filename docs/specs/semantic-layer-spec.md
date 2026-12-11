@@ -72,7 +72,7 @@ auto-ontology 的 `column__semantic_fk` 为每条映射边记录**怎么来的**
 | `aggregation` | enum（§10） | 必填 | 按什么方式汇总：求和、去重计数还是别的 | 见 §10；`ratio`/`custom` 时 `expression` 必填且不得为空 |
 | `expression` | string | 必填 | 这条指标的核心算式 | 合法 SQL 聚合表达式（写入前经 sqlglot 解析校验，对齐 auto-ontology `/sql-attributes/validate` 行为：解析失败是 422 而非 `valid:false`）；如 `SUM(channel_total_amount_cny)` |
 | `source_tables` | SourceTable[]（§4.4） | 必填，≥ 1 条 | 从哪张表算出来 | 每条 `table_ref` 必须指向物理层已收录的表 |
-| `origin` | enum（本体层 §6） | 必填 | 这条定义从哪条链路进来 | `manual`/`migration`/`dtb`/`inferred` 四值，与本体层 origin 同枚举 |
+| `origin` | enum（本体层 §6） | 必填 | 这条定义从哪条链路进来 | `dtb`/`migration`/`manual`/`override` 四值，与本体层 origin 同枚举 |
 | `generation` | string | 必填 | 属于哪一代构建 | `<project_id>_<build_id>` |
 | `generation_status` | enum（本体层 §6） | 必填 | 这条定义是真提取的还是占位的 | 默认 `generated`；`fallback` 时 `generation_note` 必填 |
 
@@ -565,22 +565,30 @@ auto-ontology 的 `column__semantic_fk` 为每条映射边记录**怎么来的**
 
 ### 13.1 模板存储
 
-模板以 JSON Schema 形式存储于 `project_settings`，key = `semantic_template`（本体层模板独立存 `ontology_template`，见 ontology-layer-spec.md §9）。value 结构：
+模板存储于 `project_settings`，key = `semantic_template`（本体层模板独立存 `ontology_template`，见 ontology-layer-spec.md §9）。模板文档自身由 `schemas/v2/semantic_template.schema.json` 校验，默认种子见 `schemas/v2/semantic_template.default.json`。value 结构：
 
 ```json
 {
-  "version": "2.0.0",
-  "activated_at": "2026-12-10T00:00:00Z",
+  "template_version": 1,
+  "activated_at": "2026-12-11T00:00:00Z",
   "activated_by": "user_id",
   "references": {
-    "shared_structures_version": "2.0.0",
+    "shared_structures_version": 1,
     "shared_structures_template": "ontology_template"
   },
-  "schema": { "..." : "本规范 §4–§10 的 JSON Schema 化" }
+  "fields": [
+    {
+      "path": "metric.ref",
+      "type": "string",
+      "since_version": 1,
+      "required_since": 1,
+      "status": "active"
+    }
+  ]
 }
 ```
 
-`references` 声明本模板依赖的本体层模板版本——Provenance/Evidence/认证/生成状态结构升级时两份模板必须同步升版，版本检查器拒绝激活引用了不存在版本的语义层模板。历史版本写入 `project_audit`（`action = 'semantic_template_update'`），只读不删。
+`template_version` 是项目内单调递增整数；`references.shared_structures_version` 声明依赖的本体层模板版本——Provenance/Evidence/认证/生成状态结构升级时两份模板必须同步升版，版本检查器拒绝激活引用了不存在版本的语义层模板。历史版本写入 `project_audit`（`action = 'semantic_template_update'`），只读不删。
 
 ### 13.2 变更与激活
 

@@ -196,6 +196,7 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ): "project:discovery.manage",
     ("GET", "/api/v1/coverage"): "project:discovery.manage",
     ("GET", "/api/v1/settings/ontology-schema"): "project:project.settings",
+    ("PUT", "/api/v1/settings/ontology-schema"): "project:project.settings",
     (
         "GET",
         "/api/v1/projects/{project_id}/migrate-documents",

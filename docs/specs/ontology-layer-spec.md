@@ -196,6 +196,8 @@ ossie 的 `dataset` 是"业务实体 + 物理绑定"的混合体（`source: reta
 
 与上游草案的差异：草案的 `verified_by_human`（单布尔）删除，由 `certification.name_certified`/`description_certified` 承载——名字与口径描述的认证是两件事，一个布尔表达不了。
 
+维度能力（`supported_dimensions`/`unsupported_dimensions`）挂在语义层 `MetricDefinition`，不在 `Concept` 上；两规范出现字段归属冲突时以 semantic-layer-spec §5 为准，本体层模板不声明维度字段。
+
 ### 4.3 ai_context 结构（对齐 ossie AIContext）
 
 ```json
@@ -414,24 +416,33 @@ fallback 概念示例（片段）：
 
 ### 9.1 模板存储
 
-模板以 JSON Schema 形式存储于 `project_settings`，key = `ontology_template`（语义层模板独立存 `semantic_template`，见语义层文档 §13）。value 结构：
+模板存储于 `project_settings`，key = `ontology_template`（语义层模板独立存 `semantic_template`，见语义层文档 §13）。模板文档自身由 `schemas/v2/ontology_template.schema.json` 校验，默认种子见 `schemas/v2/ontology_template.default.json`。value 结构：
 
 ```json
 {
-  "version": "2.0.0",
-  "activated_at": "2026-12-10T00:00:00Z",
+  "template_version": 1,
+  "activated_at": "2026-12-11T00:00:00Z",
   "activated_by": "user_id",
-  "schema": { "..." : "本规范 §3–§6 的 JSON Schema 化" }
+  "fields": [
+    {
+      "path": "concept.ref",
+      "type": "string",
+      "since_version": 1,
+      "required_since": 1,
+      "status": "active",
+      "description": "概念唯一门牌号"
+    }
+  ]
 }
 ```
 
-版本号从 `2.0.0` 起（原合并草案模板为 1.x，拆分即一次大版本变更）。历史版本写入 `project_audit`（`action = 'ontology_template_update'`），只读不删。
+`template_version` 是项目内单调递增整数，从 1 起；`required_since=null` 表示可选，整数表示从该版本起必填；`status=deprecated` 的字段不再要求必填但保留识别。历史版本写入 `project_audit`（`action = 'ontology_template_update'`），只读不删。
 
 ### 9.2 变更与激活
 
 - 变更产生新版本号，激活后仅对新构建生效，存量节点不回填。
 - UI 可编辑项沿草案规则并加严：字段必填开关**只能加严不能放松**（不得把必填改为可选）；`boundary_notes`/`ai_context` 的全局默认模板、`relation_type`/`origin` 枚举扩展可自服务调整；放松类变更需维护者审批。
-- 拆分迁移：激活 `ontology_template` 2.x 前必须先激活配套 `semantic_template` 2.x；两者通过 `references.shared_structures_version` 互相声明依据的本体层基础结构版本（Provenance/Evidence/认证结构变更时两份模板同步升版）。
+- 拆分迁移：语义层模板通过 `references.shared_structures_version` 声明依据的本体层模板版本（Provenance/Evidence/认证结构变更时两份模板同步升版），版本检查器拒绝引用不存在版本的语义层模板。
 
 ### 9.3 生成侧校验流程
 

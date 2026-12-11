@@ -1,0 +1,68 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/semantic_template.schema.json",
+  "title": "semantic_template",
+  "description": "Field contract for the semantic-layer template document (docs/specs/semantic-layer-spec.md §4-§10, §13).",
+  "type": "object",
+  "properties": {
+    "template_version": {"type": "integer", "minimum": 1},
+    "activated_at": {"type": ["string", "null"], "format": "date-time"},
+    "activated_by": {"type": ["string", "null"]},
+    "references": {
+      "type": "object",
+      "properties": {
+        "shared_structures_version": {"type": "integer", "minimum": 1},
+        "shared_structures_template": {"const": "ontology_template"}
+      },
+      "required": ["shared_structures_version", "shared_structures_template"],
+      "additionalProperties": false
+    },
+    "fields": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/Field"}
+    }
+  },
+  "required": ["template_version", "fields"],
+  "additionalProperties": false,
+  "$defs": {
+    "Field": {
+      "type": "object",
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 3,
+          "pattern": "^[a-z][a-z0-9_]*(?:\\.(?:[a-z][a-z0-9_]*|\\*)|\\(\\)|\\[\\])*$"
+        },
+        "type": {
+          "oneOf": [
+            {"enum": ["string", "integer", "number", "boolean", "array", "object"]},
+            {
+              "type": "array",
+              "minItems": 1,
+              "uniqueItems": true,
+              "items": {"enum": ["string", "integer", "number", "boolean", "array", "object"]}
+            }
+          ]
+        },
+        "since_version": {"type": "integer", "minimum": 1},
+        "required_since": {"type": ["integer", "null"], "minimum": 1},
+        "status": {"enum": ["active", "deprecated"]},
+        "description": {"type": "string"},
+        "enum": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"type": ["string", "number", "boolean"]}
+        },
+        "item_type": {
+          "enum": ["string", "integer", "number", "boolean", "array", "object"]
+        },
+        "format": {"enum": ["date-time"]},
+        "min_length": {"type": "integer", "minimum": 0},
+        "max_length": {"type": "integer", "minimum": 0}
+      },
+      "required": ["path", "type", "since_version", "required_since", "status"],
+      "additionalProperties": false
+    }
+  }
+}
