@@ -1150,3 +1150,109 @@ def test_new_markdown_document_proposal_approve_and_revert(
             .count()
             == 1
         )
+
+
+def test_document_auto_apply_writes_when_gates_pass_then_defers_high_impact_build(
+    client, tmp_path, monkeypatch
+):
+    import json
+
+    from semantica_dataagent import corrections, gates, knowledge
+    from semantica_dataagent.db import (
+        Build,
+        CorrectionProposal,
+        GenerationPointer,
+        KnowledgeGeneration,
+        ProjectPendingBuild,
+        sessions,
+    )
+    from semantica_dataagent.semantic_overrides import GateReport
+
+    c, token = client
+    root = tmp_path / "source"
+    configured = c.put(
+        "/api/v1/settings",
+        headers={"Authorization": f"Bearer {token}"},
+        json={"values": {"source_directory": str(root)}},
+    )
+    assert configured.status_code == 200, configured.text
+
+    with sessions().begin() as db:
+        build = Build(
+            generation="generation_1",
+            status="succeeded",
+            started_at="2026-12-01T00:00:00Z",
+            counts="{}",
+        )
+        db.add(build)
+        db.flush()
+        db.add(KnowledgeGeneration(name="generation_1", build_id=build.id))
+        db.add(GenerationPointer(id=1, generation="generation_1"))
+    monkeypatch.setattr(knowledge, "read_graph", lambda values: object())
+    monkeypatch.setattr(knowledge, "execute", lambda *args, **kwargs: [])
+    monkeypatch.setattr(corrections, "_ontology_mapping_schema", lambda *args: {})
+    monkeypatch.setattr(
+        corrections, "run_l1_gate", lambda **kwargs: GateReport(passed=True)
+    )
+    source = "订单成交金额按已支付订单统计。"
+    hard_gates = {
+        "structure": gates.structure_gate(True),
+        "anchor": gates.anchor_gate(source, source),
+        "reference": gates.reference_gate(
+            "concept", "order_gmv", {"name": "订单成交金额"}, set(), False
+        ),
+        "numeric": gates.numeric_gate(
+            source, "concept", "order_gmv", {"name": "订单成交金额"}
+        ),
+    }
+    change_gate = {
+        "passed": True,
+        "delayed": True,
+        "threshold": gates.CHANGE_GATE_MAX_FIELDS,
+        "details": [
+            {
+                "path": "concepts.order_gmv",
+                "reason": "downstream_dependency",
+                "expected": "≤ 3 fields",
+                "actual": ["description"],
+            }
+        ],
+    }
+    evidence = {
+        "upload_generation": "generation_1",
+        "upload_content_version": "version-1",
+        "discovery_run_id": "run-1",
+        "document_ref": "document:auto/definitions.md",
+        "chunk_ref": "chunk:000",
+        "section": "订单成交金额",
+    }
+    with bound(_requester()), corrections.trusted_discovery_source():
+        result = corrections.propose_in_project(
+            "default",
+            target="concept:order_gmv",
+            reason="文档抽取自动写入",
+            source="discovery",
+            target_kind="override",
+            structured_patch={
+                "version": 1,
+                "concepts": {"order_gmv": {"name": "订单成交金额"}},
+            },
+            evidence=evidence,
+            extra_gate_report={
+                "hard_gates": hard_gates,
+                "change_gate": change_gate,
+            },
+        )
+
+    assert result["status"] == "auto_applied", result
+    assert result["approval_tier"] == "auto"
+    with sessions()() as db:
+        row = db.get(CorrectionProposal, result["proposal_id"])
+        report = json.loads(row.gate_report)
+        assert report["build_deferred"] is True
+        assert report["auto_review"]["status"] == "pending_review"
+        assert report["auto_review"]["write_locked"] is True
+        assert report["change_gate"]["delayed"] is True
+        assert report["auto_apply_decision"]["reason"] == "validated_addition"
+        # The deferred build leaves no pending correction batch to wake.
+        assert db.get(ProjectPendingBuild, "default") is None

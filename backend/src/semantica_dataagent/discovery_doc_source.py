@@ -26,6 +26,7 @@ from . import (
     document_reference_agent,
     document_reference_recall,
     document_shape,
+    gates,
     generation_repair,
     knowledge,
     knowledge_synthesizer,
@@ -111,6 +112,25 @@ _COVERAGE_DEFINITION_FIELDS = frozenset(
     }
 )
 _METRIC_DIALECTS = {"hive", "spark", "doris"}
+_GATE_REPAIR_CODES = frozenset(
+    {
+        "anchor_missing_quote",
+        "anchor_missing_source",
+        "anchor_not_found",
+        "numeric_mismatch",
+        "reference_missing_concept",
+        "reference_missing_table",
+    }
+)
+_REPAIR_CODES = frozenset(
+    {
+        "defer",
+        "conflict",
+        "evidence_not_locatable",
+        "source_quote_not_found",
+        *_GATE_REPAIR_CODES,
+    }
+)
 DraftKind = Literal["concept", "metric"]
 ProposalKind = Literal["concept", "metric", "table", "field"]
 _DRAFT_SECTIONS: tuple[tuple[DraftKind, str], ...] = (
@@ -542,16 +562,14 @@ def _submit_draft(
     existing: Mapping[str, Any],
     concepts: set[str],
     physical_schema_available: bool = True,
+    source_text: str | None = None,
+    source_quote: str | None = None,
+    action: str = "create",
+    before: Mapping[str, Any] | None = None,
+    programmatic: bool = False,
+    templates: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> DocumentDraft:
     target = f"{kind}:{slug}"
-    if kind == "metric" and not physical_schema_available:
-        return DocumentDraft(
-            kind,
-            target,
-            evidence,
-            "rejected",
-            "requires_physical_schema: 指标需要物理结构",
-        )
     submission: dict[str, Any] = {}
     if evidence.get("plan_id"):
         submission["plan_id"] = evidence["plan_id"]
@@ -586,6 +604,8 @@ def _submit_draft(
             )
         submission["proposal_id"] = proposal_id
     audit_target = scrub_untrusted_text(target)
+    hard_gates: dict[str, Any] | None = None
+    change_gate: dict[str, Any] | None = None
     try:
         if kind == "concept":
             entry = patch["concepts"][slug]
@@ -600,16 +620,91 @@ def _submit_draft(
                     ),
                 }
         normalized = normalize_structured_patch(patch)
+        candidate = normalized[f"{kind}s"][slug]
+        template_errors = (
+            _validate_batch_templates(
+                {"proposals": [{"structured_patch": normalized}]}, templates=templates
+            )
+            if templates is not None
+            else []
+        )
+        hard_gates = {
+            # Structure (template/L1) is validated below; the deterministic
+            # gates add anchor, reference and numeric checks on top.
+            "structure": gates.structure_gate(
+                not template_errors,
+                [{"reason": "template_invalid", **error} for error in template_errors],
+            ),
+            "reference": gates.reference_gate(
+                kind, slug, candidate, concepts, physical_schema_available
+            ),
+            **gates.source_gates(
+                source_text,
+                source_quote,
+                kind,
+                slug,
+                candidate,
+                programmatic=programmatic,
+            ),
+        }
+        change_gate = gates.change_gate(kind, slug, candidate, before, action)
+        if kind == "metric" and not physical_schema_available:
+            # No columns exist to validate, so the reference gate rejects the
+            # metric before structural validation and reports it explicitly
+            # instead of a generic schema failure or a silent drop.
+            failures = gates.failing_details(hard_gates)
+            return DocumentDraft(
+                kind,
+                target,
+                evidence,
+                "rejected",
+                "requires_physical_schema: "
+                + json.dumps(failures, ensure_ascii=False)[:600],
+                write_gate=gates.report(hard_gates, change_gate),
+            )
         if (
             kind == "concept"
             and slug not in concepts
             and not normalized["concepts"][slug].get("name")
         ):
             raise ValueError("新概念必须提供 name")
+        structure_error: str | None = None
         if kind == "metric":
+            structure_error = _metric_error(slug, normalized["metrics"][slug], concepts)
+            # Reference failures are owned by the deterministic reference gate
+            # so they are counted and fed back to the repair loop.  Every other
+            # shape problem keeps its message and precedence.
+            if structure_error and not structure_error.startswith(
+                ("指标 concept_ref", "指标必须声明")
+            ):
+                raise ValueError(structure_error)
+        if not gates.hard_gates_passed(hard_gates):
+            failures = gates.failing_details(hard_gates)
+            reason_code = failures[0]["reason"]
+            detail = f"{reason_code}: " + json.dumps(failures, ensure_ascii=False)[:600]
+            if (
+                kind == "metric"
+                and structure_error
+                and reason_code
+                in {"reference_missing_concept", "reference_missing_table"}
+            ):
+                detail = f"{reason_code}: {structure_error}"
+            return DocumentDraft(
+                kind,
+                target,
+                evidence,
+                "rejected",
+                detail,
+                write_gate=gates.report(hard_gates, change_gate),
+            )
+        if kind == "metric":
+            # Reference failures were handled above; re-check to keep any other
+            # shape problem from slipping past the deterministic gates.
             error = _metric_error(slug, normalized["metrics"][slug], concepts)
             if error:
                 raise ValueError(error)
+        if source_quote and isinstance(evidence.get("reconciliation"), dict):
+            evidence["reconciliation"].setdefault("source_quote", source_quote)
         patch_text = dump_overrides_yaml(normalized)
         gate = run_l1_gate(
             target=target,
@@ -738,17 +833,29 @@ def _submit_draft(
             **submission,
             extra_gate_report={
                 "checks": [{"name": "anti_duplication", "passed": True, "details": []}],
+                "hard_gates": hard_gates,
+                "change_gate": change_gate,
                 **({"routing": evidence["routing"]} if "routing" in evidence else {}),
             },
         )
     except GateValidationError as exc:
+        write_gate = knowledge_synthesizer.scrub_evidence(exc.report.to_dict())
+        if hard_gates is not None:
+            gate_payload = gates.report(hard_gates, change_gate)
+            gate_payload["structure"] = gates.structure_gate(
+                False,
+                [
+                    {"reason": "schema_invalid", "detail": str(exc)[:800]},
+                ],
+            )
+            write_gate = {**write_gate, **gate_payload}
         return DocumentDraft(
             kind,
             audit_target,
             evidence,
             "rejected",
             scrub_untrusted_text(str(exc)),
-            write_gate=knowledge_synthesizer.scrub_evidence(exc.report.to_dict()),
+            write_gate=write_gate,
         )
     except (ValueError, TypeError) as exc:
         decision: Literal["deduplicated", "rejected"] = (
@@ -887,13 +994,16 @@ def _programmatic_drafts(
     concepts,
     budget,
     session_created,
+    physical_schema_available,
 ):
     if decision.shape == document_shape.Shape.METRIC_LIST:
         candidates = _metric_facts(chunk, source_lines, invoke, replay_batch)
+        templates = _read_active_templates(project_id)
     else:
         candidates = markdown_tables.dictionary_candidates(
             chunk["content"], chunk["section"]
         )
+        templates = None
     reason = "从 Markdown 表格提取原文"
     for fact in candidates:
         if fact.quote not in source_lines or fact.target in session_created:
@@ -914,6 +1024,9 @@ def _programmatic_drafts(
             evidence=evidence,
             existing=existing,
             concepts=concepts,
+            physical_schema_available=physical_schema_available,
+            programmatic=True,
+            templates=templates,
         )
         if draft.decision != "rejected":
             session_created.add(fact.target)
@@ -1151,10 +1264,18 @@ class _Reconciliation:
             source_quote = item.get("source_quote", statement)
             if isinstance(source_quote, str):
                 source_quote = scrub_document_model_text(source_quote).strip()
+            if action not in ("create", "update"):
+                # Non-expressed dispositions keep their historical exact-match
+                # check.  Expressed candidates go through the normalized anchor
+                # gate in ``_submit_draft`` so width/newline/space folding is
+                # shared with the rest of the deterministic gates.
+                if (
+                    "source_quote" in item
+                    and not gates.anchor_gate(chunk["content"], source_quote)["passed"]
+                ):
+                    raise ValueError("source_quote_not_found: 引文不在原文中")
                 if source_quote and source_quote in chunk["content"]:
                     details["source_quote"] = source_quote
-            if "source_quote" in item and "source_quote" not in details:
-                raise ValueError("source_quote_not_found: 引文不在原文中")
             if action in {"retain", "conflict", "defer"}:
                 if action == "retain":
                     details["disposition"] = "retain_in_document"
@@ -1324,6 +1445,12 @@ class _Reconciliation:
                         existing=existing,
                         concepts=concepts,
                         physical_schema_available=self.physical_schema_available,
+                        source_text=chunk["content"],
+                        source_quote=source_quote
+                        if isinstance(source_quote, str)
+                        else None,
+                        action=action,
+                        before=definition if action != "create" else None,
                     )
         except (ValueError, TypeError) as exc:
             draft = DocumentDraft(
@@ -1409,12 +1536,7 @@ def _process_batch(
                 )
             )
             code = action if draft is None else (draft.reason or "").partition(":")[0]
-            if repair and code in {
-                "defer",
-                "conflict",
-                "evidence_not_locatable",
-                "source_quote_not_found",
-            }:
+            if repair and code in _REPAIR_CODES:
                 index = item.get("chunk_index")
                 chunk = (
                     batch[index]
@@ -1430,32 +1552,48 @@ def _process_batch(
                 )
                 if chunk is None and len(batch) == 1:
                     chunk = batch[0]
-                reason = {"code": code}
-                try:
-                    fixed = repair(item, chunk, reason)
-                    if (
-                        not isinstance(fixed, dict)
-                        or not isinstance(fixed.get("source_quote"), str)
-                        or not fixed["source_quote"].strip()
-                    ):
-                        fixed = None
-                    if fixed and fixed.get("action") not in {
-                        "defer",
-                        "conflict",
-                        "retain",
-                    }:
-                        draft = reconciliation.process(
-                            fixed,
-                            batch,
-                            existing,
-                            concepts,
-                            reference_doc_refs,
-                            session_created=session_created,
-                        )
-                    else:
+                reason = {
+                    "code": code,
+                    "detail": (draft.reason or "")[:400] if draft else "",
+                }
+                attempts = 2 if code in _GATE_REPAIR_CODES else 1
+                current_item = item
+                fixed = None
+                draft = None
+                for _attempt in range(attempts):
+                    try:
+                        fixed = repair(current_item, chunk, reason)
+                        if (
+                            not isinstance(fixed, dict)
+                            or not isinstance(fixed.get("source_quote"), str)
+                            or not fixed["source_quote"].strip()
+                        ):
+                            fixed = None
+                        if fixed and fixed.get("action") not in {
+                            "defer",
+                            "conflict",
+                            "retain",
+                        }:
+                            draft = reconciliation.process(
+                                fixed,
+                                batch,
+                                existing,
+                                concepts,
+                                reference_doc_refs,
+                                session_created=session_created,
+                            )
+                        else:
+                            draft = None
+                    except Exception:  # noqa: BLE001 -- repair must not block the batch
                         draft = None
-                except Exception:  # noqa: BLE001 -- repair must not block the batch
-                    draft = None
+                    if draft is not None and draft.decision == "proposed":
+                        break
+                    if draft is not None:
+                        reason = {
+                            "code": (draft.reason or "repair_failed").partition(":")[0],
+                            "detail": (draft.reason or "")[:400],
+                        }
+                    current_item = fixed if isinstance(fixed, dict) else current_item
                 if draft is None or draft.decision != "proposed":
                     failure = (
                         (draft.reason or "repair_failed").partition(":")[0]
@@ -1530,6 +1668,9 @@ def _process_batch(
             existing=existing,
             concepts=concepts,
             physical_schema_available=reconciliation.physical_schema_available,
+            source_text=chunk["content"],
+            source_quote=chunk["content"][:500],
+            action="create",
         )
 
 
@@ -1894,6 +2035,9 @@ def run_document_source(
     deferred_count = 0
     repair_triggers = 0
     invalid_items = 0
+    gate_rejections = 0
+    gate_rejected_targets: list[str] = []
+    physical_schema_rejected: list[str] = []
     llm_input_tokens = 0
     llm_output_tokens = 0
     reference_skipped = 0
@@ -1970,6 +2114,7 @@ def run_document_source(
                     concepts=concepts,
                     budget=budget,
                     session_created=session_created,
+                    physical_schema_available=reconciliation.physical_schema_available,
                 )
             )
         if faq_observations:
@@ -2382,6 +2527,22 @@ def run_document_source(
                 for entry in deferred_items
             )
             deferred_count += len(deferred_items)
+            for draft in batch_drafts:
+                if draft.decision != "rejected" or not isinstance(
+                    draft.write_gate, Mapping
+                ):
+                    continue
+                if not all(name in draft.write_gate for name in gates.HARD_GATES):
+                    continue
+                if gates.hard_gates_passed(draft.write_gate):
+                    continue
+                gate_rejections += 1
+                gate_rejected_targets.append(draft.target)
+                if any(
+                    detail.get("reason") == "requires_physical_schema"
+                    for detail in gates.failing_details(draft.write_gate)
+                ):
+                    physical_schema_rejected.append(draft.target)
             result.errors.extend(
                 f"{draft.target}: {draft.reason}"
                 for draft in batch_drafts
@@ -2408,6 +2569,11 @@ def run_document_source(
             "of": len(result.drafts) + budget.discarded,
         },
         doc_invalid_items={"count": invalid_items, "of": invalid_items},
+        doc_gate_rejections={
+            "count": gate_rejections,
+            "of": gate_rejections
+            + sum(1 for draft in result.drafts if draft.decision == "proposed"),
+        },
         doc_llm_input_tokens={"count": llm_input_tokens, "of": llm_input_tokens},
         doc_llm_output_tokens={"count": llm_output_tokens, "of": llm_output_tokens},
     )
@@ -2423,6 +2589,13 @@ def run_document_source(
         result.message += f"，超出预算丢弃草稿 {budget.discarded} 条"
     if invalid_items:
         result.message += f"，{invalid_items} 条候选修复两轮后仍不合规"
+    if gate_rejections:
+        targets = "、".join(dict.fromkeys(gate_rejected_targets))
+        result.message += f"，{gate_rejections} 条候选未通过确定性门禁已拒收：{targets}"
+    if physical_schema_rejected:
+        result.message += "，指标缺物理结构被拒：" + "、".join(
+            dict.fromkeys(physical_schema_rejected)
+        )
     if llm_input_tokens or llm_output_tokens:
         result.message += f"，tokens 输入 {llm_input_tokens}/输出 {llm_output_tokens}"
     if shape_summary:

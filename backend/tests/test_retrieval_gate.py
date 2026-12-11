@@ -18,12 +18,14 @@ from semantica_dataagent import coverage, project_context
     ),
     [
         (3, 1, 5, 0, 0, 0, 0, None),
-        (3, 0, 5, 0, 0, 0, 0, "coverage_below_threshold"),
+        # Coverage ratio is an observation metric only: 40% no longer blocks.
+        (2, 0, 5, 0, 0, 0, 0, None),
+        # Narrative share is an observation metric only: 80% no longer blocks.
+        (1, 4, 5, 0, 0, 0, 0, None),
         (4, 0, 5, 1, 0, 0, 0, "missing_evidence"),
         (4, 0, 5, 0, 1, 0, 0, "stale_overrides"),
         (4, 0, 5, 0, 0, 1, 0, "drifted_sections"),
         (4, 0, 5, 0, 0, 0, 1, "unscanned_or_incomplete"),
-        (3, 2, 5, 0, 0, 0, 0, "narrative_ratio_above_limit"),
         (0, 0, 0, 0, 0, 0, 0, "empty_denominator"),
     ],
 )
@@ -48,7 +50,8 @@ def test_category_admission(
             drifted_sections=drifted,
             unscanned_documents=unscanned,
         ),
-        narrative_limit_exceeded=denominator > 0 and kept / denominator > 0.2,
+        narrative_ratio=(kept / denominator if denominator else None),
+        narrative_limit_exceeded=(denominator > 0 and kept / denominator > 0.2),
     )
     monkeypatch.setattr(
         coverage,

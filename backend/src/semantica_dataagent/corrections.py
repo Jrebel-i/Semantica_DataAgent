@@ -28,6 +28,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import object_session
 
 from . import auto_build, knowledge, markdown, project_context, proposal_suppression
+from . import gates as deterministic_gates
 from .adjudications import (
     Adjudication,
     Candidate,
@@ -38,6 +39,7 @@ from .adjudications import (
 from .api_time import UtcDatetime
 from .auth import Requester
 from .auth import current_requester as rest_requester
+from .auto_apply_review import AUTO_REVIEW_WINDOW
 from .auto_apply_review import effective_limit as effective_auto_apply_limit
 from .build_queue import active_build
 from .clarification import _owned_conversation
@@ -52,6 +54,7 @@ from .db import (
     MetadataOverride,
     Project,
     ProjectAudit,
+    ProjectPendingBuild,
     User,
     sessions,
 )
@@ -527,6 +530,23 @@ def _ontology_origin_allowed(target: str, evidence: Mapping[str, Any]) -> bool:
     return not target.startswith("document:") and not _markdown_origin(evidence)
 
 
+def _document_auto_origin_allowed(
+    target: str, evidence: Mapping[str, Any], report: Mapping[str, Any] | None
+) -> bool:
+    """Allow upload-origin ontology additions once every hard gate has passed.
+
+    Graph document discovery keeps its historical manual route (it carries a
+    plan but no upload generation).  Upload-driven conversion is the path the
+    auto-structured-conversion spec turns into an automatic write.
+    """
+    if str(target).startswith("document:"):
+        return False
+    if not isinstance(evidence, Mapping) or not evidence.get("upload_generation"):
+        return False
+    gate_result = report.get("hard_gates") if isinstance(report, Mapping) else None
+    return deterministic_gates.hard_gates_passed(gate_result)
+
+
 def _markdown_origin(metadata: Mapping[str, Any]) -> bool:
     return (
         metadata.get("source") in ("markdown", "document")
@@ -723,7 +743,10 @@ def decide_auto_apply(
     behavior_assessed: bool = False,
     sql_rewrite: bool = False,
     regression_passed: bool = False,
+    gates: Mapping[str, Any] | None = None,
 ) -> AutoApplyDecision:
+    if gates is not None and not deterministic_gates.hard_gates_passed(gates):
+        return AutoApplyDecision(0, "reject", "hard_gate_failed")
     if red_line:
         return AutoApplyDecision(1, "reject", "red_line")
     if blocked or credibility in {"stale", "conflicted"}:
@@ -1161,6 +1184,9 @@ def _bind_candidate_assessment(project, patch, base, report: dict) -> None:
 
 
 def _auto_decision(db, project_id, kind, patch, base, published, schema, report):
+    hard_gates = report.get("hard_gates")
+    if hard_gates is not None and not deterministic_gates.hard_gates_passed(hard_gates):
+        return decide_auto_apply(gates=hard_gates)
     keys = _override_keys(patch)
     categories = _proposal_categories(project_id, report)
     blocked = None
@@ -1179,7 +1205,7 @@ def _auto_decision(db, project_id, kind, patch, base, published, schema, report)
         or not keys
         or any(section not in {"concepts", "metrics"} for section, _ in keys)
     ):
-        return decide_auto_apply(blocked=blocked)
+        return decide_auto_apply(blocked=blocked, gates=hard_gates)
     red_line = False
     markdown_definition = False
     addition = _ontology_patch(kind, patch) and _pure_ontology_addition(
@@ -1276,7 +1302,7 @@ def _auto_decision(db, project_id, kind, patch, base, published, schema, report)
         ).hexdigest()
     )
     if markdown_definition:
-        return decide_auto_apply(red_line=red_line, blocked=blocked)
+        return decide_auto_apply(red_line=red_line, blocked=blocked, gates=hard_gates)
     candidate = None
     if proof_matches and isinstance(proof.get("candidate_generation"), str):
         candidate = db.get(KnowledgeGeneration, proof["candidate_generation"])
@@ -1313,6 +1339,7 @@ def _auto_decision(db, project_id, kind, patch, base, published, schema, report)
             and candidate.build_id == 0
             and candidate.name != generation
         ),
+        gates=hard_gates,
     )
 
 
@@ -1861,10 +1888,18 @@ def propose_in_project(
     if resolved_conversation_id and "conversation_id" not in trigger_evidence:
         trigger_evidence["conversation_id"] = resolved_conversation_id
     with sessions()() as db:
+        document_auto_origin = any(
+            _document_auto_origin_allowed(target, trigger_evidence, report)
+            for _, _, _, part, report in validated
+            if _ontology_patch(resolved_kind, part)
+        )
         read_ontology = (
             any(_ontology_patch(resolved_kind, part) for _, _, _, part, _ in validated)
             and _ontology_route_enabled(db, project_id)
-            and _ontology_origin_allowed(target, trigger_evidence)
+            and (
+                _ontology_origin_allowed(target, trigger_evidence)
+                or document_auto_origin
+            )
         )
     published = _published_concepts(project_id) if read_ontology else None
     ontology = next(
@@ -1993,13 +2028,25 @@ def propose_in_project(
                     and _published_generation(db, project_id) != project.generation
                 ):
                     decision = decide_auto_apply(blocked="generation_changed")
+                document_auto = _document_auto_origin_allowed(
+                    part_target, trigger_evidence, part_report
+                )
                 auto_allowed = (
                     decision.action == "auto"
                     and knowledge_gap_id is None
-                    and plan_id is None
+                    and (plan_id is None or document_auto)
                     and _ontology_route_enabled(db, project_id)
-                    and _ontology_origin_allowed(part_target, trigger_evidence)
+                    and (
+                        _ontology_origin_allowed(part_target, trigger_evidence)
+                        or document_auto
+                    )
                 )
+                if (
+                    decision.action == "reject"
+                    and decision.reason == "hard_gate_failed"
+                ):
+                    rejected_parts.append((part_target, ValueError(decision.reason)))
+                    continue
                 window_conflict = auto_allowed and _overlapping_auto_review(
                     db,
                     project_id,
@@ -2091,6 +2138,22 @@ def propose_in_project(
                         decision.row, "manual", "approval_policy"
                     )
                 _record_auto_decision(part_report, part_id, part_target, part, decision)
+                if decision.action == "auto" and (
+                    part_report.get("change_gate") or {}
+                ).get("delayed"):
+                    # High-impact changes (metric expression, deprecation,
+                    # oversized diffs) are written to overrides but do not wake
+                    # an immediate build.  The existing 7-day review window is
+                    # opened now so the change can be withdrawn before the next
+                    # build publishes it.
+                    opened_at = datetime.now(UTC)
+                    part_report["auto_review"] = ReviewState(
+                        status="pending_review",
+                        review_started_at=opened_at,
+                        review_deadline=opened_at + AUTO_REVIEW_WINDOW,
+                        write_locked=True,
+                    ).model_dump(mode="json")
+                    part_report["build_deferred"] = True
                 if window_conflict:
                     review_conflicts.append(part_id)
                 if decision.action == "auto":
@@ -2793,9 +2856,16 @@ def _finalize(proposal_id: str, commit_sha: str) -> ProposalView:
             report["auto_applied_at"] = datetime.now(UTC).isoformat()
             _make_unpublished_lock(report, commit_sha)
             row.gate_report = json.dumps(report, ensure_ascii=False)
-            auto_build.finish_correction_batch_member(
-                db, row.project_id, batch_id, triggered_by
-            )
+            if report.get("build_deferred"):
+                pending = db.get(ProjectPendingBuild, row.project_id)
+                if pending is not None and pending.correction_batch_id == batch_id:
+                    pending.correction_batch_id = None
+                    if not pending.upload_requested:
+                        db.delete(pending)
+            else:
+                auto_build.finish_correction_batch_member(
+                    db, row.project_id, batch_id, triggered_by
+                )
         elif active_build(db, row.project_id, correction_proposal_id=row.id) is None:
             add_queued_build(
                 db,
@@ -3174,6 +3244,9 @@ def _merged_gate_report_json(
                     "auto_apply_decision",
                     "auto_review",
                     "auto_review_generation",
+                    "hard_gates",
+                    "change_gate",
+                    "build_deferred",
                     "revisions",
                 ):
                     if preserved_key in existing:
@@ -3658,6 +3731,11 @@ def _apply_proposal(
         ):
             raise HTTPException(422, "Concept corrections require structured_patch")
         submission_gate = json.loads(row.gate_report or "{}")
+        document_auto_allowed = _document_auto_origin_allowed(
+            row_target,
+            proposal_suppression.trigger_evidence(row.gate_report),
+            submission_gate,
+        )
         metric_baselines = submission_gate.get("dtb_metric_baselines")
         repair_rebase = (
             row.source == "evolution"
@@ -3828,8 +3906,12 @@ def _apply_proposal(
                 or not _ontology_route_enabled(db, row_project_id)
                 or row_kind != "override"
                 or not effective_structured
-                or not _ontology_origin_allowed(
-                    row_target, proposal_suppression.trigger_evidence(row.gate_report)
+                or (
+                    not _ontology_origin_allowed(
+                        row_target,
+                        proposal_suppression.trigger_evidence(row.gate_report),
+                    )
+                    and not document_auto_allowed
                 )
             ):
                 raise HTTPException(
@@ -3852,7 +3934,11 @@ def _apply_proposal(
     attempted_write = False
     written_override = None
     try:
-        if auto_apply:
+        # Coverage and narrative share are observation metrics for document
+        # conversion (spec #958 D5); only the deterministic gates decide
+        # whether an upload-origin candidate may be applied.  Keep the
+        # legacy coverage-based pause for other auto-apply origins.
+        if auto_apply and not document_auto_allowed:
             _read_admission_blockers(project, submission_gate)
         published = _published_concepts(row_project_id) if auto_apply else None
         schema = None

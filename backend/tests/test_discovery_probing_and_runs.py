@@ -5610,6 +5610,7 @@ def test_document_discovery_budgets_batches_and_scrubs_chunks(document_discovery
         "deferred_items": {"count": 0, "of": 0},
         "repair_triggers": {"count": 0, "of": 0},
         "doc_invalid_items": {"count": 0, "of": 0},
+        "doc_gate_rejections": {"count": 0, "of": 0},
         "doc_llm_input_tokens": {"count": 0, "of": 0},
         "doc_llm_output_tokens": {"count": 0, "of": 0},
     }
@@ -6205,7 +6206,7 @@ def test_document_discovery_rejects_a_new_concept_without_name(document_discover
     assert run["l1_rejected"] == 2
     assert {item["target"]: item["reason"] for item in run["candidates"]} == {
         "concept:created-orders": "新概念必须提供 name",
-        "metric:order_count": "指标 concept_ref 必须引用本代已有概念或本次已入队的概念",
+        "metric:order_count": "reference_missing_concept: 指标 concept_ref 必须引用本代已有概念或本次已入队的概念",
     }
 
 
@@ -6446,7 +6447,7 @@ def test_document_discovery_draft_character_budget_counts_unicode_characters(
 def test_document_discovery_schema_reads_do_not_scale(document_discovery, monkeypatch):
     from semantica_dataagent import corrections, knowledge
 
-    env, _ = document_discovery
+    env, rows = document_discovery
     describe = knowledge.describe
     persistence_gate = corrections.run_l1_gate
     reads = []
@@ -6472,12 +6473,19 @@ def test_document_discovery_schema_reads_do_not_scale(document_discovery, monkey
         persistence_reads.clear()
         persisted_gates.clear()
         targets = [f"order_count_{count}_{i}" for i in range(count)]
+        offsets = [count * 10 + i for i in range(count)]
+        # The numeric gate requires every candidate number to also occur in
+        # the chunk, so anchor the synthetic offsets in the source text.
+        rows[0]["content"] = (
+            "按订单编号去重统计已创建订单。取消订单是否纳入需要按业务问题明确。 "
+            + " ".join(str(offset) for offset in offsets)
+        )
         output = _document_drafts()
         patch = output["proposals"][0]["structured_patch"]
         patch.pop("concepts")
         patch["metrics"] = {
-            slug: _DOC_METRIC | {"expression": f"COUNT(order_id) + {count * 10 + i}"}
-            for i, slug in enumerate(targets)
+            slug: _DOC_METRIC | {"expression": f"COUNT(order_id) + {offset}"}
+            for slug, offset in zip(targets, offsets)
         }
         run = _run_document_discovery(env, lambda _: output)
 
@@ -6749,9 +6757,9 @@ def test_document_reconciliation_preserves_three_way_difference(document_discove
     rows[0]["section_ref"] = f"{_DOC_REF}#section-2"
     difference = {
         "description": {
-            "document": "按已支付订单计数",
+            "document": "按订单编号去重统计已创建订单",
             "current": "按全部订单计数",
-            "suggested": "按已支付订单计数",
+            "suggested": "按订单编号去重统计已创建订单",
         }
     }
     result = _run_document_discovery(
@@ -6763,11 +6771,13 @@ def test_document_reconciliation_preserves_three_way_difference(document_discove
                     "chunk_index": 0,
                     "doc_ref": _DOC_REF,
                     "section_ref": rows[0]["section_ref"],
-                    "statement": "按已支付订单计数",
+                    "statement": "按订单编号去重统计已创建订单",
                     "difference": difference,
                     "structured_patch": {
                         "version": 1,
-                        "concepts": {"orders": {"description": "按已支付订单计数"}},
+                        "concepts": {
+                            "orders": {"description": "按订单编号去重统计已创建订单"}
+                        },
                     },
                 }
             ]
@@ -6778,7 +6788,8 @@ def test_document_reconciliation_preserves_three_way_difference(document_discove
         assert proposal.plan_id
         assert trigger_evidence(proposal.gate_report)["reconciliation"] == {
             "action": "update",
-            "statement": "按已支付订单计数",
+            "statement": "按订单编号去重统计已创建订单",
+            "source_quote": "按订单编号去重统计已创建订单",
             "difference": difference,
             "model_action": "update",
             "definition_basis": "published",
@@ -7290,7 +7301,7 @@ def test_document_proposal_identity_merges_across_runs(document_discovery):
                         **location,
                         "chunk_index": 0,
                         "action": "create",
-                        "statement": "已创建订单口径说明。",
+                        "statement": "按订单编号去重统计已创建订单。",
                         "structured_patch": {
                             "version": 1,
                             "concepts": {
