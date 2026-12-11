@@ -2077,3 +2077,74 @@ test("the workbench root opens the documents zone", async () => {
   render(<App />);
   await waitFor(() => expect(window.location.pathname).toBe("/documents"));
 });
+
+test("focus deep link lands on the model zone and focuses the engineering graph", async () => {
+  history.replaceState(null, "", "/model?focus=concept%3Aorders");
+  localStorage.setItem("token", "focus-token");
+  const graphRequests: URL[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), window.location.origin);
+      if (url.pathname === "/api/v1/me") return Response.json({ role: "user" });
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([
+          {
+            id: "default",
+            name: "业务数据",
+            type: "warehouse",
+            status: "active",
+            my_role: "member",
+          },
+        ]);
+      if (url.pathname === "/healthz") return Response.json({});
+      if (url.pathname === "/api/v1/generations")
+        return Response.json({ generations: [] });
+      if (url.pathname === "/api/v1/me/dtb-token")
+        return Response.json({ configured: false });
+      if (url.pathname === "/api/v1/concepts")
+        return Response.json({ items: [], total: 0 });
+      if (url.pathname === "/api/v1/concepts/concept%3Aorders")
+        return Response.json({
+          ref: "concept:orders",
+          name: "订单",
+          source: "ossie",
+          maps_to: [],
+          documents: [],
+          metrics: [],
+          mapping_state: "mapped",
+          dangling_targets: [],
+        });
+      if (url.pathname === "/api/v1/ontology-graph") {
+        graphRequests.push(url);
+        return Response.json({
+          generation: "",
+          nodes: [],
+          edges: [],
+          truncated: false,
+          total_nodes: 0,
+          hidden_edges: 0,
+          focus_found: true,
+        });
+      }
+      if (url.pathname === "/api/v1/tables")
+        return Response.json({ items: [], total: 0, next_cursor: null });
+      return Response.json([]);
+    }),
+  );
+  try {
+    render(<App />);
+    const drawer = await screen.findByRole("complementary", { name: "详情" });
+    expect(await within(drawer).findByText("订单")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "工程视图" }));
+    await waitFor(() =>
+      expect(
+        graphRequests.some(
+          (url) => url.searchParams.get("focus") === "concept:orders",
+        ),
+      ).toBe(true),
+    );
+  } finally {
+    history.replaceState(null, "", "/chat");
+  }
+});

@@ -45,6 +45,7 @@ export function AppContent({
   projectType,
   knowledgeProject,
   knowledgeRef,
+  knowledgeFocus,
   knowledgeField,
   knowledgeFrom,
   originHref,
@@ -94,6 +95,7 @@ export function AppContent({
   projectType?: string;
   knowledgeProject?: string;
   knowledgeRef: string;
+  knowledgeFocus?: string;
   knowledgeField?: string;
   knowledgeFrom?: string;
   originHref?: string;
@@ -166,6 +168,7 @@ export function AppContent({
             generation,
             path,
             initialRef,
+            knowledgeFocus,
           ])}
           zone={route.id}
           modelSection={modelSection}
@@ -174,6 +177,7 @@ export function AppContent({
           project={knowledgeProject ?? project}
           onProjectChange={onProjectChange}
           initialRef={initialRef}
+          focus={knowledgeFocus}
           initialField={knowledgeField}
           initialFrom={knowledgeFrom}
           initialCategory={

@@ -954,6 +954,41 @@ test("DocumentReader lists structured results from the latest batch", async () =
   ).toBeTruthy();
 });
 
+test("DocumentReader focuses the first derived concept from the ontology link", async () => {
+  setup(
+    undefined,
+    async (ref) =>
+      Response.json({
+        ...(await structuredDocument(ref).json()),
+        coexistence: { entries: [], divergent: false },
+      }),
+    {
+      migrationResult: () =>
+        Response.json({
+          doc_ref: "document:policy/guides/first.md",
+          task_id: "task-1",
+          snapshot_id: null,
+          status: "succeeded",
+          finished_at: null,
+          obligations: [],
+          concept_refs: ["concept:gross-margin", "concept:net-margin"],
+          failure_code: null,
+          failure_reason: null,
+        }),
+    },
+  );
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  const article = await screen.findByRole("article");
+  const link = within(article).getByRole("link", {
+    name: messages.documentViewOntology,
+  });
+  await waitFor(() =>
+    expect(link.getAttribute("href")).toBe(
+      "/model?project=default&focus=concept%3Agross-margin",
+    ),
+  );
+});
+
 test("clicking an obligation scrolls to and highlights the matching passage", async () => {
   const scrollIntoView = vi.fn();
   Element.prototype.scrollIntoView = scrollIntoView;
