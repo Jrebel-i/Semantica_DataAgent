@@ -490,12 +490,17 @@ def test_upload_worker_routes_by_document_shape(
             assert {proposal.target for proposal in proposals} == targets
             assert all(proposal.source == "discovery" for proposal in proposals)
             for proposal in proposals:
-                hard_gates = json.loads(proposal.gate_report)["hard_gates"]
+                report = json.loads(proposal.gate_report)
+                hard_gates = report["hard_gates"]
                 for name in ("anchor", "numeric"):
                     assert hard_gates[name]["status"] == "exempt"
                 for name in ("structure", "reference"):
                     assert hard_gates[name]["passed"] is True
                     assert "status" not in hard_gates[name]
+                if route.startswith("markdown_tables"):
+                    assert report["fidelity"]["status"] == "exempt"
+                else:
+                    assert report["fidelity"]["status"] == "skipped"
             if shape == "metric_list":
                 (proposal,) = proposals
                 entry = json.loads(proposal.structured_patch)["metrics"]["order_count"]
@@ -1118,7 +1123,11 @@ def test_replacement_preserves_existing_handwritten_file_when_copy_is_skipped(
             _jobs(client)["knowledge/auto/manual.md"]["source_commit"]
             == first.json()["commit"]
         )
+
+
 import pytest
+
+
 def _git_source(path):
     import subprocess
 
@@ -1230,7 +1239,7 @@ def _mock_conversion(
     calls = []
 
     def invoke(provider, prompt, payload, **kwargs):
-        calls.append({"prompt": prompt, "payload": payload})
+        calls.append({"provider": provider, "prompt": prompt, "payload": payload})
         return respond(prompt, payload, len(calls) - 1)
 
     monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", invoke)
@@ -1265,6 +1274,60 @@ def _created_concept(
     }
 
 
+def _configure_fidelity_verifier(
+    *, provider_id="verifier", model="glm-5.3-flash#claude"
+):
+    from semantica_dataagent import project_context
+    from semantica_dataagent.db import ProjectSetting, sessions
+
+    with sessions().begin() as db:
+        db.merge(
+            ProjectSetting(
+                project_id="default",
+                key=project_context.FIDELITY_PROVIDER_ID_KEY,
+                value=provider_id,
+            )
+        )
+        db.merge(
+            ProjectSetting(
+                project_id="default",
+                key=project_context.FIDELITY_MODEL_KEY,
+                value=model,
+            )
+        )
+
+
+def _independent_provider_resolver(monkeypatch):
+    from semantica_dataagent import knowledge_synthesizer
+
+    def resolve(project_id, *, source_type="manual", provider_id=None, model=None):
+        if provider_id == "verifier":
+            return {
+                "id": "verifier",
+                "name": "verifier",
+                "model": model or "glm-5.3-flash#claude",
+                "base_url": "http://verifier.invalid",
+                "type": "openai-completions",
+                "api_key": "",
+            }
+        return {
+            "id": "generator",
+            "name": "generator",
+            "model": "deepseek-v4.1-flash-0.4#claude",
+            "base_url": "http://generator.invalid",
+            "type": "openai-completions",
+            "api_key": "",
+        }
+
+    monkeypatch.setattr(knowledge_synthesizer, "resolve_llm_provider", resolve)
+
+
+def _is_fidelity_prompt(prompt):
+    from semantica_dataagent import fidelity_gate
+
+    return prompt in fidelity_gate.TICKET_PROMPTS.values()
+
+
 def test_upload_candidate_passing_all_gates_auto_applies(tmp_path, monkeypatch):
     import json
 
@@ -1293,7 +1356,141 @@ def test_upload_candidate_passing_all_gates_auto_applies(tmp_path, monkeypatch):
             assert set(gates.HARD_GATES) <= set(hard)
             assert all(hard[name]["passed"] for name in gates.HARD_GATES)
             assert report["auto_apply_decision"]["reason"] == "validated_addition"
+            assert report["fidelity"] == {
+                "status": "skipped",
+                "reason": "provider_unconfigured",
+                "tickets": [],
+            }
             assert not report.get("build_deferred")
+
+
+def test_upload_fidelity_three_tickets_pass_and_are_metered(tmp_path, monkeypatch):
+    import json
+
+    from semantica_dataagent import (
+        discovery_doc_source,
+        fidelity_gate,
+        upload_extraction,
+    )
+    from semantica_dataagent.db import CorrectionProposal, sessions
+    from semantica_dataagent.knowledge_synthesizer import LLMJsonResult
+
+    quote = "Revenue is the total paid amount."
+    with _start_upload(tmp_path, monkeypatch) as (_, _, path):
+
+        def respond(prompt, payload, index):
+            if prompt in fidelity_gate.TICKET_PROMPTS.values():
+                return LLMJsonResult(
+                    {
+                        "verdict": "pass",
+                        "evidence": "Revenue is the total paid amount.",
+                    },
+                    meta={"input_tokens": 10, "output_tokens": 2},
+                )
+            return _create_proposal(_created_concept(quote))
+
+        calls = _mock_conversion(monkeypatch, path, respond)
+        _configure_fidelity_verifier()
+        _independent_provider_resolver(monkeypatch)
+        real = discovery_doc_source.run_document_source
+        captured = {}
+
+        def capture(*args, **kwargs):
+            result = real(*args, **kwargs)
+            captured["result"] = result
+            return result
+
+        monkeypatch.setattr(discovery_doc_source, "run_document_source", capture)
+        assert upload_extraction.work_once()
+
+        fidelity_calls = [call for call in calls if _is_fidelity_prompt(call["prompt"])]
+        assert len(fidelity_calls) == 3
+        for call in fidelity_calls:
+            assert call["provider"]["id"] == "verifier"
+            assert set(call["payload"]) == {
+                "entry",
+                "source_quote",
+                "source_context",
+            }
+            serialized = json.dumps(call["payload"], ensure_ascii=False)
+            for forbidden in ("action", "reason", "difference"):
+                assert f'"{forbidden}"' not in serialized
+        assert captured["result"].counts["doc_llm_input_tokens"]["count"] == 30
+        assert captured["result"].counts["doc_llm_output_tokens"]["count"] == 6
+        with sessions()() as db:
+            (row,) = db.query(CorrectionProposal).all()
+            assert (row.status, row.approval_tier) == ("auto_applied", "auto")
+            report = json.loads(row.gate_report)
+            fidelity = report["fidelity"]
+            assert fidelity["status"] == "passed"
+            assert fidelity["model"] == "glm-5.3-flash#claude"
+            assert fidelity["generator"]["model"] == "deepseek-v4.1-flash-0.4#claude"
+            assert len(fidelity["tickets"]) == 3
+            for ticket in fidelity["tickets"]:
+                assert set(ticket) >= {
+                    "ticket",
+                    "verdict",
+                    "evidence",
+                    "model",
+                    "prompt_version",
+                }
+                assert ticket["verdict"] == "pass"
+                assert ticket["evidence"]
+                assert ticket["model"] == "glm-5.3-flash#claude"
+
+
+def test_upload_fidelity_failure_repairs_only_that_item(tmp_path, monkeypatch):
+    import json
+
+    from semantica_dataagent import fidelity_gate, upload_extraction
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    quote = "Revenue is the total paid amount."
+    bad = _created_concept(
+        quote, description="收入是扣除退款后的净额，与已支付总额不一致"
+    )
+    fixed = _created_concept(
+        quote, description="收入是订单已支付总额，与原文口径保持一致"
+    )
+    repairs = []
+
+    def respond(prompt, payload, index):
+        if "repair" in payload:
+            repairs.append(payload["repair"]["reason"])
+            return {"done": True, "proposal": fixed}
+        if _is_fidelity_prompt(prompt):
+            entry = payload["entry"]
+            if (
+                prompt == fidelity_gate.TICKET_PROMPTS[fidelity_gate.TICKET_FORWARD]
+                and entry.get("description")
+                == "收入是扣除退款后的净额，与已支付总额不一致"
+            ):
+                return {"verdict": "fail", "evidence": ""}
+            return {"verdict": "pass", "evidence": "条目各字段均可在原文找到依据"}
+        return _create_proposal(bad)
+
+    with _start_upload(tmp_path, monkeypatch) as (_, _, path):
+        calls = _mock_conversion(monkeypatch, path, respond)
+        _configure_fidelity_verifier()
+        _independent_provider_resolver(monkeypatch)
+        assert upload_extraction.work_once()
+
+        assert repairs
+        assert repairs[0]["code"] == "fidelity_mismatch"
+        assert "forward" in repairs[0]["detail"]
+        verifier_calls = [call for call in calls if _is_fidelity_prompt(call["prompt"])]
+        assert len(verifier_calls) == 6
+        assert all(call["provider"]["id"] == "verifier" for call in verifier_calls)
+        with sessions()() as db:
+            (row,) = db.query(CorrectionProposal).all()
+            assert row.status == "auto_applied"
+            patch = json.loads(row.structured_patch)
+            assert (
+                patch["concepts"]["revenue"]["description"]
+                == "收入是订单已支付总额，与原文口径保持一致"
+            )
+            report = json.loads(row.gate_report)
+            assert report["fidelity"]["status"] == "passed"
 
 
 @pytest.mark.parametrize(
@@ -1568,5 +1765,3 @@ def test_upload_metric_expression_update_is_delayed_for_review(tmp_path, monkeyp
         from test_auto_build import build_rows
 
         assert [row[2] for row in build_rows()] == ["full"]
-
-

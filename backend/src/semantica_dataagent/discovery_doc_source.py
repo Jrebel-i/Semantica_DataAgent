@@ -26,6 +26,7 @@ from . import (
     document_reference_agent,
     document_reference_recall,
     document_shape,
+    fidelity_gate,
     gates,
     generation_repair,
     knowledge,
@@ -120,6 +121,7 @@ _GATE_REPAIR_CODES = frozenset(
         "numeric_mismatch",
         "reference_missing_concept",
         "reference_missing_table",
+        "fidelity_mismatch",
     }
 )
 _REPAIR_CODES = frozenset(
@@ -568,6 +570,7 @@ def _submit_draft(
     before: Mapping[str, Any] | None = None,
     programmatic: bool = False,
     templates: Mapping[str, Mapping[str, Any] | None] | None = None,
+    fidelity: fidelity_gate.FidelityContext | None = None,
 ) -> DocumentDraft:
     target = f"{kind}:{slug}"
     submission: dict[str, Any] = {}
@@ -606,6 +609,7 @@ def _submit_draft(
     audit_target = scrub_untrusted_text(target)
     hard_gates: dict[str, Any] | None = None
     change_gate: dict[str, Any] | None = None
+    fidelity_report: dict[str, Any] | None = None
     try:
         if kind == "concept":
             entry = patch["concepts"][slug]
@@ -766,6 +770,36 @@ def _submit_draft(
             return DocumentDraft(
                 kind, target, evidence, "deduplicated", duplicate.reason
             )
+        if programmatic:
+            # D6: deterministic parser output is covered by its parser tests.
+            fidelity_report = fidelity_gate.exempt_report("programmatic_source")
+        elif action not in ("create", "update"):
+            fidelity_report = fidelity_gate.exempt_report("non_generative_action")
+        elif fidelity is None:
+            fidelity_report = fidelity_gate.skipped_report("not_configured")
+        else:
+            fidelity_report = fidelity_gate.check(
+                fidelity,
+                entry=candidate,
+                source_quote=source_quote,
+                source_context=fidelity_gate.context_excerpt(source_text, source_quote),
+            )
+            if fidelity_report.get("status") == "failed":
+                failed = fidelity_gate.failed_tickets(fidelity_report)
+                detail = (
+                    "fidelity_mismatch: "
+                    + json.dumps({"tickets": failed}, ensure_ascii=False)[:800]
+                )
+                return DocumentDraft(
+                    kind,
+                    target,
+                    evidence,
+                    "rejected",
+                    detail,
+                    write_gate=gates.report(
+                        hard_gates, change_gate, fidelity=fidelity_report
+                    ),
+                )
         # Document-source identity (project_id, doc_ref, section_ref, target_key)
         # is unique among live proposals.  A prior batch of the same document
         # section may already own this target; merge into it instead of creating
@@ -835,6 +869,7 @@ def _submit_draft(
                 "checks": [{"name": "anti_duplication", "passed": True, "details": []}],
                 "hard_gates": hard_gates,
                 "change_gate": change_gate,
+                **({"fidelity": fidelity_report} if fidelity_report else {}),
                 **({"routing": evidence["routing"]} if "routing" in evidence else {}),
             },
         )
@@ -1087,6 +1122,7 @@ class _Reconciliation:
     source_type: str
     observe_only: bool = False
     physical_schema_available: bool = True
+    fidelity: fidelity_gate.FidelityContext | None = None
 
     def definition(self, target: str) -> dict:
         rows = knowledge.execute(
@@ -1451,6 +1487,7 @@ class _Reconciliation:
                         else None,
                         action=action,
                         before=definition if action != "create" else None,
+                        fidelity=self.fidelity,
                     )
         except (ValueError, TypeError) as exc:
             draft = DocumentDraft(
@@ -1497,6 +1534,7 @@ def _process_batch(
     repair: Callable | None = None,
     deferred_items: list | None = None,
     session_created: set[str] | None = None,
+    fidelity: fidelity_gate.FidelityContext | None = None,
 ) -> Iterator[DocumentDraft]:
     drafts: list[_DraftCandidate] = []
     explicit = []
@@ -1671,6 +1709,7 @@ def _process_batch(
             source_text=chunk["content"],
             source_quote=chunk["content"][:500],
             action="create",
+            fidelity=fidelity,
         )
 
 
@@ -2040,6 +2079,28 @@ def run_document_source(
     physical_schema_rejected: list[str] = []
     llm_input_tokens = 0
     llm_output_tokens = 0
+
+    def _record_llm_usage(meta: Any) -> None:
+        nonlocal llm_input_tokens, llm_output_tokens
+        if not isinstance(meta, Mapping):
+            return
+        value_in = meta.get("input_tokens")
+        if isinstance(value_in, int) and not isinstance(value_in, bool):
+            llm_input_tokens += value_in
+        value_out = meta.get("output_tokens")
+        if isinstance(value_out, int) and not isinstance(value_out, bool):
+            llm_output_tokens += value_out
+
+    try:
+        fidelity_cfg = project_context.fidelity_config(project_id)
+    except Exception:  # noqa: BLE001 -- an unreadable verifier config must not block extraction
+        fidelity_cfg = {"provider_id": None, "model": None}
+    fidelity = fidelity_gate.resolve_context(
+        project_id,
+        generator=provider,
+        config=fidelity_cfg,
+        record_usage=_record_llm_usage,
+    )
     reference_skipped = 0
     references_truncated = False
     reference_config = {
@@ -2082,6 +2143,7 @@ def run_document_source(
         "markdown_upload" if doc_path is not None else "document_discovery",
         observe_only=observe_only,
         physical_schema_available=bool(tables),
+        fidelity=fidelity,
     )
     with (
         project_context.bind_generation(project_id, project.generation),
@@ -2239,17 +2301,6 @@ def run_document_source(
             )
 
             batch_diagnostics: dict[str, Any] = {}
-
-            def _record_llm_usage(meta: Any) -> None:
-                nonlocal llm_input_tokens, llm_output_tokens
-                if not isinstance(meta, Mapping):
-                    return
-                value_in = meta.get("input_tokens")
-                if isinstance(value_in, int) and not isinstance(value_in, bool):
-                    llm_input_tokens += value_in
-                value_out = meta.get("output_tokens")
-                if isinstance(value_out, int) and not isinstance(value_out, bool):
-                    llm_output_tokens += value_out
 
             def call_llm(
                 *,
@@ -2504,6 +2555,7 @@ def run_document_source(
                     repair=repair_item,
                     deferred_items=deferred_items,
                     session_created=session_created,
+                    fidelity=fidelity,
                 )
             )
             result.drafts.extend(batch_drafts)
