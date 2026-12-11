@@ -21,7 +21,11 @@ import {
   visibleDocumentsFor,
 } from "./DocumentList";
 import { DocumentReader, useDocumentReader } from "./DocumentReader";
-import { MigrationBar, useDocumentMigration } from "./MigrationBar";
+import {
+  MigrationBar,
+  useDocumentMigration,
+  type SelectedMigrationDocument,
+} from "./MigrationBar";
 
 interface DocumentBrowserProps {
   token: string;
@@ -68,11 +72,14 @@ export function DocumentBrowser({
       active = false;
     };
   }, [token]);
-  const canEditKnowledge = Array.isArray(projectRow?.permissions)
-    ? projectRow.permissions.includes("knowledge.edit")
-    : identity?.permissions
-      ? identity.permissions.includes("knowledge.edit")
-      : identity?.role === "admin" || projectRow?.my_role === "admin";
+  const hasProjectPermission = (permission: string) =>
+    Array.isArray(projectRow?.permissions)
+      ? projectRow.permissions.includes(permission)
+      : identity?.permissions
+        ? identity.permissions.includes(permission)
+        : identity?.role === "admin" || projectRow?.my_role === "admin";
+  const canEditKnowledge = hasProjectPermission("knowledge.edit");
+  const canManageDiscovery = hasProjectPermission("discovery.manage");
 
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const [search, setSearch] = useState("");
@@ -150,8 +157,47 @@ export function DocumentBrowser({
   const selectedFreeze = selectedCategory
     ? freezesForCategory(freezes ?? [], selectedCategory)
     : undefined;
-  const migrationDisabled = documentProject || migration.migrationBusy;
+  const migrationDisabled =
+    documentProject || !canManageDiscovery || migration.migrationBusy;
+  const blockedReason = documentProject
+    ? t.documentsMigrateProjectDisabled
+    : !canManageDiscovery
+      ? t.documentsMigrateNoPermission
+      : undefined;
+  const selectedDocuments = useMemo<SelectedMigrationDocument[]>(() => {
+    const documents = new Map(
+      categories.flatMap((category) =>
+        category.documents.map((document) => [document.ref, document] as const),
+      ),
+    );
+    return migrationRefs.map((ref) => {
+      const document = documents.get(ref);
+      const category = categories.find((row) =>
+        row.documents.some((item) => item.ref === ref),
+      );
+      return {
+        ref,
+        name: document?.path.split("/").pop() ?? ref,
+        category: category?.name ?? "",
+      };
+    });
+  }, [categories, migrationRefs]);
   const { document, openDocument } = reader;
+  const readerDocument = reader.target
+    ? categories
+        .flatMap((category) => category.documents)
+        .find((row) => row.ref === `document:${reader.target?.path}`)
+    : undefined;
+  const readerCategory = reader.target
+    ? categories.find((category) =>
+        category.documents.some(
+          (row) => row.ref === `document:${reader.target?.path}`,
+        ),
+      )
+    : undefined;
+  const readerFreeze = readerCategory
+    ? freezesForCategory(freezes ?? [], readerCategory)
+    : undefined;
 
   function selectCategory(category: Category) {
     setSelectedCategoryRef(category.ref);
@@ -244,6 +290,7 @@ export function DocumentBrowser({
               onToggle={() => setTreeCollapsed((collapsed) => !collapsed)}
               messages={t}
               categories={filteredCategories}
+              freezes={freezes}
               listState={listState}
               refresh={refreshCategories}
               search={search}
@@ -291,6 +338,7 @@ export function DocumentBrowser({
                   statuses={statuses}
                   setStatuses={setStatuses}
                   migrationDisabled={migrationDisabled}
+                  frozen={Boolean(selectedFreeze?.write_locked)}
                   migrationRefs={migrationRefs}
                   setMigrationRefs={setMigrationRefs}
                   onOpenDocument={(path, rev) => {
@@ -320,10 +368,22 @@ export function DocumentBrowser({
                 freezes={freezes}
                 messages={t}
                 navigate={navigate}
+                migrationDocument={readerDocument}
+                canMigrate={canManageDiscovery && !documentProject}
+                documentProject={documentProject}
+                frozen={Boolean(readerFreeze?.write_locked)}
+                onMigrate={(ref) => migration.requestMigration([ref], false)}
               />
             </div>
           </div>
-          <MigrationBar token={token} messages={t} migration={migration} />
+          <MigrationBar
+            token={token}
+            messages={t}
+            migration={migration}
+            selectedDocuments={selectedDocuments}
+            canMigrate={canManageDiscovery && !documentProject}
+            blockedReason={blockedReason}
+          />
         </div>
       </div>
     </div>

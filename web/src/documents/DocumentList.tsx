@@ -173,6 +173,7 @@ interface DocumentListProps {
   statuses: DocumentStatusFilter[];
   setStatuses: Dispatch<SetStateAction<DocumentStatusFilter[]>>;
   migrationDisabled: boolean;
+  frozen?: boolean;
   migrationRefs: string[];
   setMigrationRefs: Dispatch<SetStateAction<string[]>>;
   onOpenDocument: (path: string, rev?: string) => void;
@@ -186,6 +187,7 @@ type DocumentRowProps = Pick<
   depth: number;
   checked: boolean;
   migrationDisabled: boolean;
+  frozen: boolean;
   onCheck: (checked: boolean, shiftKey: boolean) => void;
 };
 
@@ -194,6 +196,7 @@ function DocumentRow({
   depth,
   checked,
   migrationDisabled,
+  frozen,
   messages: t,
   onCheck,
   onOpenDocument,
@@ -209,7 +212,7 @@ function DocumentRow({
         type="checkbox"
         aria-label={t.documentSelect.replace("{path}", row.path)}
         checked={checked}
-        disabled={migrationDisabled || !isDocumentMigratable(row)}
+        disabled={migrationDisabled || frozen || !isDocumentMigratable(row)}
         onChange={(event) =>
           onCheck(
             event.target.checked,
@@ -265,6 +268,7 @@ function DocumentRow({
         )}
       </button>
       <DocumentMigrationTag document={row} messages={t} />
+      {frozen && <Tag color="warning">{t.documentsMigrateCategoryFrozen}</Tag>}
     </div>
   );
 }
@@ -277,6 +281,7 @@ export function DocumentList({
   statuses,
   setStatuses,
   migrationDisabled,
+  frozen = false,
   migrationRefs,
   setMigrationRefs,
   onOpenDocument,
@@ -353,6 +358,7 @@ export function DocumentList({
           depth={depth}
           checked={selectedRefs.has(node.document.ref)}
           migrationDisabled={migrationDisabled}
+          frozen={frozen}
           messages={t}
           onOpenDocument={onOpenDocument}
           onCheck={(checked, shiftKey) =>

@@ -158,6 +158,7 @@ interface CategoryTreeProps {
   onToggle: () => void;
   messages: Messages;
   categories: Category[];
+  freezes: FreezeView[] | null;
   listState?: ListStateKind;
   refresh: () => void;
   search: string;
@@ -176,6 +177,7 @@ export function CategoryTree({
   onToggle,
   messages: t,
   categories,
+  freezes,
   listState,
   refresh,
   search,
@@ -229,6 +231,9 @@ export function CategoryTree({
             const allSelected =
               refs.length > 0 &&
               refs.every((ref) => migrationRefs.includes(ref));
+            const frozen =
+              freezesForCategory(freezes ?? [], category)?.write_locked ===
+              true;
             return (
               <li key={category.ref}>
                 <div className="documents-category">
@@ -238,7 +243,7 @@ export function CategoryTree({
                       "{category}",
                       category.name,
                     )}
-                    disabled={migrationDisabled || refs.length === 0}
+                    disabled={migrationDisabled || frozen || refs.length === 0}
                     checked={allSelected}
                     onChange={(event) =>
                       setMigrationRefs((previous) =>
@@ -262,6 +267,12 @@ export function CategoryTree({
                         String(category.documents.length),
                       )}
                     </span>
+                    {frozen && (
+                      <span className="muted">
+                        {" "}
+                        {t.documentsMigrateCategoryFrozen}
+                      </span>
+                    )}
                   </button>
                 </div>
               </li>
