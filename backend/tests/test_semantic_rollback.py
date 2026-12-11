@@ -128,6 +128,92 @@ def test_auto_applied_concept_is_structurally_reverted_and_suppressed(rollback_e
         )
 
 
+def test_revert_document_contributions_removes_only_that_document(rollback_env):
+    root, requester, client = rollback_env
+    doc_a = "document:docs/orders.md"
+    doc_b = "document:docs/payments.md"
+    created = propose_concept(
+        requester,
+        "orders_only",
+        entry={
+            "name": "订单数",
+            "evidence": [{"attribute": "name", "doc_ref": doc_a}],
+        },
+        evidence=SAME_EVIDENCE,
+    )
+    assert (
+        client.post(f"/api/v1/corrections/{created['id']}/approve").status_code == 200
+    )
+    created = propose_concept(
+        requester,
+        "shared",
+        entry={
+            "name": "共享口径",
+            "evidence": [
+                {"attribute": "name", "doc_ref": doc_a},
+                {"attribute": "name", "doc_ref": doc_b},
+            ],
+        },
+        evidence=SAME_EVIDENCE,
+    )
+    assert (
+        client.post(f"/api/v1/corrections/{created['id']}/approve").status_code == 200
+    )
+    created = propose_concept(
+        requester,
+        "payments_only",
+        entry={
+            "name": "支付数",
+            "evidence": [{"attribute": "name", "doc_ref": doc_b}],
+        },
+        evidence=SAME_EVIDENCE,
+    )
+    assert (
+        client.post(f"/api/v1/corrections/{created['id']}/approve").status_code == 200
+    )
+
+    response = client.post(
+        f"/api/v1/projects/default/documents/{doc_a}/revert-contributions"
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["reverted"] == [{"section": "concepts", "key": "orders_only"}]
+    assert body["skipped"] == [
+        {
+            "section": "concepts",
+            "key": "shared",
+            "reason": "modified_by_other_document",
+            "references": [doc_b],
+        }
+    ]
+    assert body["commit_sha"]
+    document, _ = load_overrides_file(root)
+    assert "orders_only" not in document["concepts"]
+    assert "shared" in document["concepts"]
+    assert "payments_only" in document["concepts"]
+
+
+def test_revert_document_contributions_requires_review_permission(rollback_env):
+    _, _, client = rollback_env
+    import secrets
+
+    from semantica_dataagent.db import ProjectMember, User, digest, sessions
+
+    token = secrets.token_urlsafe(24)
+    with sessions().begin() as db:
+        member = User(
+            credential_digest=digest(token), name="document-revert-reader", role="user"
+        )
+        db.add(member)
+        db.flush()
+        db.add(ProjectMember(project_id="default", token_id=member.id, role="member"))
+    response = client.post(
+        "/api/v1/projects/default/documents/document:docs/orders.md/revert-contributions",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert response.status_code == 403, response.text
+
+
 def test_same_key_changed_later_returns_conflict(rollback_env):
     root, requester, client = rollback_env
     first = propose_concept(requester, "completed_refund", entry={"name": "已完成退款"})

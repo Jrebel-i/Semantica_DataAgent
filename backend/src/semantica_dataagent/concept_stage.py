@@ -1,6 +1,7 @@
 """Write ontology nodes, relationships and vectors for one generation."""
 
 import json
+import os
 from hashlib import sha256
 from urllib.parse import unquote
 
@@ -276,17 +277,117 @@ def _write_evidence(declarations, generation, storage):
     )
 
 
+def _evidence_ref(owner_ref: str, declaration: dict) -> str:
+    identity = (
+        owner_ref,
+        declaration["attribute"],
+        declaration["doc_ref"],
+        declaration.get("section_ref"),
+    )
+    return "evidence:" + sha256(json.dumps(identity).encode()).hexdigest()
+
+
+def _obligation_bindings(project_id, generation, doc_refs):
+    """Map (doc_ref, section_ref, target) to a real migration obligation key."""
+    if not project_id or not doc_refs or not os.environ.get("DATAAGENT_DB_PATH"):
+        return {}
+    from sqlalchemy import select
+
+    from .db import CoverageStatement, MigrationObligation, sessions
+    from .migration_obligations import obligation_key
+
+    with sessions()() as db:
+        obligations = set(
+            db.execute(
+                select(
+                    MigrationObligation.doc_ref, MigrationObligation.obligation_key
+                ).where(
+                    MigrationObligation.project_id == project_id,
+                    MigrationObligation.doc_ref.in_(doc_refs),
+                    MigrationObligation.status == "expressed",
+                )
+            ).all()
+        )
+        rows = db.scalars(
+            select(CoverageStatement).where(
+                CoverageStatement.project_id == project_id,
+                CoverageStatement.generation == generation,
+                CoverageStatement.doc_ref.in_(doc_refs),
+                CoverageStatement.disposition == "expressed",
+            )
+        ).all()
+    candidates = {}
+    for row in rows:
+        evidence = row.evidence or {}
+        target = evidence.get("target")
+        statement = evidence.get("statement")
+        if not target or not statement:
+            continue
+        key = obligation_key(row.doc_ref, statement)
+        if (row.doc_ref, key) not in obligations:
+            continue
+        candidates.setdefault(
+            (row.doc_ref, evidence.get("section_ref"), target), set()
+        ).add(key)
+    bindings = {}
+    for identity, keys in candidates.items():
+        if len(keys) == 1:
+            bindings[identity] = next(iter(keys))
+    return bindings
+
+
+def _bind_provenance(record, owner_ref, bindings):
+    """Attach evidence refs and obligation keys to a record's declarations."""
+    declarations = list(record.data.get("evidence") or ())
+    if not declarations:
+        return declarations
+    attributes = (record.data.get("provenance") or {}).get("attributes") or {}
+    enriched = []
+    for declaration in declarations:
+        if not isinstance(declaration, dict) or not declaration.get("doc_ref"):
+            enriched.append(declaration)
+            continue
+        key = bindings.get(
+            (declaration["doc_ref"], declaration.get("section_ref"), owner_ref)
+        ) or bindings.get((declaration["doc_ref"], None, owner_ref))
+        item = {**declaration}
+        if key:
+            item["source_obligation_key"] = key
+        enriched.append(item)
+        source = attributes.get(declaration.get("attribute"))
+        if isinstance(source, dict):
+            ref = _evidence_ref(owner_ref, declaration)
+            source["evidence_refs"] = list(
+                dict.fromkeys([*(source.get("evidence_refs") or ()), ref])
+            )
+            if key:
+                source["obligation_key"] = key
+    return enriched
+
+
 def write(records, generation, storage):
     if storage.is_incremental and storage.all_records is not None:
         records = storage.all_records
 
+    from .project_context import from_values
     from .provenance import graph_properties
     from .semantic_overrides import structure_provenance
 
+    project_id = from_values(storage._settings).project_id
+    doc_refs = {
+        declaration["doc_ref"]
+        for record in records
+        if record.kind in {"concept", "metric_definition"}
+        for declaration in (record.data.get("evidence") or ())
+        if isinstance(declaration, dict) and declaration.get("doc_ref")
+    }
+    bindings = _obligation_bindings(project_id, generation, doc_refs)
     concepts, metrics, mappings, references, evidence = {}, {}, [], [], []
     for record in records:
         if record.kind not in {"concept", "metric_definition"}:
             continue
+        owner_ref = bounded_ref(record.data["ref"])
+        declarations = _bind_provenance(record, owner_ref, bindings)
         row = {
             **graph_properties(record.data),
             **structure_provenance(record.kind, record.data),
@@ -299,12 +400,12 @@ def write(records, generation, storage):
         nodes = concepts if record.kind == "concept" else metrics
         if ref in concepts or ref in metrics:
             raise ValueError(f"Duplicate ontology ref: {ref}")
-        row["ref"] = bounded_ref(ref)
+        row["ref"] = owner_ref
         declared_mappings = row.pop("maps_to", ())
         mappings.extend((ref, mapping) for mapping in declared_mappings)
         if record.kind == "concept":
             row["mapping_refs"] = [mapping["ref"] for mapping in declared_mappings]
-        declarations = row.pop("evidence", ())
+        row.pop("evidence", None)
         evidence.extend((record.kind, row["ref"], entry) for entry in declarations)
         if record.kind == "concept":
             targets = row.pop("references", ())

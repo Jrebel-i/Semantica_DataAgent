@@ -664,6 +664,7 @@ def propose_ticket_from_feedback(
     user_notes: str,
     requester: Requester,
     conversation_context: dict[str, Any],
+    citations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Build a proposal from the already checked conversation snapshot."""
     existing = find_feedback_proposal_by_turn(project_id, conversation_id, turn_id)
@@ -700,6 +701,22 @@ def propose_ticket_from_feedback(
         clarifications=conv_ctx["clarifications"],
         user_notes=user_notes,
     )
+    source_ref = _feedback_source_ref(project_id, citations or [])
+    if source_ref["target_keys"] or source_ref["origins"]:
+        lines = []
+        if source_ref["target_keys"]:
+            lines.append("target_key=" + "、".join(source_ref["target_keys"]))
+        for origin in source_ref["origins"]:
+            line = f"doc_ref={origin['doc_ref']}"
+            if origin.get("section_ref"):
+                line += f"；section_ref={origin['section_ref']}"
+            lines.append(line)
+        synthesized["patch"] = (
+            synthesized["patch"].rstrip()
+            + "\n\n- **纠错来源**："
+            + "；".join(lines)
+            + "\n"
+        )
 
     from . import corrections
     from .semantic_overrides import GateValidationError
@@ -714,6 +731,7 @@ def propose_ticket_from_feedback(
         "dialect": chosen_dialect,
         "synthesis_mode": synthesized["synthesis_mode"],
         "destination_kind": "historical_ticket",
+        "source_ref": source_ref,
         "context_excerpts": [
             {
                 "sequence": t["sequence"],
@@ -747,6 +765,45 @@ def propose_ticket_from_feedback(
         "target": str(created.get("target") or synthesized["target"]),
         "synthesis_mode": synthesized["synthesis_mode"],
     }
+
+
+def _feedback_source_ref(
+    project_id: str, citations: list[dict[str, Any]]
+) -> dict[str, list]:
+    """Point a feedback proposal back to the cited entries and their sources."""
+    from pathlib import Path
+
+    from .semantic_overrides import load_overrides_file
+
+    target_keys = sorted(
+        {
+            str(citation.get("ref"))
+            for citation in citations
+            if isinstance(citation, dict)
+            and str(citation.get("ref") or "").startswith(("concept:", "metric:"))
+        }
+    )
+    origins = []
+    source_dir = project_context.source_directory_value(project_id)
+    if target_keys and source_dir:
+        try:
+            document, _ = load_overrides_file(Path(source_dir))
+        except (OSError, ValueError):
+            document = {}
+        for target in target_keys:
+            kind, _, slug = target.partition(":")
+            section = "concepts" if kind == "concept" else "metrics"
+            entry = (document.get(section) or {}).get(slug) or {}
+            for evidence in entry.get("evidence") or ():
+                if not isinstance(evidence, dict) or not evidence.get("doc_ref"):
+                    continue
+                origin = {
+                    "doc_ref": evidence["doc_ref"],
+                    "section_ref": evidence.get("section_ref"),
+                }
+                if origin not in origins:
+                    origins.append(origin)
+    return {"target_keys": target_keys, "origins": origins}
 
 
 def _matches_discovery_template(

@@ -1162,6 +1162,10 @@ class _Reconciliation:
                         self.project_id, chunk, statement
                     ):
                         details["approval_id"] = approval_id
+                elif action == "conflict":
+                    conflict_target = str(item.get("target") or "").strip()
+                    if conflict_target:
+                        details["conflict_target"] = conflict_target
                 draft = DocumentDraft(kind, target, evidence, "deduplicated", reason)
             else:
                 if not routing["allowed"]:
@@ -1331,6 +1335,7 @@ class _Reconciliation:
             )
         if item.get("coverage_disposition") == "conflict":
             details["coverage_disposition"] = "conflict"
+            details["conflict_target"] = target
         if plan_id is not None:
             discovery_plans.record_decision(
                 plan_id,

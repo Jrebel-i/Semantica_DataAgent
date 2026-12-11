@@ -17,6 +17,7 @@ from sqlalchemy.exc import OperationalError
 
 from . import (
     adoption_preview,
+    conflict_records,
     document_migration,
     knowledge,
     migration_category_state,
@@ -58,6 +59,7 @@ from .permissions import MIGRATION_MANAGE_PERMISSION
 from .project_api import (
     _resolve_project_context,
     _reverify_project_write_auth,
+    project_path_permission_scope,
     project_permission_scope,
     require_project_permission,
 )
@@ -65,6 +67,85 @@ from .project_audit import actor_name, record_project_audit
 from .storage_errors import StorageUnavailable
 
 router = APIRouter()
+
+
+class ConflictRecordView(BaseModel):
+    id: str
+    project_id: str
+    target_key: str
+    category: str | None = None
+    doc_ref: str
+    section_ref: str | None = None
+    content_version: str | None = None
+    statement: str
+    source_quote: str
+    status: Literal["open", "adjudicated", "superseded"]
+    adjudicated_by: str | None = None
+    adjudication_note: str | None = None
+    created_at: UtcDatetime
+    updated_at: UtcDatetime
+
+
+class ConflictAdjudication(BaseModel):
+    status: Literal["adjudicated", "superseded"]
+    note: str = ""
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/conflict-records",
+    response_model=list[ConflictRecordView],
+)
+def conflict_record_list(
+    project_id: str,
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_path_permission_scope("knowledge.read")),
+    ],
+    category: str | None = None,
+    status: Literal["open", "adjudicated", "superseded"] | None = None,
+    target_key: str | None = None,
+):
+    with sessions()() as db:
+        rows = conflict_records.list_records(
+            db,
+            project_id=scope.project_id,
+            category=category,
+            status=status,
+            target_key=target_key,
+        )
+        return [
+            ConflictRecordView.model_validate(row, from_attributes=True) for row in rows
+        ]
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/conflict-records/{record_id}/adjudicate",
+    response_model=ConflictRecordView,
+)
+def conflict_record_adjudicate(
+    project_id: str,
+    record_id: str,
+    body: ConflictAdjudication,
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_path_permission_scope("correction.review", allow_frozen=False)),
+    ],
+    requester: Annotated[Requester, Depends(current_requester)],
+):
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = conflict_records.adjudicate(
+            db,
+            project_id=scope.project_id,
+            record_id=record_id,
+            status=body.status,
+            reviewer_id=requester.id,
+            note=body.note,
+        )
+        if row is None:
+            raise HTTPException(404, "Conflict record not found")
+        db.flush()
+        return ConflictRecordView.model_validate(row, from_attributes=True)
 
 
 class CategoryInput(BaseModel):

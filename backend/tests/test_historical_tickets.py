@@ -33,7 +33,9 @@ def _create_user_token(name: str) -> tuple[str, str]:
         return plaintext, row.id
 
 
-def _seed_multiturn_conversation(project_id: str, owner_id: str) -> tuple[str, int]:
+def _seed_multiturn_conversation(
+    project_id: str, owner_id: str, *, citations: list[dict] | None = None
+) -> tuple[str, int]:
     from semantica_dataagent.db import (
         Clarification,
         Conversation,
@@ -89,7 +91,7 @@ def _seed_multiturn_conversation(project_id: str, owner_id: str) -> tuple[str, i
                     }
                 ]
             ),
-            citations="[]",
+            citations=json.dumps(citations or [], ensure_ascii=False),
             started_at=now,
             finished_at=now,
         )
@@ -371,7 +373,11 @@ def test_multiturn_feedback_llm_synthesis_approval_and_crud(
 
 
 def test_feedback_fallback_without_llm_and_leakage_block(tmp_path: Path, monkeypatch):
-    from semantica_dataagent import knowledge_synthesizer, sql_validation
+    from semantica_dataagent import (
+        knowledge_synthesizer,
+        project_context,
+        sql_validation,
+    )
     from semantica_dataagent.app import app
     from semantica_dataagent.project_api import create_project_record
 
@@ -388,7 +394,7 @@ def test_feedback_fallback_without_llm_and_leakage_block(tmp_path: Path, monkeyp
         knowledge_synthesizer, "resolve_llm_provider", lambda *args, **kwargs: None
     )
 
-    from semantica_dataagent.db import User, digest, sessions
+    from semantica_dataagent.db import ProjectSetting, User, digest, sessions
 
     with sessions()() as db:
         admin_id = (
@@ -397,7 +403,39 @@ def test_feedback_fallback_without_llm_and_leakage_block(tmp_path: Path, monkeyp
             .one_or_none()
             .id
         )
-    conv_id, turn_id = _seed_multiturn_conversation(project.id, admin_id)
+    from override_fixtures import seed_override_entries
+
+    source = tmp_path / "ticket-source"
+    seed_override_entries(
+        source,
+        {
+            "version": 1,
+            "concepts": {
+                "finished_time": {
+                    "name": "出票完成时间",
+                    "evidence": [
+                        {
+                            "attribute": "name",
+                            "doc_ref": "document:knowledge/finished-time.md",
+                        }
+                    ],
+                }
+            },
+        },
+    )
+    with sessions().begin() as db:
+        db.merge(
+            ProjectSetting(
+                project_id=project.id,
+                key=project_context.SOURCE_DIRECTORY_KEY,
+                value=str(source),
+            )
+        )
+    conv_id, turn_id = _seed_multiturn_conversation(
+        project.id,
+        admin_id,
+        citations=[{"ref": "concept:finished_time"}],
+    )
 
     with TestClient(app, headers=headers) as client:
         # Without LLM configured, feedback still creates structured fallback proposal including prior context
@@ -416,6 +454,19 @@ def test_feedback_fallback_without_llm_and_leakage_block(tmp_path: Path, monkeyp
         assert prop_detail["destination_kind"] == "historical_ticket"
         assert "查一下今年航司销售额" in prop_detail["patch"]
         assert "finished_time" in prop_detail["patch"]
+        assert prop_detail["evidence"]["trigger_evidence"]["source_ref"] == {
+            "target_keys": ["concept:finished_time"],
+            "origins": [
+                {
+                    "doc_ref": "document:knowledge/finished-time.md",
+                    "section_ref": None,
+                }
+            ],
+        }
+        assert "target_key=concept:finished_time" in prop_detail["patch"]
+        assert "doc_ref=document:knowledge/finished-time.md" in prop_detail["patch"]
+        assert "纠错来源" in prop_detail["patch"]
+        assert "target_key=concept:finished_time" in prop_detail["patch"]
 
         # Revoke works cleanly while pending
         assert (
