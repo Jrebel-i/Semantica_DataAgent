@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "doc_ref": "document:auto/golden_data_dictionary.md",
+  "title": "订单表字段字典",
+  "shape": "data_dictionary",
+  "fields": [
+    {"table": "shop.orders", "name": "order_id", "required_fields": ["comment"]},
+    {"table": "shop.orders", "name": "created_at", "required_fields": ["comment"]}
+  ],
+  "must_not_extract": [
+    {"name": "订单编号", "reason": "字段说明本身不是业务概念"}
+  ]
+}

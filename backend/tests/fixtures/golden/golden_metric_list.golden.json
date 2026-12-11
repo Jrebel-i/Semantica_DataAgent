@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "doc_ref": "document:auto/golden_metric_list.md",
+  "title": "订单指标清单",
+  "shape": "metric_list",
+  "metrics": [
+    {
+      "name": "订单数",
+      "slug": "order_count",
+      "expression_elements": ["COUNT", "order_id"],
+      "dialect": "doris",
+      "required_fields": ["name", "expression", "dialect", "concept_ref"]
+    }
+  ],
+  "must_not_extract": [
+    {"pattern": "metric:*_ratio", "reason": "文档没有定义比率类指标"}
+  ]
+}

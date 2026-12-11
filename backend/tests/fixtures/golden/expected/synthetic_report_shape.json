@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "document_keys": [
+    "counts",
+    "differences",
+    "doc_path",
+    "doc_ref",
+    "shape"
+  ],
+  "count_keys": [
+    "documents",
+    "expected",
+    "extra",
+    "false_negative_rate",
+    "false_positive_rate",
+    "false_positive_within_target",
+    "matched",
+    "missing",
+    "produced",
+    "suspected"
+  ],
+  "difference_keys": [
+    "extra",
+    "missing",
+    "suspected"
+  ],
+  "shapes": [
+    "data_dictionary",
+    "faq",
+    "metric_list",
+    "narrative",
+    "policy"
+  ],
+  "doc_refs": [
+    "document:auto/golden_data_dictionary.md",
+    "document:auto/golden_faq.md",
+    "document:auto/golden_metric_list.md",
+    "document:auto/golden_narrative.md",
+    "document:auto/golden_policy.md"
+  ],
+  "totals": {
+    "expected": 7,
+    "produced": 7,
+    "matched": 7,
+    "missing": 0,
+    "extra": 0,
+    "suspected": 0
+  },
+  "rates": {
+    "false_negative_rate": 0.0,
+    "false_positive_rate": 0.0
+  }
+}

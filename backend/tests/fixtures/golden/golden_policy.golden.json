@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "doc_ref": "document:auto/golden_policy.md",
+  "title": "报销审批制度",
+  "shape": "policy",
+  "concepts": [
+    {
+      "name": "审批金额阈值",
+      "slug": "approval_threshold",
+      "synonyms": ["报销限额"],
+      "required_fields": ["name", "description", "synonyms"]
+    }
+  ],
+  "statements": [
+    {
+      "statement": "审批通过后由财务复核入账。",
+      "target_key_pattern": "concept:approval_process"
+    }
+  ],
+  "must_not_extract": [
+    {"pattern": "concept:auto_*", "reason": "不得臆造文档没有的自动审批概念"}
+  ]
+}
