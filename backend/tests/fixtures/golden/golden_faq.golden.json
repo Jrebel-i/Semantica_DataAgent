@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "doc_ref": "document:auto/golden_faq.md",
+  "title": "任务失败排障",
+  "shape": "faq",
+  "must_not_extract": [
+    {"pattern": "concept:*", "reason": "FAQ 问答不应结构化成概念"},
+    {"pattern": "metric:*", "reason": "FAQ 问答不应结构化成指标"}
+  ]
+}

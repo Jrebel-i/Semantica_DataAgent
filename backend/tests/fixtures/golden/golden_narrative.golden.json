@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "doc_ref": "document:auto/golden_narrative.md",
+  "title": "季度分析报告",
+  "shape": "narrative",
+  "concepts": [
+    {"name": "需求趋势", "slug": "demand_trend", "required_fields": ["name", "description"]}
+  ],
+  "statements": [
+    {
+      "statement": "供应商交付周期延长，存在断供风险。",
+      "target_key_pattern": "concept:supply_risk"
+    }
+  ]
+}

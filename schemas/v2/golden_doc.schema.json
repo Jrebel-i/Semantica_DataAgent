@@ -1,0 +1,196 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://semantica-dataagent.org/schemas/v2/golden_doc.schema.json",
+  "title": "golden_doc",
+  "description": "One manually annotated business document used to score automatic structured conversion. Concepts, metrics and statements are the required annotation surface from issue #966; fields, tables and relationships are optional extensions so programmatic data-dictionary extraction can be scored on the same report.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "doc_ref", "shape"],
+  "properties": {
+    "version": {"const": 1},
+    "doc_ref": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "^document:\\S+$"
+    },
+    "doc_path": {
+      "description": "Optional source path used only when doc_ref is not stable across generations.",
+      "type": "string",
+      "minLength": 1
+    },
+    "title": {"type": "string"},
+    "shape": {
+      "enum": ["data_dictionary", "metric_list", "policy", "narrative", "faq"]
+    },
+    "concepts": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/concept"}
+    },
+    "metrics": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/metric"}
+    },
+    "fields": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/field"}
+    },
+    "tables": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/table"}
+    },
+    "relationships": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/relationship"}
+    },
+    "statements": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/statement"}
+    },
+    "must_not_extract": {
+      "type": "array",
+      "default": [],
+      "items": {"$ref": "#/$defs/mustNotExtract"}
+    },
+    "notes": {"type": "string"}
+  },
+  "$defs": {
+    "nonEmptyString": {"type": "string", "minLength": 1},
+    "slug": {"type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$"},
+    "qualifiedName": {
+      "type": "string",
+      "pattern": "^[A-Za-z_][A-Za-z0-9_]*(?:\\.[A-Za-z_][A-Za-z0-9_]*){1,2}$"
+    },
+    "concept": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"$ref": "#/$defs/nonEmptyString"},
+        "slug": {"$ref": "#/$defs/slug"},
+        "synonyms": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/nonEmptyString"}
+        },
+        "required_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["name", "description", "synonyms", "maps_to", "references"]}
+        }
+      }
+    },
+    "metric": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"$ref": "#/$defs/nonEmptyString"},
+        "slug": {"$ref": "#/$defs/slug"},
+        "synonyms": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/nonEmptyString"}
+        },
+        "expression_elements": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"$ref": "#/$defs/nonEmptyString"}
+        },
+        "dialect": {"enum": ["hive", "spark", "doris", "OSSIE_SQL_2026", "ANSI_SQL"]},
+        "required_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["name", "description", "expression", "dialect", "concept_ref", "filters", "grain"]}
+        }
+      }
+    },
+    "field": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["table", "name"],
+      "properties": {
+        "table": {"$ref": "#/$defs/qualifiedName"},
+        "name": {"$ref": "#/$defs/nonEmptyString"},
+        "required_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["comment", "synonyms", "instructions"]}
+        }
+      }
+    },
+    "table": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"$ref": "#/$defs/qualifiedName"},
+        "required_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["comment", "synonyms", "instructions"]}
+        }
+      }
+    },
+    "relationship": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name"],
+      "properties": {
+        "name": {"$ref": "#/$defs/nonEmptyString"},
+        "required_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"enum": ["from_table", "from_columns", "to_table", "to_columns", "name"]}
+        }
+      }
+    },
+    "statement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["statement", "target_key_pattern"],
+      "properties": {
+        "statement": {"$ref": "#/$defs/nonEmptyString"},
+        "target_key_pattern": {
+          "description": "Glob matched against produced target keys, e.g. concept:order_count or concept:approval_*.",
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {"type": "string"}
+      }
+    },
+    "mustNotExtract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["reason"],
+      "properties": {
+        "reason": {"$ref": "#/$defs/nonEmptyString"},
+        "target": {"type": "string", "minLength": 1},
+        "slug": {"$ref": "#/$defs/slug"},
+        "name": {"type": "string", "minLength": 1},
+        "pattern": {
+          "description": "Glob matched against produced target, slug and name.",
+          "type": "string",
+          "minLength": 1
+        },
+        "statement": {
+          "description": "Normalized substring that must not appear in a produced entry's source quote.",
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "anyOf": [
+        {"required": ["target"]},
+        {"required": ["slug"]},
+        {"required": ["name"]},
+        {"required": ["pattern"]},
+        {"required": ["statement"]}
+      ]
+    }
+  }
+}
