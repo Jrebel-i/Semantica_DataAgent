@@ -620,10 +620,8 @@ def categories_route(
             task_id, outcome = latest.get(ref, (None, None))
             retired = (doc.get("state") or {}).get("lifecycle") == "retired"
             doc["migration_state"] = legacy_state
-            doc["migration_status"] = (
-                derive_migration_state(outcome, statuses.get(ref, []), retired=retired)
-                if outcome is not None or retired
-                else legacy_state
+            doc["migration_status"] = derive_migration_state(
+                outcome, statuses.get(ref, []), retired=retired
             )
             doc["last_migrated_at"] = finished.get(ref)
             doc["migration_task_id"] = task_id

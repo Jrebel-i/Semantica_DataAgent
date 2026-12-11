@@ -3,6 +3,7 @@
 import json
 import time
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -1040,22 +1041,39 @@ def _document_migration_categories(db, project_id: str):
     return unavailable | frozen, frozen
 
 
-@router.post(
-    "/api/v1/projects/{project_id}/migrate-documents/preview",
-    response_model=DocumentMigrationPreview,
-)
-def preview_document_migration(
-    project_id: str,
-    body: DocumentMigrationRequest,
-    requester: Annotated[Requester, Depends(read_only_requester)],
-):
-    """Resolve the submission closure and identify frozen documents before confirmation."""
-    scope = _resolve_project_context(project_id, requester)
-    require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION)
-    refs = list(dict.fromkeys(body.document_refs))
+class _DocumentMigrationSelectionError(HTTPException):
+    def __init__(self, status, code, detail, counts=None, *, preview_detail=None):
+        super().__init__(status, preview_detail or detail)
+        self.error = DocumentMigrationError(
+            code=code, detail=detail, counts=counts or {}
+        )
+
+
+@dataclass
+class _DocumentMigrationSelection:
+    generation: str
+    roots: dict[str, dict]
+    docs: list[dict]
+    accepted: list[str]
+    skipped: list[str]
+    skipped_context: list[str]
+    targets: list[str]
+    frozen: set[str]
+    truncated: bool
+
+
+def _resolve_document_migration_selection(
+    scope: project_context.ProjectContext, document_refs: list[str]
+) -> _DocumentMigrationSelection:
+    refs = list(dict.fromkeys(document_refs))
     limit = scope.migration_max_documents
     if len(refs) > limit:
-        raise HTTPException(422, "Document selection exceeds the limit")
+        raise _DocumentMigrationSelectionError(
+            422,
+            "selection_too_many",
+            "Document selection exceeds the limit",
+            {"roots": len(refs), "limit": limit},
+        )
     try:
         with sessions()() as db:
             pointer = generation_pointer(db, scope.project_id)
@@ -1071,21 +1089,69 @@ def preview_document_migration(
             docs, truncated = document_migration.resolve_closure(
                 accepted, scope.project_id, roots=roots, limit=limit
             )
-    except (ValueError, migration_category_state.NoReadableGeneration) as exc:
+    except document_migration.ClosureTooMany as exc:
+        raise _DocumentMigrationSelectionError(
+            422,
+            "closure_too_many",
+            str(exc),
+            {"roots": len(refs), "closure": exc.total - len(refs), "limit": limit},
+        ) from exc
+    except document_migration.DocumentTooLarge as exc:
+        raise _DocumentMigrationSelectionError(
+            422, "document_too_large", exc.ref, preview_detail=str(exc)
+        ) from exc
+    except migration_category_state.NoReadableGeneration as exc:
+        raise _DocumentMigrationSelectionError(
+            422, "no_readable_generation", str(exc)
+        ) from exc
+    except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
     except (StorageUnavailable, source_freeze.CategoryFreezeRecordError) as exc:
-        raise HTTPException(503, "Document migration source is unavailable") from exc
-    excluded = {
-        doc["ref"] for doc in [*roots.values(), *docs] if doc["category"] in frozen
-    }
+        raise _DocumentMigrationSelectionError(
+            503, "storage_unavailable", "Document migration source is unavailable"
+        ) from exc
+
     targets, skipped_context = document_migration.partition_documents(docs, unavailable)
+    return _DocumentMigrationSelection(
+        generation,
+        roots,
+        docs,
+        accepted,
+        skipped,
+        skipped_context,
+        targets,
+        frozen,
+        truncated,
+    )
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/migrate-documents/preview",
+    response_model=DocumentMigrationPreview,
+)
+def preview_document_migration(
+    project_id: str,
+    body: DocumentMigrationRequest,
+    requester: Annotated[Requester, Depends(read_only_requester)],
+):
+    """Resolve the submission closure and identify frozen documents before confirmation."""
+    scope = _resolve_project_context(project_id, requester)
+    require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION)
+    selection = _resolve_document_migration_selection(scope, body.document_refs)
+    excluded = {
+        doc["ref"]
+        for doc in [*selection.roots.values(), *selection.docs]
+        if doc["category"] in selection.frozen
+    }
     return DocumentMigrationPreview(
-        selected=accepted,
-        closure=[ref for ref in targets if ref not in roots],
+        selected=selection.accepted,
+        closure=[ref for ref in selection.targets if ref not in selection.roots],
         excluded_frozen=sorted(excluded),
-        skipped=sorted((set(skipped) | set(skipped_context)) - excluded),
+        skipped=sorted(
+            (set(selection.skipped) | set(selection.skipped_context)) - excluded
+        ),
         estimated_obligations=None,
-        truncated=truncated,
+        truncated=selection.truncated,
     )
 
 
@@ -1121,49 +1187,16 @@ def migrate_documents(
         if exc.status_code != 403:
             raise
         return failure(403, "permission_denied", str(exc.detail))
-    refs = list(dict.fromkeys(body.document_refs))
-    limit = scope.migration_max_documents
-    if len(refs) > limit:
-        return failure(
-            422,
-            "selection_too_many",
-            "Document selection exceeds the limit",
-            {"roots": len(refs), "limit": limit},
-        )
     try:
-        with sessions()() as db:
-            pointer = generation_pointer(db, scope.project_id)
-            if pointer is None:
-                raise migration_category_state.NoReadableGeneration()
-            generation = pointer.generation
-            unavailable, _ = _document_migration_categories(db, scope.project_id)
-        with project_context.bind_generation(scope.project_id, generation):
-            roots = document_migration.read_roots(refs, scope.project_id, unavailable)
-            accepted, skipped = document_migration.partition_documents(
-                roots.values(), unavailable
-            )
-            docs, truncated = document_migration.resolve_closure(
-                accepted, scope.project_id, roots=roots, limit=limit
-            )
-    except document_migration.ClosureTooMany as exc:
-        return failure(
-            422,
-            "closure_too_many",
-            str(exc),
-            {"roots": len(refs), "closure": exc.total - len(refs), "limit": limit},
-        )
-    except document_migration.DocumentTooLarge as exc:
-        return failure(422, "document_too_large", exc.ref)
-    except migration_category_state.NoReadableGeneration as exc:
-        return failure(422, "no_readable_generation", str(exc))
-    except ValueError as exc:
-        raise HTTPException(422, str(exc)) from exc
-    except (StorageUnavailable, source_freeze.CategoryFreezeRecordError):
-        return failure(
-            503, "storage_unavailable", "Document migration source is unavailable"
-        )
-
-    targets, _ = document_migration.partition_documents(docs, unavailable)
+        selection = _resolve_document_migration_selection(scope, body.document_refs)
+    except _DocumentMigrationSelectionError as exc:
+        return JSONResponse(status_code=exc.status_code, content=exc.error.model_dump())
+    refs = list(selection.roots)
+    limit = scope.migration_max_documents
+    generation = selection.generation
+    docs = selection.docs
+    targets = selection.targets
+    truncated = selection.truncated
     task_id = uuid4().hex
     with sessions().begin() as db:
         db.add(
@@ -1205,7 +1238,7 @@ def migrate_documents(
         document_migration.execute_task, task_id, docs, generation
     )
     return DocumentMigrationResponse(
-        task_id=task_id, accepted=accepted, skipped=skipped
+        task_id=task_id, accepted=selection.accepted, skipped=selection.skipped
     )
 
 
@@ -1397,13 +1430,33 @@ def _document_batch_fields(run, task, snapshot_id, requester_name):
 )
 def list_document_migration_tasks(
     project_id: str,
-    requester: Annotated[Requester, Depends(read_only_requester)],
+    actor: Annotated[Requester, Depends(read_only_requester)],
     limit: int = Query(20, ge=1, le=100),
     cursor: str | None = None,
+    status: Literal[
+        "queued",
+        "running",
+        "completed",
+        "completed_with_errors",
+        "failed",
+        "incomplete",
+    ]
+    | None = None,
+    requester: Annotated[
+        str | None, Query(description="Requesting user's stable ID")
+    ] = None,
+    since: Annotated[
+        UtcDatetime | None,
+        Query(description="Inclusive batch creation time lower bound"),
+    ] = None,
+    until: Annotated[
+        UtcDatetime | None,
+        Query(description="Inclusive batch creation time upper bound"),
+    ] = None,
 ):
-    scope = _resolve_project_context(project_id, requester, allow_frozen=True)
+    scope = _resolve_project_context(project_id, actor, allow_frozen=True)
     require_project_permission(
-        scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True
+        scope, actor, MIGRATION_MANAGE_PERMISSION, allow_frozen=True
     )
     query = (
         run_query(scope.project_id)
@@ -1415,6 +1468,16 @@ def list_document_migration_tasks(
         )
         .outerjoin(User, User.id == DiscoveryRun.created_by)
     )
+    if since is not None and until is not None and since > until:
+        raise HTTPException(422, "since must not be later than until")
+    if status is not None:
+        query = query.where(DocumentMigrationRun.status == status)
+    if requester is not None:
+        query = query.where(DiscoveryRun.created_by == requester)
+    if since is not None:
+        query = query.where(DiscoveryRun.created_at >= since)
+    if until is not None:
+        query = query.where(DiscoveryRun.created_at <= until)
     if cursor:
         try:
             timestamp, task_id = cursor.split(":", 1)
@@ -1552,7 +1615,9 @@ def get_document_migration_result(
         scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True
     )
     with sessions()() as db:
-        batch = next(document_batches(db, scope.project_id, {doc_ref}), None)
+        batch = next(
+            document_batches(db, scope.project_id, {doc_ref}, full_history=True), None
+        )
         if batch is None:
             raise HTTPException(404, "No migration batch for this document")
         _, run, task, members = batch

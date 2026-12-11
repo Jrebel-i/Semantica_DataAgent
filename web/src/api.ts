@@ -13984,6 +13984,13 @@ export interface operations {
             query?: {
                 limit?: number;
                 cursor?: string | null;
+                status?: ("queued" | "running" | "completed" | "completed_with_errors" | "failed" | "incomplete") | null;
+                /** @description Requesting user's stable ID */
+                requester?: string | null;
+                /** @description Inclusive batch creation time lower bound */
+                since?: string | null;
+                /** @description Inclusive batch creation time upper bound */
+                until?: string | null;
             };
             header?: never;
             path: {

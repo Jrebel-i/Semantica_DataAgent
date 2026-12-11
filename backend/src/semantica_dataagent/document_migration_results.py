@@ -8,6 +8,8 @@ from sqlalchemy import select
 
 from .db import DOCUMENT_MIGRATION_SOURCE, DiscoveryRun, DocumentMigrationRun
 
+DOCUMENT_BATCH_HISTORY_LIMIT = 200
+
 DocumentMigrationState = Literal[
     "pending", "running", "scanned", "settled", "empty", "failed", "retired"
 ]
@@ -78,12 +80,18 @@ def run_query(project_id: str):
     )
 
 
-def document_batches(db, project_id: str, refs: set[str]):
-    """Yield relevant run members in reverse submission order."""
+def document_batches(db, project_id: str, refs: set[str], *, full_history=False):
+    """Yield matching members newest first, within the latest 200 project batches.
+
+    Older batches do not participate in state derivation. Explicit result lookups
+    can opt into full history.
+    """
     query = run_query(project_id).order_by(
         DocumentMigrationRun.created_at_ns.desc(),
         DocumentMigrationRun.task_id.desc(),
     )
+    if not full_history:
+        query = query.limit(DOCUMENT_BATCH_HISTORY_LIMIT)
     for run, task in db.execute(query).yield_per(100):
         members = BatchDocuments.read(run, task)
         for ref in refs & (members.roots | members.closure):

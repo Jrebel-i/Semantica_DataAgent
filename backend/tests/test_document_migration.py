@@ -1011,7 +1011,12 @@ def test_migration_ledger_lists_completed_task_and_empty_project(migration_api_c
     assert detail["failed"] == []
 
 
-def test_migration_ledger_paginates_equal_timestamps_and_recovers(migration_api_client):
+def test_migration_ledger_paginates_equal_timestamps_and_recovers(
+    migration_api_client, monkeypatch
+):
+    from datetime import datetime
+
+    from semantica_dataagent import document_migration_results
     from semantica_dataagent.db import DiscoveryRun, DocumentMigrationRun, sessions
     from semantica_dataagent.discovery_runner import recover_interrupted_discovery_runs
 
@@ -1024,6 +1029,8 @@ def test_migration_ledger_paginates_equal_timestamps_and_recovers(migration_api_
                     project_id="default",
                     trigger_type="document_migration",
                     status="running" if task_id == "a" else "completed",
+                    created_by="first" if task_id == "a" else "second",
+                    created_at=datetime(2026, 1, 1 if task_id == "a" else 2),
                 )
             )
             db.add(
@@ -1034,7 +1041,7 @@ def test_migration_ledger_paginates_equal_timestamps_and_recovers(migration_api_
                     status="queued" if task_id == "a" else "completed",
                     created_at_ns=1,
                     updated_at_ns=1,
-                    roots_json="[]",
+                    roots_json='["document:sales/a.md"]',
                     closure_json="[]",
                     total=0,
                     processed=0,
@@ -1049,6 +1056,32 @@ def test_migration_ledger_paginates_equal_timestamps_and_recovers(migration_api_
     ).json()
     assert [item["task_id"] for item in second["items"]] == ["a"]
     assert second["next_cursor"] is None
+    for filters, expected in (
+        ({"status": "queued"}, ["a"]),
+        ({"requester": "first"}, ["a"]),
+        ({"since": "2026-01-02T08:00:00+08:00"}, ["c", "b"]),
+        ({"until": "2026-01-01T00:00:00Z"}, ["a"]),
+    ):
+        actual = []
+        params = {**filters, "limit": 1}
+        while True:
+            response = ctx.client.get(ROOT, params=params, headers=ctx.admin)
+            assert response.status_code == 200, response.text
+            page = response.json()
+            actual.extend(item["task_id"] for item in page["items"])
+            if page["next_cursor"] is None:
+                break
+            params["cursor"] = page["next_cursor"]
+        assert actual == expected
+
+    monkeypatch.setattr(
+        document_migration_results, "DOCUMENT_BATCH_HISTORY_LIMIT", 2, raising=False
+    )
+    with sessions()() as db:
+        batches = document_migration_results.document_batches(
+            db, "default", {"document:sales/a.md"}
+        )
+        assert [run.task_id for _, run, _, _ in batches] == ["c", "b"]
     recover_interrupted_discovery_runs()
     assert (
         ctx.client.get(f"{ROOT}/a", headers=ctx.admin).json()["status"] == "incomplete"
@@ -1349,9 +1382,12 @@ def test_document_migration_state_reaches_browsing_endpoints(
     def states():
         response = ctx.client.get("/api/v1/categories", headers=ctx.admin)
         assert response.status_code == 200, response.text
-        return [doc["migration_state"] for doc in response.json()[0]["documents"]]
+        return [
+            (doc["migration_state"], doc["migration_status"])
+            for doc in response.json()[0]["documents"]
+        ]
 
-    assert states() == ["pending", "pending"]
+    assert states() == [("pending", "pending"), ("pending", "pending")]
     with sessions().begin() as db:
         snapshot = freeze_snapshot(db, "default", "pointer", ["sales"], [], [], "u")
         db.add(
@@ -1365,7 +1401,7 @@ def test_document_migration_state_reaches_browsing_endpoints(
                 status="unsettled",
             )
         )
-    assert states() == ["scanned", "pending"]
+    assert states() == [("scanned", "pending"), ("pending", "pending")]
     response = ctx.client.get(
         "/api/v1/document", params={"doc_id": ref}, headers=ctx.admin
     )
