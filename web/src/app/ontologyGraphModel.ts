@@ -18,6 +18,7 @@ export type OntologyLayoutLabels = {
 
 export type OntologyNodeData = Record<string, unknown> & {
   graphNode: OntologyGraphNode;
+  statusLabel?: string;
   onOpen: (node: OntologyGraphNode) => void;
   onExpand: (node: OntologyGraphNode) => void;
   expandLabel: string;
@@ -142,6 +143,19 @@ export function ontologyEdgeState(edge: OntologyGraphEdge): OntologyEdgeState {
   const cardinality =
     stringValue(edge.cardinality) || stringValue(state?.cardinality);
   return { suppressed, ...(cardinality ? { cardinality } : {}) };
+}
+
+const OVERVIEW_NODE_KINDS = new Set(["concept", "metric", "table"]);
+
+export function ontologyGraphLimitReached(
+  graph: OntologyGraphView | null | undefined,
+  limit: number,
+): boolean {
+  if (!graph?.truncated) return false;
+  const shown = (Array.isArray(graph.nodes) ? graph.nodes : []).filter((node) =>
+    OVERVIEW_NODE_KINDS.has(node.kind),
+  ).length;
+  return shown >= limit;
 }
 
 export function ontologyGraphElements(

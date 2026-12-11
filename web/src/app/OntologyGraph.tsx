@@ -26,6 +26,7 @@ import {
   expandedTableRefs,
   mergeOntologyGraph,
   ontologyGraphElements,
+  ontologyGraphLimitReached,
   type OntologyFlowEdge,
   type OntologyFlowNode,
   type OntologyGraphNode,
@@ -43,6 +44,7 @@ type Props = {
   limit?: number;
   onlyMapped?: boolean;
   includeDocuments?: boolean;
+  includeTables?: boolean;
   allowTableExpansion?: boolean;
   onlyRenderVisibleElements?: boolean;
   className?: string;
@@ -58,6 +60,7 @@ function graphUrl({
   expand,
   onlyMapped,
   includeDocuments,
+  includeTables,
 }: {
   project: string;
   focus?: string;
@@ -67,6 +70,7 @@ function graphUrl({
   expand: string[];
   onlyMapped?: boolean;
   includeDocuments?: boolean;
+  includeTables?: boolean;
 }) {
   const params = new URLSearchParams();
   if (project) params.set("project", project);
@@ -77,6 +81,7 @@ function graphUrl({
   if (kinds) params.set("kinds", kinds);
   if (onlyMapped) params.set("mapped", "only");
   if (includeDocuments) params.set("include_documents", "true");
+  if (includeTables) params.set("include_tables", "true");
   if (expand.length) params.set("expand", expand.join(","));
   params.set("limit", String(limit));
   return `/api/v1/ontology-graph?${params}`;
@@ -104,6 +109,92 @@ function openWithKeyboard(
   open();
 }
 
+function nodeStatusLabel(status: string | undefined, messages: Messages) {
+  if (!status) return undefined;
+  switch (status.toLowerCase()) {
+    case "stale":
+      return messages.ontologyGraphStatusStale;
+    case "retired":
+      return messages.ontologyGraphStatusRetired;
+    case "conflicted":
+      return messages.ontologyGraphStatusConflicted;
+    default:
+      return undefined;
+  }
+}
+
+function OntologyGraphLegend({ messages }: { messages: Messages }) {
+  return (
+    <div
+      className="ontology-graph-legend"
+      role="group"
+      aria-label={messages.ontologyGraphLegend}
+    >
+      <span className="ontology-graph-legend-title">
+        {messages.ontologyGraphLegend}
+      </span>
+      <div
+        className="ontology-graph-legend-group"
+        role="group"
+        aria-label={messages.ontologyGraphLegendNodes}
+      >
+        <span className="ontology-graph-legend-item">
+          <span
+            aria-hidden="true"
+            className="ontology-graph-legend-node ontology-graph-legend-node--concept"
+          />
+          <span
+            aria-hidden="true"
+            className="ontology-graph-legend-node ontology-graph-legend-node--metric"
+          />
+          {messages.ontologyGraphLegendConceptMetric}
+        </span>
+        <span className="ontology-graph-legend-item">
+          <span
+            aria-hidden="true"
+            className="ontology-graph-legend-node ontology-graph-legend-node--table"
+          />
+          {messages.ontologyGraphLegendTable}
+        </span>
+        <span className="ontology-graph-legend-item">
+          <span
+            aria-hidden="true"
+            className="ontology-graph-legend-node ontology-graph-legend-node--document"
+          />
+          {messages.ontologyGraphLegendDocument}
+        </span>
+      </div>
+      <div
+        className="ontology-graph-legend-group"
+        role="group"
+        aria-label={messages.ontologyGraphLegendEdges}
+      >
+        <span className="ontology-graph-legend-item">
+          <span
+            aria-hidden="true"
+            className="ontology-graph-legend-edge ontology-graph-legend-edge--maps-to"
+          />
+          {messages.ontologyGraphLegendEdgeMapsTo}
+        </span>
+        <span className="ontology-graph-legend-item">
+          <span
+            aria-hidden="true"
+            className="ontology-graph-legend-edge ontology-graph-legend-edge--derived-from"
+          />
+          {messages.ontologyGraphLegendEdgeDerivedFrom}
+        </span>
+        <span className="ontology-graph-legend-item">
+          <span
+            aria-hidden="true"
+            className="ontology-graph-legend-edge ontology-graph-legend-edge--suppressed"
+          />
+          {messages.ontologyGraphLegendEdgeSuppressed}
+        </span>
+      </div>
+    </div>
+  );
+}
+
 function OntologyNodeCard({ data }: NodeProps<OntologyFlowNode>) {
   const node = data.graphNode;
   const open = () => data.onOpen(node);
@@ -124,7 +215,17 @@ function OntologyNodeCard({ data }: NodeProps<OntologyFlowNode>) {
       >
         <span className="ontology-node-kind">{node.kind}</span>
         <strong className="ontology-node-name">{node.name}</strong>
-        <span className="ontology-node-layer">{node.layer}</span>
+        <span className="ontology-node-meta">
+          <span className="ontology-node-layer">{node.layer}</span>
+          {data.statusLabel && (
+            <span
+              className="ontology-node-status"
+              data-status={node.status.toLowerCase()}
+            >
+              {data.statusLabel}
+            </span>
+          )}
+        </span>
       </button>
       <Handle type="source" position={Position.Bottom} isConnectable={false} />
     </>
@@ -183,6 +284,7 @@ export function OntologyGraph({
   limit = 200,
   onlyMapped = false,
   includeDocuments = false,
+  includeTables = false,
   allowTableExpansion = true,
   onlyRenderVisibleElements = true,
   className,
@@ -218,6 +320,7 @@ export function OntologyGraph({
       expand: [],
       onlyMapped,
       includeDocuments,
+      includeTables,
     });
     void fetch(url, {
       headers: { Authorization: `Bearer ${token}` },
@@ -249,6 +352,7 @@ export function OntologyGraph({
     focus,
     generation,
     includeDocuments,
+    includeTables,
     kinds,
     limit,
     onlyMapped,
@@ -289,6 +393,7 @@ export function OntologyGraph({
         expand: [...nextExpanded].sort(),
         onlyMapped,
         includeDocuments,
+        includeTables,
       });
       void fetch(url, {
         headers: { Authorization: `Bearer ${token}` },
@@ -321,6 +426,7 @@ export function OntologyGraph({
       expandedTables,
       focus,
       includeDocuments,
+      includeTables,
       kinds,
       limit,
       onlyMapped,
@@ -369,6 +475,7 @@ export function OntologyGraph({
             allowTableExpansion && node.data.graphNode.kind === "table"
               ? messages.ontologyGraphNodeHint
               : "",
+          statusLabel: nodeStatusLabel(node.data.graphNode.status, messages),
         },
       })),
     [
@@ -376,6 +483,9 @@ export function OntologyGraph({
       elements.nodes,
       expandNode,
       messages.ontologyGraphNodeHint,
+      messages.ontologyGraphStatusConflicted,
+      messages.ontologyGraphStatusRetired,
+      messages.ontologyGraphStatusStale,
       openNode,
     ],
   );
@@ -384,6 +494,7 @@ export function OntologyGraph({
   useEffect(() => {
     setNodes(mappedNodes);
   }, [mappedNodes, setNodes]);
+  const limitReached = ontologyGraphLimitReached(data, limit);
 
   if (loading && !data) {
     return (
@@ -450,15 +561,17 @@ export function OntologyGraph({
           <span className="muted">{messages.ontologyGraphNodeHint}</span>
         )}
       </div>
-      {data.truncated && (
+      {(limitReached || (data.truncated && expandedTables.size > 0)) && (
         <div className="ontology-graph-notices">
-          <Alert
-            type="warning"
-            title={messages.ontologyGraphTruncated
-              .replace("{shown}", String(data.nodes.length))
-              .replace("{total}", String(data.total_nodes))}
-          />
-          {data.hidden_edges > 0 && (
+          {limitReached && (
+            <Alert
+              type="warning"
+              title={messages.ontologyGraphTruncated
+                .replace("{shown}", String(data.nodes.length))
+                .replace("{total}", String(data.total_nodes))}
+            />
+          )}
+          {limitReached && data.hidden_edges > 0 && (
             <Alert
               type="warning"
               title={messages.ontologyGraphHiddenEdges.replace(
@@ -498,6 +611,7 @@ export function OntologyGraph({
           maxZoom={1.6}
           proOptions={{ hideAttribution: true }}
         />
+        <OntologyGraphLegend messages={messages} />
         {expandingTable && (
           <div className="ontology-graph-expanding" role="status">
             {messages.ontologyGraphExpanding}

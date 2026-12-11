@@ -6,6 +6,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getMessages } from "../i18n";
@@ -211,7 +212,7 @@ describe("graph states", () => {
         }),
       ),
     );
-    renderGraph();
+    renderGraph({ limit: 4 });
     expect(
       await screen.findByText(/仅显示前 5 个节点.*全量 1816 个/),
     ).toBeTruthy();
@@ -221,6 +222,104 @@ describe("graph states", () => {
       ),
     ).toBeTruthy();
   });
+});
+
+test("sends the requested kinds and table flag to the graph API", async () => {
+  const fetcher = vi.fn(async (_input: RequestInfo | URL) => reply(overview));
+  vi.stubGlobal("fetch", fetcher);
+  renderGraph({
+    kinds: "concept,metric,table",
+    includeTables: true,
+    onlyMapped: true,
+  });
+  expect(await screen.findByText("orders")).toBeTruthy();
+  const url = requestUrl(fetcher.mock.calls[0][0] as RequestInfo);
+  expect(url.searchParams.get("kinds")).toBe("concept,metric,table");
+  expect(url.searchParams.get("include_tables")).toBe("true");
+  expect(url.searchParams.get("mapped")).toBe("only");
+});
+
+test("renders the node and edge legend with the existing node colors", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () => reply(overview)),
+  );
+  renderGraph();
+  expect(await screen.findByText("orders")).toBeTruthy();
+  const legend = screen.getByRole("group", {
+    name: messages.ontologyGraphLegend,
+  });
+  expect(
+    within(legend).getByText(messages.ontologyGraphLegendConceptMetric),
+  ).toBeTruthy();
+  expect(
+    within(legend).getByText(messages.ontologyGraphLegendTable),
+  ).toBeTruthy();
+  expect(
+    within(legend).getByText(messages.ontologyGraphLegendDocument),
+  ).toBeTruthy();
+  expect(
+    within(legend).getByText(messages.ontologyGraphLegendEdgeMapsTo),
+  ).toBeTruthy();
+  expect(
+    within(legend).getByText(messages.ontologyGraphLegendEdgeDerivedFrom),
+  ).toBeTruthy();
+  expect(
+    within(legend).getByText(messages.ontologyGraphLegendEdgeSuppressed),
+  ).toBeTruthy();
+  expect(
+    legend.querySelector(".ontology-graph-legend-node--concept"),
+  ).toBeTruthy();
+  expect(
+    legend.querySelector(".ontology-graph-legend-node--document"),
+  ).toBeTruthy();
+});
+
+test("shows stale, retired and conflicted node statuses", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      reply({
+        ...overview,
+        nodes: [
+          { ...overview.nodes[0], status: "stale" },
+          { ...overview.nodes[1], status: "retired" },
+          { ...overview.nodes[2], status: "conflicted" },
+        ],
+        edges: [],
+        total_nodes: 3,
+      }),
+    ),
+  );
+  const { container } = renderGraph();
+  expect(await screen.findByText("销售")).toBeTruthy();
+  expect(screen.getByText(messages.ontologyGraphStatusStale)).toBeTruthy();
+  expect(screen.getByText(messages.ontologyGraphStatusRetired)).toBeTruthy();
+  expect(screen.getByText(messages.ontologyGraphStatusConflicted)).toBeTruthy();
+  expect(
+    container.querySelectorAll(".ontology-node-status[data-status]"),
+  ).toHaveLength(3);
+});
+
+test("hides the hidden-edge notice when no node was cut off", async () => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async () =>
+      reply({
+        ...overview,
+        truncated: true,
+        hidden_edges: 7,
+      }),
+    ),
+  );
+  renderGraph();
+  expect(await screen.findByText("orders")).toBeTruthy();
+  expect(
+    screen.queryByText(
+      messages.ontologyGraphHiddenEdges.replace("{count}", "7"),
+    ),
+  ).toBeNull();
+  expect(screen.queryByText(/仅显示前/)).toBeNull();
 });
 
 test("renders nodes, edges and layer labels from the payload", async () => {
