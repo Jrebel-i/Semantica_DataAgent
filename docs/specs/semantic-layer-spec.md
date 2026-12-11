@@ -588,9 +588,12 @@ auto-ontology 的 `column__semantic_fk` 为每条映射边记录**怎么来的**
 }
 ```
 
-`template_version` 是项目内单调递增整数；`references.shared_structures_version` 声明依赖的本体层模板版本——Provenance/Evidence/认证/生成状态结构升级时两份模板必须同步升版，版本检查器拒绝激活引用了不存在版本的语义层模板。历史版本写入 `project_audit`（`action = 'semantic_template_update'`），只读不删。
+`template_version` 是项目内单调递增整数。服务端写入语义层模板时自动将 `references.shared_structures_version` 对齐当前本体模板版本。Provenance/Evidence/认证/生成状态结构升级时两份模板必须同步升版。历史版本写入 `project_audit`（`action = 'semantic_template_update'`），只读不删。
 
 ### 13.2 变更与激活
+
+- 已弃用的字段（`status=deprecated`）不能改回 `active`。
+- 已有字段的 `since_version` 固定为首次引入的版本，后续写入不得修改。
 
 - 变更产生新版本号，激活后仅对新构建生效，存量节点不回填。
 - UI 可编辑项：字段必填开关**只能加严不能放松**；`aggregation`/`operator`/`mapping method` 枚举扩展、`canonical_sql.dialect` 注册表、`value_stability` 默认值可自服务调整；放松类变更需维护者审批。

@@ -639,8 +639,7 @@ def read_active_template(db, project_id: str, key: str) -> dict[str, Any] | None
     return document
 
 
-def load_active_template_for_write(db, project_id: str, key: str) -> dict[str, Any]:
-    raw = project_context.read_project_setting_value(db, project_id, key)
+def load_active_template_for_write(key: str, raw: str | None) -> dict[str, Any]:
     if raw is None:
         return copy.deepcopy(load_default_template(key))
     try:

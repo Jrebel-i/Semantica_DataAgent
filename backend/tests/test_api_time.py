@@ -557,7 +557,24 @@ def test_rest_time_fields_have_utc_offset(client, monkeypatch):
     )
     assert changed.status_code == 200, changed.text
 
+    from semantica_dataagent.template_contract import load_default_template
+
+    template_url = "/api/v1/settings/ontology-schema"
+    template_fields = load_default_template("ontology_template")["fields"]
+    template_updated = c.put(
+        template_url,
+        headers=headers,
+        json={"ontology_template": {"fields": template_fields}},
+    )
+    assert template_updated.status_code == 200
+    template_read = c.get(template_url, headers=headers)
+    assert template_read.status_code == 200
+    for response in (template_updated, template_read):
+        assert response.json()["ontology_template"]["activated_at"]
+
     payloads = {
+        "ontology_schema_put": template_updated.json(),
+        "ontology_schema_get": template_read.json(),
         "query_provenance": provenance.json(),
         "admin_roles": c.get("/api/v1/admin/roles", headers=headers).json(),
         "admin_role": c.get(

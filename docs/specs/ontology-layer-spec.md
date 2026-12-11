@@ -442,7 +442,7 @@ fallback 概念示例（片段）：
 
 - 变更产生新版本号，激活后仅对新构建生效，存量节点不回填。
 - UI 可编辑项沿草案规则并加严：字段必填开关**只能加严不能放松**（不得把必填改为可选）；`boundary_notes`/`ai_context` 的全局默认模板、`relation_type`/`origin` 枚举扩展可自服务调整；放松类变更需维护者审批。
-- 拆分迁移：语义层模板通过 `references.shared_structures_version` 声明依据的本体层模板版本（Provenance/Evidence/认证结构变更时两份模板同步升版），版本检查器拒绝引用不存在版本的语义层模板。
+- 服务端写入语义层模板时自动将 `references.shared_structures_version` 对齐当前本体模板版本。Provenance/Evidence/认证结构变更时两份模板同步升版。
 
 ### 9.3 生成侧校验流程
 

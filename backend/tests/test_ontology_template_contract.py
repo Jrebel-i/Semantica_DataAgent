@@ -1,8 +1,12 @@
 import copy
 import json
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
+import pytest
 from test_api import client  # noqa: F401 - reuse the authenticated app fixture
 
+from semantica_dataagent import template_contract
 from semantica_dataagent.db import ProjectAudit, sessions
 from semantica_dataagent.template_contract import (
     ONTOLOGY_TEMPLATE_KEY,
@@ -14,6 +18,51 @@ from semantica_dataagent.template_contract import (
 )
 
 URL = "/api/v1/settings/ontology-schema"
+
+
+@pytest.mark.parametrize("already_saved", [False, True])
+def test_concurrent_template_writes_reject_stale_snapshot(
+    client,  # noqa: F811
+    monkeypatch,
+    already_saved,
+):
+    http, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    current = http.get(URL, headers=headers).json()[ONTOLOGY_TEMPLATE_KEY]
+    payload = {ONTOLOGY_TEMPLATE_KEY: {"fields": current["fields"]}}
+    if already_saved:
+        response = http.put(URL, headers=headers, json=payload)
+        assert response.status_code == 200
+        current = response.json()[ONTOLOGY_TEMPLATE_KEY]
+
+    barrier = Barrier(2, timeout=10)
+    original_prepare = template_contract.prepare_template_update
+
+    def prepare_at_same_version(*args, **kwargs):
+        prepared = original_prepare(*args, **kwargs)
+        barrier.wait()
+        return prepared
+
+    monkeypatch.setattr(
+        template_contract, "prepare_template_update", prepare_at_same_version
+    )
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        pending = [
+            executor.submit(http.put, URL, headers=headers, json=payload)
+            for _ in range(2)
+        ]
+        responses = sorted(
+            (request.result() for request in pending),
+            key=lambda response: response.status_code,
+        )
+    assert [response.status_code for response in responses] == [200, 409]
+    saved = responses[0].json()[ONTOLOGY_TEMPLATE_KEY]
+    assert saved["template_version"] == current["template_version"] + 1
+    assert http.get(URL, headers=headers).json()[ONTOLOGY_TEMPLATE_KEY] == saved
+    with sessions()() as db:
+        audits = db.query(ProjectAudit).filter_by(action="ontology_template_update")
+        assert audits.count() == (2 if already_saved else 1)
+
 
 VALID_CONCEPT = {
     "template_version": 1,
