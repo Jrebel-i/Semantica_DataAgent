@@ -5,6 +5,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
@@ -110,6 +111,12 @@ afterEach(() => {
 function setup(
   initialRef?: string,
   readDocument?: (ref: string) => Promise<Response>,
+  options: {
+    permissions?: string[];
+    projectType?: string;
+    freezes?: unknown[];
+    preview?: (refs: string[]) => Response | Promise<Response>;
+  } = {},
 ) {
   vi.stubGlobal(
     "ResizeObserver",
@@ -128,16 +135,19 @@ function setup(
   }));
   vi.stubGlobal(
     "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = new URL(String(input), "http://localhost");
       if (url.pathname === "/api/v1/projects") {
         return Response.json([
           {
             id: "default",
             name: "Default",
-            type: "warehouse",
+            type: options.projectType ?? "warehouse",
             status: "active",
-            permissions: [],
+            permissions: options.permissions ?? [
+              "discovery.manage",
+              "knowledge.edit",
+            ],
             my_role: "member",
           },
         ]);
@@ -145,7 +155,45 @@ function setup(
       if (url.pathname === "/api/v1/categories")
         return Response.json(categories);
       if (url.pathname.endsWith("/category-freezes"))
-        return Response.json({ categories: [] });
+        return Response.json({ categories: options.freezes ?? [] });
+      if (url.pathname.endsWith("/migrate-documents/preview")) {
+        const body = JSON.parse(String(init?.body ?? "{}")) as {
+          document_refs?: string[];
+        };
+        if (options.preview) return options.preview(body.document_refs ?? []);
+        return Response.json({
+          selected: body.document_refs ?? [],
+          closure: [],
+          excluded_frozen: [],
+          skipped: [],
+          estimated_obligations: null,
+          truncated: false,
+        });
+      }
+      if (
+        url.pathname.endsWith("/migrate-documents") &&
+        init?.method === "POST"
+      ) {
+        const body = JSON.parse(String(init.body ?? "{}")) as {
+          document_refs?: string[];
+        };
+        return Response.json({
+          accepted: body.document_refs ?? [],
+          skipped: [],
+          task_id: "task-new",
+        });
+      }
+      if (/\/migrate-documents\/task-new$/.test(url.pathname)) {
+        return Response.json({
+          task_id: "task-new",
+          status: "completed",
+          progress: { processed: 1, total: 1 },
+          failed: [],
+          truncated: false,
+          snapshot_id: null,
+          error: null,
+        });
+      }
       if (url.pathname === "/api/v1/document") {
         const ref = url.searchParams.get("doc_id")!;
         if (readDocument) return readDocument(ref);
@@ -550,4 +598,262 @@ test("returning to the document list clears the reader and preserves migration s
   ).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "返回文档列表" }));
   expect(row.checked).toBe(true);
+});
+
+test("selected documents expand into a grouped panel with remove and clear", async () => {
+  setup();
+  const tree = await screen.findByRole("listbox", {
+    name: messages.navigationDocuments,
+  });
+  fireEvent.click(
+    await within(tree).findByRole("checkbox", { name: "全选 Finance" }),
+  );
+  fireEvent.click(within(tree).getByRole("checkbox", { name: "全选 Policy" }));
+  expect(screen.getByText("已选 2 篇")).toBeTruthy();
+  fireEvent.click(within(tree).getByRole("option", { name: /Finance/ }));
+
+  fireEvent.click(screen.getByRole("button", { name: "已选 2 篇" }));
+  const panel = await screen.findByRole("region", {
+    name: messages.documentsSelectionPanel,
+  });
+  expect(within(panel).getByText("Policy")).toBeTruthy();
+  expect(within(panel).getByText("Finance")).toBeTruthy();
+  expect(within(panel).getByText("first.md")).toBeTruthy();
+  expect(within(panel).getByText("budget.md")).toBeTruthy();
+
+  fireEvent.click(
+    within(panel).getByRole("button", {
+      name: messages.documentsRemoveSelected.replace("{name}", "first.md"),
+    }),
+  );
+  expect(within(panel).queryByText("first.md")).toBeNull();
+  expect(screen.getByText("已选 1 篇")).toBeTruthy();
+
+  fireEvent.click(
+    screen.getByRole("button", {
+      name: messages.documentsClearSelection,
+    }),
+  );
+  expect(screen.getByText("已选 0 篇")).toBeTruthy();
+  expect(
+    screen.queryByRole("region", {
+      name: messages.documentsSelectionPanel,
+    }),
+  ).toBeNull();
+});
+
+test("without discovery.manage selection and migration are disabled with a reason", async () => {
+  setup(undefined, undefined, { permissions: [] });
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 guides/first.md",
+  });
+  expect(row.disabled).toBe(true);
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "全选 Policy" })
+      .disabled,
+  ).toBe(true);
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", {
+      name: messages.documentsMigrate,
+    }).disabled,
+  ).toBe(true);
+  expect(screen.getByText(messages.documentsMigrateNoPermission)).toBeTruthy();
+});
+
+test("frozen categories cannot be selected and explain why", async () => {
+  setup(undefined, undefined, {
+    freezes: [
+      {
+        category: "policy",
+        state: "frozen",
+        write_locked: true,
+        build: { state: "frozen" },
+      },
+    ],
+  });
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 guides/first.md",
+  });
+  expect(row.disabled).toBe(true);
+  expect(
+    screen.getByRole<HTMLInputElement>("checkbox", { name: "全选 Policy" })
+      .disabled,
+  ).toBe(true);
+  expect(
+    within(row.closest(".documents-row")!).getByText(
+      messages.documentsMigrateCategoryFrozen,
+    ),
+  ).toBeTruthy();
+});
+
+test("document projects disable migration and explain why", async () => {
+  setup(undefined, undefined, { projectType: "document" });
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 guides/first.md",
+  });
+  expect(row.disabled).toBe(true);
+  expect(
+    screen.getByRole<HTMLButtonElement>("button", {
+      name: messages.documentsMigrate,
+    }).disabled,
+  ).toBe(true);
+  expect(
+    screen.getByText(messages.documentsMigrateProjectDisabled),
+  ).toBeTruthy();
+});
+
+test("migration confirmation shows preview groups, closure details and exclusions", async () => {
+  const preview = vi.fn((refs: string[]) =>
+    Response.json({
+      selected: refs,
+      closure: ["document:policy/closure.md"],
+      excluded_frozen: ["document:batch/a.md"],
+      skipped: [],
+      estimated_obligations: 42,
+      truncated: false,
+    }),
+  );
+  setup(undefined, undefined, { preview });
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 guides/first.md",
+  });
+  fireEvent.click(row);
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.documentsMigrate }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    await within(dialog).findByText(
+      messages.documentsMigratePreviewSelected.replace("{count}", "1"),
+    ),
+  ).toBeTruthy();
+  expect(
+    within(dialog).getByText(
+      messages.documentsMigratePreviewTitle.replace("{count}", "2"),
+    ),
+  ).toBeTruthy();
+  expect(
+    within(dialog).getByText(
+      messages.documentsMigratePreviewClosure.replace("{count}", "1"),
+    ),
+  ).toBeTruthy();
+  expect(within(dialog).getByText("document:policy/closure.md")).toBeTruthy();
+  expect(
+    within(dialog).getByText(
+      messages.documentsMigratePreviewEstimate.replace("{count}", "42"),
+    ),
+  ).toBeTruthy();
+  expect(
+    within(dialog).getByText(
+      messages.documentsMigratePreviewExcluded.replace("{count}", "1"),
+    ),
+  ).toBeTruthy();
+  expect(within(dialog).getByText("document:batch/a.md")).toBeTruthy();
+  expect(
+    within(dialog).getByText(messages.documentsMigrateDescription),
+  ).toBeTruthy();
+  expect(preview).toHaveBeenCalledWith(["document:policy/guides/first.md"]);
+
+  fireEvent.click(
+    within(dialog).getByRole("button", {
+      name: messages.documentsMigrateConfirm,
+    }),
+  );
+  const fetchMock = vi.mocked(fetch);
+  await waitFor(() => {
+    expect(
+      fetchMock.mock.calls.some(
+        ([input, init]) =>
+          String(input).endsWith("/migrate-documents") &&
+          init?.method === "POST",
+      ),
+    ).toBe(true);
+  });
+});
+
+test("preview failure falls back to the confirmation dialog with a warning", async () => {
+  setup(undefined, undefined, {
+    preview: () => Response.json({ detail: "preview failed" }, { status: 500 }),
+  });
+  const row = await screen.findByRole<HTMLInputElement>("checkbox", {
+    name: "选择 guides/first.md",
+  });
+  fireEvent.click(row);
+  fireEvent.click(
+    screen.getByRole("button", { name: messages.documentsMigrate }),
+  );
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    await within(dialog).findByText(
+      messages.documentsMigratePreviewUnavailable,
+    ),
+  ).toBeTruthy();
+  expect(
+    within(dialog).getByText(messages.documentsMigrateDescription),
+  ).toBeTruthy();
+  expect(
+    within(dialog).getByRole<HTMLButtonElement>("button", {
+      name: messages.documentsMigrateConfirm,
+    }).disabled,
+  ).toBe(false);
+});
+
+test("reader header offers single-document migration with the same confirmation copy", async () => {
+  setup();
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  const article = await screen.findByRole("article");
+  const migrate = within(article).getByRole<HTMLButtonElement>("button", {
+    name: messages.documentsMigrate,
+  });
+  expect(migrate.disabled).toBe(false);
+  fireEvent.click(migrate);
+  const dialog = await screen.findByRole("dialog");
+  expect(
+    within(dialog).getByText(messages.documentsMigrateDescription),
+  ).toBeTruthy();
+  expect(
+    within(dialog).queryByText(
+      messages.documentsMigratePreviewSelected.replace("{count}", "1"),
+    ),
+  ).toBeNull();
+});
+
+test("reader single migration is disabled for non-migratable documents", async () => {
+  setup();
+  fireEvent.click(await screen.findByRole("button", { name: "second.md" }));
+  const article = await screen.findByRole("article");
+  const migrate = within(article).getByRole<HTMLButtonElement>("button", {
+    name: messages.documentsMigrate,
+  });
+  expect(migrate.disabled).toBe(true);
+  expect(migrate.title).toBe(messages.documentMigrationSettled);
+});
+
+test("reader single migration is disabled without permission", async () => {
+  setup("document:policy/guides/first.md", undefined, { permissions: [] });
+  const article = await screen.findByRole("article");
+  const migrate = within(article).getByRole<HTMLButtonElement>("button", {
+    name: messages.documentsMigrate,
+  });
+  expect(migrate.disabled).toBe(true);
+  expect(migrate.title).toBe(messages.documentsMigrateNoPermission);
+});
+
+test("reader single migration is disabled in a frozen category", async () => {
+  setup("document:policy/guides/first.md", undefined, {
+    freezes: [
+      {
+        category: "policy",
+        state: "frozen",
+        write_locked: true,
+        build: { state: "frozen" },
+      },
+    ],
+  });
+  const article = await screen.findByRole("article");
+  const migrate = within(article).getByRole<HTMLButtonElement>("button", {
+    name: messages.documentsMigrate,
+  });
+  expect(migrate.disabled).toBe(true);
+  expect(migrate.title).toBe(messages.documentsMigrateCategoryFrozen);
 });

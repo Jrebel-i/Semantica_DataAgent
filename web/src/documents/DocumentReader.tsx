@@ -2,6 +2,10 @@ import { Alert, Button, Tag } from "antd";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { components } from "../api";
 import { ListState } from "../app/ListState";
+import {
+  documentMigrationState,
+  isDocumentMigratable,
+} from "../app/documentMigrationState";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
 import { Markdown, markdownHeadings } from "../Markdown";
 import { markdownWriteLockMessage } from "../httpErrors";
@@ -10,6 +14,7 @@ import type { Category, Document } from "../knowledge/types";
 import { hrefFor, parseRef } from "../refs";
 import { categoryKey, freezesForCategory } from "./CategoryTree";
 import { DocumentMigrationTag } from "./DocumentMigrationTag";
+import { documentMigrationLabel } from "./migrationLabels";
 
 type FreezeView = components["schemas"]["CategoryFreezeView"];
 type DocumentTarget = { path: string; rev?: string };
@@ -126,19 +131,54 @@ function DocumentHeader({
   navigate,
   messages: t,
   onPropose,
+  migrationDocument,
+  canMigrate,
+  documentProject,
+  frozen,
+  onMigrate,
 }: Omit<ReaderContext, "token"> & {
   document: Document;
   target: DocumentTarget;
   onPropose: () => void;
+  migrationDocument?: Category["documents"][number];
+  canMigrate: boolean;
+  documentProject: boolean;
+  frozen: boolean;
+  onMigrate: (ref: string) => void;
 }) {
   const { rev } = target;
   const sourceRevision = parseRef(document.knowledge_ref ?? "")?.rev;
+  const migrationReason = documentProject
+    ? t.documentsMigrateProjectDisabled
+    : !canMigrate
+      ? t.documentsMigrateNoPermission
+      : frozen
+        ? t.documentsMigrateCategoryFrozen
+        : !migrationDocument
+          ? t.documentsMigrateStatusUnavailable
+          : !isDocumentMigratable(migrationDocument)
+            ? documentMigrationLabel(
+                documentMigrationState(migrationDocument),
+                t,
+              )
+            : undefined;
   return (
     <>
       <header className="zone-document-head">
         <h2>{document.path}</h2>
         {rev && <code>{rev}</code>}
         <DocumentMigrationTag document={document} messages={t} />
+        {!rev && (
+          <Button
+            disabled={migrationReason !== undefined}
+            title={migrationReason}
+            onClick={() =>
+              migrationDocument && onMigrate(migrationDocument.ref)
+            }
+          >
+            {t.documentsMigrate}
+          </Button>
+        )}
         {document.coexistence && document.state?.lifecycle !== "retired" && (
           <a
             href="/model"
@@ -270,8 +310,20 @@ export function DocumentReader({
   reader,
   token,
   messages: t,
+  migrationDocument,
+  canMigrate,
+  documentProject,
+  frozen,
+  onMigrate,
   ...context
-}: ReaderContext & { reader: ReturnType<typeof useDocumentReader> }) {
+}: ReaderContext & {
+  reader: ReturnType<typeof useDocumentReader>;
+  migrationDocument?: Category["documents"][number];
+  canMigrate: boolean;
+  documentProject: boolean;
+  frozen: boolean;
+  onMigrate: (ref: string) => void;
+}) {
   const { target, document, loading, error, openDocument } = reader;
   const [correctionDocument, setCorrectionDocument] = useState<Document | null>(
     null,
@@ -299,6 +351,11 @@ export function DocumentReader({
             target={target}
             messages={t}
             onPropose={() => setCorrectionDocument(document)}
+            migrationDocument={migrationDocument}
+            canMigrate={canMigrate}
+            documentProject={documentProject}
+            frozen={frozen}
+            onMigrate={onMigrate}
           />
           {document.content_sha256 && (
             <p className="muted">

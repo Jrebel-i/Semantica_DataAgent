@@ -1,6 +1,7 @@
 import { Alert, Button, Modal } from "antd";
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -24,6 +25,14 @@ export function useDocumentMigration({
   onCompleted: () => void;
 }) {
   const [migrationConfirm, setMigrationConfirm] = useState(false);
+  const [migrationConfirmRefs, setMigrationConfirmRefs] = useState<string[]>(
+    [],
+  );
+  const [migrationPreview, setMigrationPreview] = useState<
+    components["schemas"]["DocumentMigrationPreview"] | null
+  >(null);
+  const [migrationPreviewLoading, setMigrationPreviewLoading] = useState(false);
+  const [migrationPreviewFailed, setMigrationPreviewFailed] = useState(false);
   const [migrationBusy, setMigrationBusy] = useState(false);
   const [migrationTask, setMigrationTask] = useState<
     components["schemas"]["DocumentMigrationTask"] | null
@@ -47,10 +56,15 @@ export function useDocumentMigration({
   migrationScope.current = { project, token };
   const migrationGeneration = useRef(0);
   const migrationTimer = useRef<number | undefined>(undefined);
+  const migrationPreviewRequest = useRef(0);
   useEffect(() => {
     const generation = ++migrationGeneration.current;
     setMigrationRefs([]);
     setMigrationConfirm(false);
+    setMigrationConfirmRefs([]);
+    setMigrationPreview(null);
+    setMigrationPreviewLoading(false);
+    setMigrationPreviewFailed(false);
     setMigrationBusy(false);
     setMigrationTask(null);
     setMigrationError("");
@@ -63,7 +77,9 @@ export function useDocumentMigration({
         migrationGeneration.current++;
     };
   }, [project, token]);
-  const startMigration = async () => {
+  const startMigration = async (refs: string[] = migrationConfirmRefs) => {
+    const submitted = refs;
+    if (submitted.length === 0) return;
     const generation = migrationGeneration.current;
     const scope = { project, token };
     const valid = () =>
@@ -72,6 +88,9 @@ export function useDocumentMigration({
       migrationScope.current.token === scope.token;
     const base = `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents`;
     setMigrationConfirm(false);
+    setMigrationConfirmRefs([]);
+    setMigrationPreview(null);
+    setMigrationPreviewFailed(false);
     setMigrationBusy(true);
     setMigrationError("");
     setMigrationSkipped([]);
@@ -83,7 +102,7 @@ export function useDocumentMigration({
           Authorization: `Bearer ${token}`,
           "Content-Type": "application/json",
         },
-        body: JSON.stringify({ document_refs: migrationRefs }),
+        body: JSON.stringify({ document_refs: submitted }),
       });
       if (!valid()) return;
       if (!response.ok) {
@@ -128,7 +147,9 @@ export function useDocumentMigration({
         await response.json();
       if (!valid()) return;
       setMigrationSkipped(result.skipped);
-      setMigrationRefs([]);
+      setMigrationRefs((previous) =>
+        previous.filter((ref) => !submitted.includes(ref)),
+      );
       sessionStorage.setItem(`document-migration:${project}`, result.task_id);
       setMigrationTaskId(result.task_id);
     } catch (error) {
@@ -248,11 +269,92 @@ export function useDocumentMigration({
     }
   };
 
+  const loadMigrationPreview = async (refs: string[]) => {
+    const request = ++migrationPreviewRequest.current;
+    const generation = migrationGeneration.current;
+    setMigrationPreview(null);
+    setMigrationPreviewFailed(false);
+    setMigrationPreviewLoading(true);
+    try {
+      const response = await fetch(
+        `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents/preview`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({ document_refs: refs }),
+        },
+      );
+      if (
+        request !== migrationPreviewRequest.current ||
+        generation !== migrationGeneration.current
+      )
+        return;
+      if (!response.ok) throw new Error();
+      const preview = (await response.json()) as
+        | components["schemas"]["DocumentMigrationPreview"]
+        | null;
+      if (
+        request !== migrationPreviewRequest.current ||
+        generation !== migrationGeneration.current
+      )
+        return;
+      if (
+        !preview ||
+        !Array.isArray(preview.selected) ||
+        !Array.isArray(preview.closure) ||
+        !Array.isArray(preview.excluded_frozen)
+      )
+        throw new Error();
+      setMigrationPreview(preview);
+    } catch {
+      if (
+        request === migrationPreviewRequest.current &&
+        generation === migrationGeneration.current
+      )
+        setMigrationPreviewFailed(true);
+    } finally {
+      if (
+        request === migrationPreviewRequest.current &&
+        generation === migrationGeneration.current
+      )
+        setMigrationPreviewLoading(false);
+    }
+  };
+
+  const openMigrationConfirm = (refs: string[], withPreview = true) => {
+    if (refs.length === 0) return;
+    setMigrationConfirmRefs(refs);
+    setMigrationConfirm(true);
+    setMigrationPreview(null);
+    setMigrationPreviewFailed(false);
+    setMigrationPreviewLoading(false);
+    if (withPreview) void loadMigrationPreview(refs);
+  };
+
+  const closeMigrationConfirm = () => {
+    migrationPreviewRequest.current += 1;
+    setMigrationConfirm(false);
+    setMigrationConfirmRefs([]);
+    setMigrationPreview(null);
+    setMigrationPreviewLoading(false);
+    setMigrationPreviewFailed(false);
+  };
+
   return {
     migrationRefs,
     migrationBusy,
     migrationConfirm,
     setMigrationConfirm,
+    migrationConfirmRefs,
+    migrationPreview,
+    migrationPreviewLoading,
+    migrationPreviewFailed,
+    openMigrationConfirm,
+    closeMigrationConfirm,
+    requestMigration: openMigrationConfirm,
     migrationListOpen,
     setMigrationListOpen,
     migrationListError,
@@ -268,20 +370,36 @@ export function useDocumentMigration({
   };
 }
 
+export type SelectedMigrationDocument = {
+  ref: string;
+  name: string;
+  category: string;
+};
+
 export function MigrationBar({
   token,
   messages: t,
   migration,
+  selectedDocuments,
+  canMigrate,
+  blockedReason,
 }: {
   token: string;
   messages: Messages;
   migration: ReturnType<typeof useDocumentMigration>;
+  selectedDocuments: SelectedMigrationDocument[];
+  canMigrate: boolean;
+  blockedReason?: string;
 }) {
   const {
     migrationRefs,
     migrationBusy,
     migrationConfirm,
-    setMigrationConfirm,
+    migrationPreview,
+    migrationPreviewLoading,
+    migrationPreviewFailed,
+    openMigrationConfirm,
+    closeMigrationConfirm,
     migrationListOpen,
     setMigrationListOpen,
     migrationListError,
@@ -295,6 +413,23 @@ export function MigrationBar({
     migrationTask,
     setMigrationRefs,
   } = migration;
+  const [selectionOpen, setSelectionOpen] = useState(false);
+  useEffect(() => {
+    if (migrationRefs.length === 0) setSelectionOpen(false);
+  }, [migrationRefs.length]);
+  const selectionGroups = useMemo(() => {
+    const groups = new Map<string, SelectedMigrationDocument[]>();
+    for (const doc of selectedDocuments) {
+      const key = doc.category || t.documentsUncategorized;
+      const bucket = groups.get(key);
+      if (bucket) bucket.push(doc);
+      else groups.set(key, [doc]);
+    }
+    return Array.from(groups.entries());
+  }, [selectedDocuments, t.documentsUncategorized]);
+  const removeSelected = (ref: string) => {
+    setMigrationRefs((previous) => previous.filter((item) => item !== ref));
+  };
   return (
     <>
       {(migrationError ||
@@ -367,19 +502,70 @@ export function MigrationBar({
           )}
         </div>
       )}
+      {selectionOpen && migrationRefs.length > 0 && (
+        <div
+          className="documents-migration-results"
+          role="region"
+          aria-label={t.documentsSelectionPanel}
+        >
+          {selectionGroups.map(([category, docs]) => (
+            <div key={category}>
+              <strong>{category}</strong>
+              <ul>
+                {docs.map((doc) => (
+                  <li key={doc.ref}>
+                    <span>{doc.name}</span>{" "}
+                    <Button
+                      type="link"
+                      size="small"
+                      aria-label={t.documentsRemoveSelected.replace(
+                        "{name}",
+                        doc.name,
+                      )}
+                      onClick={() => removeSelected(doc.ref)}
+                    >
+                      {t.documentsRemove}
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
       <div className="documents-migrate">
-        <span>
-          {t.documentsSelected.replace("{count}", String(migrationRefs.length))}
-        </span>
+        {migrationRefs.length > 0 ? (
+          <Button
+            type="link"
+            aria-expanded={selectionOpen}
+            onClick={() => setSelectionOpen((open) => !open)}
+          >
+            {t.documentsSelected.replace(
+              "{count}",
+              String(migrationRefs.length),
+            )}
+          </Button>
+        ) : (
+          <span>
+            {t.documentsSelected.replace(
+              "{count}",
+              String(migrationRefs.length),
+            )}
+          </span>
+        )}
         <Button
           type="primary"
-          disabled={migrationBusy || migrationRefs.length === 0}
-          onClick={() => setMigrationConfirm(true)}
+          disabled={!canMigrate || migrationBusy || migrationRefs.length === 0}
+          onClick={() => openMigrationConfirm(migrationRefs)}
         >
           {t.documentsMigrate}
         </Button>
         {migrationRefs.length > 0 && (
-          <Button disabled={migrationBusy} onClick={() => setMigrationRefs([])}>
+          <Button
+            autoInsertSpace={false}
+            disabled={migrationBusy}
+            onClick={() => setMigrationRefs([])}
+          >
             {t.documentsClearSelection}
           </Button>
         )}
@@ -422,12 +608,86 @@ export function MigrationBar({
           title={t.documentsMigrateTitle}
           open={migrationConfirm}
           onOk={() => void startMigration()}
-          onCancel={() => setMigrationConfirm(false)}
+          onCancel={closeMigrationConfirm}
           okText={t.documentsMigrateConfirm}
           cancelText={t.cancel}
+          okButtonProps={{ disabled: !canMigrate }}
         >
+          {migrationPreviewLoading && (
+            <p role="status">{t.documentsMigratePreviewLoading}</p>
+          )}
+          {migrationPreview && (
+            <div>
+              <p>
+                <strong>
+                  {t.documentsMigratePreviewTitle.replace(
+                    "{count}",
+                    String(
+                      migrationPreview.selected.length +
+                        migrationPreview.closure.length,
+                    ),
+                  )}
+                </strong>
+              </p>
+              <p>
+                {t.documentsMigratePreviewSelected.replace(
+                  "{count}",
+                  String(migrationPreview.selected.length),
+                )}
+              </p>
+              <details>
+                <summary>
+                  {t.documentsMigratePreviewClosure.replace(
+                    "{count}",
+                    String(migrationPreview.closure.length),
+                  )}
+                </summary>
+                <ul>
+                  {migrationPreview.closure.map((ref) => (
+                    <li key={ref}>{ref}</li>
+                  ))}
+                </ul>
+              </details>
+              {migrationPreview.estimated_obligations !== null && (
+                <p>
+                  {t.documentsMigratePreviewEstimate.replace(
+                    "{count}",
+                    String(migrationPreview.estimated_obligations),
+                  )}
+                </p>
+              )}
+              {migrationPreview.excluded_frozen.length > 0 && (
+                <Alert
+                  type="warning"
+                  title={t.documentsMigratePreviewExcluded.replace(
+                    "{count}",
+                    String(migrationPreview.excluded_frozen.length),
+                  )}
+                  description={
+                    <ul>
+                      {migrationPreview.excluded_frozen.map((ref) => (
+                        <li key={ref}>{ref}</li>
+                      ))}
+                    </ul>
+                  }
+                />
+              )}
+              {migrationPreview.truncated && (
+                <p>{t.documentsMigratePreviewTruncated}</p>
+              )}
+            </div>
+          )}
+          {migrationPreviewFailed && (
+            <Alert
+              type="warning"
+              title={t.documentsMigratePreviewUnavailable}
+            />
+          )}
           <p>{t.documentsMigrateDescription}</p>
         </Modal>
+        {blockedReason && (
+          <small className="zone-frozen-reason">{blockedReason}</small>
+        )}
         <small>{t.documentsMigrateHint}</small>
       </div>
     </>
