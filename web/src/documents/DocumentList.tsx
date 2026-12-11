@@ -9,11 +9,17 @@ import {
   type SetStateAction,
 } from "react";
 import { ListState } from "../app/ListState";
-import { documentMigrationState } from "../app/documentMigrationState";
+import {
+  DOCUMENT_MIGRATION_STATUSES,
+  documentMigrationState,
+  isDocumentMigratable,
+  type DocumentMigrationStatus,
+} from "../app/documentMigrationState";
 import type { Messages } from "../i18n";
-import type { Category, Document } from "../knowledge/types";
+import type { Category } from "../knowledge/types";
 import { parseRef } from "../refs";
 import { DocumentMigrationTag } from "./DocumentMigrationTag";
+import { documentMigrationLabel } from "./migrationLabels";
 
 type CategoryDocument = Category["documents"][number];
 type DocumentTreeFile = {
@@ -103,7 +109,7 @@ export function formatFileSize(bytes: number | null | undefined) {
   return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${unit}`;
 }
 
-function formatUpdatedAt(value: string) {
+function formatTimestamp(value: string) {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "";
   return date.toLocaleString();
@@ -125,36 +131,21 @@ export function visibleDocumentsFor(category: Category, search: string) {
   );
 }
 
-export type DocumentStatusFilter = "pending" | "migrated" | "retired";
+export type DocumentStatusFilter = DocumentMigrationStatus;
 export type DocumentSort = "path" | "updated";
-export type DocumentStates = Record<string, NonNullable<Document["state"]>>;
 
-export function documentStatusGroup(
-  document: CategoryDocument,
-): DocumentStatusFilter {
-  const state = documentMigrationState(document);
-  if (state === "retired") return "retired";
-  if (state === "pending") return "pending";
-  return "migrated";
-}
-
-export function resolvedDocument(
-  document: CategoryDocument,
-  documentStates: DocumentStates,
-): CategoryDocument & { state?: Document["state"] } {
-  const liveState = documentStates[document.ref];
-  return liveState ? { ...document, state: liveState } : document;
-}
+export const DOCUMENT_STATUS_FILTERS: DocumentStatusFilter[] = [
+  ...DOCUMENT_MIGRATION_STATUSES,
+];
 
 export function filteredDocumentsFor(
   category: Category,
   search: string,
   statuses: DocumentStatusFilter[],
-  documentStates: DocumentStates,
 ) {
-  return visibleDocumentsFor(category, search)
-    .map((row) => resolvedDocument(row, documentStates))
-    .filter((row) => statuses.includes(documentStatusGroup(row)));
+  return visibleDocumentsFor(category, search).filter((row) =>
+    statuses.includes(documentMigrationState(row)),
+  );
 }
 
 function compareDocuments(
@@ -184,7 +175,6 @@ interface DocumentListProps {
   migrationDisabled: boolean;
   migrationRefs: string[];
   setMigrationRefs: Dispatch<SetStateAction<string[]>>;
-  documentStates: DocumentStates;
   onOpenDocument: (path: string, rev?: string) => void;
 }
 
@@ -219,9 +209,7 @@ function DocumentRow({
         type="checkbox"
         aria-label={t.documentSelect.replace("{path}", row.path)}
         checked={checked}
-        disabled={
-          migrationDisabled || documentMigrationState(row) !== "pending"
-        }
+        disabled={migrationDisabled || !isDocumentMigratable(row)}
         onChange={(event) =>
           onCheck(
             event.target.checked,
@@ -245,7 +233,7 @@ function DocumentRow({
           <span className="documents-row-meta">
             {row.updated_at && (
               <time dateTime={row.updated_at} title={row.updated_at}>
-                {formatUpdatedAt(row.updated_at)}
+                {formatTimestamp(row.updated_at)}
               </time>
             )}
             {row.size_bytes !== null && row.size_bytes !== undefined && (
@@ -258,6 +246,17 @@ function DocumentRow({
                   String(row.section_count),
                 )}
               </span>
+            )}
+            {row.last_migrated_at && (
+              <time
+                dateTime={row.last_migrated_at}
+                title={row.last_migrated_at}
+              >
+                {t.documentMigrationLastAt.replace(
+                  "{time}",
+                  formatTimestamp(row.last_migrated_at),
+                )}
+              </time>
             )}
           </span>
         </span>
@@ -280,18 +279,14 @@ export function DocumentList({
   migrationDisabled,
   migrationRefs,
   setMigrationRefs,
-  documentStates,
   onOpenDocument,
 }: DocumentListProps) {
   const [sort, setSort] = useState<DocumentSort>("path");
   const anchorRef = useRef<string | null>(null);
   const nodes = useMemo(
     () =>
-      buildDocumentTree(
-        filteredDocumentsFor(category, search, statuses, documentStates),
-        sort,
-      ),
-    [category, documentStates, search, statuses, sort],
+      buildDocumentTree(filteredDocumentsFor(category, search, statuses), sort),
+    [category, search, statuses, sort],
   );
   const visibleDocuments = useMemo(() => flattenDocumentTree(nodes), [nodes]);
   const selectedRefs = new Set(migrationRefs);
@@ -312,7 +307,7 @@ export function DocumentList({
             : [targetIndex, anchorIndex];
         const range = visibleDocuments
           .slice(start, end + 1)
-          .filter((row) => documentMigrationState(row) === "pending")
+          .filter((row) => isDocumentMigratable(row))
           .map((row) => row.ref);
         setMigrationRefs((previous) => {
           const next = new Set(previous);
@@ -367,11 +362,11 @@ export function DocumentList({
       ),
     );
 
-  const statusOptions: { value: DocumentStatusFilter; label: string }[] = [
-    { value: "pending", label: t.documentsFilterPending },
-    { value: "migrated", label: t.documentsFilterMigrated },
-    { value: "retired", label: t.documentsFilterRetired },
-  ];
+  const statusOptions: { value: DocumentStatusFilter; label: string }[] =
+    DOCUMENT_STATUS_FILTERS.map((value) => ({
+      value,
+      label: documentMigrationLabel(value, t),
+    }));
   const sortOptions: { value: DocumentSort; label: string }[] = [
     { value: "path", label: t.documentsSortPath },
     { value: "updated", label: t.documentsSortUpdated },

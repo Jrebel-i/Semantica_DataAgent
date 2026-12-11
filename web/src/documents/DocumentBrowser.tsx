@@ -15,6 +15,7 @@ import {
 } from "./CategoryTree";
 import {
   categoryMatchesSearch,
+  DOCUMENT_STATUS_FILTERS,
   DocumentList,
   type DocumentStatusFilter,
   visibleDocumentsFor,
@@ -77,9 +78,7 @@ export function DocumentBrowser({
   const [search, setSearch] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [statuses, setStatuses] = useState<DocumentStatusFilter[]>([
-    "pending",
-    "migrated",
-    "retired",
+    ...DOCUMENT_STATUS_FILTERS,
   ]);
   const [selectedCategoryRef, setSelectedCategoryRef] = useState<string>();
   const {
@@ -112,7 +111,7 @@ export function DocumentBrowser({
   useEffect(() => {
     setSearch("");
     setSearchQuery("");
-    setStatuses(["pending", "migrated", "retired"]);
+    setStatuses([...DOCUMENT_STATUS_FILTERS]);
     setSelectedCategoryRef(undefined);
     setUploadMode(null);
   }, [project, token, generation]);
@@ -152,7 +151,7 @@ export function DocumentBrowser({
     ? freezesForCategory(freezes ?? [], selectedCategory)
     : undefined;
   const migrationDisabled = documentProject || migration.migrationBusy;
-  const { document, documentStates, openDocument } = reader;
+  const { document, openDocument } = reader;
 
   function selectCategory(category: Category) {
     setSelectedCategoryRef(category.ref);
@@ -254,7 +253,6 @@ export function DocumentBrowser({
               }}
               activeSearch={activeSearch}
               statuses={statuses}
-              documentStates={documentStates}
               selectedRef={selectedCategory?.ref}
               selectCategory={selectCategory}
               migrationDisabled={migrationDisabled}
@@ -295,7 +293,6 @@ export function DocumentBrowser({
                   migrationDisabled={migrationDisabled}
                   migrationRefs={migrationRefs}
                   setMigrationRefs={setMigrationRefs}
-                  documentStates={documentStates}
                   onOpenDocument={(path, rev) => {
                     setSelectedCategoryRef(selectedCategory.ref);
                     void openDocument(path, rev);

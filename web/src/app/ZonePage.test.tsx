@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { getMessages } from "../i18n";
@@ -1015,14 +1016,18 @@ test.each([false, true])(
 
 test("文档树按列表状态多选，搜索可清除，三个区不显示常驻检查器", async () => {
   const rows = [
-    { ref: "document:policy/a.md", path: "a.md" },
+    { ref: "document:policy/a.md", path: "a.md", migration_status: "pending" },
     {
       ref: "document:policy/b.md",
-      migration_state: "scanned",
+      migration_status: "scanned",
       path: "b.md",
       coexistence: { entries: [], divergent: false },
     },
-    { ref: "document:policy/old.md", path: "old.md" },
+    {
+      ref: "document:policy/old.md",
+      path: "old.md",
+      migration_status: "retired",
+    },
   ];
   const fetcher = vi.fn(async (input: RequestInfo | URL) => {
     const url = new URL(String(input), "http://localhost");
@@ -1077,12 +1082,16 @@ test("文档树按列表状态多选，搜索可清除，三个区不显示常�
   ).toBe(true);
   fireEvent.click(screen.getByRole("checkbox", { name: "全选 Policy" }));
   expect(restored.checked).toBe(true);
-  expect(screen.getByText("已选 2 篇")).toBeTruthy();
+  expect(screen.getByText("已选 1 篇")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "old.md" }));
   expect(await screen.findByText("正文")).toBeTruthy();
-  expect(screen.getAllByText(messages.documentMigrationRetired)).toHaveLength(
-    2,
-  );
+  const oldRow = screen
+    .getByRole<HTMLInputElement>("checkbox", { name: "选择 old.md" })
+    .closest(".documents-row") as HTMLElement;
+  expect(oldRow).toBeTruthy();
+  expect(
+    within(oldRow).getByText(messages.documentMigrationRetired),
+  ).toBeTruthy();
   expect(
     screen.getByRole<HTMLInputElement>("checkbox", { name: "选择 old.md" })
       .disabled,
