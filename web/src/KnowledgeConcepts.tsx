@@ -4,10 +4,104 @@ import { copyText } from "./chat/sse";
 import type { components } from "./api";
 import type { Messages } from "./i18n";
 import type { TableSummary } from "./tableDetail";
-import { hrefFor } from "./refs";
+import { hrefFor, parseRef } from "./refs";
 
 type ConceptList = components["schemas"]["ConceptList"];
 type ConceptDetail = components["schemas"]["ConceptDetail"];
+type ConceptEvidence = NonNullable<ConceptDetail["evidence"]>[number];
+
+const NO_EVIDENCE: ConceptEvidence[] = [];
+
+function evidenceKey(row: ConceptEvidence) {
+  return [
+    row.doc_ref,
+    row.section_ref ?? "",
+    row.line_start ?? "",
+    row.line_end ?? "",
+  ].join("|");
+}
+
+function evidenceAnchor(row: ConceptEvidence) {
+  return row.section_path?.length
+    ? row.section_path[row.section_path.length - 1]
+    : undefined;
+}
+
+function evidenceDocumentLabel(
+  row: ConceptEvidence,
+  names: Map<string, string>,
+) {
+  const named = names.get(row.doc_ref);
+  if (named) return named;
+  const parsed = parseRef(row.doc_ref);
+  return parsed?.id ?? row.doc_ref;
+}
+
+function useEvidenceExcerpts(
+  evidence: ConceptEvidence[],
+  token: string,
+  project: string,
+) {
+  const [excerpts, setExcerpts] = useState<Record<string, string>>({});
+  useEffect(() => {
+    const controller = new AbortController();
+    const rows = new Map<string, ConceptEvidence>();
+    for (const row of evidence) {
+      if (!row.section_ref && (!row.line_start || !row.line_end)) continue;
+      const key = evidenceKey(row);
+      if (!rows.has(key)) rows.set(key, row);
+    }
+    if (rows.size === 0) {
+      setExcerpts({});
+      return () => controller.abort();
+    }
+    let active = true;
+    void Promise.all(
+      [...rows.entries()].map(async ([key, row]) => {
+        try {
+          const params = new URLSearchParams({
+            doc_id: row.doc_ref,
+            project,
+          });
+          if (row.section_ref) params.set("section_ref", row.section_ref);
+          const headers: Record<string, string> = {
+            Authorization: `Bearer ${token}`,
+          };
+          if (row.evidence_token)
+            headers["X-Dataagent-Evidence"] = row.evidence_token;
+          const response = await fetch(`/api/v1/document?${params}`, {
+            headers,
+            signal: controller.signal,
+          });
+          if (!response.ok) return [key, ""] as const;
+          const document = (await response.json()) as {
+            content?: string;
+            start_line?: number;
+          };
+          let text = document.content ?? "";
+          if (!row.section_ref && row.line_start && row.line_end) {
+            const lines = text.split("\n");
+            const offset = (document.start_line ?? 1) - 1;
+            const start = Math.max(0, row.line_start - offset - 1);
+            const end = Math.max(start + 1, row.line_end - offset);
+            text = lines.slice(start, end).join("\n");
+          }
+          return [key, text.replace(/\s+/g, " ").trim().slice(0, 240)] as const;
+        } catch {
+          return [key, ""] as const;
+        }
+      }),
+    ).then((pairs) => {
+      if (active && !controller.signal.aborted)
+        setExcerpts(Object.fromEntries(pairs));
+    });
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [evidence, project, token]);
+  return excerpts;
+}
 
 function grainText(
   grain: NonNullable<components["schemas"]["ConceptMetric"]["grain"]>,
@@ -259,7 +353,7 @@ export function KnowledgeConceptDetail({
   project: string;
   tables: TableSummary[];
   onSelectTable: (table: TableSummary, field?: string) => void;
-  onOpenDocument: (ref: string) => void;
+  onOpenDocument: (ref: string, anchor?: string) => void;
   onOpenMetric?: (ref: string) => void;
   onProposeCorrection: (ref: string, name: string) => void;
   messages: Messages;
@@ -287,6 +381,9 @@ export function KnowledgeConceptDetail({
     return () => controller.abort();
   }, [conceptRef, project, token]);
 
+  const evidence = detail?.evidence ?? NO_EVIDENCE;
+  const excerpts = useEvidenceExcerpts(evidence, token, project);
+
   if (detail === undefined)
     return (
       <div className="empty-state" role="status">
@@ -298,6 +395,9 @@ export function KnowledgeConceptDetail({
 
   const synonyms = detail.synonyms ?? [];
   const documents = detail.documents ?? [];
+  const documentNames = new Map(
+    documents.map((document) => [document.ref, document.name]),
+  );
 
   const tabs = showSpecTabs && (
     <div
@@ -467,26 +567,91 @@ export function KnowledgeConceptDetail({
             </ul>
           )}
         </section>
-        {documents.length > 0 && (
+        {evidence.length > 0 ? (
           <section className="detail-section">
-            <h2 className="detail-section-title">
-              {t.conceptRelatedDocuments}
-            </h2>
+            <h2 className="detail-section-title">{t.conceptEvidence}</h2>
             <ul className="concept-items">
-              {documents.map((document) => (
-                <li key={document.ref}>
-                  <button
-                    className="concept-mapping-link"
-                    type="button"
-                    title={document.ref}
-                    onClick={() => onOpenDocument(document.ref)}
-                  >
-                    {document.name}
-                  </button>
-                </li>
-              ))}
+              {evidence.map((row) => {
+                const key = evidenceKey(row);
+                const anchor = evidenceAnchor(row);
+                const missing = row.status === "missing";
+                const excerpt = excerpts[key];
+                return (
+                  <li key={key}>
+                    <button
+                      className="concept-mapping-link"
+                      type="button"
+                      title={row.doc_ref}
+                      disabled={missing}
+                      onClick={() => onOpenDocument(row.doc_ref, anchor)}
+                    >
+                      {evidenceDocumentLabel(row, documentNames)}
+                    </button>
+                    <div className="muted">
+                      {row.section_path?.length && (
+                        <span>{row.section_path.join(" / ")} </span>
+                      )}
+                      {row.line_start && row.line_end && (
+                        <span>
+                          {t.conceptEvidenceLines
+                            .replace("{start}", String(row.line_start))
+                            .replace("{end}", String(row.line_end))}{" "}
+                        </span>
+                      )}
+                      <Tag
+                        color={
+                          row.status === "fresh"
+                            ? "green"
+                            : row.status === "drifted"
+                              ? "gold"
+                              : "red"
+                        }
+                      >
+                        {row.status === "fresh"
+                          ? t.conceptEvidenceFresh
+                          : row.status === "drifted"
+                            ? t.conceptEvidenceDrifted
+                            : t.conceptEvidenceMissing}
+                      </Tag>
+                    </div>
+                    {excerpt ? (
+                      <blockquote className="markdown-quote">
+                        {excerpt}
+                      </blockquote>
+                    ) : (
+                      !missing && (
+                        <p className="muted">
+                          {t.conceptEvidenceExcerptUnavailable}
+                        </p>
+                      )
+                    )}
+                  </li>
+                );
+              })}
             </ul>
           </section>
+        ) : (
+          documents.length > 0 && (
+            <section className="detail-section">
+              <h2 className="detail-section-title">
+                {t.conceptRelatedDocuments}
+              </h2>
+              <ul className="concept-items">
+                {documents.map((document) => (
+                  <li key={document.ref}>
+                    <button
+                      className="concept-mapping-link"
+                      type="button"
+                      title={document.ref}
+                      onClick={() => onOpenDocument(document.ref)}
+                    >
+                      {document.name}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
+          )
         )}
       </article>
     </>
