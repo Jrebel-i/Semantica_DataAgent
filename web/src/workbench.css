@@ -245,6 +245,10 @@ button {
 .page-fill {
   flex: 1 1 auto;
   min-height: 0;
+  /* 三分区子页（.zone-page）依赖 flex 约束高度、由 .zone-main 内滚；
+     缺 display:flex 时子项被内容撑爆、超出部分被 .page-content--fill 裁掉不滚 */
+  display: flex;
+  flex-direction: column;
 }
 .page-content > .sub-nav,
 .page-content > .ant-alert {
