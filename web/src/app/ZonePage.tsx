@@ -6,7 +6,6 @@ import { EffectivePage } from "./EffectivePage";
 import { ModelObjectDetail } from "./ModelObjectDetail";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input } from "antd";
-import { BookOutlined } from "@ant-design/icons";
 import { OntologySchemaPanel } from "./OntologySchemaPanel";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
 import {
@@ -123,7 +122,6 @@ function DataZonePage({
   const [expandAll, setExpandAll] = useState(0);
   const [pullsOpen, setPullsOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
-  const [schemaOpen, setSchemaOpen] = useState(false);
   const [selection, setSelection] = useState<ZoneSelection | null>(null);
   const metricRef = selection?.kind === "metric" ? selection.ref : undefined;
   const [metricConcept, setMetricConcept] = useState<string>();
@@ -422,6 +420,21 @@ function DataZonePage({
     );
   }
 
+  if (zone === "model" && section === "schema") {
+    return (
+      <div className="zone-page">
+        <ZoneHeader title={t.ontologySchemaTitle} hint={t.zoneModelHint}>
+          {projectSelector}
+        </ZoneHeader>
+        <div className="zone-workspace">
+          <div className="zone-main">
+            <OntologySchemaPanel project={project} token={token} messages={t} />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   const modelTitle =
     section === "tables" || section === "graph"
       ? "概念映射图"
@@ -540,14 +553,6 @@ function DataZonePage({
                     />{" "}
                     {t.ontologyGraphShowDocuments}
                   </label>
-                  <Button
-                    className="ontology-schema-button"
-                    aria-label={t.ontologySchemaTitle}
-                    icon={<BookOutlined />}
-                    onClick={() => setSchemaOpen(true)}
-                  >
-                    {t.ontologySchemaTitle}
-                  </Button>
                   {graphCounts && (
                     <span className="zone-graph-count">
                       {graphCounts.truncated ? "当前显示" : "共"}{" "}
@@ -555,13 +560,6 @@ function DataZonePage({
                     </span>
                   )}
                 </div>
-                <OntologySchemaPanel
-                  open={schemaOpen}
-                  project={project}
-                  token={token}
-                  messages={t}
-                  onClose={() => setSchemaOpen(false)}
-                />
                 <DetailDrawer
                   open={drawerOpen}
                   project={project}
@@ -1214,7 +1212,6 @@ function DataZonePage({
               </DetailDrawer>
             </>
           )}
-
         </div>
       </div>
       <CorrectionDraftDrawer
