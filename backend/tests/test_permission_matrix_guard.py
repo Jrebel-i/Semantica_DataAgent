@@ -289,6 +289,7 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
     ("GET", "/api/v1/ontology-graph"): "project:knowledge.read",
     ("GET", "/api/v1/concepts"): "project:knowledge.read",
     ("GET", "/api/v1/metrics"): "project:knowledge.read",
+    ("GET", "/api/v1/metrics/{ref}"): "project:knowledge.read",
     ("GET", "/api/v1/overrides"): "project:knowledge.read",
     ("GET", "/api/v1/concepts/{ref}"): "project:knowledge.read",
     ("GET", "/api/v1/categories"): "project:knowledge.read",
