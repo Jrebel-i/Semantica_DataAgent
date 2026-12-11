@@ -40,12 +40,15 @@ def test_current_observations_update_dispositions_without_dropping_manifest_entr
     assert report["metrics"].counts.expressed == 2
 
 
-def test_narrative_ratio_above_twenty_percent_blocks_admission():
+def test_narrative_ratio_above_twenty_percent_is_observed_not_blocking():
     summary = coverage.summarize({}, {}, _manifest(5, kept=2))["metrics"]
 
+    # Spec #958 D5 removes the 20% hard cap: the narrative share stays visible
+    # as an observation metric but never blocks admission on its own.
     assert summary.narrative_ratio == 0.4
-    assert summary.narrative_limit_exceeded
-    assert summary.admission_blockers == [coverage.NARRATIVE_LIMIT_BLOCKER]
+    assert not summary.narrative_limit_exceeded
+    assert not any("叙述" in blocker for blocker in summary.admission_blockers)
+    assert summary.admission_blockers == []
 
 
 def test_empty_denominator_never_produces_a_passing_conclusion():

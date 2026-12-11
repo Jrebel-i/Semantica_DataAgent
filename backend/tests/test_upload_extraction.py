@@ -1,5 +1,7 @@
 """Persisted extraction from published Markdown uploads."""
 
+import contextlib
+
 import pytest
 from fastapi.testclient import TestClient
 from test_auto_build import configure, configure_upload_window, headers, payload, upload
@@ -1109,3 +1111,455 @@ def test_replacement_preserves_existing_handwritten_file_when_copy_is_skipped(
             _jobs(client)["knowledge/auto/manual.md"]["source_commit"]
             == first.json()["commit"]
         )
+import pytest
+def _git_source(path):
+    import subprocess
+
+    path.mkdir(parents=True, exist_ok=True)
+    (path / "README.md").write_text("# Source\n", encoding="utf-8")
+    for args in (
+        ["git", "init", "-q"],
+        ["git", "add", "README.md"],
+        [
+            "git",
+            "-c",
+            "user.name=Init",
+            "-c",
+            "user.email=init@example.com",
+            "commit",
+            "-qm",
+            "initial commit",
+        ],
+    ):
+        subprocess.run(args, cwd=path, check=True)
+
+
+@contextlib.contextmanager
+def _start_upload(
+    tmp_path, monkeypatch, text="\n\nRevenue is the total paid amount.\n"
+):
+    from semantica_dataagent import source_directory, upload_extraction
+    from test_auto_build import configure_upload_window, upload
+
+    monkeypatch.setattr(source_directory, "PROJECT_ROOT", tmp_path / "application")
+    _git_source(tmp_path / "sources")
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        response = upload(client, auth, "default", "definitions.md", text)
+        assert response.status_code == 200, response.text
+        _publish(tmp_path / "sources", 1, build_type="full")
+        assert upload_extraction.post_build_hook() == 1
+        (path,) = _jobs(client)
+        yield client, auth, path
+
+
+def _mock_conversion(
+    monkeypatch,
+    doc_path,
+    respond,
+    *,
+    chunks=None,
+    definitions=None,
+    known_concepts=(),
+    tables=(),
+):
+    """Drive one upload page through the real extractor with deterministic reads."""
+    from semantica_dataagent import (
+        corrections,
+        discovery_doc_source,
+        knowledge,
+        knowledge_synthesizer,
+    )
+    from semantica_dataagent.semantic_overrides import GateReport
+
+    chunks = list(
+        chunks
+        or [
+            {
+                "document_ref": "document:auto/definitions.md",
+                "chunk_ref": "chunk:000",
+                "section": "Revenue",
+                "section_ref": "section:revenue",
+                "content": "Revenue is the total paid amount.",
+                "document_safe": True,
+            }
+        ]
+    )
+    definitions = dict(definitions or {})
+    known = [dict(item) for item in known_concepts]
+    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: list(tables))
+    monkeypatch.setattr(knowledge, "read_graph", lambda *args: object())
+    recovery_queries = (
+        "MATCH (m:SDAReconciliationBackfill",
+        "MATCH (c:SDAConcept",
+        "MATCH (n:SDAEntity",
+        "MATCH (owner:SDAEntity",
+        "MATCH (e:SDAEvidence",
+        "MATCH (d:SDADocument {generation:$generation, ref:$doc_ref})",
+    )
+
+    def execute(graph, query, parameters):
+        if "source_file:$doc_path" in query:
+            assert parameters["doc_path"] == doc_path
+            if parameters.get("cursor") not in (None, "chunk:000"):
+                return []
+            return [dict(chunk) for chunk in chunks]
+        if "RETURN c.ref AS ref, c.name AS name" in query:
+            return known
+        if "AS definition" in query:
+            definition = definitions.get(parameters.get("target"))
+            return [{"definition": dict(definition)}] if definition else []
+        if any(marker in query for marker in recovery_queries):
+            return []
+        if "MATCH (c:SDAConcept {generation:$generation})" in query:
+            return []
+        raise AssertionError(f"unexpected knowledge query: {query!r}")
+
+    monkeypatch.setattr(knowledge, "execute", execute)
+    monkeypatch.setattr(
+        knowledge_synthesizer, "resolve_llm_provider", lambda *args, **kwargs: {}
+    )
+    calls = []
+
+    def invoke(provider, prompt, payload, **kwargs):
+        calls.append({"prompt": prompt, "payload": payload})
+        return respond(prompt, payload, len(calls) - 1)
+
+    monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", invoke)
+    monkeypatch.setattr(
+        discovery_doc_source, "run_l1_gate", lambda **kwargs: GateReport(passed=True)
+    )
+    monkeypatch.setattr(
+        corrections, "run_l1_gate", lambda **kwargs: GateReport(passed=True)
+    )
+    monkeypatch.setattr(corrections, "_ontology_mapping_schema", lambda *args: {})
+    return calls
+
+
+def _create_proposal(item):
+    return {"proposals": [{"chunk_index": 0, "reason": "From document", **item}]}
+
+
+def _created_concept(
+    quote, *, description=None, doc_ref="document:auto/definitions.md"
+):
+    entry = {"name": "收入"}
+    if description is not None:
+        entry["description"] = description
+    return {
+        "action": "create",
+        "chunk_index": 0,
+        "doc_ref": doc_ref,
+        "section_ref": "section:revenue",
+        "statement": quote,
+        "source_quote": quote,
+        "structured_patch": {"version": 1, "concepts": {"revenue": entry}},
+    }
+
+
+def test_upload_candidate_passing_all_gates_auto_applies(tmp_path, monkeypatch):
+    import json
+
+    from semantica_dataagent import gates
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    quote = "Revenue is the total paid amount."
+    with _start_upload(tmp_path, monkeypatch) as (client, _, path):
+        _mock_conversion(
+            monkeypatch,
+            path,
+            lambda prompt, payload, index: _create_proposal(_created_concept(quote)),
+        )
+        from semantica_dataagent import upload_extraction
+
+        assert upload_extraction.work_once()
+        job = _jobs(client)[path]
+        assert job["status"] == "succeeded", job
+        with sessions()() as db:
+            proposals = db.query(CorrectionProposal).all()
+            assert [row.target for row in proposals] == ["concept:revenue"]
+            row = proposals[0]
+            assert (row.status, row.approval_tier) == ("auto_applied", "auto")
+            report = json.loads(row.gate_report)
+            hard = report["hard_gates"]
+            assert set(gates.HARD_GATES) <= set(hard)
+            assert all(hard[name]["passed"] for name in gates.HARD_GATES)
+            assert report["auto_apply_decision"]["reason"] == "validated_addition"
+            assert not report.get("build_deferred")
+
+
+@pytest.mark.parametrize(
+    ("content", "item", "fixed"),
+    [
+        (
+            "Revenue is the total paid amount.",
+            _created_concept("Revenue is total income."),
+            _created_concept("Revenue is the total paid amount."),
+        ),
+        (
+            "退款窗口为 30 天，超过七天无理由政策要求的上限。",
+            _created_concept(
+                "退款窗口为 30 天，超过七天无理由政策要求的上限。",
+                description="退款窗口为 31 天，超过七天无理由政策要求的上限。",
+            ),
+            _created_concept(
+                "退款窗口为 30 天，超过七天无理由政策要求的上限。",
+                description="退款窗口为 30 天，超过七天无理由政策要求的上限。",
+            ),
+        ),
+    ],
+    ids=["anchor-rewrite", "numeric-mismatch"],
+)
+def test_upload_gate_failure_is_repaired_before_auto_apply(
+    tmp_path, monkeypatch, content, item, fixed
+):
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    chunk = {
+        "document_ref": "document:auto/definitions.md",
+        "chunk_ref": "chunk:000",
+        "section": "Revenue",
+        "section_ref": "section:revenue",
+        "content": content,
+        "document_safe": True,
+    }
+
+    def respond(prompt, payload, index):
+        if "repair" in payload:
+            # The repair prompt ships the failed item and the source chunk.
+            assert payload["repair"]["proposal"]["structured_patch"]
+            assert payload["chunks"] == [content]
+            return {"done": True, "proposal": fixed}
+        return _create_proposal(item)
+
+    with _start_upload(tmp_path, monkeypatch) as (_, _, path):
+        calls = _mock_conversion(monkeypatch, path, respond, chunks=[chunk], tables=())
+        from semantica_dataagent import upload_extraction
+
+        assert upload_extraction.work_once()
+        assert len(calls) == 2, calls
+        with sessions()() as db:
+            (row,) = db.query(CorrectionProposal).all()
+            assert row.status == "auto_applied"
+            assert row.target == "concept:revenue"
+
+
+def test_upload_gate_failure_after_two_repairs_is_rejected_and_counted(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent import discovery_doc_source, upload_extraction
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    bad = _created_concept("Revenue is total income.")
+
+    def respond(prompt, payload, index):
+        if "repair" in payload:
+            return {"done": True, "proposal": bad}
+        return _create_proposal(bad)
+
+    with _start_upload(tmp_path, monkeypatch) as (client, _, path):
+        calls = _mock_conversion(monkeypatch, path, respond)
+        real = discovery_doc_source.run_document_source
+        captured = {}
+
+        def capture(*args, **kwargs):
+            result = real(*args, **kwargs)
+            captured["result"] = result
+            return result
+
+        monkeypatch.setattr(discovery_doc_source, "run_document_source", capture)
+        assert upload_extraction.work_once()
+        assert len(calls) == 3, calls
+        result = captured["result"]
+        assert result.counts["doc_gate_rejections"]["count"] == 1
+        assert "未通过确定性门禁已拒收：concept:revenue" in result.message
+        assert [draft.decision for draft in result.drafts] == ["rejected"]
+        assert result.drafts[0].reason.startswith("anchor_not_found")
+        job = _jobs(client)[path]
+        assert job["status"] == "failed", job
+        assert "deferred_item" in job["message"]
+        with sessions()() as db:
+            assert db.query(CorrectionProposal).count() == 0
+
+
+def test_upload_metric_reference_failure_is_repaired_to_pending(tmp_path, monkeypatch):
+    import json
+
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    quote = "付费订单数按订单编号去重统计。"
+    chunk = {
+        "document_ref": "document:auto/definitions.md",
+        "chunk_ref": "chunk:000",
+        "section": "Revenue",
+        "section_ref": "section:revenue",
+        "content": quote,
+        "document_safe": True,
+    }
+    entry = {
+        "name": "付费订单数",
+        "expression": "COUNT(*)",
+        "table": "shop.dwd_orders",
+        "dialect": "doris",
+    }
+
+    def item(concept_ref):
+        patch = {**entry}
+        if concept_ref is not None:
+            patch["concept_ref"] = concept_ref
+        return {
+            "action": "create",
+            "chunk_index": 0,
+            "doc_ref": "document:auto/definitions.md",
+            "section_ref": "section:revenue",
+            "statement": quote,
+            "source_quote": quote,
+            "structured_patch": {"version": 1, "metrics": {"paid_orders": patch}},
+        }
+
+    def respond(prompt, payload, index):
+        if "repair" in payload:
+            return {"done": True, "proposal": item("orders")}
+        return _create_proposal(item(None))
+
+    with _start_upload(tmp_path, monkeypatch) as (_, _, path):
+        calls = _mock_conversion(
+            monkeypatch,
+            path,
+            respond,
+            chunks=[chunk],
+            known_concepts=[{"ref": "concept:orders", "name": "订单"}],
+            tables=[{"ref": "table:shop.dwd_orders", "fields": [{"name": "order_id"}]}],
+        )
+        from semantica_dataagent import upload_extraction
+
+        assert upload_extraction.work_once()
+        assert len(calls) == 2, calls
+        with sessions()() as db:
+            (row,) = db.query(CorrectionProposal).all()
+            assert row.target == "metric:paid_orders"
+            assert (row.status, row.approval_tier) == ("pending", "manual")
+            report = json.loads(row.gate_report)
+            assert report["hard_gates"]["reference"]["passed"] is True
+
+
+def test_upload_metric_without_physical_schema_is_rejected_and_listed(
+    tmp_path, monkeypatch
+):
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    quote = "Revenue is the total paid amount."
+    metric = {
+        "action": "create",
+        "doc_ref": "document:auto/definitions.md",
+        "section_ref": "section:revenue",
+        "statement": quote,
+        "source_quote": quote,
+        "structured_patch": {
+            "version": 1,
+            "metrics": {
+                "paid_orders": {
+                    "name": "付费订单数",
+                    "expression": "COUNT(*)",
+                    "table": "shop.dwd_orders",
+                    "dialect": "doris",
+                    "concept_ref": "orders",
+                }
+            },
+        },
+    }
+
+    with _start_upload(tmp_path, monkeypatch) as (client, _, path):
+        _mock_conversion(
+            monkeypatch,
+            path,
+            lambda prompt, payload, index: _create_proposal(metric),
+            known_concepts=[{"ref": "concept:orders", "name": "订单"}],
+            tables=(),
+        )
+        from semantica_dataagent import upload_extraction
+
+        assert upload_extraction.work_once()
+        job = _jobs(client)[path]
+        assert job["status"] == "succeeded", job
+        assert "指标缺物理结构被拒：metric:paid_orders" in job["message"]
+        with sessions()() as db:
+            assert db.query(CorrectionProposal).count() == 0
+
+
+def test_upload_metric_expression_update_is_delayed_for_review(tmp_path, monkeypatch):
+    import json
+
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    chunk = {
+        "document_ref": "document:auto/definitions.md",
+        "chunk_ref": "chunk:000",
+        "section": "Revenue",
+        "section_ref": "section:revenue",
+        "content": "付费订单数按订单编号去重统计。",
+        "document_safe": True,
+    }
+    definition = {
+        "name": "付费订单数",
+        "expression": "COUNT(*)",
+        "table": "shop.dwd_orders",
+        "dialect": "doris",
+        "concept_ref": "orders",
+    }
+    update = {
+        "action": "update",
+        "doc_ref": "document:auto/definitions.md",
+        "section_ref": "section:revenue",
+        "statement": "付费订单数按订单编号去重统计。",
+        "source_quote": "付费订单数按订单编号去重统计。",
+        "difference": {
+            "expression": {
+                "document": "付费订单数按订单编号去重统计。",
+                "current": "COUNT(*)",
+                "suggested": "COUNT(DISTINCT order_id)",
+            }
+        },
+        "structured_patch": {
+            "version": 1,
+            "metrics": {
+                "paid_orders": {
+                    **definition,
+                    "expression": "COUNT(DISTINCT order_id)",
+                }
+            },
+        },
+    }
+
+    with _start_upload(tmp_path, monkeypatch) as (client, _, path):
+        _mock_conversion(
+            monkeypatch,
+            path,
+            lambda prompt, payload, index: _create_proposal(update),
+            chunks=[chunk],
+            definitions={"metric:paid_orders": definition},
+            known_concepts=[{"ref": "concept:orders", "name": "订单"}],
+            tables=[{"ref": "table:shop.dwd_orders", "fields": [{"name": "order_id"}]}],
+        )
+        from semantica_dataagent import upload_extraction
+
+        assert upload_extraction.work_once()
+        job = _jobs(client)[path]
+        assert job["status"] == "succeeded", job
+        with sessions()() as db:
+            (row,) = db.query(CorrectionProposal).all()
+            assert row.target == "metric:paid_orders"
+            assert (row.status, row.approval_tier) == ("pending", "manual")
+            report = json.loads(row.gate_report)
+            assert report["change_gate"]["delayed"] is True
+            assert any(
+                detail["reason"] == "downstream_dependency"
+                for detail in report["change_gate"]["details"]
+            )
+            assert not report.get("build_deferred")
+        from test_auto_build import build_rows
+
+        assert [row[2] for row in build_rows()] == ["full"]
+
+

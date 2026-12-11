@@ -71,8 +71,9 @@ def _decision(
         reasons.append(read_error)
     elif ratio is None:
         reasons.append("empty_denominator")
-    elif ratio < threshold:
-        reasons.append("coverage_below_threshold")
+    # Coverage ratio and narrative share are observation metrics only (spec
+    # #958 D5); they no longer gate admission.  Only deterministic document
+    # health conditions below deny, keeping their historical semantics.
     if health.missing_evidence:
         reasons.append("missing_evidence")
     if health.stale_overrides:
@@ -81,8 +82,6 @@ def _decision(
         reasons.append("drifted_sections")
     if health.unscanned_documents:
         reasons.append("unscanned_or_incomplete")
-    if summary.narrative_limit_exceeded:
-        reasons.append("narrative_ratio_above_limit")
     if category == UNATTRIBUTED:
         reasons.append("unattributed")
     else:

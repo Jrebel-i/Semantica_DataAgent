@@ -33,6 +33,7 @@ WriteScope = Annotated[
 ]
 
 HISTORY_DAYS = 30
+AUTO_REVIEW_WINDOW = timedelta(days=7)
 TIGHTENED = "auto_apply_quota_tightened"
 RESTORED = "auto_apply_quota_restored"
 NOTIFICATION = "auto_apply_daily_notification"

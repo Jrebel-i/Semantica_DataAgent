@@ -28,9 +28,7 @@ from .discovery_plans import identity
 from .proposal_suppression import trigger_evidence
 
 Disposition = Literal["expressed", "no_slot", "kept_in_doc", "conflict", "deferred"]
-NARRATIVE_RATIO_LIMIT = 0.2
 EMPTY_DENOMINATOR_BLOCKER = "必需分母为空，不得产生通过结论"
-NARRATIVE_LIMIT_BLOCKER = "保留为叙述条目占比超过 20%，不得产生通过结论"
 STATEMENT_MANIFEST_KEY = "coverage_statement_manifest"
 STATEMENT_MANIFEST_SCHEMA = 2
 
@@ -131,14 +129,11 @@ def summarize(documents, scans, manifest=None) -> dict[str, CategoryCoverage]:
             summary.reconciled_statement_ratio = (
                 summary.counts.expressed / summary.denominator
             )
+            # Narrative (kept-in-doc) share is an observation metric only;
+            # spec #958 D5 removes the former 20% hard upper limit.
             summary.narrative_ratio = summary.counts.kept_in_doc / summary.denominator
-            summary.narrative_limit_exceeded = (
-                summary.narrative_ratio > NARRATIVE_RATIO_LIMIT
-            )
         else:
             summary.admission_blockers.append(EMPTY_DENOMINATOR_BLOCKER)
-        if summary.narrative_limit_exceeded:
-            summary.admission_blockers.append(NARRATIVE_LIMIT_BLOCKER)
     return dict(categories)
 
 
