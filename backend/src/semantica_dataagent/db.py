@@ -711,6 +711,18 @@ class CorrectionProposal(Base):
     __tablename__ = "correction_proposals"
     __table_args__ = (
         Index("ix_correction_proposals_project_plan", "project_id", "plan_id"),
+        Index(
+            "uq_correction_proposals_doc_target",
+            "project_id",
+            "doc_ref",
+            "section_ref",
+            "target_key",
+            unique=True,
+            sqlite_where=text(
+                "doc_ref IS NOT NULL AND section_ref IS NOT NULL "
+                "AND status IN ('pending','applying','reverting')"
+            ),
+        ),
     )
     id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid.uuid4().hex)
     project_id: Mapped[str] = mapped_column(default="default", server_default="default")
@@ -721,6 +733,11 @@ class CorrectionProposal(Base):
     target_kind: Mapped[str] = mapped_column(
         default="document", server_default="document"
     )
+    # Document-source idempotency identity: (project_id, doc_ref, section_ref,
+    # target_key) is unique among live proposals.  Other sources leave these NULL.
+    doc_ref: Mapped[str | None]
+    section_ref: Mapped[str | None]
+    target_key: Mapped[str | None]
     target: Mapped[str]
     patch: Mapped[str]
     original: Mapped[str]

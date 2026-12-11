@@ -5607,6 +5607,11 @@ def test_document_discovery_budgets_batches_and_scrubs_chunks(document_discovery
         "doc_drafts_discarded": {"count": 0, "of": 0},
         "reference_skipped": {"count": 0, "of": 0},
         "references_truncated": {"count": 0, "of": 1},
+        "deferred_items": {"count": 0, "of": 0},
+        "repair_triggers": {"count": 0, "of": 0},
+        "doc_invalid_items": {"count": 0, "of": 0},
+        "doc_llm_input_tokens": {"count": 0, "of": 0},
+        "doc_llm_output_tokens": {"count": 0, "of": 0},
     }
     assert "文档块 3/4，文档字符 92/130" in run["summary"]
 
@@ -5617,7 +5622,7 @@ def document_model_payloads(monkeypatch):
 
     payloads = []
 
-    def capture(_provider, _prompt, payload):
+    def capture(_provider, _prompt, payload, **_kwargs):
         payloads.append(payload)
         return {"proposals": []}
 
@@ -7018,7 +7023,9 @@ def test_upload_without_physical_tables_extracts_concept_and_reports_metric(
         monkeypatch.setattr(discovery_doc_source, "run_l1_gate", real_doc_gate)
         monkeypatch.setattr(corrections, "run_l1_gate", real_corrections_gate)
         monkeypatch.setattr(
-            knowledge_synthesizer, "invoke_llm_json", lambda *args: _document_drafts()
+            knowledge_synthesizer,
+            "invoke_llm_json",
+            lambda *args, **kwargs: _document_drafts(),
         )
         assert upload_extraction.work_once()
         job = _jobs(client)[path]
@@ -7212,3 +7219,228 @@ def test_implicit_reference_llm_failure_does_not_block(
     assert run["status"] in ("partial", "failed")
     assert document_model_payloads[0]["references"] == []
     assert "隐式引用检索失败" in str(run)
+
+
+def test_document_discovery_known_set_dedups_slug_across_batches(
+    document_discovery,
+):
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    env, rows = document_discovery
+    rows[0]["section_ref"] = f"{_DOC_REF}#section-2"
+    rows[0]["content"] = "已创建订单按订单编号去重统计。" * 2
+    rows.append(
+        {
+            "document_ref": _DOC_REF,
+            "chunk_ref": f"{_DOC_REF}#chunk-3",
+            "section_ref": f"{_DOC_REF}#section-3",
+            "section": "订单数",
+            "content": "已创建订单口径补充说明。" * 2,
+        }
+    )
+
+    def llm(payload):
+        location = payload["evidence_locations"][0]
+        return {
+            "proposals": [
+                {
+                    **location,
+                    "chunk_index": 0,
+                    "action": "create",
+                    "statement": "已创建订单按订单编号去重统计。",
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {"new-orders": {"name": "新订单"}},
+                    },
+                }
+            ]
+        }
+
+    run = _run_document_discovery(
+        env,
+        llm,
+        overrides={"doc_source_max_chunks": 3, "doc_source_max_chars": 20},
+    )
+    assert run["status"] == "completed", run
+    assert run["stage_counts"]["doc_llm_batches"]["count"] == 2, run
+    assert run["proposals_created"] == 1, run
+    with sessions()() as db:
+        assert (
+            db.query(CorrectionProposal).filter_by(target="concept:new-orders").count()
+            == 1
+        )
+    assert any(
+        "session_duplicate" in (candidate.get("reason") or "")
+        for candidate in run["candidates"]
+    ), run["candidates"]
+
+
+def test_document_proposal_identity_merges_across_runs(document_discovery):
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    env, rows = document_discovery
+    rows[0]["section_ref"] = f"{_DOC_REF}#section-2"
+
+    def make_llm(description):
+        def llm(payload):
+            location = payload["evidence_locations"][0]
+            return {
+                "proposals": [
+                    {
+                        **location,
+                        "chunk_index": 0,
+                        "action": "create",
+                        "statement": "已创建订单口径说明。",
+                        "structured_patch": {
+                            "version": 1,
+                            "concepts": {
+                                "created-orders": {
+                                    "name": "已创建订单",
+                                    "description": description,
+                                }
+                            },
+                        },
+                    }
+                ]
+            }
+
+        return llm
+
+    first = _run_document_discovery(
+        env, make_llm("首次抽取说明：已创建订单口径的完整描述文本")
+    )
+    assert first["proposals_created"] == 1, first
+    second = _run_document_discovery(
+        env, make_llm("再次抽取说明：已创建订单口径的完整描述文本")
+    )
+    assert second["status"] == "completed", second
+
+    with sessions()() as db:
+        proposals = (
+            db.query(CorrectionProposal)
+            .filter_by(target="concept:created-orders")
+            .all()
+        )
+        assert len(proposals) == 1
+        patch = json.loads(proposals[0].structured_patch)
+        assert (
+            patch["concepts"]["created-orders"]["description"]
+            == "再次抽取说明：已创建订单口径的完整描述文本"
+        )
+        identity = (
+            proposals[0].doc_ref,
+            proposals[0].section_ref,
+            proposals[0].target_key,
+        )
+        assert identity == (
+            _DOC_REF,
+            f"{_DOC_REF}#section-2",
+            "concept:created-orders",
+        )
+    merged = [
+        candidate
+        for candidate in second["candidates"]
+        if candidate.get("target") == "concept:created-orders"
+    ]
+    assert merged and merged[0]["proposal_id"] == first["proposal_ids"][0]
+
+
+def test_correction_proposal_document_identity_is_unique_while_live(
+    document_discovery,
+):
+    from sqlalchemy.exc import IntegrityError
+
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    env, _ = document_discovery
+    owner_id = env[2]
+
+    def identity_row(proposal_id, status):
+        return CorrectionProposal(
+            id=proposal_id,
+            project_id="default",
+            owner_id=owner_id,
+            target="concept:unique-orders",
+            patch="",
+            original="",
+            diff="",
+            reason="唯一约束核对",
+            status=status,
+            doc_ref=_DOC_REF,
+            section_ref=f"{_DOC_REF}#section-9",
+            target_key="concept:unique-orders",
+        )
+
+    with sessions().begin() as db:
+        db.add(identity_row("live-a", "pending"))
+    with pytest.raises(IntegrityError), sessions().begin() as db:
+        db.add(identity_row("live-b", "pending"))
+    # Approved rows drop out of the partial index, so re-proposing stays possible.
+    with sessions().begin() as db:
+        db.add(identity_row("history-c", "approved"))
+
+
+def test_document_discovery_records_batch_token_usage(document_discovery):
+    from semantica_dataagent.knowledge_synthesizer import LLMJsonResult
+
+    env, _ = document_discovery
+
+    def llm(_payload):
+        return LLMJsonResult(
+            _document_drafts(), meta={"input_tokens": 11, "output_tokens": 5}
+        )
+
+    run = _run_document_discovery(env, llm)
+    assert run["status"] == "completed", run
+    assert run["stage_counts"]["doc_llm_input_tokens"]["count"] == 11
+    assert run["stage_counts"]["doc_llm_output_tokens"]["count"] == 5
+
+
+def test_document_discovery_marks_schema_invalid_candidate_after_repairs(
+    document_discovery,
+):
+    from semantica_dataagent.db import CorrectionProposal, sessions
+
+    env, _ = document_discovery
+    calls = []
+
+    def llm(payload):
+        calls.append(payload)
+        return {
+            "proposals": [
+                {
+                    "chunk_index": 0,
+                    "reason": "模板校验失败样例",
+                    "structured_patch": {
+                        "version": 1,
+                        "concepts": {
+                            "bad-orders": {
+                                "name": "坏订单",
+                                "description": "太短",
+                            }
+                        },
+                    },
+                }
+            ]
+        }
+
+    run = _run_document_discovery(env, llm)
+
+    # Initial attempt + at most two repair re-prompts, each carrying the errors.
+    assert len(calls) == 3, len(calls)
+    assert "validation_errors" not in calls[0]
+    assert calls[1]["validation_errors"]
+    assert run["stage_counts"]["doc_invalid_items"]["count"] == 1
+    assert "invalid" in run["summary"]
+    with sessions()() as db:
+        assert (
+            db.query(CorrectionProposal).filter_by(target="concept:bad-orders").count()
+            == 0
+        )
+    rejected = [
+        candidate
+        for candidate in run["candidates"]
+        if candidate.get("target") == "concept:bad-orders"
+    ]
+    assert rejected and rejected[0]["decision"] == "rejected"
+    assert "schema_invalid" in rejected[0]["reason"]

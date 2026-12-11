@@ -380,12 +380,84 @@ def _llm_max_tokens() -> int:
     return max_tokens if max_tokens > 0 else _LLM_MAX_TOKENS
 
 
+class LLMJsonResult(dict):
+    """Parsed JSON object plus non-payload call metadata.
+
+    Existing callers only consume the parsed object (``dict``) and compare it
+    against plain dicts, so this subclasses ``dict`` and keeps token usage /
+    structured-output mode on a separate ``meta`` attribute.  ``json.dumps`` and
+    equality ignore ``meta``, so payload shape stays byte-compatible.
+    """
+
+    def __init__(
+        self,
+        data: Mapping[str, Any],
+        *,
+        meta: Mapping[str, Any] | None = None,
+    ) -> None:
+        super().__init__(data)
+        self.meta: dict[str, Any] = dict(meta or {})
+
+
+def _llm_int_or_none(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    return value if isinstance(value, int) else None
+
+
+def _llm_usage_meta(provider_type: str, data: Any) -> dict[str, int | None]:
+    """Normalize provider token-usage fields into ``input_tokens``/``output_tokens``.
+
+    Any field the provider omits stays ``None`` (unknown), never ``0``: the spec
+    forbids treating an unreadable value as empty.
+    """
+    if not isinstance(data, Mapping):
+        return {"input_tokens": None, "output_tokens": None}
+    if provider_type == "google-generative-ai":
+        usage = data.get("usageMetadata")
+        if not isinstance(usage, Mapping):
+            return {"input_tokens": None, "output_tokens": None}
+        return {
+            "input_tokens": _llm_int_or_none(usage.get("promptTokenCount")),
+            "output_tokens": _llm_int_or_none(usage.get("candidatesTokenCount")),
+        }
+    usage = data.get("usage")
+    if not isinstance(usage, Mapping):
+        return {"input_tokens": None, "output_tokens": None}
+    if provider_type == "openai-completions":
+        return {
+            "input_tokens": _llm_int_or_none(usage.get("prompt_tokens")),
+            "output_tokens": _llm_int_or_none(usage.get("completion_tokens")),
+        }
+    return {
+        "input_tokens": _llm_int_or_none(usage.get("input_tokens")),
+        "output_tokens": _llm_int_or_none(usage.get("output_tokens")),
+    }
+
+
+_RESPONSE_FORMAT_FALLBACK_STATUS = frozenset({400, 404, 415, 422})
+
+
 def invoke_llm_json(
     provider_cfg: Mapping[str, Any] | None,
     system_prompt: str,
     payload_data: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    """Invoke a resolved LLM provider with a custom system prompt and parse a JSON object."""
+    *,
+    temperature: float = 0.0,
+    response_schema: Mapping[str, Any] | None = None,
+    diagnostics: dict[str, Any] | None = None,
+) -> LLMJsonResult | None:
+    """Invoke a resolved LLM provider with a custom system prompt and parse a JSON object.
+
+    Generation is pinned to ``temperature=0``.  When ``response_schema`` is
+    given, providers that accept ``response_format`` (OpenAI-compatible chat /
+    responses) receive a ``json_schema`` structured-output request.  Anthropic
+    and Google wire formats do not carry the same ``response_format`` shape, and
+    some OpenAI-compatible gateways reject it (HTTP 4xx); in those cases we fall
+    back to injecting the schema into the prompt (``response_schema`` still
+    honoured) and mark the fallback in ``LLMJsonResult.meta["response_format"]``.
+    Server-side validation remains the authority either way.
+    """
     if not isinstance(provider_cfg, Mapping) or not provider_cfg.get("base_url"):
         return None
     base_url = str(provider_cfg["base_url"]).rstrip("/")
@@ -398,6 +470,13 @@ def invoke_llm_json(
         return None
 
     user_payload = json.dumps(dict(payload_data), ensure_ascii=False)
+    prompt = system_prompt
+    if response_schema is not None:
+        prompt = (
+            system_prompt
+            + "\n\n输出必须严格符合以下 JSON Schema（只输出 JSON 对象，不要附加解释）：\n"
+            + json.dumps(dict(response_schema), ensure_ascii=False)
+        )
 
     provider_obj = ProviderConfig(
         id=str(provider_cfg.get("id") or "synth"),
@@ -408,59 +487,121 @@ def invoke_llm_json(
         api_key=api_key or None,
     )
     headers: dict[str, str] = {"Content-Type": "application/json"}
-    try:
+    if provider_type == "anthropic-messages":
+        headers["anthropic-version"] = "2023-06-01"
+        if api_key:
+            headers["x-api-key"] = api_key
+        url = f"{base_url}/v1/messages"
+    elif provider_type == "openai-responses":
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        url = f"{base_url}/responses"
+    elif provider_type == "google-generative-ai":
+        if api_key:
+            headers["x-goog-api-key"] = api_key
+        resource = model if model.startswith("models/") else f"models/{model}"
+        url = f"{base_url}/{resource}:generateContent"
+    else:
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        url = f"{base_url}/chat/completions"
+
+    schema_name = (
+        str(response_schema.get("title") or "structured_response")
+        if isinstance(response_schema, Mapping)
+        else "structured_response"
+    )
+    supports_response_format = response_schema is not None and provider_type in {
+        "openai-completions",
+        "openai-responses",
+    }
+
+    def _build_body(use_response_format: bool) -> dict[str, Any]:
         if provider_type == "anthropic-messages":
-            headers["anthropic-version"] = "2023-06-01"
-            if api_key:
-                headers["x-api-key"] = api_key
-            url = f"{base_url}/v1/messages"
-            body: dict[str, Any] = {
+            return {
                 "model": model,
                 "max_tokens": _llm_max_tokens(),
-                "system": system_prompt,
+                "temperature": temperature,
+                "system": prompt,
                 "messages": [{"role": "user", "content": user_payload}],
             }
-        elif provider_type == "openai-responses":
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            url = f"{base_url}/responses"
-            body = {
+        if provider_type == "openai-responses":
+            body: dict[str, Any] = {
                 "model": model,
-                "instructions": system_prompt,
+                "temperature": temperature,
+                "instructions": prompt,
                 "input": [{"role": "user", "content": user_payload}],
                 "store": False,
                 "stream": False,
             }
-        elif provider_type == "google-generative-ai":
-            if api_key:
-                headers["x-goog-api-key"] = api_key
-            resource = model if model.startswith("models/") else f"models/{model}"
-            url = f"{base_url}/{resource}:generateContent"
-            body = {
-                "systemInstruction": {"parts": [{"text": system_prompt}]},
+            if use_response_format and response_schema is not None:
+                body["text"] = {
+                    "format": {
+                        "type": "json_schema",
+                        "name": schema_name,
+                        "schema": dict(response_schema),
+                        "strict": False,
+                    }
+                }
+            return body
+        if provider_type == "google-generative-ai":
+            return {
+                "systemInstruction": {"parts": [{"text": prompt}]},
                 "contents": [{"role": "user", "parts": [{"text": user_payload}]}],
+                "generationConfig": {"temperature": temperature},
             }
-        else:
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            url = f"{base_url}/chat/completions"
-            body = {
-                "model": model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_payload},
-                ],
+        body = {
+            "model": model,
+            "temperature": temperature,
+            "messages": [
+                {"role": "system", "content": prompt},
+                {"role": "user", "content": user_payload},
+            ],
+        }
+        if use_response_format and response_schema is not None:
+            body["response_format"] = {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": schema_name,
+                    "schema": dict(response_schema),
+                    "strict": False,
+                },
             }
+        return body
 
+    format_mode = "json_schema" if supports_response_format else "prompt"
+    try:
         resp = httpx.post(
             url,
             headers=headers,
-            json=body,
+            json=_build_body(supports_response_format),
             timeout=_LLM_TIMEOUT_SECONDS,
             trust_env=False,
         )
+        if (
+            supports_response_format
+            and resp.status_code in _RESPONSE_FORMAT_FALLBACK_STATUS
+        ):
+            # Gateway/provider did not accept response_format; keep the schema in
+            # the prompt and rely on server-side validation instead.
+            format_mode = "prompt"
+            resp = httpx.post(
+                url,
+                headers=headers,
+                json=_build_body(False),
+                timeout=_LLM_TIMEOUT_SECONDS,
+                trust_env=False,
+            )
         resp.raise_for_status()
         data = resp.json()
+        usage_meta = _llm_usage_meta(provider_type, data)
+        meta: dict[str, Any] = {
+            **usage_meta,
+            "response_format": format_mode,
+            "provider_type": provider_type,
+            "model": model,
+            "temperature": temperature,
+        }
         text = provider_probe._response_text(provider_obj, data)
         if not text and isinstance(data, Mapping):
             choices = data.get("choices")
@@ -473,24 +614,27 @@ def invoke_llm_json(
                 if isinstance(msg, Mapping) and isinstance(msg.get("content"), str):
                     text = msg["content"]
         try:
-            return provider_probe.parse_json_object(text)
+            return LLMJsonResult(provider_probe.parse_json_object(text), meta=meta)
         except (ValueError, TypeError):
             if (
                 provider_type != "anthropic-messages"
                 or not provider_probe._response_truncated(provider_obj, data)
             ):
                 raise
-            usage = data.get("usage")
-            output_tokens = (
-                usage.get("output_tokens") if isinstance(usage, Mapping) else None
-            )
+            output_tokens = usage_meta["output_tokens"]
             logger.warning(
                 "Knowledge synthesizer could not parse JSON after reaching the output token limit "
                 "(stop_reason=max_tokens, output_tokens=%s)",
                 output_tokens,
             )
+            if diagnostics is not None:
+                diagnostics["error"] = (
+                    f"output truncated at token limit (output_tokens={output_tokens})"
+                )
             return None
     except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as exc:
+        if diagnostics is not None:
+            diagnostics["error"] = f"{type(exc).__name__}: {exc}"[:500]
         logger.warning("Knowledge synthesizer LLM call failed: %s", type(exc).__name__)
         return None
 
