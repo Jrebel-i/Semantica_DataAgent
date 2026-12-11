@@ -27,6 +27,55 @@ VALID_CONCEPT = {
 }
 
 
+def test_default_metric_template_reports_missing_fields():
+    errors = validate_entry(
+        {"template_version": 1},
+        load_default_template(SEMANTIC_TEMPLATE_KEY),
+        kind="metric",
+    )
+    assert ("metric.source_tables", "required") in {
+        (error["path"], error["rule"]) for error in errors
+    }
+
+
+def test_metric_template_validates_nested_arrays_and_objects():
+    entry = {
+        "template_version": 1,
+        "source_tables": [{}],
+        "filter_conditions": [{"field": "item_status_name", "operator": "invalid"}],
+        "time_semantics": {"bogus_nested": True},
+    }
+    errors = validate_entry(
+        entry, load_default_template(SEMANTIC_TEMPLATE_KEY), kind="metric"
+    )
+    assert {
+        ("metric.source_tables[0].table_ref", "required"),
+        ("metric.filter_conditions[0].operator", "enum"),
+        ("metric.time_semantics.default_time_column", "required"),
+        ("metric.time_semantics.bogus_nested", "unknown_field"),
+    } <= {(error["path"], error["rule"]) for error in errors}
+
+
+def test_concept_template_rejects_unknown_nested_field():
+    entry = dict(VALID_CONCEPT, ai_context={"bogus_nested": True})
+    errors = validate_entry(
+        entry, load_default_template(ONTOLOGY_TEMPLATE_KEY), kind="concept"
+    )
+    assert [(error["path"], error["rule"]) for error in errors] == [
+        ("concept.ai_context.bogus_nested", "unknown_field")
+    ]
+
+
+def test_concept_template_requires_nested_provenance_fields():
+    entry = dict(VALID_CONCEPT, provenance={"attributes": {"description": {}}})
+    errors = validate_entry(
+        entry, load_default_template(ONTOLOGY_TEMPLATE_KEY), kind="concept"
+    )
+    assert ("concept.provenance.attributes.description.layer", "required") in {
+        (error["path"], error["rule"]) for error in errors
+    }
+
+
 def test_default_templates_are_valid_documents():
     for key in (ONTOLOGY_TEMPLATE_KEY, SEMANTIC_TEMPLATE_KEY):
         template = load_default_template(key)

@@ -249,19 +249,19 @@ def _field_tree(fields: list[dict[str, Any]], kind: str) -> dict[str, Any]:
         if not isinstance(path, str):
             continue
         parts = path.split(".")
-        if parts[0] != kind:
+        if len(parts) < 2 or parts[0] != kind:
             continue
-        node = root
+        children = root
         for raw in parts[1:]:
             is_array = raw.endswith("[]")
             name = raw[:-2] if is_array else raw
-            child = node.setdefault(
+            child = children.setdefault(
                 name,
                 {"field": None, "children": {}, "array_items": False},
             )
             child["array_items"] = child["array_items"] or is_array
-            node = child
-        node["field"] = field
+            children = child["children"]
+        child["field"] = field
     return root
 
 
