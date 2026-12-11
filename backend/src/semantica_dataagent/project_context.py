@@ -119,6 +119,9 @@ DISCOVERY_PROBE_TIMEOUT_SECONDS_KEY = "discovery_probe_timeout_seconds"
 DISCOVERY_PROBE_CONCURRENCY_KEY = "discovery_probe_concurrency"
 DISCOVERY_PROVIDER_ID_KEY = "discovery_provider_id"
 DISCOVERY_MODEL_KEY = "discovery_model"
+FIDELITY_PROVIDER_ID_KEY = "fidelity_provider_id"
+FIDELITY_MODEL_KEY = "fidelity_model"
+DEFAULT_FIDELITY_MODEL = "glm-5.3-flash#claude"
 DISCOVERY_DOC_SOURCE_ENABLED_KEY = "discovery_doc_source_enabled"
 DISCOVERY_DOC_SOURCE_CATEGORIES_KEY = "discovery_doc_source_categories"
 DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY = "discovery_doc_source_max_chunks"
@@ -340,6 +343,28 @@ def evolution_config(project_id: str, db=None) -> dict[str, Any]:
             minimum=1,
             maximum=2000,
         ),
+    }
+
+
+def fidelity_config(project_id: str, db=None) -> dict[str, Any]:
+    """Return the independent verifier provider/model for the fidelity gate."""
+    if db is None:
+        with sessions()() as own:
+            return fidelity_config(project_id, own)
+    keys = (FIDELITY_PROVIDER_ID_KEY, FIDELITY_MODEL_KEY)
+    rows = {
+        row.key: row.value
+        for row in db.query(ProjectSetting)
+        .filter(
+            ProjectSetting.project_id == project_id,
+            ProjectSetting.key.in_(keys),
+        )
+        .all()
+    }
+    return {
+        "provider_id": _optional_str_setting(rows.get(FIDELITY_PROVIDER_ID_KEY)),
+        "model": _optional_str_setting(rows.get(FIDELITY_MODEL_KEY))
+        or DEFAULT_FIDELITY_MODEL,
     }
 
 

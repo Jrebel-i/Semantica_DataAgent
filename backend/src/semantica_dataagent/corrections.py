@@ -3246,6 +3246,7 @@ def _merged_gate_report_json(
                     "auto_review_generation",
                     "hard_gates",
                     "change_gate",
+                    "fidelity",
                     "build_deferred",
                     "revisions",
                 ):

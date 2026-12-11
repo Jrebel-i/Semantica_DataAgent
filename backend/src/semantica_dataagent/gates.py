@@ -367,6 +367,8 @@ def failing_details(gates: Mapping[str, Any] | None) -> list[dict[str, Any]]:
 def report(
     hard_gates: Mapping[str, Any],
     change: Mapping[str, Any] | None = None,
+    *,
+    fidelity: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build the persisted gate_report fragment shared by proposals."""
     payload: dict[str, Any] = {
@@ -374,5 +376,7 @@ def report(
     }
     if change is not None:
         payload["change"] = dict(change)
-    payload["fidelity"] = {"status": "pending", "tickets": []}
+    payload["fidelity"] = (
+        dict(fidelity) if fidelity is not None else {"status": "pending", "tickets": []}
+    )
     return payload
