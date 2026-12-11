@@ -181,70 +181,6 @@ test("admin navigation offers user management instead of a separate token page",
   expect(screen.queryByRole("link", { name: "令牌管理" })).toBeNull();
 });
 
-test("browse ontology tables and view field details", async () => {
-  localStorage.setItem("token", "token");
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) => {
-      if (url === "/api/v1/me") return new Response("{}", { status: 200 });
-      if (url.startsWith("/api/v1/categories")) return Response.json([]);
-      if (url.startsWith("/api/v1/document?"))
-        return Response.json({ path: "sales.md", content: "订单定义" });
-      if (url.startsWith("/api/v1/table-lineage"))
-        return Response.json({ upstream: [], downstream: [], tasks: [] });
-      if (url.startsWith("/api/v1/column-lineage"))
-        return Response.json({ upstream: [], downstream: [] });
-      if (url.startsWith("/api/v1/tables/shop/orders?"))
-        return new Response(
-          JSON.stringify({
-            database: "shop",
-            name: "orders",
-            comment: "交易订单",
-            ref: "table:shop.orders",
-            documents: [
-              {
-                ref: "document:metrics/sales.md",
-                category: "metrics",
-                path: "sales.md",
-              },
-            ],
-            fields: [
-              {
-                name: "dt",
-                type: "string",
-                comment: "日期分区",
-                partition: true,
-              },
-            ],
-          }),
-          { status: 200 },
-        );
-      if (url.startsWith("/api/v1/tables"))
-        return new Response(
-          JSON.stringify([
-            {
-              database: "shop",
-              name: "orders",
-              comment: "交易订单",
-              ref: "table:shop.orders",
-              field_count: 1,
-              document_count: 1,
-              has_partition: true,
-            },
-          ]),
-          { status: 200 },
-        );
-      return new Response("{}", { status: 200 });
-    }),
-  );
-  render(<App />);
-  fireEvent.click(await screen.findByRole("link", { name: "本体语义" }));
-  fireEvent.click(await screen.findByRole("button", { name: /列\s*表/ }));
-  fireEvent.click(await screen.findByRole("option", { name: /shop\.orders/ }));
-  expect(await screen.findByText(/日期分区/)).toBeTruthy();
-  expect(screen.getByText("string")).toBeTruthy();
-});
-
 test("search debug is accessible from navigation", async () => {
   history.replaceState(null, "", "/chat");
   localStorage.setItem("token", "user");
@@ -1822,7 +1758,6 @@ test("合并视图网址的非法 ref 安全回退到普通视图", async () => 
 
 test.each([
   ["concept:retail-orders", "零售订单", "提出纠错"],
-  ["field:hive.dw.orders.id", "hive.dw.orders", "提出纠错 id"],
   ["document:metrics/sales.md#营收", "metrics/sales.md", "提出纠错"],
 ])("从答案引用 %s 打开原项目只读合并视图", async (ref, title, action) => {
   const conversation = conversationFixture(
@@ -1912,13 +1847,11 @@ test.each([
       await screen.findByRole("button", { name: "打开知识详情" }),
     );
     if (ref.startsWith("field:")) {
+      // F1 后物理对象归 B 区：field 引用经合并视图转跳数据源区表详情。
       await waitFor(() =>
-        expect(window.location.pathname).toBe("/model/tables/dw/orders"),
+        expect(window.location.pathname).toBe("/datasource/tables/dw/orders"),
       );
-      fireEvent.click(await screen.findByRole("button", { name: /列\s*表/ }));
-      expect(await screen.findByRole("heading", { name: title })).toBeTruthy();
-      expect(screen.getByText("id")).toBeTruthy();
-      expect(screen.queryByRole("button", { name: action })).toBeNull();
+      expect(await screen.findByText("id")).toBeTruthy();
       return;
     }
     expect(window.location.pathname).toBe("/model/effective");

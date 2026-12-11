@@ -215,7 +215,8 @@ export function hrefFor(
     ]);
     return `/datasource?${params}`;
   }
-  return tableHref(ref, parsed, { ...options, project }, "/model/tables");
+  // F1 后物理对象归 B 区：答案引用的表/字段跳转指向数据源区表详情。
+  return tableHref(ref, parsed, { ...options, project }, "/datasource/tables");
 }
 
 export function datasourceHrefFor(
