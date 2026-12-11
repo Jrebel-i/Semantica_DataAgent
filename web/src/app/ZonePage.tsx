@@ -614,8 +614,8 @@ function DataZonePage({
                             const href = hrefFor(ref, { project });
                             if (href) navigate(href);
                           }}
-                          onOpenDocument={(ref) => {
-                            const href = hrefFor(ref, { project });
+                          onOpenDocument={(ref, anchor) => {
+                            const href = hrefFor(ref, { project, anchor });
                             if (href) navigate(href);
                           }}
                           onProposeCorrection={(target, label) =>
@@ -650,8 +650,11 @@ function DataZonePage({
                                 const href = hrefFor(table.ref, { project });
                                 if (href) navigate(href);
                               }}
-                              onOpenDocument={(ref) => {
-                                const href = hrefFor(ref, { project });
+                              onOpenDocument={(ref, anchor) => {
+                                const href = hrefFor(ref, {
+                                  project,
+                                  anchor,
+                                });
                                 if (href) navigate(href);
                               }}
                               onProposeCorrection={(target, label) =>
@@ -925,8 +928,8 @@ function DataZonePage({
                         });
                         if (href) navigate(href);
                       }}
-                      onOpenDocument={(ref) => {
-                        const href = hrefFor(ref, { project });
+                      onOpenDocument={(ref, anchor) => {
+                        const href = hrefFor(ref, { project, anchor });
                         if (href) navigate(href);
                       }}
                       onProposeCorrection={(target, label) =>

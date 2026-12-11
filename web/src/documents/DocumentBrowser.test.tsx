@@ -11,6 +11,7 @@ import {
 import { afterEach, expect, test, vi } from "vitest";
 import { ZonePage } from "../app/ZonePage";
 import { getMessages } from "../i18n";
+import { hrefFor } from "../refs";
 
 const messages = getMessages("zh");
 const categories = [
@@ -105,6 +106,7 @@ const categories = [
 afterEach(() => {
   cleanup();
   sessionStorage.clear();
+  window.history.replaceState(null, "", "/");
   vi.unstubAllGlobals();
 });
 
@@ -116,6 +118,8 @@ function setup(
     projectType?: string;
     freezes?: unknown[];
     preview?: (refs: string[]) => Response | Promise<Response>;
+    migrationResult?: (ref: string) => Response | Promise<Response>;
+    obligations?: unknown[];
   } = {},
 ) {
   vi.stubGlobal(
@@ -199,6 +203,15 @@ function setup(
         if (readDocument) return readDocument(ref);
         return documentResponse(ref);
       }
+      if (
+        url.pathname === "/api/v1/projects/default/documents/migration-result"
+      ) {
+        if (options.migrationResult)
+          return options.migrationResult(url.searchParams.get("doc_ref") ?? "");
+        return new Response(null, { status: 404 });
+      }
+      if (/^\/api\/v1\/migrations\/[^/]+\/obligations$/.test(url.pathname))
+        return Response.json(options.obligations ?? []);
       return Response.json([]);
     }),
   );
@@ -856,4 +869,249 @@ test("reader single migration is disabled in a frozen category", async () => {
   });
   expect(migrate.disabled).toBe(true);
   expect(migrate.title).toBe(messages.documentsMigrateCategoryFrozen);
+});
+
+const structuredContent = `# 财务
+## 经营指标
+
+毛利率应保持在 30% 以上。
+
+净利润率低于 5% 需说明原因。
+`;
+
+function structuredDocument(ref: string) {
+  return Response.json({
+    ref,
+    path: ref.slice("document:".length),
+    category: "policy",
+    content: structuredContent,
+    generated: false,
+  });
+}
+
+test("DocumentReader lists structured results from the latest batch", async () => {
+  setup(undefined, async (ref) => structuredDocument(ref), {
+    migrationResult: () =>
+      Response.json({
+        doc_ref: "document:policy/guides/first.md",
+        task_id: "task-1",
+        snapshot_id: "snapshot-1",
+        status: "succeeded",
+        finished_at: null,
+        obligations: [
+          { key: "key-1", category: "finance", status: "unsettled" },
+          { key: "key-2", category: "finance", status: "expressed" },
+        ],
+        concept_refs: ["concept:gross-margin"],
+        failure_code: null,
+        failure_reason: null,
+      }),
+    obligations: [
+      {
+        obligation_key: "key-1",
+        doc_ref: "document:policy/guides/first.md",
+        statement: "毛利率应保持在 30% 以上。",
+        category: "finance",
+        status: "unsettled",
+      },
+      {
+        obligation_key: "key-2",
+        doc_ref: "document:policy/guides/first.md",
+        statement: "净利润率低于 5% 需说明原因。",
+        category: "finance",
+        status: "expressed",
+      },
+    ],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  const article = await screen.findByRole("article");
+  expect(
+    await within(article).findByText(messages.structuredResultTitle),
+  ).toBeTruthy();
+  expect(within(article).getByText("concept:gross-margin")).toBeTruthy();
+  expect(
+    within(article).getByText(
+      messages.structuredResultCounts
+        .replace("{concepts}", "1")
+        .replace("{obligations}", "2"),
+    ),
+  ).toBeTruthy();
+  expect(
+    within(article).getByText(messages.structuredResultStatusUnsettled),
+  ).toBeTruthy();
+  expect(
+    within(article).getByRole("button", {
+      name: "毛利率应保持在 30% 以上。",
+    }),
+  ).toBeTruthy();
+  expect(
+    within(article).getByText(
+      `${messages.structuredResultUnsettledSection} (1)`,
+    ),
+  ).toBeTruthy();
+  expect(
+    within(article).getByText(messages.structuredResultNoReason),
+  ).toBeTruthy();
+});
+
+test("clicking an obligation scrolls to and highlights the matching passage", async () => {
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  setup(undefined, async (ref) => structuredDocument(ref), {
+    migrationResult: () =>
+      Response.json({
+        doc_ref: "document:policy/guides/first.md",
+        task_id: "task-1",
+        snapshot_id: "snapshot-1",
+        status: "succeeded",
+        finished_at: null,
+        obligations: [
+          { key: "key-1", category: "finance", status: "unsettled" },
+        ],
+        concept_refs: [],
+        failure_code: null,
+        failure_reason: null,
+      }),
+    obligations: [
+      {
+        obligation_key: "key-1",
+        doc_ref: "document:policy/guides/first.md",
+        statement: "毛利率应保持在 30% 以上。",
+        category: "finance",
+        status: "unsettled",
+      },
+    ],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  const article = await screen.findByRole("article");
+  const button = await within(article).findByRole<HTMLButtonElement>("button", {
+    name: "毛利率应保持在 30% 以上。",
+  });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  const paragraph = screen
+    .getAllByText("毛利率应保持在 30% 以上。")
+    .find((element) => element.tagName === "P");
+  expect(scrollIntoView).toHaveBeenCalled();
+  expect(paragraph?.style.backgroundColor).not.toBe("");
+});
+
+test("obligations without a matching passage stay disabled", async () => {
+  setup(undefined, async (ref) => structuredDocument(ref), {
+    migrationResult: () =>
+      Response.json({
+        doc_ref: "document:policy/guides/first.md",
+        task_id: "task-1",
+        snapshot_id: "snapshot-1",
+        status: "succeeded",
+        finished_at: null,
+        obligations: [
+          { key: "key-1", category: "finance", status: "unsettled" },
+        ],
+        concept_refs: [],
+        failure_code: null,
+        failure_reason: null,
+      }),
+    obligations: [
+      {
+        obligation_key: "key-1",
+        doc_ref: "document:policy/guides/first.md",
+        statement: "正文里不存在的陈述。",
+        category: "finance",
+        status: "unsettled",
+      },
+    ],
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  const article = await screen.findByRole("article");
+  const button = await within(article).findByRole<HTMLButtonElement>("button", {
+    name: "正文里不存在的陈述。",
+  });
+  expect(button.disabled).toBe(true);
+  expect(button.title).toBe(messages.structuredResultLocateUnavailable);
+});
+
+test("DocumentReader guides users to migrate when the document has no batch", async () => {
+  setup();
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  const article = await screen.findByRole("article");
+  expect(
+    await within(article).findByText(messages.structuredResultNone),
+  ).toBeTruthy();
+  expect(
+    within(article).getByText(messages.structuredResultNoneHint),
+  ).toBeTruthy();
+  expect(
+    within(article).getByRole<HTMLButtonElement>("button", {
+      name: messages.structuredResultMigrate,
+    }).disabled,
+  ).toBe(false);
+});
+
+test("DocumentReader shows the recorded failure and a retry entry", async () => {
+  setup(undefined, async (ref) => structuredDocument(ref), {
+    migrationResult: () =>
+      Response.json({
+        doc_ref: "document:policy/guides/first.md",
+        task_id: "task-1",
+        snapshot_id: null,
+        status: "failed",
+        finished_at: null,
+        obligations: [],
+        concept_refs: [],
+        failure_code: "migration_failed",
+        failure_reason: "解析失败",
+      }),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "first.md" }));
+  const article = await screen.findByRole("article");
+  expect(await within(article).findByText("解析失败")).toBeTruthy();
+  expect(
+    within(article).getByText(
+      messages.structuredResultFailureCode.replace(
+        "{code}",
+        "migration_failed",
+      ),
+    ),
+  ).toBeTruthy();
+  expect(
+    within(article).getByRole<HTMLButtonElement>("button", {
+      name: messages.structuredResultMigrate,
+    }).disabled,
+  ).toBe(false);
+});
+
+test("DocumentReader consumes the anchor parameter and highlights its heading", async () => {
+  const scrollIntoView = vi.fn();
+  Element.prototype.scrollIntoView = scrollIntoView;
+  window.history.replaceState(
+    null,
+    "",
+    "/documents/policy/guides/first.md?project=default&anchor=details",
+  );
+  setup("document:policy/guides/first.md", async (ref) =>
+    Response.json({
+      ref,
+      path: ref.slice("document:".length),
+      category: "policy",
+      content: "# Overview\n\n## Details\n\nBody text\n",
+      generated: false,
+    }),
+  );
+  await screen.findByRole("heading", { name: "Details" });
+  await waitFor(() => expect(scrollIntoView).toHaveBeenCalled());
+  expect(
+    screen.getByRole("heading", { name: "Details" }).style.backgroundColor,
+  ).not.toBe("");
+});
+
+test("document deep links carry the anchor query", () => {
+  expect(
+    hrefFor("document:policy/fin.md", {
+      project: "default",
+      anchor: "经营指标",
+    }),
+  ).toBe(
+    "/documents/policy/fin.md?project=default&anchor=%E7%BB%8F%E8%90%A5%E6%8C%87%E6%A0%87",
+  );
 });

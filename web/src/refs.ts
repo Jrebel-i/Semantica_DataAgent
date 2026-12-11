@@ -176,7 +176,7 @@ function tableHref(
 
 export function hrefFor(
   ref: string,
-  options: { project: string; rev?: string; from?: string },
+  options: { project: string; rev?: string; from?: string; anchor?: string },
 ): string | null {
   const project = options.project?.trim();
   if (!project) return null;
@@ -203,7 +203,8 @@ export function hrefFor(
       .map((segment) => encodeURIComponent(decodeSegment(segment)))
       .join("/");
     const hash = parsed.fragment ? `#${parsed.fragment}` : "";
-    return `/documents/${path}?${queryString(common)}${hash}`;
+    const params = queryString([...common, ["anchor", options.anchor]]);
+    return `/documents/${path}?${params}${hash}`;
   }
 
   if (kind === "dataset") {
