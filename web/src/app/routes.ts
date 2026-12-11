@@ -9,7 +9,8 @@ export type ModelSection =
   | "concepts"
   | "metrics"
   | "overrides"
-  | "knowledge";
+  | "knowledge"
+  | "schema";
 
 export type RouteId =
   | "chat"
@@ -205,6 +206,7 @@ export function modelSectionForPath(path: string): ModelSection {
   if (path.startsWith("/model/override")) return "overrides";
   if (path === "/model/knowledge" || path.startsWith("/model/knowledge/"))
     return "knowledge";
+  if (path === "/model/schema") return "schema";
   if (path === "/model") return "graph";
   return "concepts";
 }

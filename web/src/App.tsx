@@ -715,6 +715,7 @@ export function App() {
               label: t.navigationEffective,
               exactPaths: ["/effective"],
             },
+            { path: "/model/schema", label: t.navigationOntologySchema },
           ],
         },
       ];

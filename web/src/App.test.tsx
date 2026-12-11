@@ -1961,6 +1961,67 @@ function zoneFetcher(projects: unknown[]) {
   });
 }
 
+test("本体规范在二级导航中位于合并视图之后并打开独立页面", async () => {
+  history.replaceState(null, "", "/model");
+  localStorage.setItem("token", "schema-token");
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), window.location.origin);
+      if (url.pathname === "/api/v1/me") return Response.json({ role: "user" });
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([
+          {
+            id: "default",
+            name: "业务数据",
+            type: "warehouse",
+            status: "active",
+            my_role: "member",
+          },
+        ]);
+      if (url.pathname === "/healthz") return Response.json({});
+      if (url.pathname === "/api/v1/ontology-graph")
+        return Response.json({
+          generation: "",
+          nodes: [],
+          edges: [],
+          truncated: false,
+          total_nodes: 0,
+          hidden_edges: 0,
+          focus_found: true,
+        });
+      if (url.pathname === "/api/v1/settings/ontology-schema")
+        return Response.json({
+          ontology_template: null,
+          semantic_template: null,
+        });
+      if (url.pathname === "/api/v1/tables")
+        return Response.json({ items: [], total: 0, next_cursor: null });
+      return Response.json([]);
+    }),
+  );
+  try {
+    render(<App />);
+    const merged = await screen.findByRole("link", { name: "合并视图" });
+    const schema = screen.getByRole("link", { name: "本体规范" });
+    expect(schema.getAttribute("href")).toBe("/model/schema");
+    expect(
+      merged.compareDocumentPosition(schema) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    fireEvent.click(schema);
+    expect(window.location.pathname).toBe("/model/schema");
+    expect(
+      await screen.findByRole("heading", { name: "本体规范" }),
+    ).toBeTruthy();
+    expect(await screen.findByText("规范尚未配置")).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /本体层/ })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: /语义层/ })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "本体规范" })).toBeNull();
+  } finally {
+    history.replaceState(null, "", "/chat");
+  }
+});
+
 test("layer spine shows the three zones and the merged read-only view", async () => {
   history.replaceState(null, "", "/chat");
   localStorage.setItem("token", "zone-token");

@@ -1,6 +1,5 @@
 import { useEffect, useState } from "react";
 import type { Messages } from "../i18n";
-import { DetailDrawer } from "./DetailDrawer";
 
 type RecordValue = Record<string, unknown>;
 type Templates = {
@@ -47,23 +46,18 @@ function fields(schema: unknown, entity: string) {
 }
 
 export function OntologySchemaPanel({
-  open,
   project,
   token,
   messages: t,
-  onClose,
 }: {
-  open: boolean;
   project: string;
   token: string;
   messages: Messages;
-  onClose: () => void;
 }) {
   const [tab, setTab] = useState<"ontology" | "semantic">("ontology");
   const [data, setData] = useState<Templates | null>(null);
   const [error, setError] = useState(false);
   useEffect(() => {
-    if (!open) return;
     const controller = new AbortController();
     setData(null);
     setError(false);
@@ -83,7 +77,7 @@ export function OntologySchemaPanel({
         if (!controller.signal.aborted) setError(true);
       });
     return () => controller.abort();
-  }, [open, project, token]);
+  }, [project, token]);
   const template =
     tab === "ontology" ? data?.ontology_template : data?.semantic_template;
   const entities =
@@ -109,89 +103,77 @@ export function OntologySchemaPanel({
         ];
   return (
     <div className="ontology-schema-panel">
-      <DetailDrawer
-        open={open}
-        project={project}
-        zone="model"
-        onClose={onClose}
-      >
-        {open && (
-          <section>
-            <h2>{t.ontologySchemaTitle}</h2>
-            <p className="ontology-schema-intro">{t.ontologySchemaIntro}</p>
-            <div role="tablist" className="ontology-schema-tabs">
-              <button
-                role="tab"
-                aria-selected={tab === "ontology"}
-                onClick={() => setTab("ontology")}
-              >
-                {t.ontologySchemaOntology}
-                <small>{t.ontologySchemaOntologySubtitle}</small>
-              </button>
-              <button
-                role="tab"
-                aria-selected={tab === "semantic"}
-                onClick={() => setTab("semantic")}
-              >
-                {t.ontologySchemaSemantic}
-                <small>{t.ontologySchemaSemanticSubtitle}</small>
-              </button>
-            </div>
-            {error ? (
-              <p role="alert">{t.ontologySchemaError}</p>
-            ) : !data ? (
-              <p>{t.ontologySchemaLoading}</p>
-            ) : !template ? (
-              <p>{t.ontologySchemaEmpty}</p>
-            ) : (
-              <>
-                {entities.map((entity) => (
-                  <section key={entity}>
-                    <h3>{entity}</h3>
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>{t.ontologySchemaField}</th>
-                          <th>{t.ontologySchemaRequired}</th>
-                          <th>{t.ontologySchemaMeaning}</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {fields(template.schema, entity).map((field) => (
-                          <tr key={field.name}>
-                            <td>{field.name}</td>
-                            <td>
-                              {field.requirement === "required"
-                                ? t.ontologySchemaRequiredYes
-                                : field.requirement === "optional"
-                                  ? t.ontologySchemaOptional
-                                  : field.requirement || "—"}
-                            </td>
-                            <td>{field.meaning || "—"}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </section>
-                ))}
-                <h3>
-                  {tab === "ontology"
-                    ? t.ontologySchemaStatuses
-                    : t.ontologySchemaMethods}
-                </h3>
-                <dl>
-                  {explanations.map(([name, description]) => (
-                    <div key={name}>
-                      <dt>{name}</dt>
-                      <dd>{description}</dd>
-                    </div>
+      <p className="ontology-schema-intro">{t.ontologySchemaIntro}</p>
+      <div role="tablist" className="ontology-schema-tabs">
+        <button
+          role="tab"
+          aria-selected={tab === "ontology"}
+          onClick={() => setTab("ontology")}
+        >
+          {t.ontologySchemaOntology}
+          <small>{t.ontologySchemaOntologySubtitle}</small>
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === "semantic"}
+          onClick={() => setTab("semantic")}
+        >
+          {t.ontologySchemaSemantic}
+          <small>{t.ontologySchemaSemanticSubtitle}</small>
+        </button>
+      </div>
+      {error ? (
+        <p role="alert">{t.ontologySchemaError}</p>
+      ) : !data ? (
+        <p>{t.ontologySchemaLoading}</p>
+      ) : !template ? (
+        <p>{t.ontologySchemaEmpty}</p>
+      ) : (
+        <>
+          {entities.map((entity) => (
+            <section key={entity}>
+              <h3>{entity}</h3>
+              <table>
+                <thead>
+                  <tr>
+                    <th>{t.ontologySchemaField}</th>
+                    <th>{t.ontologySchemaRequired}</th>
+                    <th>{t.ontologySchemaMeaning}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {fields(template.schema, entity).map((field) => (
+                    <tr key={field.name}>
+                      <td>{field.name}</td>
+                      <td>
+                        {field.requirement === "required"
+                          ? t.ontologySchemaRequiredYes
+                          : field.requirement === "optional"
+                            ? t.ontologySchemaOptional
+                            : field.requirement || "—"}
+                      </td>
+                      <td>{field.meaning || "—"}</td>
+                    </tr>
                   ))}
-                </dl>
-              </>
-            )}
-          </section>
-        )}
-      </DetailDrawer>
+                </tbody>
+              </table>
+            </section>
+          ))}
+          <h3>
+            {tab === "ontology"
+              ? t.ontologySchemaStatuses
+              : t.ontologySchemaMethods}
+          </h3>
+          <dl>
+            {explanations.map(([name, description]) => (
+              <div key={name}>
+                <dt>{name}</dt>
+                <dd>{description}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      )}
     </div>
   );
 }

@@ -6987,7 +6987,15 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 .concept-review-list { padding-left: 20px; }
 .concept-review-list .is-current { font-weight: 700; }
 
-.ontology-schema-panel .detail-drawer { width: min(520px, 100%); z-index: 11; }
+.ontology-schema-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 100%;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 8px 8px 32px;
+}
 .ontology-schema-intro { background: var(--panel); padding: 12px; border: 1px solid var(--line); }
 .ontology-schema-tabs { display: flex; gap: 8px; }
 .ontology-schema-tabs button { flex: 1; }
@@ -6997,9 +7005,6 @@ button.chat-header-id:not(.ant-btn):focus-visible {
 .ontology-schema-panel dl div { margin: 10px 0; }
 .ontology-schema-panel dt { font-weight: 600; }
 .ontology-schema-panel dd { margin-left: 0; }
-
-.zone-l0a-actions .ontology-schema-button { margin-left: auto; }
-.zone-l0a-actions .ontology-schema-button + .zone-graph-count { margin-left: 0; }
 
 .metric-spec section { margin: 1rem 0; }
 .metric-spec pre { overflow: auto; padding: .75rem; background: var(--surface-2, #f5f5f5); }
