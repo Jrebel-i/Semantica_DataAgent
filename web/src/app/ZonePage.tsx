@@ -1,5 +1,5 @@
 import { DocumentBrowser } from "../documents/DocumentBrowser";
-import { focusAdjacentOption } from "../documents/CategoryTree";
+import { BusinessConceptList } from "./BusinessConceptList";
 import { ZoneHeader } from "./ZoneHeader";
 import { ModelLists } from "./ModelLists";
 import { EffectivePage } from "./EffectivePage";
@@ -8,10 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Input } from "antd";
 import { OntologySchemaPanel } from "./OntologySchemaPanel";
 import { CorrectionDraftDrawer } from "../chat/CorrectionDraftDrawer";
-import {
-  KnowledgeConceptDetail,
-  useKnowledgeConcepts,
-} from "../KnowledgeConcepts";
+import { KnowledgeConceptDetail } from "../KnowledgeConcepts";
 import { PullsPanel } from "../PullsPanel";
 import { ProjectSelector, useProjects } from "../ProjectSelector";
 import { datasourceHrefFor, hrefFor, parseRef } from "../refs";
@@ -23,7 +20,6 @@ import {
   type TableSummary,
 } from "../tableDetail";
 import type { Messages } from "../i18n";
-import { ListState, type ListStateKind } from "./ListState";
 import type { InspectorSelection } from "./InspectorPanel";
 import { OntologyGraph } from "./OntologyGraph";
 import {
@@ -113,6 +109,11 @@ function DataZonePage({
   const projectRow = projects.find((row) => row.id === project);
   const documentProject = projectRow?.type === "document";
   const section = zone === "model" ? modelSection : null;
+  const [engineeringView, setEngineeringView] = useState(Boolean(initialRef));
+  const showEngineeringGraph =
+    section === "tables" || (section === "graph" && engineeringView);
+  const showBusinessConcepts =
+    section === "concepts" || (section === "graph" && !engineeringView);
   const [graphSearch, setGraphSearch] = useState("");
   const [databaseDrawer, setDatabaseDrawer] = useState<{
     database: Database;
@@ -185,8 +186,7 @@ function DataZonePage({
     truncated: boolean;
   } | null>(null);
   useEffect(() => {
-    if (zone !== "model" || (section !== "graph" && section !== "tables"))
-      return;
+    if (!showEngineeringGraph || documentProject) return;
     const controller = new AbortController();
     setGraphCounts(null);
     const query = new URLSearchParams({
@@ -218,7 +218,14 @@ function DataZonePage({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [zone, section, project, token, generation, onlyMapped]);
+  }, [
+    showEngineeringGraph,
+    documentProject,
+    project,
+    token,
+    generation,
+    onlyMapped,
+  ]);
   const [showSourceDocuments, setShowSourceDocuments] = useState(false);
   const [correctionTarget, setCorrectionTarget] =
     useState<CorrectionTarget | null>(null);
@@ -237,12 +244,6 @@ function DataZonePage({
     generation,
     enabled: zone === "datasource" && loaded && !documentProject,
   });
-  const concepts = useKnowledgeConcepts(
-    token,
-    project,
-    "",
-    zone === "model" && section === "concepts" && loaded && !documentProject,
-  );
 
   useEffect(() => {
     projectGeneration.current += 1;
@@ -369,21 +370,6 @@ function DataZonePage({
         setTableDetailLoading(false);
     }
   }
-
-  useEffect(() => {
-    if (selection || initialRef) return;
-    if (zone === "model" && section === "concepts" && concepts.items?.[0]) {
-      const first = concepts.items[0];
-      setSelection({
-        kind: "concept",
-        ref: first.ref,
-        label: first.name,
-        generation,
-      });
-    }
-    // Seed the first readable object; detail navigation owns subsequent selection.
-  }, [concepts.items, generation, initialRef, section, selection, zone]);
-
   const projectSelector = (
     <ProjectSelector
       token={token}
@@ -489,23 +475,6 @@ function DataZonePage({
       generation,
     });
   };
-
-  const listState = (kind: ListStateKind) => (
-    <ListState
-      kind={kind}
-      messages={t}
-      onRetry={
-        zone === "datasource"
-          ? kind === "more-error"
-            ? tablePage.loadMore
-            : tablePage.retryFirstPage
-          : kind === "more-error"
-            ? concepts.showMore
-            : concepts.retryFirstPage
-      }
-    />
-  );
-
   return (
     <div className="zone-page">
       <ZoneHeader
@@ -520,12 +489,7 @@ function DataZonePage({
                   (tablePage.loading && tablePage.items.length === 0)
                 ? undefined
                 : tablePage.total
-            : section === "concepts" &&
-                !concepts.firstPageFailed &&
-                !concepts.forbidden &&
-                !(concepts.loading && !concepts.items?.length)
-              ? concepts.total
-              : undefined
+            : undefined
         }
       >
         {projectSelector}
@@ -533,41 +497,94 @@ function DataZonePage({
       <div className="zone-workspace">
         <div className="zone-main">
           {zone === "model" &&
-            (section === "tables" || section === "graph") && (
+            (showEngineeringGraph || showBusinessConcepts) && (
               <>
-                <div className="zone-l0a-actions">
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={onlyMapped}
-                      onChange={(event) => setOnlyMapped(event.target.checked)}
-                    />
-                    {t.ontologyGraphOnlyMappedConcepts}
-                  </label>
-                  <label>
-                    <input
-                      type="checkbox"
-                      checked={showSourceDocuments}
-                      onChange={(event) => {
-                        const checked = event.target.checked;
-                        setShowSourceDocuments(checked);
-                        if (!checked && selection?.kind === "sourceDocument") {
-                          setDrawerOpen(false);
-                          setSelection(null);
-                        }
-                      }}
-                    />{" "}
-                    {t.ontologyGraphShowDocuments}
-                  </label>
-                  {graphCounts && (
-                    <span className="zone-graph-count">
-                      {graphCounts.truncated ? "当前显示" : "共"}{" "}
-                      {t.ontologyGraphCounts
-                        .replace("{concepts}", String(graphCounts.concepts))
-                        .replace("{tables}", String(graphCounts.tables))}
-                    </span>
-                  )}
-                </div>
+                {(section === "graph" || showEngineeringGraph) && (
+                  <div className="zone-l0a-actions">
+                    {section === "graph" && (
+                      <div role="group" aria-label={modelTitle}>
+                        {[false, true].map((engineering) => (
+                          <Button
+                            key={String(engineering)}
+                            aria-pressed={engineeringView === engineering}
+                            type={
+                              engineeringView === engineering
+                                ? "primary"
+                                : "default"
+                            }
+                            onClick={() => {
+                              if (engineering === engineeringView) return;
+                              setEngineeringView(engineering);
+                              setDrawerOpen(false);
+                              setSelection(null);
+                            }}
+                          >
+                            {engineering
+                              ? t.modelEngineeringView
+                              : t.modelBusinessView}
+                          </Button>
+                        ))}
+                      </div>
+                    )}
+                    {showEngineeringGraph && (
+                      <>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={onlyMapped}
+                            onChange={(event) =>
+                              setOnlyMapped(event.target.checked)
+                            }
+                          />
+                          {t.ontologyGraphOnlyMappedConcepts}
+                        </label>
+                        <label>
+                          <input
+                            type="checkbox"
+                            checked={showSourceDocuments}
+                            onChange={(event) => {
+                              const checked = event.target.checked;
+                              setShowSourceDocuments(checked);
+                              if (
+                                !checked &&
+                                selection?.kind === "sourceDocument"
+                              ) {
+                                setDrawerOpen(false);
+                                setSelection(null);
+                              }
+                            }}
+                          />{" "}
+                          {t.ontologyGraphShowDocuments}
+                        </label>
+                        {graphCounts && (
+                          <span className="zone-graph-count">
+                            {graphCounts.truncated ? "当前显示" : "共"}{" "}
+                            {t.ontologyGraphCounts
+                              .replace("{concepts}", String(graphCounts.concepts))
+                              .replace("{tables}", String(graphCounts.tables))}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
+                )}
+                {showBusinessConcepts && loaded && (
+                  <BusinessConceptList
+                    key={JSON.stringify([project, generation, section])}
+                    token={token}
+                    project={project}
+                    messages={t}
+                    onSelect={(item) => {
+                      setSelection({
+                        ref: item.ref,
+                        label: item.name,
+                        kind: "concept",
+                        generation,
+                      });
+                      setDrawerOpen(true);
+                    }}
+                  />
+                )}
                 <DetailDrawer
                   open={drawerOpen}
                   project={project}
@@ -619,7 +636,12 @@ function DataZonePage({
                             if (href) navigate(href);
                           }}
                           onOpenMetric={(ref) => {
-                            const href = hrefFor(ref, { project });
+                            const href = hrefFor(ref, {
+                              project,
+                              from: showBusinessConcepts
+                                ? selection.ref
+                                : undefined,
+                            });
                             if (href) navigate(href);
                           }}
                           onOpenDocument={(ref, anchor) => {
@@ -837,73 +859,29 @@ function DataZonePage({
                     </>
                   )}
                 </DetailDrawer>
-                <OntologyGraph
-                  token={token}
-                  project={project}
-                  messages={t}
-                  generation={generation}
-                  focus={graphFocus}
-                  kinds="concept,metric,table"
-                  onlyMapped={onlyMapped}
-                  allowTableExpansion={false}
-                  includeDocuments={showSourceDocuments}
-                  includeTables
-                  onSelect={selectGraphNode}
-                />
+                {showEngineeringGraph && (
+                  <OntologyGraph
+                    token={token}
+                    project={project}
+                    messages={t}
+                    generation={generation}
+                    focus={graphFocus}
+                    kinds="concept,metric,table"
+                    onlyMapped={onlyMapped}
+                    allowTableExpansion={false}
+                    includeDocuments={showSourceDocuments}
+                    includeTables
+                    onSelect={selectGraphNode}
+                  />
+                )}
               </>
             )}
 
           {zone === "model" && section === "concepts" && (
             <>
-              {concepts.forbidden && listState("forbidden")}
-              {concepts.firstPageFailed && listState("first-error")}
-              {concepts.moreFailed && listState("more-error")}
-              {!concepts.firstPageFailed &&
-                concepts.loading &&
-                !concepts.items?.length &&
-                listState("loading")}
-              {!concepts.firstPageFailed &&
-                !concepts.loading &&
-                concepts.items?.length === 0 &&
-                listState("empty")}
-              <ul
-                className="zone-option-list"
-                role="listbox"
-                aria-label={t.navigationModel}
-              >
-                {(concepts.items ?? []).map((item) => (
-                  <li key={item.ref}>
-                    <button
-                      type="button"
-                      role="option"
-                      aria-selected={conceptRef === item.ref}
-                      className="zone-option"
-                      onKeyDown={(event) => focusAdjacentOption(event)}
-                      onClick={() => {
-                        setSelection({
-                          ref: item.ref,
-                          label: item.name,
-                          kind: "concept",
-                          generation,
-                        });
-                      }}
-                    >
-                      <span>{item.name}</span>
-                      <code>{item.ref}</code>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              {concepts.remaining > 0 && (
-                <Button
-                  className="zone-load-more"
-                  loading={concepts.loading}
-                  onClick={concepts.showMore}
-                >
-                  {t.loadMore} ({concepts.remaining})
-                </Button>
-              )}
-              {conceptRef &&
+              {!drawerOpen &&
+                conceptRef &&
+                conceptRef === initialRef &&
                 parseRef(conceptRef)?.kind.toLowerCase() !== "concept" && (
                   <ModelObjectDetail
                     key={JSON.stringify([conceptRef, initialFrom])}
@@ -915,7 +893,9 @@ function DataZonePage({
                     onKnowledgeRef={setKnowledgeRef}
                   />
                 )}
-              {conceptRef &&
+              {!drawerOpen &&
+                conceptRef &&
+                conceptRef === initialRef &&
                 parseRef(conceptRef)?.kind.toLowerCase() === "concept" && (
                   <section
                     className="zone-detail"

@@ -125,7 +125,191 @@ const graphReply = {
   focus_found: true,
 };
 
+describe("business concept cards", () => {
+  test("searches names and synonyms, filters loaded pages, and opens the selected concept drawer", async () => {
+    const concept = {
+      ref: "concept:orders",
+      name: "订单量",
+      synonyms: ["成交笔数", "订单数", "成交量", "第四个别名"],
+      origin: "md",
+      class: 2,
+      mapping_state: "mapped",
+      metric_count: 3,
+      maps_to_count: 5,
+    };
+    const other = {
+      ...concept,
+      ref: "concept:gross",
+      name: "销售额",
+      synonyms: [],
+      origin: "dtb",
+      class: 1,
+      mapping_state: "dangling",
+    };
+    const requests: URL[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/concepts/concept%3Aorders")
+          return Response.json({
+            ...concept,
+            description: "详情定义",
+            maps_to: [],
+            metrics: [],
+            documents: [],
+          });
+        if (url.pathname === "/api/v1/concepts") {
+          requests.push(url);
+          const needle = url.searchParams.get("name") ?? "";
+          const items = [concept, other].filter((item) =>
+            [item.name, ...item.synonyms].some((value) =>
+              value.includes(needle),
+            ),
+          );
+          return Response.json({ items, total: items.length });
+        }
+        return Response.json([], { status: 404 });
+      }),
+    );
+    renderZone("model", "business-filters", { modelSection: "graph" });
+    const card = () => screen.getByRole("button", { name: /订单量/ });
+    const otherCard = () => screen.queryByRole("button", { name: /销售额/ });
+    await screen.findByRole("button", { name: /订单量/ }, { timeout: 3000 });
+    expect(within(card()).getByText(messages.modelMapped)).toBeTruthy();
+    expect(within(card()).getByText(/成交笔数 · 订单数 · 成交量/)).toBeTruthy();
+    expect(within(card()).queryByText(/第四个别名/)).toBeNull();
+    expect(within(card()).getByText("关联指标：3")).toBeTruthy();
+    expect(within(card()).getByText("映射目标：5")).toBeTruthy();
+    for (const [label, value] of [
+      [messages.conceptOrigin, "md"],
+      ["映射状态", "mapped"],
+      ["分类", "2"],
+    ]) {
+      const filter = screen.getByRole("combobox", { name: label });
+      fireEvent.change(filter, { target: { value } });
+      expect(card()).toBeTruthy();
+      expect(otherCard()).toBeNull();
+      fireEvent.change(filter, { target: { value: "" } });
+      expect(otherCard()).toBeTruthy();
+    }
+    expect(requests).toHaveLength(1);
+    const search = screen.getByRole("textbox", { name: "搜索概念名或同义词" });
+    for (const needle of ["订单量", "第四个别名"]) {
+      fireEvent.change(search, { target: { value: needle } });
+      await screen.findByRole("button", { name: /订单量/ });
+      expect(requests.at(-1)?.searchParams.get("name")).toBe(needle);
+      expect(otherCard()).toBeNull();
+    }
+    fireEvent.click(card());
+    const drawer = screen.getByRole("complementary", { name: "详情" });
+    expect(await within(drawer).findByText("详情定义")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "Escape" });
+    expect(screen.queryByRole("complementary", { name: "详情" })).toBeNull();
+  });
+
+  test("loads the next 200-row page even when the current filter has no matches", async () => {
+    const concept = {
+      ref: "concept:orders",
+      name: "订单量",
+      origin: "md",
+      mapping_state: "mapped",
+      metric_count: 0,
+      maps_to_count: 1,
+    };
+    const firstPage = Array.from({ length: 200 }, (_, index) => ({
+      ...concept,
+      ref: `concept:first-${index}`,
+      name: `概念 ${index}`,
+      origin: "dtb",
+    }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/concepts") {
+          expect(url.searchParams.get("page_size")).toBe("200");
+          return Response.json({
+            items: url.searchParams.get("page") === "2" ? [concept] : firstPage,
+            total: 201,
+          });
+        }
+        return Response.json([]);
+      }),
+    );
+    renderZone("model", "business-paging", { modelSection: "graph" });
+    fireEvent.change(await screen.findByLabelText(messages.conceptOrigin), {
+      target: { value: "md" },
+    });
+    expect(
+      await screen.findByText("已加载 200 条概念，匹配 0 条。"),
+    ).toBeTruthy();
+    fireEvent.click(
+      screen.getByRole("button", { name: `${messages.loadMore} (1)` }),
+    );
+    expect(await screen.findByRole("button", { name: /订单量/ })).toBeTruthy();
+    expect(screen.getByText("已加载 201 条概念，匹配 1 条。")).toBeTruthy();
+  });
+
+  test("reports a forbidden concept list without showing the empty-state guidance", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        return new Response(null, { status: 403 });
+      }),
+    );
+    renderZone("model", "business-forbidden", { modelSection: "graph" });
+    expect(await screen.findByText(messages.listNoPermission)).toBeTruthy();
+    expect(screen.queryByText(/暂无概念/)).toBeNull();
+  });
+});
+
 describe("ontology graph integration", () => {
+  test("the concept mapping page opens in business view and switches to engineering", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/concepts")
+        return Response.json({ items: [], total: 0 });
+      if (url.pathname === "/api/v1/ontology-graph")
+        return Response.json(graphReply);
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderZone("model", "business-default", { modelSection: "graph" });
+
+    expect(await screen.findByText(/暂无概念/)).toBeTruthy();
+    expect(
+      screen.getByRole("button", { name: "业务视图", pressed: true }),
+    ).toBeTruthy();
+    expect(
+      fetcher.mock.calls.some(([input]) =>
+        String(input).includes("/api/v1/ontology-graph?"),
+      ),
+    ).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "工程视图" }));
+    expect(
+      await screen.findByRole("checkbox", {
+        name: messages.ontologyGraphOnlyMappedConcepts,
+      }),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "业务视图" }));
+    expect(await screen.findByText(/暂无概念/)).toBeTruthy();
+    expect(
+      screen.queryByRole("checkbox", {
+        name: messages.ontologyGraphOnlyMappedConcepts,
+      }),
+    ).toBeNull();
+  });
+
   test("model shows the graph without a list view", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "http://localhost");
@@ -250,6 +434,7 @@ describe("ontology graph integration", () => {
     );
     renderZone("model", "graph-token", { modelSection: "graph", navigate });
 
+    fireEvent.click(screen.getByRole("button", { name: "工程视图" }));
     const toggle = screen.getByRole<HTMLInputElement>("checkbox", {
       name: "显示来源文档",
     });

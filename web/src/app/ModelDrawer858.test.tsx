@@ -69,6 +69,7 @@ test("概念节点打开详情抽屉", async () => {
       navigate={() => {}}
     />,
   );
+  fireEvent.click(screen.getByRole("button", { name: "工程视图" }));
   fireEvent.click(screen.getByRole("button", { name: "概念节点" }));
   expect(await screen.findByText("概念详情内容")).toBeTruthy();
 });
@@ -103,6 +104,7 @@ test("指标抽屉从关联概念获取映射", async () => {
       navigate={() => {}}
     />,
   );
+  fireEvent.click(screen.getByRole("button", { name: "工程视图" }));
   fireEvent.click(screen.getByRole("button", { name: "指标节点" }));
   expect(await screen.findByText("指标来源 concept:orders")).toBeTruthy();
   expect(screen.getByText("概念详情内容")).toBeTruthy();
