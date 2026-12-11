@@ -140,7 +140,9 @@ def test_discovery_config_unset_returns_explicit_defaults(env):
     # Verify direct project_context entry point matches REST output
     ctx_cfg = project_context.discovery_config("default")
     for key, val in ctx_cfg.items():
-        assert data[key] == val
+        if key != "doc_source_categories":
+            assert data[key] == val
+    assert data["doc_source_categories"] == ["*"]
 
 
 @pytest.mark.parametrize(

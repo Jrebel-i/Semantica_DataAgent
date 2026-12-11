@@ -878,6 +878,7 @@ def _process_page(job: Job) -> None:
             }
     config.update(page_config)
     progress = job.model_batches.get("progress", {})
+    shape_cache = progress.get("document_shapes", {})
     budget = discovery_doc_source._DraftBudget(**progress.get("budget", {}))
     earlier_concepts = set(progress.get("concepts", []))
     with project_context.bind_generation(project_id, generation):
@@ -894,6 +895,7 @@ def _process_page(job: Job) -> None:
             budget=budget,
             earlier_concepts=earlier_concepts,
             replay_batch=replay_batch,
+            shape_cache=shape_cache,
         )
 
     with sessions().begin() as db:
@@ -907,7 +909,7 @@ def _process_page(job: Job) -> None:
         ]
         if fatal_errors:
             row.status = "failed"
-            row.message = "；".join(fatal_errors)
+            row.message = "；".join(filter(None, [result.message, *fatal_errors]))
             return
         snapshot = db.get(KnowledgeGeneration, generation)
         if snapshot is None or snapshot.deleting:
@@ -935,7 +937,7 @@ def _process_page(job: Job) -> None:
                     chunk_sha256=chunk["chunk_sha256"],
                     content_version=chunk["upload_content_version"],
                     disposition=dispositions[chunk["chunk_ref"]]
-                    or [{"decision": "skipped"}],
+                    or [chunk.get("shape_disposition", {"decision": "skipped"})],
                 )
             )
         row.model_batches = {}
@@ -952,12 +954,17 @@ def _process_page(job: Job) -> None:
                     },
                     "concepts": sorted(earlier_concepts),
                     "errors": reported_errors,
+                    "document_shapes": shape_cache,
                 }
             }
             row.status = "queued"
             row.cursor = result.next_cursor
         else:
-            row.status = "succeeded" if result.llm_used or job.cursor else "skipped"
+            row.status = (
+                "succeeded"
+                if result.llm_used or result.processed_by_shape or job.cursor
+                else "skipped"
+            )
 
 
 def work_once() -> bool:
