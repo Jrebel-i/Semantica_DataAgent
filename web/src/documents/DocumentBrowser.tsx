@@ -397,6 +397,7 @@ export function DocumentBrowser({
             canMigrate={canManageDiscovery && !documentProject}
             blockedReason={blockedReason}
             onOpenDocument={openMigrationDocument}
+            onOpenMigrationRecords={() => navigate("/migration-records")}
           />
         </div>
       </div>

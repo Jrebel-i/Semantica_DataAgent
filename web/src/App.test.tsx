@@ -1990,6 +1990,31 @@ test("layer spine shows the three zones and the merged read-only view", async ()
   expect(screen.getByRole("link", { name: "治理队列" })).toBeTruthy();
 });
 
+test("迁移记录位于文档区二级导航并打开记录页", async () => {
+  history.replaceState(null, "", "/documents");
+  localStorage.setItem("token", "records-nav-token");
+  vi.stubGlobal(
+    "fetch",
+    zoneFetcher([
+      {
+        id: "default",
+        name: "业务数据",
+        type: "warehouse",
+        status: "active",
+        my_role: "member",
+      },
+    ]),
+  );
+  render(<App />);
+  const records = await screen.findByRole("link", { name: "迁移记录" });
+  expect(records.getAttribute("href")).toBe("/migration-records");
+  fireEvent.click(records);
+  await waitFor(() =>
+    expect(window.location.pathname).toBe("/migration-records"),
+  );
+  expect(await screen.findByRole("heading", { name: "迁移记录" })).toBeTruthy();
+});
+
 test("document projects disable ontology and datasource with a stated reason", async () => {
   history.replaceState(null, "", "/documents");
   localStorage.setItem("token", "document-zone-token");

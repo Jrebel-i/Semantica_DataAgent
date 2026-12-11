@@ -22,6 +22,7 @@ import type { ConceptQuestionDraft } from "../chat/types";
 import type { Language, Messages } from "../i18n";
 import { isKnowledgeDetailRef, safeDecodePath } from "../paths";
 import { MigrationPage } from "./MigrationPage";
+import { MigrationRecordsPage } from "../documents/migration-records/MigrationRecordsPage";
 import { modelSectionForPath, routeForPath } from "./routes";
 import { ZonePage } from "./ZonePage";
 
@@ -127,6 +128,18 @@ export function AppContent({
     case "model":
     case "documents":
     case "datasource":
+      if (path === "/migration-records") {
+        return (
+          <MigrationRecordsPage
+            key={project}
+            token={token}
+            messages={t}
+            project={project}
+            onProjectChange={onProjectChange}
+            navigate={navigate}
+          />
+        );
+      }
       if (route.id === "datasource" && path === "/source") {
         return canEditKnowledge && projectType !== "document" ? (
           <SourcePage

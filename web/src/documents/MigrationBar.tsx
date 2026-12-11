@@ -301,17 +301,6 @@ export function useDocumentMigration({
   const [migrationSkipped, setMigrationSkipped] = useState<string[]>([]);
   const [migrationAccepted, setMigrationAccepted] = useState<string[]>([]);
   const [migrationTaskId, setMigrationTaskId] = useState<string | null>(null);
-  const [migrationListOpen, setMigrationListOpen] = useState(false);
-  const [migrationList, setMigrationList] = useState<
-    Array<{
-      task_id: string;
-      status: string;
-      processed: number;
-      total: number;
-      failed_count: number;
-    }>
-  >([]);
-  const [migrationListError, setMigrationListError] = useState(false);
   const [migrationPollAttempt, setMigrationPollAttempt] = useState(0);
   const [migrationPollPaused, setMigrationPollPaused] =
     useState<MigrationPollPaused | null>(null);
@@ -339,7 +328,6 @@ export function useDocumentMigration({
     setMigrationError("");
     setMigrationSkipped([]);
     setMigrationAccepted([]);
-    setMigrationListOpen(false);
     setMigrationTaskId(null);
     setMigrationPollAttempt(0);
     setMigrationPollPaused(null);
@@ -586,7 +574,6 @@ export function useDocumentMigration({
       setMigrationTask(null);
       setMigrationAccepted(retryRefs);
       setMigrationSkipped([]);
-      setMigrationListOpen(false);
       writeMigrationPointer(pointerKey, {
         task_id: result.task_id,
         accepted: retryRefs,
@@ -605,50 +592,11 @@ export function useDocumentMigration({
     }
   };
 
-  const openMigrationTask = (taskId: string) => {
-    setMigrationListOpen(false);
-    setMigrationError("");
-    setMigrationTask(null);
-    setMigrationPollPaused(null);
-    setMigrationPollAttempt(0);
-    const pointer = readMigrationPointer(pointerKey);
-    if (!pointer || pointer.task_id !== taskId) {
-      setMigrationAccepted([]);
-      setMigrationSkipped([]);
-      writeMigrationPointer(pointerKey, { task_id: taskId });
-    } else {
-      setMigrationAccepted(pointer.accepted ?? []);
-      setMigrationSkipped(pointer.skipped ?? []);
-    }
-    setMigrationTaskId(taskId);
-  };
-
   const continuePolling = () => {
     setMigrationError("");
     setMigrationPollPaused(null);
     setMigrationPollAttempt(0);
     setMigrationPollNonce((value) => value + 1);
-  };
-
-  const showMigrationList = async () => {
-    const generation = migrationGeneration.current;
-    setMigrationListOpen(true);
-    setMigrationListError(false);
-    try {
-      const response = await fetch(
-        `/api/v1/projects/${encodeURIComponent(project)}/migrate-documents`,
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
-      if (!response.ok) throw new Error();
-      const data = await response.json();
-      if (generation === migrationGeneration.current)
-        setMigrationList(data.items);
-    } catch {
-      if (generation === migrationGeneration.current)
-        setMigrationListError(true);
-    }
   };
 
   const loadMigrationPreview = async (refs: string[]) => {
@@ -737,12 +685,6 @@ export function useDocumentMigration({
     openMigrationConfirm,
     closeMigrationConfirm,
     requestMigration: openMigrationConfirm,
-    migrationListOpen,
-    setMigrationListOpen,
-    migrationListError,
-    migrationList,
-    openMigrationTask,
-    showMigrationList,
     startMigration,
     retryMigration,
     migrationError,
@@ -772,6 +714,7 @@ export function MigrationTaskResults({
   onOpenDocument,
   onRetry,
   retryDisabled,
+  initialDetailsOpen = false,
 }: {
   task: DocumentMigrationTask;
   accepted: string[];
@@ -782,9 +725,13 @@ export function MigrationTaskResults({
   onOpenDocument?: (ref: string) => void;
   onRetry?: () => void;
   retryDisabled?: boolean;
+  initialDetailsOpen?: boolean;
 }) {
-  const [detailsOpen, setDetailsOpen] = useState(false);
-  useEffect(() => setDetailsOpen(false), [task.task_id]);
+  const [detailsOpen, setDetailsOpen] = useState(initialDetailsOpen);
+  useEffect(
+    () => setDetailsOpen(initialDetailsOpen),
+    [initialDetailsOpen, task.task_id],
+  );
   const rows = useMemo(
     () => migrationResultRows(task, accepted, skipped, documents),
     [accepted, documents, skipped, task],
@@ -930,6 +877,7 @@ export function MigrationBar({
   canMigrate,
   blockedReason,
   onOpenDocument,
+  onOpenMigrationRecords,
 }: {
   token: string;
   messages: Messages;
@@ -940,6 +888,7 @@ export function MigrationBar({
   canMigrate: boolean;
   blockedReason?: string;
   onOpenDocument?: (ref: string) => void;
+  onOpenMigrationRecords?: () => void;
 }) {
   const {
     migrationRefs,
@@ -950,12 +899,6 @@ export function MigrationBar({
     migrationPreviewFailed,
     openMigrationConfirm,
     closeMigrationConfirm,
-    migrationListOpen,
-    setMigrationListOpen,
-    migrationListError,
-    migrationList,
-    openMigrationTask,
-    showMigrationList,
     startMigration,
     retryMigration,
     migrationError,
@@ -1155,45 +1098,12 @@ export function MigrationBar({
             {t.documentsClearSelection}
           </Button>
         )}
-        <Button onClick={() => void showMigrationList()}>
-          {t.documentsMigrationTasks}
-        </Button>
-        <Modal
-          title={t.documentsMigrationTasks}
-          open={migrationListOpen}
-          onCancel={() => setMigrationListOpen(false)}
-          footer={null}
+        <Button
+          disabled={!onOpenMigrationRecords}
+          onClick={() => onOpenMigrationRecords?.()}
         >
-          {migrationListError ? (
-            <p>{t.documentsMigrationTasksError}</p>
-          ) : migrationList.length === 0 ? (
-            <p>{t.documentsMigrationTasksEmpty}</p>
-          ) : (
-            <ul>
-              {migrationList.map((item) => (
-                <li key={item.task_id}>
-                  <Button
-                    type="link"
-                    onClick={() => openMigrationTask(item.task_id)}
-                  >
-                    {item.task_id}
-                  </Button>{" "}
-                  · {migrationStatusLabel(item.status, t)} · {item.processed}/
-                  {item.total} · {t.documentsMigrationFailures}:{" "}
-                  {item.failed_count}
-                  {isMigrationRetryableStatus(item.status) && (
-                    <Button
-                      disabled={migrationBusy}
-                      onClick={() => void retryMigration(item.task_id)}
-                    >
-                      {t.documentsMigrationRetry}
-                    </Button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-        </Modal>
+          {t.documentsMigrationRecords}
+        </Button>
         <Modal
           title={t.documentsMigrateTitle}
           open={migrationConfirm}

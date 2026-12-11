@@ -730,6 +730,10 @@ export function App() {
               label: t.navigationDocuments,
               matchPaths: ["/knowledge"],
             },
+            {
+              path: "/migration-records",
+              label: t.navigationMigrationRecords,
+            },
           ],
         },
       ];
