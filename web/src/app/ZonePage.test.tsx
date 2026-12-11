@@ -104,6 +104,13 @@ const graphReply = {
   generation: "g1",
   nodes: [
     {
+      ref: "concept:dw.one",
+      kind: "concept",
+      name: "one concept",
+      layer: "L1",
+      status: "active",
+    },
+    {
       ref: "table:dw.one",
       kind: "table",
       name: "one",
@@ -140,30 +147,44 @@ describe("ontology graph integration", () => {
     expect(
       await screen.findByText(
         messages.ontologyGraphSummary
-          .replace("{nodes}", "1")
+          .replace("{nodes}", "2")
           .replace("{edges}", "0"),
       ),
     ).toBeTruthy();
+    expect(await screen.findByText(/1 概念 · 1 映射表/)).toBeTruthy();
     expect(screen.queryByText(/dw\.one/)).toBeNull();
     const checkbox = screen.getByRole("checkbox", {
       name: messages.ontologyGraphOnlyMappedConcepts,
     });
-    expect((checkbox as HTMLInputElement).checked).toBe(false);
+    expect((checkbox as HTMLInputElement).checked).toBe(true);
     const graphRequests = () =>
       fetcher.mock.calls
         .map(([input]) => new URL(String(input), "http://localhost"))
         .filter((url) => url.pathname === "/api/v1/ontology-graph");
     expect(
       graphRequests().map((url) => url.searchParams.get("mapped")),
-    ).toEqual([null, null]);
+    ).toEqual(["only", "only"]);
+    expect(graphRequests().map((url) => url.searchParams.get("kinds"))).toEqual(
+      ["concept,metric,table", "concept,metric,table"],
+    );
+    expect(
+      graphRequests().map((url) => url.searchParams.get("include_tables")),
+    ).toEqual(["true", "true"]);
     fireEvent.click(checkbox);
     await waitFor(() => {
-      const mapped = graphRequests().filter(
-        (url) => url.searchParams.get("mapped") === "only",
+      const unmapped = graphRequests().filter(
+        (url) => url.searchParams.get("mapped") === null,
       );
-      expect(mapped.map((url) => url.searchParams.get("limit")).sort()).toEqual(
-        ["200", "500"],
-      );
+      expect(
+        unmapped.map((url) => url.searchParams.get("limit")).sort(),
+      ).toEqual(["200", "500"]);
+      expect(
+        unmapped.every(
+          (url) =>
+            url.searchParams.get("kinds") === "concept,metric,table" &&
+            url.searchParams.get("include_tables") === "true",
+        ),
+      ).toBe(true);
     });
 
     expect(screen.queryByRole("button", { name: /列\s*表/ })).toBeNull();
@@ -179,7 +200,7 @@ describe("ontology graph integration", () => {
     Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
       configurable: true,
       get(this: HTMLElement) {
-        return this.classList.contains("react-flow__renderer") ? 768 : 82;
+        return this.classList.contains("react-flow__renderer") ? 2000 : 82;
       },
     });
     vi.stubGlobal(

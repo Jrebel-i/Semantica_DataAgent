@@ -178,9 +178,10 @@ function DataZonePage({
   const selectedTable =
     selection?.kind === "table" ? (selection.table ?? null) : null;
   const conceptRef = selection?.kind === "concept" ? selection.ref : null;
-  const [onlyMapped, setOnlyMapped] = useState(false);
+  const [onlyMapped, setOnlyMapped] = useState(true);
   const [graphCounts, setGraphCounts] = useState<{
     concepts: number;
+    tables: number;
     truncated: boolean;
   } | null>(null);
   useEffect(() => {
@@ -191,6 +192,8 @@ function DataZonePage({
     const query = new URLSearchParams({
       project,
       limit: "500",
+      kinds: "concept,metric,table",
+      include_tables: "true",
     });
     if (onlyMapped) query.set("mapped", "only");
     void fetch(`/api/v1/ontology-graph?${query}`, {
@@ -206,6 +209,9 @@ function DataZonePage({
           setGraphCounts({
             concepts: graph.nodes.filter(
               (node: OntologyGraphNode) => node.kind === "concept",
+            ).length,
+            tables: graph.nodes.filter(
+              (node: OntologyGraphNode) => node.kind === "table",
             ).length,
             truncated: graph.truncated,
           });
@@ -556,7 +562,9 @@ function DataZonePage({
                   {graphCounts && (
                     <span className="zone-graph-count">
                       {graphCounts.truncated ? "当前显示" : "共"}{" "}
-                      {graphCounts.concepts} 概念
+                      {t.ontologyGraphCounts
+                        .replace("{concepts}", String(graphCounts.concepts))
+                        .replace("{tables}", String(graphCounts.tables))}
                     </span>
                   )}
                 </div>
@@ -835,9 +843,11 @@ function DataZonePage({
                   messages={t}
                   generation={generation}
                   focus={graphFocus}
+                  kinds="concept,metric,table"
                   onlyMapped={onlyMapped}
                   allowTableExpansion={false}
                   includeDocuments={showSourceDocuments}
+                  includeTables
                   onSelect={selectGraphNode}
                 />
               </>

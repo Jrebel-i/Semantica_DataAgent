@@ -8,6 +8,7 @@ import {
   mergeOntologyGraph,
   ontologyEdgeState,
   ontologyGraphElements,
+  ontologyGraphLimitReached,
 } from "./ontologyGraphModel";
 
 const labels: OntologyLayoutLabels = {
@@ -181,6 +182,36 @@ describe("ontologyEdgeState", () => {
       suppressed,
       ...(cardinality ? { cardinality } : {}),
     });
+  });
+});
+
+describe("ontologyGraphLimitReached", () => {
+  test("is false unless the response is truncated", () => {
+    expect(ontologyGraphLimitReached(base, 2)).toBe(false);
+  });
+
+  test("is true when the overview node count reaches the requested limit", () => {
+    expect(ontologyGraphLimitReached({ ...base, truncated: true }, 2)).toBe(
+      true,
+    );
+  });
+
+  test("ignores field and document nodes when judging the overview limit", () => {
+    const graph: OntologyGraphView = {
+      ...base,
+      truncated: true,
+      nodes: [
+        ...base.nodes,
+        {
+          ref: "field:t.orders.id",
+          kind: "field",
+          name: "id",
+          layer: "L0a",
+          status: "active",
+        },
+      ],
+    };
+    expect(ontologyGraphLimitReached(graph, 3)).toBe(false);
   });
 });
 
