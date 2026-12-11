@@ -21,6 +21,7 @@ const categories = [
       {
         ref: "document:policy/guides/first.md",
         path: "guides/first.md",
+        migration_status: "pending",
         updated_at: "2026-01-01T00:00:00Z",
         size_bytes: 2048,
         section_count: 3,
@@ -28,7 +29,9 @@ const categories = [
       {
         ref: "document:policy/second.md",
         path: "second.md",
-        migration_state: "settled",
+        migration_status: "settled",
+        last_migrated_at: "2026-06-02T00:00:00Z",
+        migration_task_id: "task-policy-second",
         updated_at: "2026-06-01T00:00:00Z",
       },
     ],
@@ -37,7 +40,13 @@ const categories = [
     ref: "category:finance",
     name: "Finance",
     description: "Finance overview",
-    documents: [{ ref: "document:finance/budget.md", path: "budget.md" }],
+    documents: [
+      {
+        ref: "document:finance/budget.md",
+        path: "budget.md",
+        migration_status: "pending",
+      },
+    ],
   },
   {
     ref: "category:archive",
@@ -48,13 +57,13 @@ const categories = [
         ref: "document:archive/alpha.md",
         path: "alpha.md",
         updated_at: "2026-01-01T00:00:00Z",
-        migration_state: "settled",
+        migration_status: "settled",
       },
       {
         ref: "document:archive/zulu.md",
         path: "zulu.md",
         updated_at: "2026-06-01T00:00:00Z",
-        migration_state: "settled",
+        migration_status: "settled",
       },
     ],
   },
@@ -63,14 +72,14 @@ const categories = [
     name: "Batch",
     description: "Batch overview",
     documents: [
-      { ref: "document:batch/a.md", path: "a.md" },
-      { ref: "document:batch/b.md", path: "b.md" },
+      { ref: "document:batch/a.md", path: "a.md", migration_status: "pending" },
+      { ref: "document:batch/b.md", path: "b.md", migration_status: "pending" },
       {
         ref: "document:batch/c.md",
         path: "c.md",
-        migration_state: "settled",
+        migration_status: "settled",
       },
-      { ref: "document:batch/d.md", path: "d.md" },
+      { ref: "document:batch/d.md", path: "d.md", migration_status: "pending" },
     ],
   },
   {
@@ -78,8 +87,16 @@ const categories = [
     name: "Legacy",
     description: "Legacy overview",
     documents: [
-      { ref: "document:legacy/old.md", path: "old.md" },
-      { ref: "document:legacy/new.md", path: "new.md" },
+      {
+        ref: "document:legacy/old.md",
+        path: "old.md",
+        migration_status: "retired",
+      },
+      {
+        ref: "document:legacy/new.md",
+        path: "new.md",
+        migration_status: "pending",
+      },
     ],
   },
 ];
@@ -261,50 +278,42 @@ test("document search echoes input immediately and filters after the debounce", 
   vi.useRealTimers();
 });
 
-test("DocumentList filters documents by migration status", async () => {
+test("DocumentList filters documents by the seven migration statuses", async () => {
   setup();
   await screen.findByRole("button", { name: "first.md" });
 
-  fireEvent.click(screen.getByRole("checkbox", { name: "已迁移文档" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: messages.documentMigrationSettled }),
+  );
   expect(screen.queryByRole("button", { name: "second.md" })).toBeNull();
   expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描文档" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: messages.documentMigrationPending }),
+  );
   expect(screen.queryByRole("button", { name: "first.md" })).toBeNull();
   expect(screen.getByText(messages.listEmpty)).toBeTruthy();
 
-  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描文档" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: messages.documentMigrationPending }),
+  );
   expect(screen.getByRole("button", { name: "first.md" })).toBeTruthy();
 });
 
-test("retired documents show under the retired filter and cannot be selected", async () => {
-  setup(undefined, async (ref) => {
-    if (ref === "document:legacy/old.md") {
-      return Response.json({
-        ref,
-        path: "legacy/old.md",
-        category: "legacy",
-        content: "**Document body**",
-        generated: false,
-        state: { lifecycle: "retired" },
-      });
-    }
-    return documentResponse(ref);
-  });
+test("retired documents are visible in the list and cannot be selected", async () => {
+  setup();
   await screen.findByRole("button", { name: "first.md" });
   fireEvent.click(screen.getByRole("option", { name: /Legacy/ }));
-  fireEvent.click(screen.getByRole("button", { name: "old.md" }));
-  await screen.findByRole("heading", { name: "legacy/old.md" });
-  fireEvent.click(screen.getByRole("button", { name: "返回文档列表" }));
 
-  fireEvent.click(screen.getByRole("checkbox", { name: "未扫描文档" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "已迁移文档" }));
+  fireEvent.click(
+    screen.getByRole("checkbox", { name: messages.documentMigrationPending }),
+  );
+  expect(screen.queryByRole("button", { name: "new.md" })).toBeNull();
 
   const row = screen.getByRole<HTMLInputElement>("checkbox", {
     name: "选择 old.md",
   });
   expect(row.disabled).toBe(true);
-  expect(screen.queryByRole("button", { name: "new.md" })).toBeNull();
   expect(
     within(row.closest(".documents-row")!).getByText(
       messages.documentMigrationRetired,
@@ -327,15 +336,31 @@ test("DocumentList sorts by path or updated time", async () => {
   expect(names()).toEqual(["zulu.md", "alpha.md"]);
 });
 
-test("DocumentRow shows updated time, size and section count", async () => {
+test("DocumentRow shows updated time, size, section count and last migrated time", async () => {
   setup();
   await screen.findByRole("button", { name: "first.md" });
-  const row = screen.getByTitle("guides/first.md").closest(".documents-row") as HTMLElement;
+  const row = screen
+    .getByTitle("guides/first.md")
+    .closest(".documents-row") as HTMLElement;
   expect(row.querySelector("time")?.getAttribute("datetime")).toBe(
     "2026-01-01T00:00:00Z",
   );
   expect(within(row).getByText("2.0 KB")).toBeTruthy();
   expect(within(row).getByText("3 节")).toBeTruthy();
+
+  const settled = screen
+    .getByTitle("second.md")
+    .closest(".documents-row") as HTMLElement;
+  expect(
+    settled.querySelector('time[datetime="2026-06-02T00:00:00Z"]'),
+  ).toBeTruthy();
+  const migratedAt = messages.documentMigrationLastAt.replace(
+    "{time}",
+    new Date("2026-06-02T00:00:00Z").toLocaleString(),
+  );
+  expect(within(settled).getByText(migratedAt)).toBeTruthy();
+  const tag = within(settled).getByText(messages.documentMigrationSettled);
+  expect(tag.getAttribute("title")).toContain("task-policy-second");
 });
 
 test("empty search results offer a clear action", async () => {

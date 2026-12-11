@@ -1,102 +1,90 @@
 // @vitest-environment jsdom
-import {
-  cleanup,
-  fireEvent,
-  render,
-  screen,
-  within,
-} from "@testing-library/react";
-import { afterEach, expect, test, vi } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, expect, test } from "vitest";
+import { DocumentMigrationTag } from "../documents/DocumentMigrationTag";
 import { getMessages } from "../i18n";
-import { ZonePage } from "./ZonePage";
+import type { DocumentMigrationStatus } from "./documentMigrationState";
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
+const messages = getMessages("zh");
 
-test("document list and reading header show their migration states", async () => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(window, "matchMedia", {
-    writable: true,
-    value: () => ({
-      matches: false,
-      addListener() {},
-      removeListener() {},
-      addEventListener() {},
-      removeEventListener() {},
-    }),
-  });
-  const row = {
-    ref: "document:policy/a.md",
-    path: "a.md",
-    coexistence: { entries: [], divergent: false },
-    migration_state: "scanned",
-  };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (input: RequestInfo | URL) => {
-      const path = new URL(String(input), "http://localhost").pathname;
-      if (path === "/api/v1/projects")
-        return Response.json([
-          {
-            id: "default",
-            name: "default",
-            type: "warehouse",
-            status: "active",
-            my_role: "member",
-          },
-        ]);
-      if (path === "/api/v1/categories")
-        return Response.json([
-          {
-            ref: "category:policy",
-            name: "Policy",
-            description: "",
-            documents: [
-              row,
-              { ref: "document:policy/b.md", path: "b.md", migration_state: "settled" },
-              { ref: "document:policy/c.md", path: "c.md" },
-            ],
-          },
-        ]);
-      if (path.endsWith("/category-freezes"))
-        return Response.json({ categories: [] });
-      if (path === "/api/v1/document")
-        return Response.json({
-          ...row,
-          category: "Policy",
-          content: "Document body",
-          generated: false,
-          state: { lifecycle: "retired" },
-        });
-      return Response.json([]);
-    }),
-  );
+const labels: Record<DocumentMigrationStatus, string> = {
+  pending: messages.documentMigrationPending,
+  running: messages.documentMigrationRunning,
+  scanned: messages.documentMigrationScanned,
+  settled: messages.documentMigrationSettled,
+  empty: messages.documentMigrationEmpty,
+  failed: messages.documentMigrationFailed,
+  retired: messages.documentMigrationRetired,
+};
+
+afterEach(cleanup);
+
+test.each(Object.entries(labels) as [DocumentMigrationStatus, string][])(
+  "renders the %s migration tag",
+  (status, label) => {
+    render(
+      <DocumentMigrationTag
+        document={{ migration_status: status }}
+        messages={messages}
+      />,
+    );
+    expect(screen.getByText(label)).toBeTruthy();
+  },
+);
+
+test("tag title shows the last migration time and task id", () => {
+  const lastMigratedAt = "2026-12-11T08:30:00Z";
   render(
-    <ZonePage
-      zone="documents"
-      token="token"
-      messages={getMessages("zh")}
-      project="default"
-      onProjectChange={() => {}}
-      navigate={() => {}}
+    <DocumentMigrationTag
+      document={{
+        migration_status: "settled",
+        last_migrated_at: lastMigratedAt,
+        migration_task_id: "task-968",
+      }}
+      messages={messages}
     />,
   );
-  fireEvent.click(await screen.findByRole("option", { name: /Policy/ }));
-  expect(screen.getByText("已扫描")).toBeTruthy();
-  expect(screen.getByText("已结算")).toBeTruthy();
-  expect(screen.getByText("未扫描")).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "a.md" }));
-  const article = (await screen.findByText("Document body")).closest(
-    "article",
-  )!;
-  expect(within(article).getByText("已废弃")).toBeTruthy();
+  const title = screen
+    .getByText(messages.documentMigrationSettled)
+    .getAttribute("title");
+  expect(title).toContain("task-968");
+  expect(title).toContain(new Date(lastMigratedAt).toLocaleString());
+});
+
+test("tag title still shows the batch while a migration is running", () => {
+  render(
+    <DocumentMigrationTag
+      document={{ migration_status: "running", migration_task_id: "task-968" }}
+      messages={messages}
+    />,
+  );
+  expect(
+    screen.getByText(messages.documentMigrationRunning).getAttribute("title"),
+  ).toContain("task-968");
+});
+
+test("a document view without a backend status renders no tag", () => {
+  const { container } = render(
+    <DocumentMigrationTag document={{}} messages={getMessages("en")} />,
+  );
+  expect(container.textContent).toBe("");
+});
+
+test("the tag has one label per state and distinct colors", () => {
+  const classes = new Set<string>();
+  for (const [status, label] of Object.entries(labels) as [
+    DocumentMigrationStatus,
+    string,
+  ][]) {
+    const { unmount } = render(
+      <DocumentMigrationTag
+        document={{ migration_status: status }}
+        messages={messages}
+      />,
+    );
+    const tag = screen.getByText(label);
+    classes.add(tag.className);
+    unmount();
+  }
+  expect(classes.size).toBe(Object.keys(labels).length);
 });

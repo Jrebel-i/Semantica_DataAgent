@@ -22,7 +22,7 @@ const rows = [
   { ref: "document:policy/b.md", path: "b.md" },
   {
     ref: "document:policy/c.md",
-    migration_state: "scanned",
+    migration_status: "scanned",
     path: "c.md",
     coexistence: { entries: [], divergent: false },
   },
