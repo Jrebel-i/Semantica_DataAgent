@@ -5,7 +5,7 @@ import { markdownWriteLockMessage } from "../httpErrors";
 import type { Messages } from "../i18n";
 import type { Category } from "../knowledge/types";
 import { ProjectSelector, useProjects } from "../ProjectSelector";
-import { parseRef } from "../refs";
+import { hrefFor, parseRef } from "../refs";
 import { UploadDialog } from "../source/UploadDialog";
 import {
   categoryKey,
@@ -54,6 +54,7 @@ export function DocumentBrowser({
   const [identity, setIdentity] = useState<{
     permissions?: string[];
     role?: string;
+    user_id?: string;
   } | null>(null);
   const [uploadMode, setUploadMode] = useState<"upload" | "category" | null>(
     null,
@@ -110,10 +111,20 @@ export function DocumentBrowser({
   const migration = useDocumentMigration({
     project,
     token,
+    userId: identity?.user_id,
+    messages: t,
     migrationRefs,
     setMigrationRefs,
     onCompleted: refreshCategories,
   });
+
+  const openMigrationDocument = (ref: string) => {
+    const parsed = parseRef(ref);
+    if (!parsed || parsed.kind.toLowerCase() !== "document") return;
+    const href = hrefFor(ref, { project });
+    if (href) navigate(href);
+    void reader.openDocument(parsed.id, parsed.rev);
+  };
 
   useEffect(() => {
     setSearch("");
@@ -379,10 +390,13 @@ export function DocumentBrowser({
           <MigrationBar
             token={token}
             messages={t}
+            project={project}
+            categories={categories}
             migration={migration}
             selectedDocuments={selectedDocuments}
             canMigrate={canManageDiscovery && !documentProject}
             blockedReason={blockedReason}
+            onOpenDocument={openMigrationDocument}
           />
         </div>
       </div>
