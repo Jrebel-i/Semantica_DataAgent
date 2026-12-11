@@ -153,7 +153,7 @@ class DiscoveryConfigView(BaseModel):
     timezone: str = "Asia/Shanghai"
     schedule_enabled: bool = False
     doc_source_enabled: bool = False
-    doc_source_categories: list[str] = Field(default_factory=lambda: ["metrics"])
+    doc_source_categories: list[str] = Field(default_factory=lambda: ["*"])
     doc_source_max_chunks: int = DEFAULT_DOC_SOURCE_MAX_CHUNKS
     doc_source_max_chars: int = DEFAULT_DOC_SOURCE_MAX_CHARS
     presets: dict[str, DiscoveryPresetTemplate] = Field(default_factory=dict)
@@ -330,6 +330,8 @@ def _read_discovery_config(project_id: str, db=None) -> dict[str, Any]:
 
 def _build_config_view(project_id: str, db=None) -> DiscoveryConfigView:
     cfg = _read_discovery_config(project_id, db)
+    if discovery_doc_source.uses_default_categories(project_id, db):
+        cfg["doc_source_categories"] = ["*"]
     presets = {
         name: DiscoveryPresetTemplate(**tpl)
         for name, tpl in project_context.discovery_presets().items()

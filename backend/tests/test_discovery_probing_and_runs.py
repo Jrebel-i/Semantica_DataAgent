@@ -5324,8 +5324,8 @@ def document_discovery(env, monkeypatch):
             selected = [
                 row
                 for row in rows
-                if row["document_ref"].split(":")[1].split("/")[0]
-                in params["categories"]
+                if params["categories"] is None
+                or row["document_ref"].split(":")[1].split("/")[0] in params["categories"]
             ]
             if "count(" in query:
                 return [{"total": len(selected)}]
@@ -5601,7 +5601,7 @@ def test_document_discovery_budgets_batches_and_scrubs_chunks(document_discovery
     ]
     assert [sum(map(len, body + headings)) for body, headings in calls] == [46, 46]
     assert run["stage_counts"] == {
-        "doc_chunks_selected": {"count": 3, "of": 4},
+        "doc_chunks_selected": {"count": 3, "of": 5},
         "doc_characters_sent": {"count": 92, "of": 130},
         "doc_llm_batches": {"count": 2, "of": 2},
         "doc_drafts_discarded": {"count": 0, "of": 0},
@@ -5613,7 +5613,7 @@ def test_document_discovery_budgets_batches_and_scrubs_chunks(document_discovery
         "doc_llm_input_tokens": {"count": 0, "of": 0},
         "doc_llm_output_tokens": {"count": 0, "of": 0},
     }
-    assert "文档块 3/4，文档字符 92/130" in run["summary"]
+    assert "文档块 3/5，文档字符 92/130" in run["summary"]
 
 
 @pytest.fixture

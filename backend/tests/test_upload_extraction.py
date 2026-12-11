@@ -1,7 +1,9 @@
 """Persisted extraction from published Markdown uploads."""
 
+import pytest
 from fastapi.testclient import TestClient
 from test_auto_build import configure, configure_upload_window, headers, payload, upload
+from test_document_shape import DICTIONARY, FAQ, METRICS, NARRATIVE, POLICY
 
 
 def test_upload_is_pending_when_automatic_build_is_disabled(tmp_path, monkeypatch):
@@ -258,7 +260,7 @@ def test_batch_window_requires_its_published_build(tmp_path, monkeypatch):
 
 
 def _mock_extraction_graph(
-    monkeypatch, doc_path, *, crash=False, unsafe=False, page_size=1
+    monkeypatch, doc_path, *, crash=False, unsafe=False, page_size=1, document=None
 ):
     """Use the real extractor and corrections with a deterministic graph/model boundary."""
     import os
@@ -273,7 +275,15 @@ def _mock_extraction_graph(
     from semantica_dataagent.semantic_overrides import GateReport
 
     assert _read_discovery_config("default")
-    monkeypatch.setattr(knowledge, "describe", lambda **kwargs: [])
+    monkeypatch.setattr(
+        knowledge,
+        "describe",
+        lambda **kwargs: (
+            [{"ref": "table:shop.orders", "fields": [{"name": "order_id"}]}]
+            if document is not None
+            else []
+        ),
+    )
     monkeypatch.setattr(knowledge, "read_graph", lambda *args: object())
 
     recovery_queries = (
@@ -297,14 +307,29 @@ def _mock_extraction_graph(
                     "document_ref": "document:auto/definitions.md",
                     "chunk_ref": f"chunk:{index:03}",
                     "section": f"Section {index}",
-                    "content": "Revenue definitions. Contact owner@example.com.",
+                    "content": (
+                        document
+                        if document is not None
+                        else "Revenue definitions. Contact owner@example.com."
+                    ),
                     "document_safe": not unsafe,
+                    **(
+                        {
+                            "shape_text": document,
+                            "category": "operations",
+                            "section_ref": "section:" + f"{index:064x}",
+                        }
+                        if document is not None
+                        else {}
+                    ),
                 }
-                for index in range(2)
+                for index in range(1 if document is not None else 2)
                 if parameters["cursor"] is None or index == 1
             ]
         # Crash replay reconciles against generation context this fake does not
         # model. Empty rows are deterministic; anything unknown stays loud.
+        if document is not None and "MATCH (c:SDAConcept" in query:
+            return [{"ref": "concept:orders", "name": "订单"}]
         if any(marker in query for marker in recovery_queries):
             return []
         raise AssertionError(f"unexpected knowledge query: {query!r}")
@@ -353,6 +378,130 @@ def _mock_extraction_graph(
             corrections, "propose_in_project", stop_after_first_proposal
         )
     return calls
+
+
+@pytest.mark.parametrize(
+    ("body", "shape", "route", "calls", "targets"),
+    [
+        (
+            DICTIONARY,
+            "data_dictionary",
+            "markdown_tables",
+            [],
+            {"field:shop.orders.order_id", "field:shop.orders.created_at"},
+        ),
+        (
+            METRICS.replace("| concept_ref |", "| concept_ref | 描述 |")
+            .replace("| --- |\n| 订单数", "| --- | --- |\n| 订单数")
+            .replace("| orders |", "| orders | 数据来自订单表 |"),
+            "metric_list",
+            "markdown_tables+llm_semantics",
+            ["metric"],
+            {"metric:order_count"},
+        ),
+        (POLICY, "policy", "llm_reconciliation", ["reconcile"], set()),
+        (NARRATIVE, "narrative", "llm_reconciliation", ["reconcile"], set()),
+        (FAQ, "faq", "no_slot", [], set()),
+        ("备忘。", "narrative", "llm_reconciliation", ["classify", "reconcile"], set()),
+    ],
+)
+def test_upload_worker_routes_by_document_shape(
+    tmp_path,
+    monkeypatch,
+    body,
+    shape,
+    route,
+    calls,
+    targets,
+):
+    import json
+
+    from semantica_dataagent import (
+        document_shape,
+        knowledge_synthesizer,
+        project_context,
+        upload_extraction,
+    )
+    from semantica_dataagent.db import (
+        CorrectionProposal,
+        CoverageStatement,
+        DocumentExtractionWatermark,
+        ProjectSetting,
+        sessions,
+    )
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        assert (
+            upload(client, auth, "default", "definitions.md", body).status_code == 200
+        )
+        with sessions().begin() as db:
+            db.merge(
+                ProjectSetting(
+                    project_id="default",
+                    key=project_context.DISCOVERY_DOC_SOURCE_MAX_CHUNKS_KEY,
+                    value="1",
+                )
+            )
+        _publish(tmp_path / "sources", 1, build_type="full")
+        assert upload_extraction.post_build_hook() == 1
+        (path,) = _jobs(client)
+        _mock_extraction_graph(monkeypatch, path, document=body)
+        observed = []
+
+        def model(_provider, prompt, payload, **_kwargs):
+            if prompt == document_shape.SHAPE_PROMPT:
+                observed.append("classify")
+                raise RuntimeError("classifier unavailable")
+            if "rows" in payload:
+                observed.append("metric")
+                return {
+                    "proposals": [
+                        {
+                            "row": 0,
+                            "description": "来自订单表",
+                            "expression": "1",
+                        }
+                    ]
+                }
+            observed.append("reconcile")
+            return {"proposals": []}
+
+        monkeypatch.setattr(knowledge_synthesizer, "invoke_llm_json", model)
+        if shape in {"data_dictionary", "faq"}:
+            monkeypatch.setattr(
+                knowledge_synthesizer,
+                "resolve_llm_provider",
+                lambda *args, **kwargs: None,
+            )
+        assert upload_extraction.work_once()
+        job = _jobs(client)[path]
+        assert job["status"] == "succeeded", job["message"]
+        assert f"shape={shape}, route={route}" in job["message"]
+        assert observed == calls
+        if body == "备忘。":
+            assert "method=fallback, features=classifier_failed" in job["message"]
+        with sessions()() as db:
+            proposals = db.query(CorrectionProposal).all()
+            assert {proposal.target for proposal in proposals} == targets
+            assert all(proposal.source == "discovery" for proposal in proposals)
+            if shape == "metric_list":
+                (proposal,) = proposals
+                entry = json.loads(proposal.structured_patch)["metrics"]["order_count"]
+                assert entry["expression"] == "COUNT(order_id)"
+                assert entry["description"] == "全部订单\n来自订单表"
+            records = db.query(CoverageStatement).all()
+            if shape == "faq":
+                (record,) = records
+                assert record.disposition == "no_slot"
+                assert record.evidence["reason"] == "FAQ 形态，无结构化承载"
+                (mark,) = db.query(DocumentExtractionWatermark).all()
+                assert mark.disposition == [
+                    {"decision": "no_slot", "reason": record.evidence["reason"]}
+                ]
+            else:
+                assert records == []
 
 
 def test_worker_pages_and_replays_after_process_exit(tmp_path, monkeypatch):
@@ -644,8 +793,6 @@ def test_generated_copy_is_skipped_until_the_project_publishes_new_bytes(
 def test_legacy_journal_filters_verified_git_blobs(tmp_path, monkeypatch):
     import hashlib
     import json
-
-    import pytest
 
     from semantica_dataagent import knowledge, source_directory, upload_extraction
     from semantica_dataagent.db import Build, User, sessions
