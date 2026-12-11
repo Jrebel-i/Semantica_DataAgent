@@ -8,6 +8,7 @@ import {
   screen,
   within,
 } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { components } from "../api";
 import { getMessages } from "../i18n";
@@ -15,6 +16,7 @@ import {
   MIGRATION_POLL_INTERVAL_MS,
   MIGRATION_POLL_RETRY_DELAYS_MS,
   MIGRATION_POLL_TOTAL_TIMEOUT_MS,
+  MigrationBar,
   MigrationTaskResults,
   migrationFailureMessage,
   migrationPointerKey,
@@ -423,4 +425,45 @@ test("stored task pointers are scoped to the current user", async () => {
   );
   await act(async () => {});
   expect(fetchMock).not.toHaveBeenCalled();
+});
+
+function MigrationBarHarness({
+  onOpenMigrationRecords,
+}: {
+  onOpenMigrationRecords: () => void;
+}) {
+  const [migrationRefs, setMigrationRefs] = useState<string[]>([]);
+  const migration = useDocumentMigration({
+    project: "project",
+    token: "token",
+    messages: zh,
+    migrationRefs,
+    setMigrationRefs,
+    onCompleted: () => {},
+  });
+  return (
+    <MigrationBar
+      token="token"
+      messages={zh}
+      project="project"
+      categories={[]}
+      migration={migration}
+      selectedDocuments={[]}
+      canMigrate
+      onOpenMigrationRecords={onOpenMigrationRecords}
+    />
+  );
+}
+
+test("the migration tasks button jumps to the records page instead of opening a modal", () => {
+  const onOpenMigrationRecords = vi.fn();
+  render(
+    <MigrationBarHarness onOpenMigrationRecords={onOpenMigrationRecords} />,
+  );
+  expect(screen.queryByText(zh.documentsMigrationTasks)).toBeNull();
+  fireEvent.click(
+    screen.getByRole("button", { name: zh.documentsMigrationRecords }),
+  );
+  expect(onOpenMigrationRecords).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

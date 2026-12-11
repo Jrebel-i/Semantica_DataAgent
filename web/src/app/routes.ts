@@ -68,6 +68,12 @@ const ROUTES: Array<AppRoute & { matches: (path: string) => boolean }> = [
     id: "documents",
     zone: "documents",
     fill: true,
+    matches: (p) => p === "/migration-records",
+  },
+  {
+    id: "documents",
+    zone: "documents",
+    fill: true,
     matches: (p) =>
       p === "/knowledge" || p === "/documents" || p.startsWith("/documents/"),
   },

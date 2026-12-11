@@ -18,6 +18,7 @@ describe("routeForPath", () => {
     ["/model/effective", "model"],
     ["/model/concept/retail-orders", "model"],
     ["/documents", "documents"],
+    ["/migration-records", "documents"],
     ["/documents/metrics/definitions/sales.md", "documents"],
     ["/datasource", "datasource"],
     ["/datasource/tables/shop/orders", "datasource"],
@@ -68,6 +69,7 @@ test("deep-link routes reconstruct refs without trusting malformed IDs", () => {
     id: "concept:retail-orders@0123456789abcdef0123456789abcdef",
     project: "p",
   });
+  expect(refFromRoute("/migration-records", "?project=p")).toBeNull();
   expect(
     refFromRoute("/documents/metrics/definitions/sales.md", "?project=p&rev=3"),
   ).toEqual({
