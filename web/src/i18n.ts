@@ -251,6 +251,67 @@ const messages = {
     documentsMigrationTasksError: "迁移任务加载失败",
     documentsMigrationRetry: "重试失败篇目",
     documentsMigrationFailures: "失败篇目",
+    documentsMigrationSubmitFailed: "迁移提交失败（{status}）",
+    documentsMigrationRetryError: "重试失败，请稍后再试",
+    documentsMigrationStatusQueued: "排队中",
+    documentsMigrationStatusRunning: "迁移中",
+    documentsMigrationStatusCompleted: "已完成",
+    documentsMigrationStatusCompletedWithErrors: "已完成（有失败）",
+    documentsMigrationStatusFailed: "失败",
+    documentsMigrationStatusIncomplete: "未完成",
+    documentsMigrationStatusUnknown: "未知状态（{status}）",
+    documentsMigrationReceipt:
+      "迁移完成：成功 {succeeded} 篇、失败 {failed} 篇、跳过 {skipped} 篇",
+    documentsMigrationReceiptIncomplete:
+      "迁移结束（未全部完成）：成功 {succeeded} 篇、失败 {failed} 篇、跳过 {skipped} 篇",
+    documentsMigrationViewDetails: "查看详情",
+    documentsMigrationHideDetails: "收起详情",
+    documentsMigrationDetails: "迁移结果明细",
+    documentsMigrationDetailSummary:
+      "共 {total} 篇 · 产出义务 {obligations} 条",
+    documentsMigrationDetailCounts: "根文档 {roots} 篇 · 闭包带入 {closure} 篇",
+    documentsMigrationDetailMissingSuccess:
+      "该批次成功篇目未在当前会话中记录，可在迁移记录中查看批次汇总。",
+    documentsMigrationDetailPartial:
+      "部分篇目的逐篇明细不可用；上方计数为该批次汇总。",
+    documentsMigrationResultSucceeded: "成功",
+    documentsMigrationResultFailed: "失败",
+    documentsMigrationResultSkipped: "跳过",
+    documentsMigrationOpenDocument: "打开 {path}",
+    documentsMigrationRawDetail: "原始错误详情",
+    documentsMigrationTaskErrorHint:
+      "任务没有全部完成。可重试失败篇目，或稍后在迁移记录中查看。",
+    documentsMigrationTaskNotFound: "迁移任务不存在或已被删除",
+    documentsMigrationPollRetrying:
+      "网络异常，正在自动重试（第 {attempt} 次，共 {max} 次）…",
+    documentsMigrationPollPaused:
+      "暂时无法获取任务状态，请检查网络后继续查询。",
+    documentsMigrationPollTimedOut:
+      "任务仍在后台执行，可稍后在迁移记录中查看。",
+    documentsMigrationPollFailed: "任务状态查询失败，请稍后继续查询。",
+    documentsMigrationContinuePolling: "继续查询",
+    documentsMigrationFailureSelectionTooMany:
+      "已选 {roots} 篇，超过单次上限 {limit} 篇，请减少选择后重试。",
+    documentsMigrationFailureSelectionTooManyGeneric:
+      "所选文档超过单次迁移上限，请减少选择后重试。",
+    documentsMigrationFailureClosureTooMany:
+      "选择 {roots} 篇，引用闭包带入 {closure} 篇，合计超过上限 {limit} 篇，请减少选择后重试。",
+    documentsMigrationFailureClosureTooManyGeneric:
+      "引用闭包带入的文档过多，超过单次上限，请减少选择后重试。",
+    documentsMigrationFailureDocumentTooLarge:
+      "文档超过 12 万字符，需拆分后重试。",
+    documentsMigrationFailureNoReadableGeneration:
+      "当前没有可读的知识代，请先完成构建后再迁移。",
+    documentsMigrationFailureStorageUnavailable:
+      "存储或源文档暂不可用，请稍后重试。",
+    documentsMigrationFailureModelInvalid:
+      "模型未能完成抽取或模型配置无效，请检查模型配置后重试。",
+    documentsMigrationFailurePermissionDenied:
+      "没有迁移管理权限，请联系管理员授予 discovery.manage。",
+    documentsMigrationFailureMigrationFailed:
+      "迁移过程中出现未预期错误，请重试；若持续失败，请联系管理员。",
+    documentsMigrationFailureUnknown:
+      "未知失败（{code}），请重试或联系管理员。",
     documentViewOntology: "在本体语义中查看 ›",
     documentRestoreRevision: "还原此版本",
     documentCurrentRevision: "查看当前版本",
@@ -2102,6 +2163,70 @@ const messages = {
     documentsMigrationTasksError: "Failed to load migration tasks",
     documentsMigrationRetry: "Retry failed documents",
     documentsMigrationFailures: "Failed documents",
+    documentsMigrationSubmitFailed: "Migration submission failed ({status})",
+    documentsMigrationRetryError: "Retry failed; please try again later",
+    documentsMigrationStatusQueued: "Queued",
+    documentsMigrationStatusRunning: "Migrating",
+    documentsMigrationStatusCompleted: "Completed",
+    documentsMigrationStatusCompletedWithErrors: "Completed with failures",
+    documentsMigrationStatusFailed: "Failed",
+    documentsMigrationStatusIncomplete: "Incomplete",
+    documentsMigrationStatusUnknown: "Unknown status ({status})",
+    documentsMigrationReceipt:
+      "Migration complete: {succeeded} succeeded, {failed} failed, {skipped} skipped",
+    documentsMigrationReceiptIncomplete:
+      "Migration finished without completing every document: {succeeded} succeeded, {failed} failed, {skipped} skipped",
+    documentsMigrationViewDetails: "View details",
+    documentsMigrationHideDetails: "Hide details",
+    documentsMigrationDetails: "Migration results",
+    documentsMigrationDetailSummary:
+      "{total} documents · {obligations} obligations created",
+    documentsMigrationDetailCounts:
+      "{roots} root documents · {closure} added by closure",
+    documentsMigrationDetailMissingSuccess:
+      "Succeeded documents for this batch were not recorded in this session. See the batch summary in migration records.",
+    documentsMigrationDetailPartial:
+      "Per-document details are unavailable for some documents; the counts above are batch totals.",
+    documentsMigrationResultSucceeded: "Succeeded",
+    documentsMigrationResultFailed: "Failed",
+    documentsMigrationResultSkipped: "Skipped",
+    documentsMigrationOpenDocument: "Open {path}",
+    documentsMigrationRawDetail: "Raw error detail",
+    documentsMigrationTaskErrorHint:
+      "The task did not finish every document. Retry the failed documents, or check migration records later.",
+    documentsMigrationTaskNotFound:
+      "The migration task does not exist or was deleted",
+    documentsMigrationPollRetrying:
+      "Network error; retrying automatically ({attempt} of {max})…",
+    documentsMigrationPollPaused:
+      "Could not fetch task status. Check your network and continue polling.",
+    documentsMigrationPollTimedOut:
+      "The task is still running in the background. Check migration records later.",
+    documentsMigrationPollFailed:
+      "Could not fetch task status. Try polling again later.",
+    documentsMigrationContinuePolling: "Continue polling",
+    documentsMigrationFailureSelectionTooMany:
+      "{roots} documents selected, above the limit of {limit}. Reduce the selection and retry.",
+    documentsMigrationFailureSelectionTooManyGeneric:
+      "The selection exceeds the per-run migration limit. Reduce it and retry.",
+    documentsMigrationFailureClosureTooMany:
+      "{roots} selected plus {closure} from the reference closure exceeds the limit of {limit}. Reduce the selection and retry.",
+    documentsMigrationFailureClosureTooManyGeneric:
+      "The reference closure brings in too many documents. Reduce the selection and retry.",
+    documentsMigrationFailureDocumentTooLarge:
+      "The document exceeds 120,000 characters; split it and retry.",
+    documentsMigrationFailureNoReadableGeneration:
+      "No readable knowledge generation is available. Build one before migrating.",
+    documentsMigrationFailureStorageUnavailable:
+      "Storage or the source document is temporarily unavailable. Try again later.",
+    documentsMigrationFailureModelInvalid:
+      "The model could not complete extraction or its configuration is invalid. Check the model configuration and retry.",
+    documentsMigrationFailurePermissionDenied:
+      "Migration management permission is required. Ask an administrator for discovery.manage.",
+    documentsMigrationFailureMigrationFailed:
+      "An unexpected error interrupted the migration. Retry; if it keeps failing, contact an administrator.",
+    documentsMigrationFailureUnknown:
+      "Unknown failure ({code}). Retry or contact an administrator.",
     documentViewOntology: "View in ontology ›",
     documentRestoreRevision: "Open this revision",
     documentCurrentRevision: "View current version",
