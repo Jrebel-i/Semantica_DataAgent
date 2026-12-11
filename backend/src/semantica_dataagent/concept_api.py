@@ -228,7 +228,7 @@ MATCH (metric:SDAMetricDefinition {generation: $generation, ref: $ref})
 OPTIONAL MATCH (metric)-[:MAPS_TO]->(target {generation: $generation})
 WHERE target:SDAField OR target:SDATable
 WITH metric, collect(DISTINCT target.ref) AS mappings
-RETURN properties(metric) + {evidence: [(metric)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]} AS metric, mappings
+RETURN metric {.*, evidence: [(metric)-[:HAS_EVIDENCE]->(e:SDAEvidence {generation: $generation}) | properties(e)]} AS metric, mappings
 """
 
 

@@ -158,7 +158,7 @@ def list_categories(project_id=None, *, include_coexistence: bool = True) -> lis
         OPTIONAL MATCH (c)-[:HAS_DOCUMENT]->(d:SDADocument {generation:$generation})
         WITH c, d, size([(d)-[:HAS_SECTION]->(s:SDASection {generation:$generation}) | s.ref]) AS section_count
         RETURN c.name AS name, c.ref AS ref,
-               collect(properties(d) + {section_count: section_count}) AS docs
+               collect(d {.*, section_count: section_count}) AS docs
         ORDER BY name""",
         {"generation": project.generation},
     )
