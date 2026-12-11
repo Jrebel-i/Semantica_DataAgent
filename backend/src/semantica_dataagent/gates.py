@@ -67,6 +67,28 @@ def structure_gate(
     return _gate(passed, [dict(detail) for detail in details or ()])
 
 
+def source_gates(
+    source_text: str | None,
+    source_quote: str | None,
+    kind: str,
+    slug: str,
+    entry: Mapping[str, Any],
+    *,
+    programmatic: bool,
+) -> dict[str, Any]:
+    if programmatic:
+        # D5/D6: parser tests cover the fidelity of programmatic candidates.
+        # The caller still checks structure and references.
+        return {
+            name: {**_gate(True), "status": "exempt", "reason": "programmatic_source"}
+            for name in ("anchor", "numeric")
+        }
+    return {
+        "anchor": anchor_gate(source_text, source_quote),
+        "numeric": numeric_gate(source_text, kind, slug, entry),
+    }
+
+
 def normalize_anchor(text: str) -> str:
     """Fold width and whitespace differences, then strip."""
     folded = unicodedata.normalize("NFKC", str(text or ""))

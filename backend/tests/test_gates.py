@@ -54,6 +54,21 @@ def test_numeric_gate_ignores_identifiers_and_names():
     )["passed"]
 
 
+@pytest.mark.parametrize("programmatic", [False, True])
+def test_source_gate_exemption_depends_on_candidate_origin(programmatic):
+    result = gates.source_gates(
+        "阈值 30 天",
+        None,
+        "metric",
+        "orders",
+        {"description": "阈值 31 天"},
+        programmatic=programmatic,
+    )
+    for gate in result.values():
+        assert gate["passed"] is programmatic
+        assert (gate.get("status") == "exempt") is programmatic
+
+
 def test_reference_gate_requires_concept_table_and_physical_schema():
     entry = {"concept_ref": "orders", "table": "shop.orders"}
     assert gates.reference_gate("metric", "m", entry, {"orders"}, True)["passed"]

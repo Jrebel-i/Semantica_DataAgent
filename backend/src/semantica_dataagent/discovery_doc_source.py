@@ -566,6 +566,8 @@ def _submit_draft(
     source_quote: str | None = None,
     action: str = "create",
     before: Mapping[str, Any] | None = None,
+    programmatic: bool = False,
+    templates: Mapping[str, Mapping[str, Any] | None] | None = None,
 ) -> DocumentDraft:
     target = f"{kind}:{slug}"
     submission: dict[str, Any] = {}
@@ -619,15 +621,31 @@ def _submit_draft(
                 }
         normalized = normalize_structured_patch(patch)
         candidate = normalized[f"{kind}s"][slug]
+        template_errors = (
+            _validate_batch_templates(
+                {"proposals": [{"structured_patch": normalized}]}, templates=templates
+            )
+            if templates is not None
+            else []
+        )
         hard_gates = {
             # Structure (template/L1) is validated below; the deterministic
             # gates add anchor, reference and numeric checks on top.
-            "structure": gates.structure_gate(True),
-            "anchor": gates.anchor_gate(source_text, source_quote),
+            "structure": gates.structure_gate(
+                not template_errors,
+                [{"reason": "template_invalid", **error} for error in template_errors],
+            ),
             "reference": gates.reference_gate(
                 kind, slug, candidate, concepts, physical_schema_available
             ),
-            "numeric": gates.numeric_gate(source_text, kind, slug, candidate),
+            **gates.source_gates(
+                source_text,
+                source_quote,
+                kind,
+                slug,
+                candidate,
+                programmatic=programmatic,
+            ),
         }
         change_gate = gates.change_gate(kind, slug, candidate, before, action)
         if kind == "metric" and not physical_schema_available:
@@ -976,13 +994,16 @@ def _programmatic_drafts(
     concepts,
     budget,
     session_created,
+    physical_schema_available,
 ):
     if decision.shape == document_shape.Shape.METRIC_LIST:
         candidates = _metric_facts(chunk, source_lines, invoke, replay_batch)
+        templates = _read_active_templates(project_id)
     else:
         candidates = markdown_tables.dictionary_candidates(
             chunk["content"], chunk["section"]
         )
+        templates = None
     reason = "从 Markdown 表格提取原文"
     for fact in candidates:
         if fact.quote not in source_lines or fact.target in session_created:
@@ -1003,6 +1024,9 @@ def _programmatic_drafts(
             evidence=evidence,
             existing=existing,
             concepts=concepts,
+            physical_schema_available=physical_schema_available,
+            programmatic=True,
+            templates=templates,
         )
         if draft.decision != "rejected":
             session_created.add(fact.target)
@@ -2090,6 +2114,7 @@ def run_document_source(
                     concepts=concepts,
                     budget=budget,
                     session_created=session_created,
+                    physical_schema_available=reconciliation.physical_schema_available,
                 )
             )
         if faq_observations:

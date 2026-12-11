@@ -489,6 +489,13 @@ def test_upload_worker_routes_by_document_shape(
             proposals = db.query(CorrectionProposal).all()
             assert {proposal.target for proposal in proposals} == targets
             assert all(proposal.source == "discovery" for proposal in proposals)
+            for proposal in proposals:
+                hard_gates = json.loads(proposal.gate_report)["hard_gates"]
+                for name in ("anchor", "numeric"):
+                    assert hard_gates[name]["status"] == "exempt"
+                for name in ("structure", "reference"):
+                    assert hard_gates[name]["passed"] is True
+                    assert "status" not in hard_gates[name]
             if shape == "metric_list":
                 (proposal,) = proposals
                 entry = json.loads(proposal.structured_patch)["metrics"]["order_count"]
