@@ -210,6 +210,14 @@ REST_PERMISSION_MANIFEST: dict[tuple[str, str], str] = {
         "/api/v1/projects/{project_id}/migrate-documents",
     ): "project:discovery.manage",
     (
+        "POST",
+        "/api/v1/projects/{project_id}/migrate-documents/preview",
+    ): "project:discovery.manage",
+    (
+        "GET",
+        "/api/v1/projects/{project_id}/documents/migration-result",
+    ): "project:discovery.manage",
+    (
         "GET",
         "/api/v1/projects/{project_id}/migrate-documents/{task_id}",
     ): "project:discovery.manage",

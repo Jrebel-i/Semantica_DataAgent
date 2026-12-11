@@ -76,6 +76,68 @@ def test_openapi_declares_every_time_field_as_datetime():
     assert not failures, f"time fields without date-time schema: {failures}"
 
 
+def test_document_migration_time_fields_have_utc_offset(client, monkeypatch):
+    from semantica_dataagent import document_api
+    from semantica_dataagent.db import DiscoveryRun, DocumentMigrationRun, sessions
+
+    doc_ref = "document:sales/orders.md"
+    project_path = "/api/v1/projects/default"
+    batch_path = f"{project_path}/migrate-documents"
+    stamp = datetime(2026, 1, 1)
+    with sessions().begin() as db:
+        db.add(
+            DiscoveryRun(
+                id="time-batch",
+                status="completed",
+                trigger_type="document_migration",
+                config_snapshot=json.dumps({"targets": [doc_ref]}),
+                created_at=stamp,
+                started_at=stamp,
+                finished_at=stamp,
+            )
+        )
+        db.add(
+            DocumentMigrationRun(
+                task_id="time-batch",
+                project_id="default",
+                status="completed",
+                created_at_ns=1,
+                updated_at_ns=1,
+                roots_json=json.dumps([doc_ref]),
+                closure_json=json.dumps([doc_ref]),
+                total=1,
+                processed=1,
+                config_snapshot_json="{}",
+            )
+        )
+    monkeypatch.setattr(
+        document_api,
+        "list_categories",
+        lambda *_: [
+            {
+                "ref": "category:sales",
+                "name": "sales",
+                "description": "",
+                "documents": [{"ref": doc_ref, "path": "orders.md"}],
+            }
+        ],
+    )
+    test_client, token = client
+    headers = {"Authorization": f"Bearer {token}"}
+    for path, params in (
+        ("/api/v1/categories", {}),
+        (batch_path, {}),
+        (f"{batch_path}/time-batch", {}),
+        (f"{project_path}/documents/migration-result", {"doc_ref": doc_ref}),
+    ):
+        response = test_client.get(path, headers=headers, params=params)
+        assert response.status_code == 200, response.text
+        fields = list(time_fields(response.json()))
+        assert fields and all(
+            value == "2026-01-01T00:00:00Z" for _, value in fields if value
+        )
+
+
 def test_rest_time_fields_have_utc_offset(client, monkeypatch):
     from semantica_dataagent import agent_runner, upload_extraction
     from semantica_dataagent.db import (

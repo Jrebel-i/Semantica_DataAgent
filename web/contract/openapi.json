@@ -6170,21 +6170,102 @@
       },
       "DocumentMigrationListItem": {
         "properties": {
+          "closure_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closure Count"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
+          },
           "created_at_ns": {
             "title": "Created At Ns",
             "type": "integer"
           },
           "failed_count": {
+            "default": 0,
             "title": "Failed Count",
+            "type": "integer"
+          },
+          "obligations_created": {
+            "title": "Obligations Created",
             "type": "integer"
           },
           "processed": {
             "title": "Processed",
             "type": "integer"
           },
+          "requester": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stable ID of the requesting user.",
+            "title": "Requester"
+          },
+          "requester_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requester Name"
+          },
+          "root_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Count"
+          },
+          "skipped_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped Count"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
           "status": {
             "title": "Status",
             "type": "string"
+          },
+          "succeeded_count": {
+            "title": "Succeeded Count",
+            "type": "integer"
           },
           "task_id": {
             "title": "Task Id",
@@ -6197,13 +6278,74 @@
         },
         "required": [
           "task_id",
+          "snapshot_id",
+          "created_at",
+          "requester",
+          "succeeded_count",
+          "obligations_created",
           "status",
           "total",
           "processed",
-          "failed_count",
           "created_at_ns"
         ],
         "title": "DocumentMigrationListItem",
+        "type": "object"
+      },
+      "DocumentMigrationPreview": {
+        "properties": {
+          "closure": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Closure",
+            "type": "array"
+          },
+          "estimated_obligations": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Estimated Obligations"
+          },
+          "excluded_frozen": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Excluded Frozen",
+            "type": "array"
+          },
+          "selected": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Selected",
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Skipped",
+            "type": "array"
+          },
+          "truncated": {
+            "title": "Truncated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "selected",
+          "closure",
+          "excluded_frozen",
+          "skipped",
+          "estimated_obligations",
+          "truncated"
+        ],
+        "title": "DocumentMigrationPreview",
         "type": "object"
       },
       "DocumentMigrationProgress": {
@@ -6272,8 +6414,115 @@
         "title": "DocumentMigrationResponse",
         "type": "object"
       },
+      "DocumentMigrationResult": {
+        "properties": {
+          "concept_refs": {
+            "description": "Concept references recorded in the batch evidence.",
+            "items": {
+              "type": "string"
+            },
+            "title": "Concept Refs",
+            "type": "array"
+          },
+          "doc_ref": {
+            "title": "Doc Ref",
+            "type": "string"
+          },
+          "failure_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Code"
+          },
+          "failure_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Failure Reason"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "obligations": {
+            "items": {
+              "$ref": "#/components/schemas/DocumentResultObligation"
+            },
+            "title": "Obligations",
+            "type": "array"
+          },
+          "snapshot_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Snapshot Id"
+          },
+          "status": {
+            "enum": [
+              "queued",
+              "running",
+              "succeeded",
+              "failed",
+              "skipped"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "task_id": {
+            "title": "Task Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "doc_ref",
+          "task_id",
+          "snapshot_id",
+          "status",
+          "finished_at",
+          "obligations",
+          "concept_refs",
+          "failure_code",
+          "failure_reason"
+        ],
+        "title": "DocumentMigrationResult",
+        "type": "object"
+      },
       "DocumentMigrationTask": {
         "properties": {
+          "closure_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Closure Count"
+          },
           "counts": {
             "additionalProperties": {
               "type": "integer"
@@ -6281,6 +6530,11 @@
             "default": {},
             "title": "Counts",
             "type": "object"
+          },
+          "created_at": {
+            "format": "date-time",
+            "title": "Created At",
+            "type": "string"
           },
           "error": {
             "anyOf": [
@@ -6328,6 +6582,51 @@
           "progress": {
             "$ref": "#/components/schemas/DocumentMigrationProgress"
           },
+          "requester": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Stable ID of the requesting user.",
+            "title": "Requester"
+          },
+          "requester_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Requester Name"
+          },
+          "root_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Root Count"
+          },
+          "skipped_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Skipped Count"
+          },
           "snapshot_id": {
             "anyOf": [
               {
@@ -6356,6 +6655,10 @@
             "title": "Status",
             "type": "string"
           },
+          "succeeded_count": {
+            "title": "Succeeded Count",
+            "type": "integer"
+          },
           "task_id": {
             "title": "Task Id",
             "type": "string"
@@ -6368,9 +6671,12 @@
         "required": [
           "task_id",
           "snapshot_id",
+          "created_at",
+          "requester",
+          "succeeded_count",
+          "obligations_created",
           "status",
           "progress",
-          "obligations_created",
           "truncated",
           "error",
           "started_at",
@@ -6403,6 +6709,41 @@
         "title": "DocumentMigrationValidationError",
         "type": "object"
       },
+      "DocumentResultObligation": {
+        "properties": {
+          "category": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Category"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "unsettled",
+              "expressed",
+              "adjudicated"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "category",
+          "status"
+        ],
+        "title": "DocumentResultObligation",
+        "type": "object"
+      },
       "DocumentSummary": {
         "properties": {
           "coexistence": {
@@ -6415,6 +6756,18 @@
               }
             ]
           },
+          "last_migrated_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Migrated At"
+          },
           "migration_state": {
             "default": "pending",
             "enum": [
@@ -6424,6 +6777,37 @@
             ],
             "title": "Migration State",
             "type": "string"
+          },
+          "migration_status": {
+            "anyOf": [
+              {
+                "enum": [
+                  "pending",
+                  "running",
+                  "scanned",
+                  "settled",
+                  "empty",
+                  "failed",
+                  "retired"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Migration Status"
+          },
+          "migration_task_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Migration Task Id"
           },
           "path": {
             "title": "Path",
@@ -6454,6 +6838,18 @@
               }
             ],
             "title": "Size Bytes"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "State"
           },
           "updated_at": {
             "anyOf": [
@@ -22449,6 +22845,7 @@
     },
     "/api/v1/migrations/categories/{category}/release": {
       "post": {
+        "description": "Release the category in the project selected by the optional project query.",
         "operationId": "release_category_api_v1_migrations_categories__category__release_post",
         "parameters": [
           {
@@ -22697,6 +23094,7 @@
     },
     "/api/v1/migrations/{snapshot_id}/adopt": {
       "post": {
+        "description": "Publish an admitted category from an eligible migration snapshot.",
         "operationId": "adopt_category_api_v1_migrations__snapshot_id__adopt_post",
         "parameters": [
           {
@@ -24406,6 +24804,64 @@
         "summary": "Get Project Discovery Run"
       }
     },
+    "/api/v1/projects/{project_id}/documents/migration-result": {
+      "get": {
+        "description": "Return the latest batch outcome for a document reference.",
+        "operationId": "get_document_migration_result_api_v1_projects__project_id__documents_migration_result_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "doc_ref",
+            "required": true,
+            "schema": {
+              "pattern": "^document:[^/\\s]+/[^\\s]+$",
+              "title": "Doc Ref",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentMigrationResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "404": {
+            "description": "No migration batch for this document"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Get Document Migration Result"
+      }
+    },
     "/api/v1/projects/{project_id}/evolution-policy": {
       "get": {
         "operationId": "get_project_evolution_policy_api_v1_projects__project_id__evolution_policy_get",
@@ -25148,6 +25604,86 @@
               ],
               "title": "Cursor"
             }
+          },
+          {
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "queued",
+                    "running",
+                    "completed",
+                    "completed_with_errors",
+                    "failed",
+                    "incomplete"
+                  ],
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "description": "Requesting user's stable ID",
+            "in": "query",
+            "name": "requester",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Requesting user's stable ID",
+              "title": "Requester"
+            }
+          },
+          {
+            "description": "Inclusive batch creation time lower bound",
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inclusive batch creation time lower bound",
+              "title": "Since"
+            }
+          },
+          {
+            "description": "Inclusive batch creation time upper bound",
+            "in": "query",
+            "name": "until",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Inclusive batch creation time upper bound",
+              "title": "Until"
+            }
           }
         ],
         "responses": {
@@ -25258,6 +25794,61 @@
           }
         ],
         "summary": "Migrate Documents"
+      }
+    },
+    "/api/v1/projects/{project_id}/migrate-documents/preview": {
+      "post": {
+        "description": "Resolve the submission closure and identify frozen documents before confirmation.",
+        "operationId": "preview_document_migration_api_v1_projects__project_id__migrate_documents_preview_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "project_id",
+            "required": true,
+            "schema": {
+              "title": "Project Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DocumentMigrationRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentMigrationPreview"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Preview Document Migration"
       }
     },
     "/api/v1/projects/{project_id}/migrate-documents/{task_id}": {
