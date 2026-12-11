@@ -70,6 +70,7 @@ interface ZonePageProps {
   project: string;
   onProjectChange: (project: string) => void;
   initialRef?: string;
+  focus?: string;
   initialField?: string;
   initialFrom?: string;
   instanceId?: string;
@@ -95,6 +96,7 @@ function DataZonePage({
   project,
   onProjectChange,
   initialRef,
+  focus,
   initialField,
   initialFrom,
   instanceId,
@@ -109,7 +111,11 @@ function DataZonePage({
   const projectRow = projects.find((row) => row.id === project);
   const documentProject = projectRow?.type === "document";
   const section = zone === "model" ? modelSection : null;
-  const [engineeringView, setEngineeringView] = useState(Boolean(initialRef));
+  const [engineeringView, setEngineeringView] = useState(() => {
+    if (initialRef) return true;
+    const kind = focus ? parseRef(focus)?.kind.toLowerCase() : undefined;
+    return kind === "table" || kind === "field";
+  });
   const showEngineeringGraph =
     section === "tables" || (section === "graph" && engineeringView);
   const showBusinessConcepts =
@@ -299,6 +305,41 @@ function DataZonePage({
     zone,
   ]);
 
+  const focusParsed = focus ? parseRef(focus) : null;
+  const focusKind = focusParsed?.kind.toLowerCase();
+  const focusRef =
+    focus &&
+    focusKind &&
+    ["table", "field", "concept", "metric"].includes(focusKind)
+      ? focus
+      : undefined;
+  useEffect(() => {
+    if (!focusRef || !loaded || documentProject || zone !== "model") return;
+    if (
+      !showBusinessConcepts ||
+      (focusKind !== "concept" && focusKind !== "metric")
+    )
+      return;
+    const parsed = parseRef(focusRef);
+    if (!parsed) return;
+    setSelection({
+      ref: focusRef,
+      label: parsed.id,
+      kind: focusKind,
+      rev: parsed.rev,
+      generation,
+    });
+    setDrawerOpen(true);
+  }, [
+    documentProject,
+    focusKind,
+    focusRef,
+    generation,
+    loaded,
+    showBusinessConcepts,
+    zone,
+  ]);
+
   useEffect(() => {
     if (deepLinkedField.current) {
       deepLinkedField.current.scrollIntoView?.({ block: "nearest" });
@@ -442,11 +483,12 @@ function DataZonePage({
     ? parseRef(initialRef)?.kind.toLowerCase()
     : undefined;
   const graphFocus =
-    initialRef &&
+    focusRef ??
+    (initialRef &&
     initialKind &&
     ["table", "field", "concept", "metric"].includes(initialKind)
       ? initialRef
-      : undefined;
+      : undefined);
   const sourceDocumentHref =
     selection?.kind === "sourceDocument"
       ? hrefFor(selection.ref, { project })
@@ -560,7 +602,10 @@ function DataZonePage({
                           <span className="zone-graph-count">
                             {graphCounts.truncated ? "当前显示" : "共"}{" "}
                             {t.ontologyGraphCounts
-                              .replace("{concepts}", String(graphCounts.concepts))
+                              .replace(
+                                "{concepts}",
+                                String(graphCounts.concepts),
+                              )
                               .replace("{tables}", String(graphCounts.tables))}
                           </span>
                         )}
@@ -958,6 +1003,10 @@ function DataZonePage({
                 token={token}
                 project={project}
                 messages={t}
+                onOpen={(ref) => {
+                  const href = hrefFor(ref, { project });
+                  if (href) navigate(href);
+                }}
               />
             ))}
 

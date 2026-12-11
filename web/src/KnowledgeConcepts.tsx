@@ -277,6 +277,40 @@ export function conceptSourceText(
   return t.conceptSourceOther;
 }
 
+export function conceptOriginText(
+  origin: ConceptDetail["origin"],
+  t: Messages,
+) {
+  switch (origin) {
+    case "dtb":
+      return t.conceptOriginValueDtb;
+    case "md":
+      return t.conceptOriginValueMd;
+    case "human":
+      return t.conceptOriginValueHuman;
+    case "llm":
+      return t.conceptOriginValueLlm;
+    default:
+      return t.conceptOriginUnknown;
+  }
+}
+
+function conceptMappingStateText(
+  state: ConceptDetail["mapping_state"],
+  t: Messages,
+) {
+  if (state === "mapped") return t.modelMapped;
+  if (state === "unmapped") return t.modelUnmapped;
+  if (state === "dangling") return t.modelDangling;
+  return t.conceptFieldNotConfigured;
+}
+
+function mappingStateColor(state: ConceptDetail["mapping_state"]) {
+  if (state === "mapped") return "green";
+  if (state === "dangling") return "red";
+  return "default";
+}
+
 function mappingTarget(ref: string, tables: TableSummary[]) {
   if (ref.startsWith("table:")) {
     const table = tables.find((row) => row.ref === ref);
@@ -395,6 +429,7 @@ export function KnowledgeConceptDetail({
 
   const synonyms = detail.synonyms ?? [];
   const documents = detail.documents ?? [];
+  const danglingTargets = detail.dangling_targets ?? [];
   const documentNames = new Map(
     documents.map((document) => [document.ref, document.name]),
   );
@@ -458,6 +493,42 @@ export function KnowledgeConceptDetail({
             )}
           </div>
         </header>
+        <section className="detail-section">
+          <h2 className="detail-section-title">{t.conceptMappingState}</h2>
+          <p>
+            <Tag color={mappingStateColor(detail.mapping_state)}>
+              {conceptMappingStateText(detail.mapping_state, t)}
+            </Tag>
+          </p>
+          <h3>{t.conceptDanglingTargets}</h3>
+          {danglingTargets.length === 0 ? (
+            <p className="muted">{t.conceptDanglingNone}</p>
+          ) : (
+            <ul className="concept-items">
+              {danglingTargets.map((target) => (
+                <li key={target}>
+                  <code>{target}</code>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p>
+            <strong>{t.conceptVerifiedByHuman}: </strong>
+            {detail.verified_by_human == null ? (
+              t.conceptFieldNotConfigured
+            ) : (
+              <Tag color={detail.verified_by_human ? "green" : "default"}>
+                {detail.verified_by_human
+                  ? t.conceptVerifiedYes
+                  : t.conceptVerifiedNo}
+              </Tag>
+            )}
+          </p>
+          <p>
+            <strong>{t.conceptOrigin}: </strong>
+            <Tag>{conceptOriginText(detail.origin, t)}</Tag>
+          </p>
+        </section>
         {synonyms.length > 0 && (
           <section className="detail-section">
             <h2 className="detail-section-title">{t.conceptSynonyms}</h2>
@@ -658,21 +729,6 @@ export function KnowledgeConceptDetail({
   );
 }
 
-type SpecFields = {
-  display_name?: string | null;
-  origin?: string | null;
-  platform_scope?: string[] | null;
-  boundary_notes?: string[] | null;
-  generation_status?: string | null;
-  generation_note?: string | null;
-  ai_context?: string | { instructions?: string; examples?: string[] } | null;
-  certification?: object | null;
-  review_status?: string | null;
-  evidence?:
-    | { doc_ref: string; statement?: string | null; status?: string | null }[]
-    | null;
-};
-
 function ConceptSpecPanel({
   detail,
   project,
@@ -684,115 +740,51 @@ function ConceptSpecPanel({
   onOpenDocument: (ref: string) => void;
   messages: Messages;
 }) {
-  const spec = detail as unknown as SpecFields & {
-    name: string;
-    synonyms?: string[];
-  };
-  const context =
-    typeof spec.ai_context === "string"
-      ? { instructions: spec.ai_context }
-      : spec.ai_context;
-  const origins: Record<string, string> = {
-    dtb: t.conceptOriginDtb,
-    migration: t.conceptOriginMigration,
-    manual: t.conceptOriginManual,
-    override: t.conceptOriginOverride,
-  };
-  const statuses = [
-    ["untracked", t.conceptReviewUntracked],
-    ["current", t.conceptReviewCurrent],
-    ["pending", t.conceptReviewPending],
-    ["incompatible", t.conceptReviewIncompatible],
-  ];
-  const current = spec.certification
-    ? (spec.review_status ?? "untracked")
-    : "untracked";
+  const synonyms = detail.synonyms ?? [];
+  const evidence = detail.evidence ?? [];
   return (
     <article className="knowledge-concept concept-spec">
-      {spec.generation_status === "fallback" && (
-        <div className="concept-spec-warning" role="alert">
-          <strong>{t.conceptFallbackWarning}</strong>
-          {spec.generation_note && <p>{spec.generation_note}</p>}
-        </div>
-      )}
       <section className="detail-section">
         <h2 className="detail-section-title">{t.conceptIdentity}</h2>
-        {spec.display_name && (
-          <p>
-            <strong>{t.conceptDisplayName}: </strong>
-            {spec.display_name}
-          </p>
-        )}
-        {spec.name && (
-          <p>
-            <strong>{t.conceptName}: </strong>
-            {spec.name}
-          </p>
-        )}
-        {!!spec.synonyms?.length && (
-          <p>
-            <strong>{t.conceptSynonyms}: </strong>
-            {spec.synonyms.map((item, i) => (
-              <Tag key={i}>{item}</Tag>
-            ))}
-          </p>
-        )}
         <p>
-          <strong>{t.conceptPlatformScope}: </strong>
-          {spec.platform_scope?.length
-            ? spec.platform_scope.map((item, i) => <Tag key={i}>{item}</Tag>)
-            : t.conceptPlatformGeneral}
+          <strong>{t.conceptName}: </strong>
+          {detail.name || t.conceptFieldNotConfigured}
+        </p>
+        <p>
+          <strong>{t.conceptSynonyms}: </strong>
+          {synonyms.length
+            ? synonyms.map((item, i) => <Tag key={i}>{item}</Tag>)
+            : t.conceptFieldNotConfigured}
+        </p>
+        <p>
+          <strong>{t.conceptOrigin}: </strong>
+          {detail.origin ? (
+            <Tag>{conceptOriginText(detail.origin, t)}</Tag>
+          ) : (
+            t.conceptFieldNotConfigured
+          )}
+        </p>
+        <p>
+          <strong>{t.conceptVerifiedByHuman}: </strong>
+          {detail.verified_by_human == null ? (
+            t.conceptFieldNotConfigured
+          ) : (
+            <Tag color={detail.verified_by_human ? "green" : "default"}>
+              {detail.verified_by_human
+                ? t.conceptVerifiedYes
+                : t.conceptVerifiedNo}
+            </Tag>
+          )}
         </p>
       </section>
-      {spec.origin && (
-        <section className="detail-section">
-          <h2 className="detail-section-title">{t.conceptOrigin}</h2>
-          <Tag>{spec.origin}</Tag> {origins[spec.origin]}
-        </section>
-      )}
-      {!!spec.boundary_notes?.length && (
-        <section className="detail-section">
-          <h2 className="detail-section-title">{t.conceptBoundary}</h2>
-          <ul className="concept-items">
-            {spec.boundary_notes.map((note, i) => (
-              <li key={i}>⚠️ {note}</li>
-            ))}
-          </ul>
-        </section>
-      )}
-      {(context?.instructions || !!context?.examples?.length) && (
-        <section className="detail-section">
-          <details>
-            <summary className="detail-section-title">
-              {t.conceptAiContext}
-            </summary>
-            {context.instructions && <p>{context.instructions}</p>}
-            {!!context.examples?.length && (
-              <ul>
-                {context.examples.map((example, i) => (
-                  <li key={i}>{example}</li>
-                ))}
-              </ul>
-            )}
-          </details>
-        </section>
-      )}
       <section className="detail-section">
-        <h2 className="detail-section-title">{t.conceptCertification}</h2>
-        <ul className="concept-review-list">
-          {statuses.map(([status, description]) => (
-            <li key={status} className={current === status ? "is-current" : ""}>
-              <strong>{status}</strong> — {description}
-            </li>
-          ))}
-        </ul>
-      </section>
-      {!!spec.evidence?.length && (
-        <section className="detail-section">
-          <h2 className="detail-section-title">{t.conceptEvidence}</h2>
+        <h2 className="detail-section-title">{t.conceptEvidence}</h2>
+        {evidence.length === 0 ? (
+          <p className="muted">{t.conceptFieldNotConfigured}</p>
+        ) : (
           <ul className="concept-items">
-            {spec.evidence.map((evidence, i) => {
-              const href = hrefFor(evidence.doc_ref, { project });
+            {evidence.map((row, i) => {
+              const href = hrefFor(row.doc_ref, { project });
               return (
                 <li key={i}>
                   {href ? (
@@ -806,40 +798,38 @@ function ConceptSpecPanel({
                           !event.altKey
                         ) {
                           event.preventDefault();
-                          onOpenDocument(evidence.doc_ref);
+                          onOpenDocument(row.doc_ref);
                         }
                       }}
                     >
-                      {evidence.doc_ref}
+                      {row.doc_ref}
                     </a>
                   ) : (
-                    evidence.doc_ref
+                    row.doc_ref
                   )}{" "}
-                  {evidence.status && (
+                  {row.status && (
                     <Tag
                       color={
-                        evidence.status === "fresh"
+                        row.status === "fresh"
                           ? "green"
-                          : evidence.status === "stale"
+                          : row.status === "drifted"
                             ? "gold"
-                            : undefined
+                            : "red"
                       }
                     >
-                      {evidence.status}
+                      {row.status === "fresh"
+                        ? t.conceptEvidenceFresh
+                        : row.status === "drifted"
+                          ? t.conceptEvidenceDrifted
+                          : t.conceptEvidenceMissing}
                     </Tag>
-                  )}
-                  {evidence.statement && (
-                    <p>
-                      {Array.from(evidence.statement).slice(0, 200).join("")}
-                      {Array.from(evidence.statement).length > 200 ? "…" : ""}
-                    </p>
                   )}
                 </li>
               );
             })}
           </ul>
-        </section>
-      )}
+        )}
+      </section>
     </article>
   );
 }

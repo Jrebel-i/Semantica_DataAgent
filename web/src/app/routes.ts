@@ -309,3 +309,17 @@ export function refFromRoute(
 
   return null;
 }
+
+export function focusFromRoute(
+  path: string,
+  query: string,
+): string | undefined {
+  if (path !== "/model" && path !== "/model/") return undefined;
+  const focus = new URLSearchParams(query).get("focus");
+  if (!focus) return undefined;
+  const parsed = parseRef(focus);
+  if (!parsed) return undefined;
+  const kind = parsed.kind.toLowerCase();
+  if (!["concept", "metric", "table", "field"].includes(kind)) return undefined;
+  return focus;
+}

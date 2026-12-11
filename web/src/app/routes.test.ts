@@ -1,11 +1,31 @@
 import { describe, expect, test } from "vitest";
 import {
+  focusFromRoute,
   isFillRoute,
   modelSectionForPath,
   refFromRoute,
   routeForPath,
   zoneForPath,
 } from "./routes";
+
+test("focusFromRoute parses C-zone focus refs and rejects anything else", () => {
+  expect(focusFromRoute("/model", "?project=p&focus=concept%3Aorders")).toBe(
+    "concept:orders",
+  );
+  expect(focusFromRoute("/model", "?focus=metric%3Arevenue")).toBe(
+    "metric:revenue",
+  );
+  expect(focusFromRoute("/model", "?focus=table%3Adw.orders")).toBe(
+    "table:dw.orders",
+  );
+  expect(focusFromRoute("/model", "?focus=document%3Apolicy%2Fa.md")).toBe(
+    undefined,
+  );
+  expect(focusFromRoute("/model", "?focus=not-a-ref")).toBe(undefined);
+  expect(focusFromRoute("/model/concepts", "?focus=concept%3Aorders")).toBe(
+    undefined,
+  );
+});
 
 describe("routeForPath", () => {
   test.each([

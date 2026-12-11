@@ -26,7 +26,12 @@ import {
   shareIdFromPath,
   useMediaMatches,
 } from "./app/helpers";
-import { isFillRoute, refFromRoute, routeForPath } from "./app/routes";
+import {
+  focusFromRoute,
+  isFillRoute,
+  refFromRoute,
+  routeForPath,
+} from "./app/routes";
 import { SideNavigation } from "./app/SideNavigation";
 import type {
   PrimaryGroupId,
@@ -431,7 +436,7 @@ export function App() {
       zone === "model" || zone === "documents" || zone === "datasource";
     const nextPath =
       details && path.startsWith(`/${zone}/`) ? `/${zone}` : path;
-    for (const key of ["project", "ref", "rev", "catalog", "field"]) {
+    for (const key of ["project", "ref", "rev", "catalog", "field", "focus"]) {
       params.delete(key);
     }
     if (zone === "model") params.delete("from");
@@ -500,6 +505,7 @@ export function App() {
   };
   const knowledgeParams = new URLSearchParams(routeQuery);
   const routeRef = refFromRoute(path, routeQuery);
+  const knowledgeFocus = focusFromRoute(path, routeQuery);
   const knowledgeRef = routeRef?.id ?? knowledgeParams.get("ref") ?? "";
   const knowledgeProject =
     routeRef?.project ??
@@ -904,6 +910,7 @@ export function App() {
       projectType={currentProject?.type}
       knowledgeProject={knowledgeProject}
       knowledgeRef={knowledgeRef}
+      knowledgeFocus={knowledgeFocus}
       knowledgeField={routeRef?.field}
       knowledgeFrom={knowledgeParams.get("from") ?? undefined}
       originHref={originHref}

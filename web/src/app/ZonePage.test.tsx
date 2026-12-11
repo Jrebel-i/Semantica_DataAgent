@@ -272,6 +272,87 @@ describe("business concept cards", () => {
 });
 
 describe("ontology graph integration", () => {
+  test("focus deep link opens the concept in business view and focuses the engineering graph", async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname === "/api/v1/projects")
+        return Response.json([project("warehouse")]);
+      if (url.pathname === "/api/v1/concepts")
+        return Response.json({ items: [], total: 0 });
+      if (url.pathname === "/api/v1/concepts/concept%3Aorders")
+        return Response.json({
+          ref: "concept:orders",
+          name: "订单",
+          source: "ossie",
+          maps_to: [],
+          documents: [],
+          metrics: [],
+          mapping_state: "mapped",
+          dangling_targets: [],
+        });
+      if (url.pathname === "/api/v1/ontology-graph")
+        return Response.json(graphReply);
+      return Response.json([]);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    renderZone("model", "focus-link", {
+      modelSection: "graph",
+      focus: "concept:orders",
+    });
+
+    expect(
+      screen.getByRole("button", { name: "业务视图", pressed: true }),
+    ).toBeTruthy();
+    const drawer = await screen.findByRole("complementary", { name: "详情" });
+    expect(await within(drawer).findByText("订单")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "工程视图" }));
+    await waitFor(() => {
+      const graphUrls = fetcher.mock.calls
+        .map(([input]) => new URL(String(input), "http://localhost"))
+        .filter((url) => url.pathname === "/api/v1/ontology-graph");
+      expect(
+        graphUrls.some(
+          (url) => url.searchParams.get("focus") === "concept:orders",
+        ),
+      ).toBe(true);
+    });
+  });
+
+  test("metric list rows navigate to the metric detail route", async () => {
+    const navigate = vi.fn();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(String(input), "http://localhost");
+        if (url.pathname === "/api/v1/projects")
+          return Response.json([project("warehouse")]);
+        if (url.pathname === "/api/v1/metrics")
+          return Response.json({
+            items: [
+              {
+                ref: "metric:revenue",
+                name: "Revenue",
+                expression: "sum(x)",
+                dialect: "sql",
+                mapping_state: "mapped",
+              },
+            ],
+            total: 1,
+          });
+        return Response.json([]);
+      }),
+    );
+    renderZone("model", "metric-list", {
+      modelSection: "metrics",
+      navigate,
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /Revenue/ }));
+    expect(navigate).toHaveBeenCalledWith(
+      "/model/metric/revenue?project=default",
+    );
+  });
+
   test("the concept mapping page opens in business view and switches to engineering", async () => {
     const fetcher = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input), "http://localhost");

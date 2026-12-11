@@ -482,6 +482,7 @@ function DocumentHeader({
   documentProject,
   frozen,
   onMigrate,
+  ontologyFocus,
 }: Omit<ReaderContext, "token"> & {
   document: Document;
   target: DocumentTarget;
@@ -491,6 +492,7 @@ function DocumentHeader({
   documentProject: boolean;
   frozen: boolean;
   onMigrate: (ref: string) => void;
+  ontologyFocus?: string;
 }) {
   const { rev } = target;
   const sourceRevision = parseRef(document.knowledge_ref ?? "")?.rev;
@@ -501,6 +503,9 @@ function DocumentHeader({
     migrationDocument,
     messages: t,
   });
+  const ontologyHref = ontologyFocus
+    ? `/model?${new URLSearchParams({ project, focus: ontologyFocus })}`
+    : "/model";
   return (
     <>
       <header className="zone-document-head">
@@ -520,10 +525,10 @@ function DocumentHeader({
         )}
         {document.coexistence && document.state?.lifecycle !== "retired" && (
           <a
-            href="/model"
+            href={ontologyHref}
             onClick={(event) => {
               event.preventDefault();
-              navigate("/model");
+              navigate(ontologyHref);
             }}
           >
             {t.documentViewOntology}
@@ -789,6 +794,11 @@ export function DocumentReader({
             documentProject={documentProject}
             frozen={frozen}
             onMigrate={onMigrate}
+            ontologyFocus={
+              migration.state.status === "ready"
+                ? migration.state.result.concept_refs?.[0]
+                : undefined
+            }
           />
           {document.content_sha256 && (
             <p className="muted">
