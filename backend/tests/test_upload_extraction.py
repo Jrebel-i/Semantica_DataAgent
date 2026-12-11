@@ -90,10 +90,11 @@ def _publish(
 
 
 def _start(tmp_path, monkeypatch, *, disable_auto_build=True):
+    from test_auto_build import pause_build_queue
+
     from semantica_dataagent import auto_build, upload_extraction
     from semantica_dataagent.app import app
     from semantica_dataagent.db import ProjectSetting, sessions
-    from test_auto_build import pause_build_queue
 
     pause_build_queue(monkeypatch)
     monkeypatch.setattr(auto_build.pending_build_scheduler, "start", lambda: None)
@@ -615,6 +616,7 @@ def test_empty_database_has_one_migration_head_and_unique_chunk_identity(
 
     import pytest
     from alembic.script import ScriptDirectory
+
     from semantica_dataagent.cli import _migration_config
 
     configure(tmp_path, monkeypatch)
@@ -627,18 +629,142 @@ def test_empty_database_has_one_migration_head_and_unique_chunk_identity(
         ]
         insert = """
             INSERT INTO document_extraction_watermarks
-              (project_id, generation, doc_path, chunk_ref, section, chunk_sha256,
+              (project_id, doc_path, chunk_ref, section, chunk_sha256,
                content_version, disposition)
-            VALUES (?, ?, ?, ?, 'section', 'same-body', 'version', '[]')
+            VALUES (?, ?, ?, 'section', 'same-body', 'version', '[]')
         """
-        identity = ("default", "gen1", "a.md", "chunk1")
+        identity = ("default", "a.md", "chunk1")
         db.execute(insert, identity)
-        db.execute(insert, ("default", "gen1", "b.md", "chunk1"))
-        db.execute(insert, ("default", "gen2", "a.md", "chunk1"))
-        db.execute(insert, ("default", "gen1", "a.md", "chunk2"))
-        db.execute(insert, ("another", "gen1", "a.md", "chunk1"))
+        db.execute(insert, ("default", "b.md", "chunk1"))
+        db.execute(insert, ("default", "a.md", "chunk2"))
+        db.execute(insert, ("another", "a.md", "chunk1"))
         with pytest.raises(sqlite3.IntegrityError, match="UNIQUE"):
             db.execute(insert, identity)
+        columns = {
+            row[1]
+            for row in db.execute("PRAGMA table_info(document_extraction_watermarks)")
+        }
+        assert "generation" not in columns
+        triggers = {
+            row[0]
+            for row in db.execute("SELECT name FROM sqlite_master WHERE type='trigger'")
+        }
+        assert "delete_generation_document_extraction_watermarks" not in triggers
+        assert db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name='conflict_records'"
+        ).fetchone() == ("conflict_records",)
+
+
+def test_watermark_is_scoped_by_chunk_content_not_generation(tmp_path, monkeypatch):
+    from sqlalchemy import delete
+    from test_auto_build import configure
+
+    from semantica_dataagent.db import DocumentExtractionWatermark, sessions
+    from semantica_dataagent.upload_extraction import watermark_processed
+
+    configure(tmp_path, monkeypatch)
+    chunk = {
+        "chunk_ref": "chunk:001",
+        "section": "退款",
+        "chunk_sha256": "sha-v1",
+        "upload_content_version": "version-1",
+        "upload_generation": "published_1",
+    }
+    other = {
+        "chunk_ref": "chunk:002",
+        "section": "退款",
+        "chunk_sha256": "sha-v1",
+        "upload_content_version": "version-1",
+        "upload_generation": "published_1",
+    }
+    with sessions().begin() as db:
+        db.add(
+            DocumentExtractionWatermark(
+                project_id="default",
+                doc_path="knowledge/refund.md",
+                chunk_ref=chunk["chunk_ref"],
+                section=chunk["section"],
+                chunk_sha256=chunk["chunk_sha256"],
+                content_version=chunk["upload_content_version"],
+                disposition=[],
+            )
+        )
+        db.add(
+            DocumentExtractionWatermark(
+                project_id="default",
+                doc_path="knowledge/refund.md",
+                chunk_ref=other["chunk_ref"],
+                section=other["section"],
+                chunk_sha256=other["chunk_sha256"],
+                content_version=other["upload_content_version"],
+                disposition=[],
+            )
+        )
+    with sessions()() as db:
+        assert watermark_processed(db, "default", "knowledge/refund.md", chunk)
+        assert watermark_processed(
+            db,
+            "default",
+            "knowledge/refund.md",
+            {**chunk, "upload_generation": "published_2"},
+        )
+        assert not watermark_processed(
+            db,
+            "default",
+            "knowledge/refund.md",
+            {**chunk, "upload_content_version": "version-2"},
+        )
+        assert watermark_processed(db, "default", "knowledge/refund.md", other)
+        assert not watermark_processed(
+            db,
+            "default",
+            "knowledge/refund.md",
+            {**other, "chunk_sha256": "sha-v2"},
+        )
+    with sessions().begin() as db:
+        db.execute(delete(DocumentExtractionWatermark))
+    with sessions()() as db:
+        assert not watermark_processed(db, "default", "knowledge/refund.md", chunk)
+
+
+def test_retrigger_document_clears_watermarks_and_queues_a_job(tmp_path, monkeypatch):
+    from semantica_dataagent import upload_extraction
+    from semantica_dataagent.db import DocumentExtractionWatermark, sessions
+
+    client, auth = _start(tmp_path, monkeypatch)
+    with client:
+        configure_upload_window(client, tmp_path)
+        assert upload(client, auth, "default", "retry.md", "retry").status_code == 200
+        assert upload_extraction.post_build_hook() == 0
+        _publish(tmp_path / "sources", 1, build_type="full")
+        assert upload_extraction.post_build_hook() == 1
+        (job,) = _jobs(client).values()
+        with sessions().begin() as db:
+            db.add(
+                DocumentExtractionWatermark(
+                    project_id="default",
+                    doc_path=job["doc_path"],
+                    chunk_ref="chunk:001",
+                    section="retry",
+                    chunk_sha256="sha",
+                    content_version="v1",
+                    disposition=[],
+                )
+            )
+
+        queued = upload_extraction.retrigger_document(
+            "default", job["doc_path"], "tester"
+        )
+        assert queued.doc_path == job["doc_path"]
+        assert queued.status == "queued"
+        with sessions()() as db:
+            assert (
+                db.get(
+                    DocumentExtractionWatermark,
+                    ("default", job["doc_path"], "chunk:001"),
+                )
+                is None
+            )
 
 
 def test_failed_page_can_be_recovered_without_reupload(tmp_path, monkeypatch):

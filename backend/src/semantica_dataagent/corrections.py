@@ -73,6 +73,7 @@ from .knowledge_synthesizer import (
 from .mcp_context import bind_mcp_context, current_conversation_id, current_requester
 from .permissions import evaluate, require_permission
 from .project_api import (
+    project_path_permission_scope,
     project_permission_scope,
     project_scope,
 )
@@ -4968,3 +4969,154 @@ def revert(
         else:
             _restore_reverting_row(proposal_id, prior_status)
         raise HTTPException(409, str(exc)) from exc
+
+
+_OVERRIDE_SECTIONS = ("tables", "fields", "relationships", "metrics", "concepts")
+
+
+class DocumentRevertSkipped(BaseModel):
+    section: str
+    key: str
+    reason: str
+    references: list[str] = Field(default_factory=list)
+
+
+class DocumentRevertResult(BaseModel):
+    doc_ref: str
+    reverted: list[dict[str, str]]
+    skipped: list[DocumentRevertSkipped]
+    commit_sha: str | None = None
+
+
+def _document_entry_refs(section: str, entry: Mapping[str, Any]) -> set[str]:
+    refs = {
+        item["doc_ref"]
+        for item in entry.get("evidence") or ()
+        if isinstance(item, Mapping) and isinstance(item.get("doc_ref"), str)
+    }
+    if not refs and section == "concepts":
+        refs = {item for item in entry.get("references") or () if isinstance(item, str)}
+    return refs
+
+
+def revert_document_contributions(
+    project_id: str, doc_ref: str, requester: Requester
+) -> DocumentRevertResult:
+    """Remove every override entry whose evidence names this document."""
+    if not doc_ref.startswith("document:"):
+        doc_ref = f"document:{doc_ref.lstrip('/')}"
+    values = _settings(project_id)
+    project = project_context.from_values(values, project_id)
+    source_dir = project.source_directory_value
+    if not source_dir:
+        raise HTTPException(422, "Structured overrides require a source_directory")
+    with sessions()() as db:
+        actor_name = _token_name(db, requester.id)
+    _validate_git_author(actor_name)
+
+    reverted: list[dict[str, str]] = []
+    skipped: list[DocumentRevertSkipped] = []
+    with repository(source_dir) as root:
+        if git(root, "diff", "--cached", "--name-only"):
+            raise HTTPException(409, "Source repository has staged changes")
+        before_content = override_snapshot(root)
+        if not before_content:
+            return DocumentRevertResult(doc_ref=doc_ref, reverted=[], skipped=skipped)
+        document = _parse_override_snapshot(before_content, "当前语义覆盖")
+        remove: dict[str, list[str]] = {}
+        for section in _OVERRIDE_SECTIONS:
+            for key, entry in (document.get(section) or {}).items():
+                if not isinstance(entry, Mapping):
+                    continue
+                refs = _document_entry_refs(section, entry)
+                if doc_ref not in refs:
+                    continue
+                others = sorted(refs - {doc_ref})
+                if others:
+                    skipped.append(
+                        DocumentRevertSkipped(
+                            section=section,
+                            key=key,
+                            reason="modified_by_other_document",
+                            references=others,
+                        )
+                    )
+                    continue
+                remove.setdefault(section, []).append(key)
+
+        for key in list(remove.get("concepts", ())):
+            references = _metric_concept_references(project_id, {f"concept:{key}"})
+            if references:
+                remove["concepts"].remove(key)
+                skipped.append(
+                    DocumentRevertSkipped(
+                        section="concepts",
+                        key=key,
+                        reason="downstream_dependencies",
+                        references=references,
+                    )
+                )
+        if not any(remove.values()):
+            return DocumentRevertResult(doc_ref=doc_ref, reverted=[], skipped=skipped)
+
+        patch = {
+            section: {key: copy.deepcopy(document[section][key]) for key in keys}
+            for section, keys in remove.items()
+            if keys
+        }
+        after = copy.deepcopy(document)
+        for section, keys in remove.items():
+            for key in keys:
+                after[section].pop(key, None)
+        plan = _build_structured_revert_plan(
+            root,
+            proposal_id=f"document-contributions:{doc_ref}",
+            project_id=project_id,
+            target_kind="override",
+            structured_patch=json.dumps(patch, ensure_ascii=False),
+            original=dump_overrides_yaml(after),
+            applied=before_content,
+            source_path=OVERRIDE_RELATIVE_PATH,
+            commit_sha="document-contributions",
+            auto_applied=True,
+        )
+        message = f"按文档回滚 {doc_ref} 的语义贡献"
+        apply_doc = _parse_override_snapshot(plan["after_content"], "回滚后语义覆盖")
+        written = write_override_document_locked(
+            root,
+            apply_doc,
+            owner="approval",
+            commit_message=message,
+            replace=True,
+        )
+        revert_sha = None
+        if written:
+            revert_sha = commit_override_changes(
+                root,
+                written,
+                message=message,
+                author=actor_name,
+                allow_empty=True,
+            )
+        reverted = list(plan["covered_keys"])
+    return DocumentRevertResult(
+        doc_ref=doc_ref,
+        reverted=reverted,
+        skipped=skipped,
+        commit_sha=revert_sha,
+    )
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/documents/{doc_ref:path}/revert-contributions",
+    response_model=DocumentRevertResult,
+)
+def revert_document_contributions_route(
+    doc_ref: str,
+    scope: Annotated[
+        project_context.ProjectContext,
+        Depends(project_path_permission_scope("correction.review", allow_frozen=False)),
+    ],
+    requester: Annotated[Requester, Depends(rest_requester)],
+):
+    return revert_document_contributions(scope.project_id, doc_ref, requester)

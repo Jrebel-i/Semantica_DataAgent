@@ -525,3 +525,91 @@ def test_evidence_rows_preserve_distinct_keys_and_keep_first_duplicate():
         "evidence"
         not in storage.params_for("CREATE (n:SDAEntity:SDAMetricDefinition)")["rows"][0]
     )
+
+
+def test_migration_obligation_links_evidence_refs(initialized_app_db):
+    import json
+
+    from semantica_dataagent import migration_obligations
+    from semantica_dataagent.db import (
+        CoverageStatement,
+        MigrationObligation,
+        sessions,
+    )
+
+    doc_ref = "document:policy/refund.md"
+    statement = "退款窗口为 7 天"
+    key = migration_obligations.obligation_key(doc_ref, statement)
+    with sessions().begin() as db:
+        db.add(
+            CoverageStatement(
+                project_id="default",
+                generation=GENERATION,
+                doc_ref=doc_ref,
+                unit_ref="chunk:001",
+                statement_key="statement-key",
+                category="policy",
+                disposition="expressed",
+                evidence={
+                    "target": CONCEPT,
+                    "section_ref": None,
+                    "statement": statement,
+                },
+            )
+        )
+        db.add(
+            MigrationObligation(
+                project_id="default",
+                snapshot_id="snapshot-1",
+                doc_ref=doc_ref,
+                obligation_key=key,
+                origin_snapshot="snapshot-1",
+                category="policy",
+                status="expressed",
+                resolved_by=None,
+            )
+        )
+    storage = RecordingStorage([FIELD])
+    storage._settings = {"project_id": "default"}
+    concept = Record(
+        "concept",
+        {
+            "ref": CONCEPT,
+            "name": "订单",
+            "description": "退款窗口为 7 天",
+            "source": "overrides",
+            "evidence": [
+                {
+                    "attribute": "description",
+                    "doc_ref": doc_ref,
+                }
+            ],
+            "provenance": {
+                "attributes": {
+                    "description": {
+                        "origin": "human",
+                        "layer": "L1",
+                        "verified": True,
+                        "confidence": None,
+                        "derived_from": [],
+                        "evidence_refs": [],
+                    }
+                }
+            },
+        },
+        "model/overrides/refund.yaml",
+    )
+
+    _stage()([concept], GENERATION, storage)
+
+    row = storage.params_for("CREATE (n:SDAEntity:SDAConcept)")["rows"][0]
+    provenance = json.loads(row["provenance"])
+    assert provenance["attributes"]["description"]["evidence_refs"] == [
+        "evidence:"
+        + __import__("hashlib")
+        .sha256(json.dumps((CONCEPT, "description", doc_ref, None)).encode())
+        .hexdigest()
+    ]
+    assert provenance["attributes"]["description"]["obligation_key"] == key
+    evidence_rows = storage.params_for("CREATE (owner)-[:HAS_EVIDENCE]")["rows"]
+    assert evidence_rows[0]["source_obligation_key"] == key

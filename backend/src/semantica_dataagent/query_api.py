@@ -2048,7 +2048,7 @@ def _markdown_section(db, proposal):
         return None
     mark = db.get(
         DocumentExtractionWatermark,
-        (proposal.project_id, generation, job.doc_path, chunk_ref),
+        (proposal.project_id, job.doc_path, chunk_ref),
     )
     if (
         mark is None

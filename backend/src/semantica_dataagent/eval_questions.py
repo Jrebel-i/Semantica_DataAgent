@@ -982,6 +982,7 @@ def record_turn_feedback(
         )
         turn_question = turn.question
         turn_project_id = conversation.project_id
+        turn_citations = json.loads(turn.citations or "[]")
 
     scope = resolve_project_scope(turn_project_id, requester, allow_frozen=True)
     require_project_permission(
@@ -1024,6 +1025,7 @@ def record_turn_feedback(
             user_notes=payload.notes,
             requester=requester,
             conversation_context=conversation_context,
+            citations=turn_citations,
         )
     except historical_tickets.EvalLeakageError as exc:
         raise HTTPException(409, detail=str(exc)) from None

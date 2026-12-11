@@ -331,11 +331,32 @@ def record_unit(db, key, category, observed_at_ns, statements) -> bool:
     if updated.rowcount == 0:
         return False
     db.execute(delete(CoverageStatement).filter_by(**key))
+    from .conflict_records import observe as observe_conflict
+
     for statement in statements or ():
         db.execute(
             insert(CoverageStatement)
             .values(**key, category=category, **statement)
             .on_conflict_do_nothing()
+        )
+        if statement.get("disposition") != "conflict":
+            continue
+        evidence = statement.get("evidence") or {}
+        target_key = evidence.get("target_key")
+        if not target_key or target_key == "document_source":
+            continue
+        observe_conflict(
+            db,
+            project_id=key["project_id"],
+            category=category,
+            target_key=target_key,
+            doc_ref=key["doc_ref"],
+            section_ref=evidence.get("section_ref"),
+            content_version=evidence.get("content_version")
+            or evidence.get("unit_fingerprint")
+            or evidence.get("chunk_sha256"),
+            statement=evidence.get("statement") or "",
+            source_quote=evidence.get("source_quote") or "",
         )
     return True
 
@@ -343,7 +364,7 @@ def record_unit(db, key, category, observed_at_ns, statements) -> bool:
 def statement_record(disposition: Disposition, draft) -> dict:
     evidence = draft.evidence
     details = evidence["reconciliation"]
-    return {
+    record = {
         "statement_key": identity(
             evidence["section_ref"], " ".join(details["statement"].split())
         ),
@@ -366,8 +387,14 @@ def statement_record(disposition: Disposition, draft) -> dict:
             "definition_quote": details.get("definition_quote"),
             "source_quote": details.get("source_quote"),
             "approval_id": details.get("approval_id"),
+            "content_version": evidence.get("upload_content_version"),
         },
     }
+    if disposition == "conflict":
+        record["evidence"]["target_key"] = details.get(
+            "conflict_target", details.get("target")
+        )
+    return record
 
 
 def current_statements(project_id: str, generation: str):

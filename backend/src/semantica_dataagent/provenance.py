@@ -4,7 +4,7 @@ import json
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 from .api_time import UtcDatetime
 
@@ -67,6 +67,14 @@ class AttributeProvenance(BaseModel):
     confidence: float | None = Field(default=None, ge=0, le=1)
     derived_from: list[str] = Field(default_factory=list)
     evidence_refs: list[str] = Field(default_factory=list)
+    obligation_key: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_obligation(self, handler):
+        data = handler(self)
+        if data.get("obligation_key") is None:
+            data.pop("obligation_key", None)
+        return data
 
 
 class Provenance(BaseModel):

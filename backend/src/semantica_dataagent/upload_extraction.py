@@ -13,9 +13,10 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, computed_field
-from sqlalchemy import case, func, or_, select, text, update
+from sqlalchemy import case, delete, func, or_, select, text, update
 from sqlalchemy.dialects.sqlite import insert
 
 from . import discovery_doc_source, knowledge, project_context
@@ -809,6 +810,69 @@ def _scrub_output(value):
     return value
 
 
+def watermark_processed(db, project_id: str, doc_path: str, chunk: dict) -> bool:
+    """Return whether this exact chunk already ran, regardless of generation."""
+    mark = db.get(Watermark, (project_id, doc_path, chunk["chunk_ref"]))
+    return (
+        mark is not None
+        and mark.section == chunk["section"]
+        and mark.chunk_sha256 == chunk["chunk_sha256"]
+        and mark.content_version == chunk["upload_content_version"]
+    )
+
+
+def retrigger_document(project_id: str, doc_path: str, requester_id: str) -> JobView:
+    """Drop one document's watermarks and enqueue a fresh extraction pass."""
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        if project_context.project_is_frozen(project_id, db):
+            raise ValueError("Project is frozen")
+        pointer = generation_pointer(db, project_id)
+        if pointer is None:
+            raise ValueError("Published generation unavailable")
+        build = db.scalar(
+            select(Build)
+            .filter_by(project_id=project_id, generation=pointer.generation)
+            .order_by(Build.id.desc())
+            .limit(1)
+        )
+        if build is None or build.status != "succeeded":
+            raise ValueError("Published build unavailable")
+        digest = json.loads(build.source_hashes or "{}").get(doc_path)
+        if digest is None:
+            raise ValueError("Document not found in the published build")
+        db.execute(
+            delete(Watermark).where(
+                Watermark.project_id == project_id,
+                Watermark.doc_path == doc_path,
+            )
+        )
+        now = datetime.now(UTC)
+        job = Job(
+            project_id=project_id,
+            source_commit=build.source_commit,
+            build_id=build.id,
+            event_key=f"retrigger:{uuid4().hex}",
+            doc_path=doc_path,
+            change_type="A",
+            old_doc_path=None,
+            document_sha256=digest,
+            status="queued",
+            requester_id=requester_id,
+            build_requested=False,
+            generation=pointer.generation,
+            batch_id=None,
+            cursor=None,
+            model_batches={},
+            created_at=now,
+            updated_at=now,
+            message=None,
+        )
+        db.add(job)
+        db.flush()
+        return JobView.model_validate({**job.__dict__, "build_state": "effective"})
+
+
 def _process_page(job: Job) -> None:
     assert job.generation is not None
     project_id = job.project_id
@@ -816,18 +880,9 @@ def _process_page(job: Job) -> None:
     if not project_context.generation_is_readable(project_id, generation):
         raise ValueError("Published generation unavailable")
 
-    def watermark_key(chunk):
-        return project_id, generation, job.doc_path, chunk["chunk_ref"]
-
     def processed(chunk):
         with sessions()() as db:
-            mark = db.get(Watermark, watermark_key(chunk))
-            return (
-                mark is not None
-                and mark.section == chunk["section"]
-                and mark.chunk_sha256 == chunk["chunk_sha256"]
-                and mark.content_version == chunk["upload_content_version"]
-            )
+            return watermark_processed(db, project_id, job.doc_path, chunk)
 
     def replay_batch(batch, invoke):
         # The graph generation can change on recovery, while the same
@@ -930,7 +985,6 @@ def _process_page(job: Job) -> None:
             db.merge(
                 Watermark(
                     project_id=project_id,
-                    generation=generation,
                     doc_path=job.doc_path,
                     chunk_ref=chunk["chunk_ref"],
                     section=chunk["section"],

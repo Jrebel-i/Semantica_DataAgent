@@ -1254,13 +1254,40 @@ class DocumentExtractionWatermark(Base):
     __tablename__ = "document_extraction_watermarks"
 
     project_id: Mapped[str] = mapped_column(primary_key=True)
-    generation: Mapped[str] = mapped_column(primary_key=True)
     doc_path: Mapped[str] = mapped_column(primary_key=True)
     chunk_ref: Mapped[str] = mapped_column(primary_key=True)
     section: Mapped[str]
     chunk_sha256: Mapped[str]
     content_version: Mapped[str]
     disposition: Mapped[list[dict]] = mapped_column(JSON)
+
+
+class ConflictRecord(Base):
+    """One side-by-side source claim for a semantic target key."""
+
+    __tablename__ = "conflict_records"
+    __table_args__ = (
+        CheckConstraint("status IN ('open','adjudicated','superseded')"),
+        UniqueConstraint("project_id", "fingerprint"),
+        Index("ix_conflict_records_project_status", "project_id", "status"),
+        Index("ix_conflict_records_project_target", "project_id", "target_key"),
+    )
+
+    id: Mapped[str] = mapped_column(primary_key=True, default=lambda: uuid.uuid4().hex)
+    project_id: Mapped[str]
+    fingerprint: Mapped[str]
+    target_key: Mapped[str]
+    category: Mapped[str | None]
+    doc_ref: Mapped[str]
+    section_ref: Mapped[str | None]
+    content_version: Mapped[str | None]
+    statement: Mapped[str]
+    source_quote: Mapped[str]
+    status: Mapped[str] = mapped_column(default="open", server_default="open")
+    adjudicated_by: Mapped[str | None]
+    adjudication_note: Mapped[str | None] = mapped_column(default=None)
+    created_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(default=lambda: datetime.now(UTC))
 
 
 class MigrationManifest(Base):
