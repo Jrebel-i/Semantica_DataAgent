@@ -216,7 +216,7 @@ export function useKnowledgeConcepts(
         }));
       } catch (error) {
         if (signal.aborted) return;
-        if (page === 1 && error instanceof ConceptPermissionError) {
+        if (error instanceof ConceptPermissionError) {
           setForbidden(true);
         } else {
           setFailedPage(page);

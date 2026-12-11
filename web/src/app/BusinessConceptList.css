@@ -1,0 +1,61 @@
+.business-concept-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.business-concept-filters .ant-input-affix-wrapper {
+  flex: 1 1 240px;
+  max-width: 420px;
+}
+
+.business-concept-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+  list-style: none;
+  padding: 0;
+}
+
+.business-concept-cards button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: 14px;
+  font: inherit;
+  color: var(--text);
+  text-align: start;
+  overflow-wrap: anywhere;
+  background: var(--sub);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  cursor: pointer;
+}
+
+.business-concept-cards button:hover,
+.business-concept-cards button:focus-visible {
+  border-color: var(--accent);
+}
+
+.business-concept-tag {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+  background: var(--panel);
+}
+
+.business-concept-tag[data-mapping="mapped"] {
+  color: var(--green);
+  background: var(--green-bg);
+}
+
+.business-concept-tag[data-mapping="dangling"] {
+  color: var(--orange);
+  background: var(--orange-bg);
+}
