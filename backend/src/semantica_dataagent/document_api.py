@@ -19,6 +19,11 @@ from .document_coexistence import (
     compare_document,
     current_projections,
 )
+from .document_migration_results import (
+    DocumentMigrationState,
+    derive_migration_state,
+    document_batches,
+)
 from .knowledge_refs import (
     entries_from_data,
     knowledge_ref,
@@ -29,6 +34,7 @@ from .knowledge_refs import (
 from .markdown import section_body, section_instances, section_range, source_lines
 from .project_api import project_permission_scope
 from .project_context import ProjectContext
+from .provenance import read_graph_provenance
 from .reading_view import render_document_view
 
 router = APIRouter()
@@ -42,6 +48,10 @@ class DocumentSummary(BaseModel):
     path: str
     coexistence: DocumentCoexistence | None = None
     migration_state: MigrationState = "pending"
+    migration_status: DocumentMigrationState | None = None
+    state: dict | None = None
+    last_migrated_at: UtcDatetime | None = None
+    migration_task_id: str | None = None
     size_bytes: int | None = None
     updated_at: UtcDatetime | None = None
     section_count: int | None = None
@@ -195,6 +205,7 @@ def list_categories(project_id=None, *, include_coexistence: bool = True) -> lis
                         "ref": d["ref"],
                         "path": d["path"],
                         "section_count": d.get("section_count"),
+                        "state": _document_state(d),
                         "size_bytes": None,
                         "updated_at": None,
                         **_source_file_metadata(project, row["name"], d["path"]),
@@ -210,6 +221,51 @@ def list_categories(project_id=None, *, include_coexistence: bool = True) -> lis
             }
         )
     return result
+
+
+def _document_state(document: dict) -> dict | None:
+    state = read_graph_provenance({"state": document.get("state")})["state"]
+    entries = entries_from_data(document)
+    return state or (entries[0].get("state") if len(entries) == 1 else None)
+
+
+def _batch_summaries(project_id: str, refs: set[str]):
+    latest = {}
+    active = {}
+    finished = {}
+    if not refs:
+        return latest, finished, {}
+    with sessions()() as db:
+        for ref, run, task, members in document_batches(db, project_id, refs):
+            outcome = members.outcome(ref, run.status)
+            if outcome == "skipped":
+                continue
+            latest.setdefault(ref, (run.task_id, outcome))
+            if outcome in ("queued", "running"):
+                active.setdefault(ref, (run.task_id, outcome))
+            if task.finished_at is not None and (
+                ref not in finished or task.finished_at > finished[ref]
+            ):
+                finished[ref] = task.finished_at
+        latest.update(active)
+        statuses = {}
+        task_ids = {
+            task_id for task_id, outcome in latest.values() if outcome == "succeeded"
+        }
+        if task_ids:
+            for ref, snapshot_id, status in db.execute(
+                select(
+                    MigrationObligation.doc_ref,
+                    MigrationObligation.snapshot_id,
+                    MigrationObligation.status,
+                ).where(
+                    MigrationObligation.project_id == project_id,
+                    MigrationObligation.snapshot_id.in_(task_ids),
+                )
+            ):
+                if ref in latest and latest[ref][0] == snapshot_id:
+                    statuses.setdefault(ref, []).append(status)
+    return latest, finished, statuses
 
 
 class DocumentNotFound(ValueError):
@@ -556,9 +612,21 @@ def categories_route(
     result = list_categories(scope.project_id)
     refs = {doc["ref"] for category in result for doc in category["documents"]}
     states = document_migration_states(scope, refs)
+    latest, finished, statuses = _batch_summaries(scope.project_id, refs)
     for category in result:
         for doc in category["documents"]:
-            doc["migration_state"] = states.get(doc["ref"], "pending")
+            ref = doc["ref"]
+            legacy_state = states.get(ref, "pending")
+            task_id, outcome = latest.get(ref, (None, None))
+            retired = (doc.get("state") or {}).get("lifecycle") == "retired"
+            doc["migration_state"] = legacy_state
+            doc["migration_status"] = (
+                derive_migration_state(outcome, statuses.get(ref, []), retired=retired)
+                if outcome is not None or retired
+                else legacy_state
+            )
+            doc["last_migrated_at"] = finished.get(ref)
+            doc["migration_task_id"] = task_id
     return result
 
 

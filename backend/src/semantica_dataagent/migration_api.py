@@ -36,8 +36,15 @@ from .db import (
     MigrationManifest,
     MigrationObligation,
     MigrationUnit,
+    User,
     generation_pointer,
     sessions,
+)
+from .document_migration_results import (
+    BatchDocuments,
+    DocumentOutcome,
+    document_batches,
+    run_query,
 )
 from .migration_obligations import (
     active_terminal_adjudications,
@@ -473,6 +480,7 @@ def adopt_category(
     body: AdoptCategory,
     requester: Annotated[Requester, Depends(_write_requester)],
 ):
+    """Publish an admitted category from an eligible migration snapshot."""
     try:
         with sessions().begin() as db:
             db.execute(text("BEGIN IMMEDIATE"))
@@ -595,6 +603,7 @@ def release_category(
     ],
     requester: Annotated[Requester, Depends(_write_requester)],
 ):
+    """Release the category in the project selected by the optional project query."""
     project_id = scope.project_id
     try:
         with sessions().begin() as db:
@@ -1016,6 +1025,70 @@ class DocumentMigrationValidationError(BaseModel):
     detail: str | list[dict[str, object]]
 
 
+class DocumentMigrationPreview(BaseModel):
+    selected: list[str]
+    closure: list[str]
+    excluded_frozen: list[str]
+    skipped: list[str]
+    estimated_obligations: int | None
+    truncated: bool
+
+
+def _document_migration_categories(db, project_id: str):
+    unavailable = document_migration.unavailable_categories(db, project_id)
+    frozen = set(source_freeze.admission_freeze_states(db, project_id))
+    return unavailable | frozen, frozen
+
+
+@router.post(
+    "/api/v1/projects/{project_id}/migrate-documents/preview",
+    response_model=DocumentMigrationPreview,
+)
+def preview_document_migration(
+    project_id: str,
+    body: DocumentMigrationRequest,
+    requester: Annotated[Requester, Depends(read_only_requester)],
+):
+    """Resolve the submission closure and identify frozen documents before confirmation."""
+    scope = _resolve_project_context(project_id, requester)
+    require_project_permission(scope, requester, MIGRATION_MANAGE_PERMISSION)
+    refs = list(dict.fromkeys(body.document_refs))
+    limit = scope.migration_max_documents
+    if len(refs) > limit:
+        raise HTTPException(422, "Document selection exceeds the limit")
+    try:
+        with sessions()() as db:
+            pointer = generation_pointer(db, scope.project_id)
+            if pointer is None:
+                raise migration_category_state.NoReadableGeneration()
+            generation = pointer.generation
+            unavailable, frozen = _document_migration_categories(db, scope.project_id)
+        with project_context.bind_generation(scope.project_id, generation):
+            roots = document_migration.read_roots(refs, scope.project_id, unavailable)
+            accepted, skipped = document_migration.partition_documents(
+                roots.values(), unavailable
+            )
+            docs, truncated = document_migration.resolve_closure(
+                accepted, scope.project_id, roots=roots, limit=limit
+            )
+    except (ValueError, migration_category_state.NoReadableGeneration) as exc:
+        raise HTTPException(422, str(exc)) from exc
+    except (StorageUnavailable, source_freeze.CategoryFreezeRecordError) as exc:
+        raise HTTPException(503, "Document migration source is unavailable") from exc
+    excluded = {
+        doc["ref"] for doc in [*roots.values(), *docs] if doc["category"] in frozen
+    }
+    targets, skipped_context = document_migration.partition_documents(docs, unavailable)
+    return DocumentMigrationPreview(
+        selected=accepted,
+        closure=[ref for ref in targets if ref not in roots],
+        excluded_frozen=sorted(excluded),
+        skipped=sorted((set(skipped) | set(skipped_context)) - excluded),
+        estimated_obligations=None,
+        truncated=truncated,
+    )
+
+
 @router.post(
     "/api/v1/projects/{project_id}/migrate-documents",
     response_model=DocumentMigrationResponse,
@@ -1063,9 +1136,7 @@ def migrate_documents(
             if pointer is None:
                 raise migration_category_state.NoReadableGeneration()
             generation = pointer.generation
-            unavailable = document_migration.unavailable_categories(
-                db, scope.project_id
-            )
+            unavailable, _ = _document_migration_categories(db, scope.project_id)
         with project_context.bind_generation(scope.project_id, generation):
             roots = document_migration.read_roots(refs, scope.project_id, unavailable)
             accepted, skipped = document_migration.partition_documents(
@@ -1165,7 +1236,7 @@ def retry_document_migration(
         generation = old.generation
         config_json = old.config_snapshot_json
         config = json.loads(config_json)
-        unavailable = document_migration.unavailable_categories(db, scope.project_id)
+        unavailable, _ = _document_migration_categories(db, scope.project_id)
     limit = config.get("limit", scope.migration_max_documents)
     try:
         with project_context.bind_generation(scope.project_id, generation):
@@ -1255,9 +1326,21 @@ class DocumentMigrationProgress(BaseModel):
     total: int
 
 
-class DocumentMigrationTask(BaseModel):
+class DocumentMigrationBatch(BaseModel):
     task_id: str
     snapshot_id: str | None
+    created_at: UtcDatetime
+    requester: str | None = Field(description="Stable ID of the requesting user.")
+    requester_name: str | None = None
+    root_count: int | None = None
+    closure_count: int | None = None
+    succeeded_count: int
+    failed_count: int = 0
+    skipped_count: int | None = None
+    obligations_created: int
+
+
+class DocumentMigrationTask(DocumentMigrationBatch):
     status: Literal[
         "queued",
         "running",
@@ -1268,27 +1351,44 @@ class DocumentMigrationTask(BaseModel):
     ]
     counts: dict[str, int] = {}
     failed: list[dict[str, str]] = []
-    failed_count: int = 0
     progress: DocumentMigrationProgress
-    obligations_created: int
     truncated: bool
     error: str | None
     started_at: UtcDatetime
     finished_at: UtcDatetime | None
 
 
-class DocumentMigrationListItem(BaseModel):
-    task_id: str
+class DocumentMigrationListItem(DocumentMigrationBatch):
     status: str
     total: int
     processed: int
-    failed_count: int
     created_at_ns: int
 
 
 class DocumentMigrationList(BaseModel):
     items: list[DocumentMigrationListItem]
     next_cursor: str | None
+
+
+def _document_batch_fields(run, task, snapshot_id, requester_name):
+    members = BatchDocuments.read(run, task) if run else None
+    terminal_failure = run is not None and run.status in ("failed", "incomplete")
+    failed_count = len(members.failures) if members else 0
+    return {
+        "task_id": task.id,
+        "snapshot_id": snapshot_id,
+        "created_at": task.created_at,
+        "requester": task.created_by,
+        "requester_name": requester_name,
+        "root_count": len(members.roots) if members else None,
+        "closure_count": len(members.closure - members.roots) if members else None,
+        "succeeded_count": 0 if terminal_failure else task.candidates_passed,
+        "failed_count": run.total if terminal_failure else failed_count,
+        "skipped_count": len((members.roots | members.closure) - members.targets)
+        if members
+        else None,
+        "obligations_created": task.proposals_created,
+    }
 
 
 @router.get(
@@ -1305,14 +1405,21 @@ def list_document_migration_tasks(
     require_project_permission(
         scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True
     )
-    query = select(DocumentMigrationRun).where(
-        DocumentMigrationRun.project_id == scope.project_id
+    query = (
+        run_query(scope.project_id)
+        .add_columns(MigrationManifest.snapshot_id, User.name)
+        .outerjoin(
+            MigrationManifest,
+            (MigrationManifest.snapshot_id == DocumentMigrationRun.task_id)
+            & (MigrationManifest.project_id == DocumentMigrationRun.project_id),
+        )
+        .outerjoin(User, User.id == DiscoveryRun.created_by)
     )
     if cursor:
         try:
             timestamp, task_id = cursor.split(":", 1)
             timestamp = int(timestamp)
-            if not task_id:
+            if not task_id or not 0 <= timestamp < 2**63:
                 raise ValueError()
         except ValueError as exc:
             raise HTTPException(422, "Invalid cursor") from exc
@@ -1325,7 +1432,7 @@ def list_document_migration_tasks(
         )
     with sessions()() as db:
         rows = list(
-            db.scalars(
+            db.execute(
                 query.order_by(
                     DocumentMigrationRun.created_at_ns.desc(),
                     DocumentMigrationRun.task_id.desc(),
@@ -1337,16 +1444,15 @@ def list_document_migration_tasks(
         return {
             "items": [
                 {
-                    "task_id": row.task_id,
+                    **_document_batch_fields(row, task, snapshot_id, requester_name),
                     "status": row.status,
                     "total": row.total,
                     "processed": row.processed,
-                    "failed_count": len(json.loads(row.failed_json)),
                     "created_at_ns": row.created_at_ns,
                 }
-                for row in rows
+                for row, task, snapshot_id, requester_name in rows
             ],
-            "next_cursor": f"{rows[-1].created_at_ns}:{rows[-1].task_id}"
+            "next_cursor": f"{rows[-1][0].created_at_ns}:{rows[-1][0].task_id}"
             if more
             else None,
         }
@@ -1382,7 +1488,14 @@ def get_document_migration_task(
         roots = json.loads(ledger.roots_json) if ledger else []
         closure = json.loads(ledger.closure_json) if ledger else []
         config = json.loads(ledger.config_snapshot_json) if ledger else {}
+        user = db.get(User, task.created_by) if task.created_by else None
         return DocumentMigrationTask(
+            **_document_batch_fields(
+                ledger,
+                task,
+                snapshot.snapshot_id if snapshot else None,
+                user.name if user else None,
+            ),
             counts={
                 "roots": len(roots),
                 "closure": len(set(closure) - set(roots)),
@@ -1391,17 +1504,108 @@ def get_document_migration_task(
             if ledger
             else {},
             failed=json.loads(ledger.failed_json) if ledger else [],
-            failed_count=len(json.loads(ledger.failed_json)) if ledger else 0,
-            task_id=task.id,
-            snapshot_id=snapshot.snapshot_id if snapshot is not None else None,
             status=ledger.status if ledger else task.status,
             progress=DocumentMigrationProgress(
                 processed=ledger.processed if ledger else task.candidates_passed,
                 total=ledger.total if ledger else task.candidates_recalled,
             ),
-            obligations_created=task.proposals_created,
             truncated=json.loads(task.config_snapshot).get("truncated", False),
             error=task.error,
             started_at=task.started_at,
             finished_at=task.finished_at,
+        )
+
+
+class DocumentResultObligation(BaseModel):
+    key: str
+    category: str | None
+    status: Literal["unsettled", "expressed", "adjudicated"]
+
+
+class DocumentMigrationResult(BaseModel):
+    doc_ref: str
+    task_id: str
+    snapshot_id: str | None
+    status: DocumentOutcome
+    finished_at: UtcDatetime | None
+    obligations: list[DocumentResultObligation]
+    concept_refs: list[str] = Field(
+        description="Concept references recorded in the batch evidence."
+    )
+    failure_code: str | None
+    failure_reason: str | None
+
+
+@router.get(
+    "/api/v1/projects/{project_id}/documents/migration-result",
+    response_model=DocumentMigrationResult,
+    responses={404: {"description": "No migration batch for this document"}},
+)
+def get_document_migration_result(
+    project_id: str,
+    doc_ref: Annotated[str, Query(pattern=r"^document:[^/\s]+/[^\s]+$")],
+    requester: Annotated[Requester, Depends(read_only_requester)],
+):
+    """Return the latest batch outcome for a document reference."""
+    scope = _resolve_project_context(project_id, requester, allow_frozen=True)
+    require_project_permission(
+        scope, requester, MIGRATION_MANAGE_PERMISSION, allow_frozen=True
+    )
+    with sessions()() as db:
+        batch = next(document_batches(db, scope.project_id, {doc_ref}), None)
+        if batch is None:
+            raise HTTPException(404, "No migration batch for this document")
+        _, run, task, members = batch
+        status = members.outcome(doc_ref, run.status)
+        snapshot = db.get(MigrationManifest, run.task_id)
+        if snapshot is not None and snapshot.project_id != scope.project_id:
+            snapshot = None
+        obligations = []
+        concept_refs = set()
+        if snapshot is not None and status == "succeeded":
+            obligations = [
+                DocumentResultObligation(
+                    key=row.obligation_key, category=row.category, status=row.status
+                )
+                for row in db.scalars(
+                    select(MigrationObligation)
+                    .filter_by(
+                        project_id=scope.project_id,
+                        snapshot_id=snapshot.snapshot_id,
+                        doc_ref=doc_ref,
+                    )
+                    .order_by(MigrationObligation.obligation_key)
+                )
+            ]
+            units = db.scalars(
+                select(MigrationUnit).filter_by(
+                    project_id=scope.project_id,
+                    snapshot_id=snapshot.snapshot_id,
+                    doc_ref=doc_ref,
+                )
+            )
+            observations = latest_observations(
+                units, snapshot.observation_watermarks or {}
+            )
+            for _, observation in observations.values():
+                target = observation["evidence"].get("target")
+                if isinstance(target, str) and target.startswith("concept:"):
+                    concept_refs.add(target)
+        failure = members.failures.get(doc_ref, {})
+        return DocumentMigrationResult(
+            doc_ref=doc_ref,
+            task_id=run.task_id,
+            snapshot_id=snapshot.snapshot_id if snapshot else None,
+            status=status,
+            finished_at=task.finished_at,
+            obligations=obligations,
+            concept_refs=sorted(concept_refs),
+            failure_code=(failure.get("code") or "migration_failed")
+            if status == "failed"
+            else None,
+            failure_reason=(
+                failure.get("detail") or task.error or "Migration did not complete"
+            )
+            if status == "failed"
+            else None,
         )

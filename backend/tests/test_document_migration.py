@@ -1371,3 +1371,162 @@ def test_document_migration_state_reaches_browsing_endpoints(
     )
     assert response.status_code == 200, response.text
     assert response.json()["migration_state"] == "scanned"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "obligations", "retired", "expected"),
+    [
+        (None, [], False, "pending"),
+        ("skipped", [], False, "pending"),
+        ("queued", [], False, "running"),
+        ("running", ["expressed"], False, "running"),
+        ("succeeded", ["expressed", "unsettled"], False, "scanned"),
+        ("succeeded", ["expressed", "adjudicated"], False, "settled"),
+        ("succeeded", [], False, "empty"),
+        ("failed", ["expressed"], False, "failed"),
+        ("running", [], True, "retired"),
+    ],
+)
+def test_document_migration_seven_states(outcome, obligations, retired, expected):
+    from semantica_dataagent.document_migration_results import derive_migration_state
+
+    assert derive_migration_state(outcome, obligations, retired=retired) == expected
+
+
+@pytest.mark.parametrize(
+    ("statements", "outcome", "status"),
+    [
+        ([RULE], "succeeded", "scanned"),
+        ([], "succeeded", "empty"),
+        (["fabricated quote"], "failed", "failed"),
+    ],
+)
+def test_document_result_and_category_summary(
+    migration_api_client, monkeypatch, statements, outcome, status
+):
+    from semantica_dataagent import document_api
+
+    ctx = migration_api_client
+    ctx.docs[ORDERS] = _doc(ORDERS, RULE)
+    retired_ref = "document:sales/retired.md"
+    monkeypatch.setattr(
+        document_api,
+        "list_categories",
+        lambda *_: [
+            {
+                "ref": "category:sales",
+                "name": "sales",
+                "description": "",
+                "documents": [
+                    {"ref": ORDERS, "path": "orders.md"},
+                    {
+                        "ref": retired_ref,
+                        "path": "retired.md",
+                        "state": {"lifecycle": "retired"},
+                    },
+                ],
+            }
+        ],
+    )
+    monkeypatch.setattr(
+        document_migration.knowledge_synthesizer,
+        "invoke_llm_json",
+        lambda *args: {"statements": statements},
+    )
+    submitted = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert submitted.status_code == 200, submitted.text
+    task_id = submitted.json()["task_id"]
+    response = ctx.client.get(
+        "/api/v1/projects/default/documents/migration-result",
+        headers=ctx.admin,
+        params={"doc_ref": ORDERS},
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert (result["task_id"], result["status"]) == (task_id, outcome)
+    assert result["concept_refs"] == []
+    assert len(result["obligations"]) == int(status == "scanned")
+    if status == "scanned":
+        [obligation] = result["obligations"]
+        assert obligation["key"]
+        assert (obligation["category"], obligation["status"]) == ("sales", "unsettled")
+    assert bool(result["failure_reason"]) == (outcome == "failed")
+    assert result["finished_at"].endswith("Z")
+    categories = ctx.client.get("/api/v1/categories", headers=ctx.admin)
+    assert categories.status_code == 200, categories.text
+    migrated, retired = categories.json()[0]["documents"]
+    assert (migrated["migration_status"], migrated["last_migrated_at"]) == (
+        status,
+        result["finished_at"],
+    )
+    assert migrated["migration_task_id"] == task_id
+    assert retired["state"] == {"lifecycle": "retired"}
+    assert retired["migration_status"] == "retired"
+    assert retired["last_migrated_at"] is None
+
+    page = ctx.client.get(ROOT, headers=ctx.admin, params={"limit": 1}).json()
+    [item] = page["items"]
+    assert page["next_cursor"] is None
+    assert item["created_at"].endswith("Z")
+    assert item["requester"] and item["requester_name"]
+    assert (item["root_count"], item["closure_count"], item["skipped_count"]) == (
+        1,
+        0,
+        0,
+    )
+    assert item["succeeded_count"] == int(outcome == "succeeded")
+    assert item["failed_count"] == int(outcome == "failed")
+    assert item["obligations_created"] == len(result["obligations"])
+    detail = ctx.client.get(f"{ROOT}/{task_id}", headers=ctx.admin).json()
+    for key in (
+        "requester",
+        "created_at",
+        "snapshot_id",
+        "root_count",
+        "closure_count",
+        "succeeded_count",
+        "failed_count",
+        "skipped_count",
+        "obligations_created",
+    ):
+        assert detail[key] == item[key]
+
+
+def test_preview_groups_and_excludes_frozen_documents(
+    migration_api_client, monkeypatch
+):
+    from semantica_dataagent import source_freeze
+
+    ctx = migration_api_client
+    frozen = "document:billing/frozen.md"
+    ctx.docs[ORDERS] = _doc(ORDERS, f"{RULE}\n[[{RETURNS}]]\n[[{frozen}]]")
+    ctx.docs[RETURNS] = _doc(RETURNS, FIELD_BASED_RULE)
+    ctx.docs[frozen] = _doc(frozen, "Frozen.")
+    monkeypatch.setattr(
+        source_freeze, "admission_freeze_states", lambda *_: {"billing": "frozen"}
+    )
+    response = ctx.client.post(
+        f"{ROOT}/preview", headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "selected": [ORDERS],
+        "closure": [RETURNS],
+        "excluded_frozen": [frozen],
+        "skipped": [],
+        "estimated_obligations": None,
+        "truncated": False,
+    }
+    assert ctx.client.get(ROOT, headers=ctx.admin).json()["items"] == []
+    submitted = ctx.client.post(
+        ROOT, headers=ctx.admin, json={"document_refs": [ORDERS]}
+    )
+    assert submitted.status_code == 200, submitted.text
+    [item] = ctx.client.get(ROOT, headers=ctx.admin).json()["items"]
+    assert (item["root_count"], item["closure_count"], item["skipped_count"]) == (
+        1,
+        2,
+        1,
+    )

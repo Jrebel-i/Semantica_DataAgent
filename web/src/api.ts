@@ -1490,7 +1490,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Release Category */
+        /**
+         * Release Category
+         * @description Release the category in the project selected by the optional project query.
+         */
         post: operations["release_category_api_v1_migrations_categories__category__release_post"];
         delete?: never;
         options?: never;
@@ -1542,7 +1545,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Adopt Category */
+        /**
+         * Adopt Category
+         * @description Publish an admitted category from an eligible migration snapshot.
+         */
         post: operations["adopt_category_api_v1_migrations__snapshot_id__adopt_post"];
         delete?: never;
         options?: never;
@@ -1969,6 +1975,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/projects/{project_id}/documents/migration-result": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Document Migration Result
+         * @description Return the latest batch outcome for a document reference.
+         */
+        get: operations["get_document_migration_result_api_v1_projects__project_id__documents_migration_result_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project_id}/evolution-policy": {
         parameters: {
             query?: never;
@@ -2122,6 +2148,26 @@ export interface paths {
         put?: never;
         /** Migrate Documents */
         post: operations["migrate_documents_api_v1_projects__project_id__migrate_documents_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/projects/{project_id}/migrate-documents/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview Document Migration
+         * @description Resolve the submission closure and identify frozen documents before confirmation.
+         */
+        post: operations["preview_document_migration_api_v1_projects__project_id__migrate_documents_preview_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5191,18 +5237,60 @@ export interface components {
         };
         /** DocumentMigrationListItem */
         DocumentMigrationListItem: {
+            /** Closure Count */
+            closure_count?: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
             /** Created At Ns */
             created_at_ns: number;
-            /** Failed Count */
+            /**
+             * Failed Count
+             * @default 0
+             */
             failed_count: number;
+            /** Obligations Created */
+            obligations_created: number;
             /** Processed */
             processed: number;
+            /**
+             * Requester
+             * @description Stable ID of the requesting user.
+             */
+            requester: string | null;
+            /** Requester Name */
+            requester_name?: string | null;
+            /** Root Count */
+            root_count?: number | null;
+            /** Skipped Count */
+            skipped_count?: number | null;
+            /** Snapshot Id */
+            snapshot_id: string | null;
             /** Status */
             status: string;
+            /** Succeeded Count */
+            succeeded_count: number;
             /** Task Id */
             task_id: string;
             /** Total */
             total: number;
+        };
+        /** DocumentMigrationPreview */
+        DocumentMigrationPreview: {
+            /** Closure */
+            closure: string[];
+            /** Estimated Obligations */
+            estimated_obligations: number | null;
+            /** Excluded Frozen */
+            excluded_frozen: string[];
+            /** Selected */
+            selected: string[];
+            /** Skipped */
+            skipped: string[];
+            /** Truncated */
+            truncated: boolean;
         };
         /** DocumentMigrationProgress */
         DocumentMigrationProgress: {
@@ -5225,8 +5313,37 @@ export interface components {
             /** Task Id */
             task_id: string;
         };
+        /** DocumentMigrationResult */
+        DocumentMigrationResult: {
+            /**
+             * Concept Refs
+             * @description Concept references recorded in the batch evidence.
+             */
+            concept_refs: string[];
+            /** Doc Ref */
+            doc_ref: string;
+            /** Failure Code */
+            failure_code: string | null;
+            /** Failure Reason */
+            failure_reason: string | null;
+            /** Finished At */
+            finished_at: string | null;
+            /** Obligations */
+            obligations: components["schemas"]["DocumentResultObligation"][];
+            /** Snapshot Id */
+            snapshot_id: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "queued" | "running" | "succeeded" | "failed" | "skipped";
+            /** Task Id */
+            task_id: string;
+        };
         /** DocumentMigrationTask */
         DocumentMigrationTask: {
+            /** Closure Count */
+            closure_count?: number | null;
             /**
              * Counts
              * @default {}
@@ -5234,6 +5351,11 @@ export interface components {
             counts: {
                 [key: string]: number;
             };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
             /** Error */
             error: string | null;
             /**
@@ -5253,6 +5375,17 @@ export interface components {
             /** Obligations Created */
             obligations_created: number;
             progress: components["schemas"]["DocumentMigrationProgress"];
+            /**
+             * Requester
+             * @description Stable ID of the requesting user.
+             */
+            requester: string | null;
+            /** Requester Name */
+            requester_name?: string | null;
+            /** Root Count */
+            root_count?: number | null;
+            /** Skipped Count */
+            skipped_count?: number | null;
             /** Snapshot Id */
             snapshot_id: string | null;
             /**
@@ -5265,6 +5398,8 @@ export interface components {
              * @enum {string}
              */
             status: "queued" | "running" | "completed" | "completed_with_errors" | "failed" | "incomplete";
+            /** Succeeded Count */
+            succeeded_count: number;
             /** Task Id */
             task_id: string;
             /** Truncated */
@@ -5277,15 +5412,33 @@ export interface components {
                 [key: string]: unknown;
             }[];
         };
+        /** DocumentResultObligation */
+        DocumentResultObligation: {
+            /** Category */
+            category: string | null;
+            /** Key */
+            key: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "unsettled" | "expressed" | "adjudicated";
+        };
         /** DocumentSummary */
         DocumentSummary: {
             coexistence?: components["schemas"]["DocumentCoexistence"] | null;
+            /** Last Migrated At */
+            last_migrated_at?: string | null;
             /**
              * Migration State
              * @default pending
              * @enum {string}
              */
             migration_state: "pending" | "scanned" | "settled";
+            /** Migration Status */
+            migration_status?: ("pending" | "running" | "scanned" | "settled" | "empty" | "failed" | "retired") | null;
+            /** Migration Task Id */
+            migration_task_id?: string | null;
             /** Path */
             path: string;
             /** Ref */
@@ -5294,6 +5447,10 @@ export interface components {
             section_count?: number | null;
             /** Size Bytes */
             size_bytes?: number | null;
+            /** State */
+            state?: {
+                [key: string]: unknown;
+            } | null;
             /** Updated At */
             updated_at?: string | null;
         };
@@ -13326,6 +13483,46 @@ export interface operations {
             };
         };
     };
+    get_document_migration_result_api_v1_projects__project_id__documents_migration_result_get: {
+        parameters: {
+            query: {
+                doc_ref: string;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentMigrationResult"];
+                };
+            };
+            /** @description No migration batch for this document */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_project_evolution_policy_api_v1_projects__project_id__evolution_policy_get: {
         parameters: {
             query?: never;
@@ -13865,6 +14062,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DocumentMigrationError"];
+                };
+            };
+        };
+    };
+    preview_document_migration_api_v1_projects__project_id__migrate_documents_preview_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DocumentMigrationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocumentMigrationPreview"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
