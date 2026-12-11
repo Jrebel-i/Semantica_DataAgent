@@ -315,7 +315,7 @@ def _mock_extraction_graph(
     )
     calls = []
 
-    def model(provider, prompt, payload):
+    def model(provider, prompt, payload, **kwargs):
         assert "owner@example.com" not in str(payload)
         calls.append(payload)
         return {
@@ -528,16 +528,16 @@ def test_failed_page_can_be_recovered_without_reupload(tmp_path, monkeypatch):
         (path,) = _jobs(client)
         _mock_extraction_graph(monkeypatch, path, page_size=2)
         attempts = []
-        model = knowledge_synthesizer.invoke_llm_json
 
-        def fail_first_batch(*args):
+        def fail_first_batch(*args, **kwargs):
             attempts.append(args)
-            return model(*args) if len(attempts) > 1 else None
 
         with monkeypatch.context() as patch:
             patch.setattr(knowledge_synthesizer, "invoke_llm_json", fail_first_batch)
             assert upload_extraction.work_once()
-        assert len(attempts) == 1
+        # The batch is re-asked once with the failure diagnostic before the page
+        # is marked failed, so a single failed batch costs two provider calls.
+        assert len(attempts) == 2
         job = _jobs(client)[path]
         assert (job["status"], job["stage"]) == ("failed", "extraction")
         with sessions()() as db:

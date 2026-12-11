@@ -868,3 +868,51 @@ def test_stale_generation_plan_and_approval_are_rejected(tmp_path, monkeypatch):
         body = stale.json()
         assert body["status"] == "needs_review", body
         assert body["gate_report"]["approval_conflict"], body
+
+
+def test_normal_approval_during_extraction_keeps_shared_base(tmp_path, monkeypatch):
+    """#962 D4: extraction and approval share "published generation + overrides".
+
+    A normal approval that lands while a document extraction session is still
+    open only rewrites the attributes it touches.  A pending extraction proposal
+    for another attribute of the same concept must still apply instead of being
+    flushed to needs_review by an approval-basis mismatch.
+    """
+    from semantica_dataagent.app import app
+    from semantica_dataagent.project_api import create_project_record
+
+    token = configure(tmp_path, monkeypatch)
+    project = create_project_record("Extraction Baseline", "warehouse")
+    params = {"project": project.id}
+    headers = {"Authorization": f"Bearer {token}"}
+
+    with TestClient(app, headers=headers) as client:
+        _disable_auto_build(client, headers, project.id)
+
+        def submit(attributes):
+            response = client.post(
+                "/api/v1/corrections",
+                params=params,
+                json={
+                    "target": "concept:orders",
+                    "reason": "抽取期间同键审批",
+                    "structured_patch": {"concepts": {"orders": attributes}},
+                },
+            )
+            assert response.status_code == 201, response.text
+            return response.json()["id"]
+
+        extraction = submit(
+            {"description": "抽取产出的订单口径描述，覆盖全部订单记录。"}
+        )
+        concurrent = submit({"synonyms": ["订单量", "单量"]})
+
+        approved_concurrent = _approve(client, headers, project.id, concurrent)
+        assert approved_concurrent.status_code == 200, approved_concurrent.text
+        assert approved_concurrent.json()["status"] == "approved"
+
+        approved_extraction = _approve(client, headers, project.id, extraction)
+        assert approved_extraction.status_code == 200, approved_extraction.text
+        body = approved_extraction.json()
+        assert body["status"] == "approved", body
+        assert not body["gate_report"].get("approval_conflict"), body

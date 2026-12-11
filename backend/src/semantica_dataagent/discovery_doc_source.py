@@ -24,10 +24,12 @@ from . import (
     document_migration,
     document_reference_agent,
     document_reference_recall,
+    generation_repair,
     knowledge,
     knowledge_synthesizer,
     project_context,
     table_api,
+    template_contract,
 )
 from .auth import Requester
 from .db import CorrectionProposal, sessions
@@ -282,6 +284,247 @@ def _metric_error(slug: str, entry: dict, concepts: set[str]) -> str | None:
     return None
 
 
+_DOC_SOURCE_RESPONSE_SCHEMA = {
+    "title": "document_extraction",
+    "type": "object",
+    "properties": {
+        "proposals": {"type": "array", "items": {"type": "object"}},
+        "coverage_complete": {"type": "boolean"},
+    },
+    "required": ["proposals"],
+    "additionalProperties": True,
+}
+
+
+def _valid_doc_output(output: Any) -> bool:
+    """True when the model returned a usable ``{"proposals": [...]}`` object."""
+    return isinstance(output, Mapping) and isinstance(output.get("proposals"), list)
+
+
+def _read_active_templates(project_id: str) -> dict[str, dict[str, Any] | None]:
+    """Read both active templates once per batch (D1.3: only the active version)."""
+    with sessions()() as db:
+        return {
+            "concept": template_contract.read_active_template(
+                db, project_id, template_contract.ONTOLOGY_TEMPLATE_KEY
+            ),
+            "metric": template_contract.read_active_template(
+                db, project_id, template_contract.SEMANTIC_TEMPLATE_KEY
+            ),
+        }
+
+
+def _template_entry_view(
+    kind: Literal["concept", "metric"],
+    slug: str,
+    entry: Mapping[str, Any],
+    template: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Project an override entry onto the deployed template's field set.
+
+    The override patch and the executable template model different layers: the
+    patch carries ``maps_to``/``references``/``dialect``/``filters`` which the
+    template does not describe, while the template requires graph-computed
+    fields (``ref``, ``origin``, ``generation``...) the model never emits.  We
+    validate only the overlapping fields and fill the server-known required
+    fields with safe values so the error list stays actionable for the model.
+    """
+    version = template.get("template_version")
+    display_name = entry.get("display_name") or entry.get("name") or slug
+    if kind == "concept":
+        view: dict[str, Any] = {
+            "template_version": version,
+            "ref": f"concept:{slug}",
+            "name": entry.get("name") or slug,
+            "display_name": display_name,
+            "origin": "override",
+            "generation": entry.get("generation") or "",
+            "generation_status": "generated",
+            "certification": {"incompatible": False},
+        }
+        for key in (
+            "synonyms",
+            "domain",
+            "category",
+            "platform_scope",
+            "boundary_notes",
+            "review_status",
+        ):
+            if key in entry:
+                view[key] = entry[key]
+        if isinstance(entry.get("certification"), Mapping):
+            view["certification"] = {
+                **view["certification"],
+                **dict(entry["certification"]),
+            }
+        description = entry.get("description")
+        if isinstance(description, str) and description.strip():
+            view["description"] = description
+        return view
+    tables = entry.get("tables")
+    if not isinstance(tables, Sequence) or isinstance(tables, str):
+        tables = [entry["table"]] if entry.get("table") else []
+    view = {
+        "template_version": version,
+        "ref": f"metric:{slug}",
+        "concept_ref": entry.get("concept_ref") or "",
+        "name": entry.get("name") or slug,
+        "display_name": display_name,
+        "aggregation": entry.get("aggregation") or "custom",
+        "expression": entry.get("expression") or "",
+        "source_tables": [
+            {"table_ref": table} for table in tables if isinstance(table, str) and table
+        ],
+        "origin": "override",
+        "generation": entry.get("generation") or "",
+        "generation_status": "generated",
+        "certification": {"incompatible": False},
+    }
+    for key in (
+        "description",
+        "currency",
+        "unit",
+        "datatype",
+        "desired_direction",
+        "supported_dimensions",
+        "unsupported_dimensions",
+        "pitfall_notes",
+        "review_status",
+    ):
+        if key == "description":
+            value = entry.get("description")
+            if isinstance(value, str) and value.strip():
+                view[key] = value
+        elif key in entry:
+            view[key] = entry[key]
+    if isinstance(entry.get("certification"), Mapping):
+        view["certification"] = {
+            **view["certification"],
+            **dict(entry["certification"]),
+        }
+    return view
+
+
+_SERVER_OWNED_REQUIRED_PATHS = frozenset(
+    {
+        "concept.ref",
+        "concept.display_name",
+        "concept.description",
+        "concept.origin",
+        "concept.generation",
+        "concept.generation_status",
+        "concept.certification.incompatible",
+        "metric.ref",
+        "metric.display_name",
+        "metric.origin",
+        "metric.generation",
+        "metric.generation_status",
+        "metric.source_tables",
+        "metric.certification.incompatible",
+    }
+)
+
+
+def _validate_batch_templates(
+    output: Any,
+    *,
+    templates: Mapping[str, Mapping[str, Any] | None],
+) -> list[dict[str, Any]]:
+    """Validate generated concept/metric entries against the active templates.
+
+    Errors are returned with a ``proposals[<index>]`` path prefix so the caller
+    can attribute a still-invalid entry back to its batch slot.
+
+    Only full ``create`` candidates (and legacy patches without an action) are
+    checked: ``update`` candidates carry a partial three-way diff, so validating
+    them as complete records would demand fields the model is not editing.
+    Server-computed required fields (``ref``/``origin``/``generation``...) are
+    projected in by :func:`_template_entry_view`; a still-missing server field
+    (``description`` defaults from the patch layer) is not the model's fault and
+    is dropped so the returned error list stays actionable.
+    """
+    errors: list[dict[str, Any]] = []
+    proposals = output.get("proposals") if isinstance(output, Mapping) else None
+    if not isinstance(proposals, list):
+        return errors
+    for index, item in enumerate(proposals):
+        if not isinstance(item, Mapping):
+            continue
+        action = item.get("action")
+        if action not in (None, "create"):
+            continue
+        structured_patch = item.get("structured_patch")
+        if not isinstance(structured_patch, Mapping):
+            continue
+        for kind, section in (("concept", "concepts"), ("metric", "metrics")):
+            entries = structured_patch.get(section)
+            template = templates.get(kind)
+            if not isinstance(entries, Mapping) or not isinstance(template, Mapping):
+                continue
+            for slug, entry in entries.items():
+                if not isinstance(entry, Mapping):
+                    errors.append(
+                        {
+                            "path": f"proposals[{index}].{section}[{slug}]",
+                            "rule": "type",
+                            "expected": "object",
+                            "actual": type(entry).__name__,
+                        }
+                    )
+                    continue
+                view = _template_entry_view(kind, str(slug), entry, template)
+                for error in template_contract.validate_entry(
+                    view, template, kind=kind
+                ):
+                    if (
+                        error.get("rule") == "required"
+                        and str(error.get("path") or "") in _SERVER_OWNED_REQUIRED_PATHS
+                    ):
+                        continue
+                    errors.append(
+                        {
+                            **error,
+                            "path": f"proposals[{index}].{error.get('path')}",
+                        }
+                    )
+    return errors
+
+
+def _invalid_item_drafts(
+    output: Any, invalid_items: Mapping[int, Sequence[Mapping[str, Any]]]
+) -> Iterator[DocumentDraft]:
+    proposals = output.get("proposals") if isinstance(output, Mapping) else None
+    for index in sorted(invalid_items):
+        item: Mapping[str, Any] = {}
+        if (
+            isinstance(proposals, list)
+            and 0 <= index < len(proposals)
+            and isinstance(proposals[index], Mapping)
+        ):
+            item = proposals[index]
+        kind: DraftKind = "override"
+        target = "document_source"
+        structured_patch = item.get("structured_patch")
+        if isinstance(structured_patch, Mapping):
+            for candidate_kind, section in (
+                ("concept", "concepts"),
+                ("metric", "metrics"),
+            ):
+                entries = structured_patch.get(section)
+                if isinstance(entries, Mapping) and entries:
+                    kind = candidate_kind  # type: ignore[assignment]
+                    target = f"{candidate_kind}:{next(iter(entries))}"
+                    break
+        errors = list(invalid_items[index])
+        yield DocumentDraft(
+            kind,
+            target,
+            {},
+            "rejected",
+            "schema_invalid: " + generation_repair.format_repair_errors(errors)[:800],
+        )
+
+
 def _submit_draft(
     *,
     project_id: str,
@@ -422,6 +665,61 @@ def _submit_draft(
             return DocumentDraft(
                 kind, target, evidence, "deduplicated", duplicate.reason
             )
+        # Document-source identity (project_id, doc_ref, section_ref, target_key)
+        # is unique among live proposals.  A prior batch of the same document
+        # section may already own this target; merge into it instead of creating
+        # a competing row (or tripping the unique index).
+        doc_ref = evidence.get("document_ref") or evidence.get("doc_ref")
+        section_ref = evidence.get("section_ref")
+        if doc_ref and section_ref:
+            existing_id = corrections.active_document_proposal(
+                project_id, doc_ref, section_ref, target
+            )
+            if existing_id is not None:
+                with sessions()() as db:
+                    prior = db.get(CorrectionProposal, existing_id)
+                prior_patch = (
+                    json.loads(prior.structured_patch or "{}")
+                    if prior is not None and prior.structured_patch
+                    else {}
+                )
+                if prior_patch == normalized:
+                    if kind == "concept":
+                        concepts.add(slug)
+                    return DocumentDraft(
+                        kind,
+                        target,
+                        evidence,
+                        "deduplicated",
+                        "同一文档章节的目标已有待审批提案",
+                    )
+                try:
+                    changed = corrections.merge_candidate_entry_into_pending(
+                        project_id,
+                        existing_id,
+                        section=f"{kind}s",
+                        key=slug,
+                        entry=normalized[f"{kind}s"][slug],
+                        reason=reason,
+                        trigger_evidence=evidence,
+                    )
+                except ValueError as exc:
+                    return DocumentDraft(
+                        kind,
+                        audit_target,
+                        evidence,
+                        "deduplicated",
+                        scrub_untrusted_text(str(exc)),
+                    )
+                if kind == "concept":
+                    concepts.add(slug)
+                return DocumentDraft(
+                    kind,
+                    target,
+                    evidence,
+                    "proposed" if changed else "deduplicated",
+                    proposal_id=existing_id,
+                )
         proposal = corrections.propose_in_project(
             project_id,
             target=target,
@@ -603,6 +901,7 @@ class _Reconciliation:
         existing: Mapping,
         concepts: set[str],
         reference_doc_refs: Sequence[str] = (),
+        session_created: set[str] | None = None,
     ) -> DocumentDraft:
         index = item.get("chunk_index")
         if type(index) is not int or not 0 <= index < len(batch):
@@ -715,6 +1014,21 @@ class _Reconciliation:
                     if not isinstance(entry, dict) or "deprecated" in entry:
                         raise ValueError(
                             "invalid_patch: 弃用标记只能由 deprecate 动作生成"
+                        )
+                    if (
+                        action == "create"
+                        and session_created is not None
+                        and target in session_created
+                    ):
+                        # The batch loop folds this batch's new slugs into the
+                        # session known-set; a later batch of the same document
+                        # must not create a second candidate for that target.
+                        return DocumentDraft(
+                            kind,
+                            target,
+                            evidence,
+                            "deduplicated",
+                            "session_duplicate: 同一文档会话已创建该目标",
                         )
                 elif action in ("noop", "deprecate"):
                     target = str(item.get("target") or "")
@@ -888,6 +1202,7 @@ def _process_batch(
     reference_doc_refs: Sequence[str] = (),
     repair: Callable | None = None,
     deferred_items: list | None = None,
+    session_created: set[str] | None = None,
 ) -> Iterator[DocumentDraft]:
     drafts: list[_DraftCandidate] = []
     explicit = []
@@ -918,7 +1233,12 @@ def _process_batch(
                 None
                 if action in {"defer", "conflict"} and repair
                 else reconciliation.process(
-                    item, batch, existing, concepts, reference_doc_refs
+                    item,
+                    batch,
+                    existing,
+                    concepts,
+                    reference_doc_refs,
+                    session_created=session_created,
                 )
             )
             code = action if draft is None else (draft.reason or "").partition(":")[0]
@@ -958,7 +1278,12 @@ def _process_batch(
                         "retain",
                     }:
                         draft = reconciliation.process(
-                            fixed, batch, existing, concepts, reference_doc_refs
+                            fixed,
+                            batch,
+                            existing,
+                            concepts,
+                            reference_doc_refs,
+                            session_created=session_created,
                         )
                     else:
                         draft = None
@@ -1022,6 +1347,7 @@ def _process_batch(
                 existing,
                 concepts,
                 reference_doc_refs,
+                session_created=session_created,
             )
             continue
         candidate.evidence["routing"] = knowledge_synthesizer.route_decision(
@@ -1314,6 +1640,9 @@ def run_document_source(
     sent_chars = attempted = completed = 0
     deferred_count = 0
     repair_triggers = 0
+    invalid_items = 0
+    llm_input_tokens = 0
+    llm_output_tokens = 0
     reference_skipped = 0
     references_truncated = False
     reference_config = {
@@ -1327,6 +1656,9 @@ def run_document_source(
     if earlier_concepts is not None:
         concepts.update(earlier_concepts)
     initial_concepts = concepts.copy()
+    # Session known-set: targets already queued for *this document* so a later
+    # batch does not create a second candidate for the same slug (D4).
+    session_created: set[str] = {f"concept:{slug}" for slug in (earlier_concepts or ())}
     concept_context = discovery_context.legacy_concepts(
         known_concepts, _MAX_KNOWN_CONCEPTS
     )
@@ -1361,6 +1693,20 @@ def run_document_source(
         reuse_l1_schema_for_run(),
     ):
         for batch in _batches(clean_chunks, max_chars):
+            # Re-read the override snapshot for every batch so the dedup / patch
+            # base tracks "current published generation + unpublished overrides"
+            # exactly like approval's expected_digest.  Without this a normal
+            # approval that lands while a long document is still being extracted
+            # would leave the remaining batches judging against a stale base.
+            try:
+                existing, _ = load_overrides_file(project.source_directory)
+            except (OSError, ValueError, yaml.YAMLError):
+                pass
+            concepts.update(
+                slug
+                for slug, entry in existing["concepts"].items()
+                if entry.get("name")
+            )
             subject = project_context.mcp_retrieval_subject()
             tools = {
                 "list_documents": lambda category=None: document_api.list_documents(
@@ -1459,7 +1805,27 @@ def run_document_source(
                 map(len, payload["sections"])
             )
 
-            def invoke(payload=payload, batch=batch):
+            batch_diagnostics: dict[str, Any] = {}
+
+            def _record_llm_usage(meta: Any) -> None:
+                nonlocal llm_input_tokens, llm_output_tokens
+                if not isinstance(meta, Mapping):
+                    return
+                value_in = meta.get("input_tokens")
+                if isinstance(value_in, int) and not isinstance(value_in, bool):
+                    llm_input_tokens += value_in
+                value_out = meta.get("output_tokens")
+                if isinstance(value_out, int) and not isinstance(value_out, bool):
+                    llm_output_tokens += value_out
+
+            def call_llm(
+                *,
+                validation_errors: list[dict[str, Any]] | None = None,
+                diagnostic: str | None = None,
+                diagnostics: dict[str, Any] | None = None,
+                payload=payload,
+                batch=batch,
+            ):
                 refs = {}
                 if context_state.complete:
                     documents: dict[str, list[dict[str, Any]]] = {}
@@ -1520,7 +1886,13 @@ def run_document_source(
                         )
                         for ref in list(refs)[:20]
                     }
-                return (
+                payload.pop("validation_errors", None)
+                payload.pop("previous_error", None)
+                if validation_errors:
+                    payload["validation_errors"] = validation_errors
+                if diagnostic:
+                    payload["previous_error"] = diagnostic
+                result = (
                     llm_fn(
                         {
                             **payload,
@@ -1531,19 +1903,41 @@ def run_document_source(
                     )
                     if llm_fn is not None
                     else knowledge_synthesizer.invoke_llm_json(
-                        provider, _SYSTEM_PROMPT, payload
+                        provider,
+                        _SYSTEM_PROMPT,
+                        payload,
+                        response_schema=_DOC_SOURCE_RESPONSE_SCHEMA,
+                        diagnostics=diagnostics,
                     )
                 )
+                _record_llm_usage(getattr(result, "meta", None))
+                return result
+
+            def invoke(batch_diagnostics=batch_diagnostics):
+                return call_llm(diagnostics=batch_diagnostics)
 
             try:
                 output = replay_batch(batch, invoke) if replay_batch else invoke()
             except StorageUnavailable:
                 result.errors.append("读取文档对账上下文失败")
                 break
-            if not isinstance(output, Mapping) or not isinstance(
-                output.get("proposals"), list
-            ):
-                result.errors.append(f"文档来源第 {attempted} 批未返回有效的提案列表")
+            # Item 7: a transport/timeout/JSON-parse failure (or malformed shape)
+            # is re-asked once with the diagnostic summary before giving up.
+            if not _valid_doc_output(output):
+                reason = (
+                    batch_diagnostics.get("error")
+                    if isinstance(batch_diagnostics, dict)
+                    else None
+                ) or "上一轮未返回 JSON 提案列表"
+                try:
+                    output = call_llm(diagnostic=str(reason)[:500], diagnostics={})
+                except StorageUnavailable:
+                    result.errors.append("读取文档对账上下文失败")
+                    break
+            if not _valid_doc_output(output):
+                result.errors.append(
+                    f"文档来源第 {attempted} 批未返回有效的提案列表（带诊断重问后仍失败）"
+                )
                 if doc_path is not None:
                     break
                 continue
@@ -1559,6 +1953,84 @@ def run_document_source(
             completed += 1
             incomplete: set[str] = set()
             deferred_items = []
+
+            # D3 structure gate: validate generated entries against the active
+            # template and re-ask with the machine-readable error list ≤2 rounds.
+            if not observe_only:
+                try:
+                    templates = _read_active_templates(project_id)
+                except Exception:  # noqa: BLE001 -- gate must not block extraction
+                    templates = {"concept": None, "metric": None}
+
+                def _generate(errors, output=output):
+                    if errors is None:
+                        return output
+                    return call_llm(validation_errors=errors)
+
+                def _validate(candidate, templates=templates):
+                    if not _valid_doc_output(candidate):
+                        return [
+                            {
+                                "path": "$",
+                                "rule": "generation_failed",
+                                "expected": "proposals list",
+                                "actual": None,
+                            }
+                        ]
+                    return _validate_batch_templates(candidate, templates=templates)
+
+                outcome = generation_repair.run_repair_loop(_generate, _validate)
+                if outcome.converged:
+                    output = outcome.output
+                elif outcome.output is None:
+                    result.errors.append(
+                        f"文档来源第 {attempted} 批模板修复重问后仍未返回有效提案"
+                    )
+                    if doc_path is not None:
+                        break
+                    continue
+                else:
+                    grouped, has_global = generation_repair.group_proposal_errors(
+                        outcome.errors
+                    )
+                    if has_global or not grouped:
+                        result.errors.append(
+                            f"文档来源第 {attempted} 批模板校验失败："
+                            + generation_repair.format_repair_errors(outcome.errors)[
+                                :500
+                            ]
+                        )
+                        if doc_path is not None:
+                            break
+                        continue
+                    source_output = outcome.output
+                    proposals = source_output.get("proposals")
+                    invalid_items += len(grouped)
+                    result.drafts.extend(_invalid_item_drafts(source_output, grouped))
+                    for index in grouped:
+                        chunk_index = (
+                            proposals[index].get("chunk_index")
+                            if isinstance(proposals, list)
+                            and 0 <= index < len(proposals)
+                            and isinstance(proposals[index], Mapping)
+                            else None
+                        )
+                        if type(chunk_index) is int and 0 <= chunk_index < len(batch):
+                            incomplete.add(batch[chunk_index]["chunk_ref"])
+                        else:
+                            incomplete.update(part["chunk_ref"] for part in batch)
+                    result.errors.append(
+                        f"文档来源第 {attempted} 批有 {len(grouped)} 条候选"
+                        "在 2 轮修复后仍不合规，已标记 invalid"
+                    )
+                    output = {
+                        **source_output,
+                        "proposals": [
+                            item
+                            for index, item in enumerate(proposals or [])
+                            if index not in grouped
+                        ],
+                    }
 
             def repair_item(item, chunk, reason, tools=tools):
                 nonlocal repair_triggers
@@ -1598,9 +2070,19 @@ def run_document_source(
                     reference_doc_refs=reference_doc_refs,
                     repair=repair_item,
                     deferred_items=deferred_items,
+                    session_created=session_created,
                 )
             )
             result.drafts.extend(batch_drafts)
+            # Fold this batch's newly queued slugs into the session known-set so
+            # the next batch of the same document does not re-create them (D4).
+            for draft in batch_drafts:
+                if draft.decision not in {"proposed", "deduplicated"}:
+                    continue
+                if isinstance(draft.target, str) and ":" in draft.target:
+                    session_created.add(draft.target)
+                if draft.target.startswith("concept:"):
+                    concepts.add(draft.target.partition(":")[2])
             result.errors.extend(
                 "deferred_item: "
                 + json.dumps(
@@ -1637,6 +2119,9 @@ def run_document_source(
             "count": budget.discarded,
             "of": len(result.drafts) + budget.discarded,
         },
+        doc_invalid_items={"count": invalid_items, "of": invalid_items},
+        doc_llm_input_tokens={"count": llm_input_tokens, "of": llm_input_tokens},
+        doc_llm_output_tokens={"count": llm_output_tokens, "of": llm_output_tokens},
     )
     if reference_config["doc_source_reference_max_docs"]:
         result.counts.update(
@@ -1648,6 +2133,10 @@ def run_document_source(
     )
     if budget.discarded:
         result.message += f"，超出预算丢弃草稿 {budget.discarded} 条"
+    if invalid_items:
+        result.message += f"，{invalid_items} 条候选修复两轮后仍不合规"
+    if llm_input_tokens or llm_output_tokens:
+        result.message += f"，tokens 输入 {llm_input_tokens}/输出 {llm_output_tokens}"
     return result
 
 

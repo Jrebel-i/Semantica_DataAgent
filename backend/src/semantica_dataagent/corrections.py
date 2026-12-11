@@ -1529,6 +1529,19 @@ def _definition_digest(
     }
 
 
+def _evidence_identity_value(
+    evidence: Mapping[str, Any] | None, *keys: str
+) -> str | None:
+    """Return the first non-empty string identity value from proposal evidence."""
+    if not isinstance(evidence, Mapping):
+        return None
+    for key in keys:
+        value = evidence.get(key)
+        if isinstance(value, str) and value.strip():
+            return value
+    return None
+
+
 def _append_evidence_to_patch(
     project: project_context.ProjectContext,
     base: Mapping[str, Any],
@@ -2105,6 +2118,13 @@ def propose_in_project(
                     owner_id=requester.id,
                     conversation_id=resolved_conversation_id,
                     knowledge_gap_id=knowledge_gap_id,
+                    doc_ref=_evidence_identity_value(
+                        trigger_evidence, "doc_ref", "document_ref"
+                    ),
+                    section_ref=_evidence_identity_value(
+                        trigger_evidence, "section_ref"
+                    ),
+                    target_key=part_target,
                     target=part_target,
                     patch=part_text,
                     original_patch=part_text,
@@ -3310,6 +3330,144 @@ def merge_into_pending_proposal(
             row.reason = reason
             row.gate_report = json.dumps(gate, ensure_ascii=False)
     return added
+
+
+def merge_candidate_entry_into_pending(
+    project_id: str,
+    proposal_id: str,
+    *,
+    section: str,
+    key: str,
+    entry: Mapping[str, Any],
+    reason: str,
+    trigger_evidence: Mapping[str, Any],
+) -> bool:
+    """Merge one candidate target entry into an existing live proposal.
+
+    Unlike :func:`merge_into_pending_proposal`, this is keyed by the document
+    identity ``(project_id, doc_ref, section_ref, target_key)`` instead of
+    coverage tokens, so it also merges concept patches (which have no coverage
+    tokens).  Returns ``True`` when the stored proposal changed.
+    """
+    if section not in {"concepts", "metrics", "tables", "fields", "relationships"}:
+        raise ValueError(f"unsupported override section: {section}")
+    with sessions()() as db:
+        row = _pending_override_for_merge(
+            db.get(CorrectionProposal, proposal_id), project_id, proposal_id
+        )
+        snapshot = (row.structured_patch, row.reason, row.gate_report)
+        target, source = row.target, row.source
+    stored_patch, previous_reason, previous_gate = snapshot
+    try:
+        base = normalize_structured_patch(json.loads(stored_patch or "{}"))
+        src_dir = project_context.source_directory_value(project_id)
+        if not src_dir:
+            raise ValueError(
+                "Structured overrides require a configured source_directory"
+            )
+        root = Path(src_dir)
+        original = override_snapshot(root)
+        current, _ = load_overrides_file(root)
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f"无法读取提案 {proposal_id} 或当前语义覆盖：{exc}") from exc
+
+    previous_entry = dict((base.get(section) or {}).get(key) or {})
+    merged_entry = {**previous_entry, **dict(entry)}
+    if merged_entry == previous_entry:
+        return False
+    merged = normalize_structured_patch(
+        {
+            **base,
+            section: {**(base.get(section) or {}), key: merged_entry},
+        }
+    )
+    added = frozenset({(section, key)})
+    patch = dump_overrides_yaml(merged)
+    reason = append_override_merge_reason(previous_reason, reason, added)
+    merged_yaml = dump_overrides_yaml(merge_overrides_doc(current, merged))
+    diff = _unified_diff(OVERRIDE_RELATIVE_PATH, original, merged_yaml)
+    if not diff:
+        raise ValueError("Correction does not change model/overrides")
+    report = run_l1_gate(
+        target=target,
+        patch=patch,
+        reason=reason,
+        structured_patch=merged,
+        target_kind="override",
+        project_id=project_id,
+        resolved_path=OVERRIDE_RELATIVE_PATH,
+    )
+    if not report.passed:
+        raise GateValidationError(report)
+
+    gate = json.loads(_merged_gate_report_json(previous_gate, report))
+    evidence = gate.get("evidence")
+    evidence = evidence if isinstance(evidence, dict) else {}
+    old_trigger = gate.get("provenance")
+    old_trigger = dict(old_trigger) if isinstance(old_trigger, dict) else {}
+    for previous in (
+        gate.get("discovery_evidence"),
+        evidence.get("trigger_evidence"),
+    ):
+        if isinstance(previous, dict):
+            old_trigger.update(previous)
+    incoming = dict(trigger_evidence)
+    trigger = {**incoming, **old_trigger}
+    previous_merges = old_trigger.get("merged_trigger_evidence")
+    history = previous_merges if isinstance(previous_merges, list) else []
+    trigger["merged_trigger_evidence"] = [*history, incoming]
+    gate["evidence"] = {
+        **evidence,
+        "source_type": source or "manual",
+        "summary_reason": reason,
+        "trigger_evidence": trigger,
+    }
+    gate["discovery_evidence"] = trigger
+
+    with sessions().begin() as db:
+        db.execute(text("BEGIN IMMEDIATE"))
+        row = _pending_override_for_merge(
+            db.get(CorrectionProposal, proposal_id), project_id, proposal_id
+        )
+        if (row.structured_patch, row.reason, row.gate_report) != snapshot:
+            raise ValueError(f"提案 {proposal_id} 在校验期间已更新，无法合并")
+        if row.expected_digest is None:
+            raise ValueError(f"提案 {proposal_id} 缺少审批基线，请重新提交")
+        baseline = _parse_override_snapshot(row.original, "原提案语义覆盖")
+        entries = baseline.setdefault(section, {})
+        if key in current.get(section, {}):
+            entries[key] = current[section][key]
+        else:
+            entries.pop(key, None)
+        row.original = dump_overrides_yaml(baseline)
+        row.expected_digest = _definition_digest(
+            row.expected_digest["generation"], row.target, merged, baseline
+        )
+        row.structured_patch = json.dumps(merged, ensure_ascii=False)
+        row.patch = patch
+        row.diff = diff
+        row.reason = reason
+        row.gate_report = json.dumps(gate, ensure_ascii=False)
+    return True
+
+
+def active_document_proposal(
+    project_id: str, doc_ref: str, section_ref: str, target_key: str
+) -> str | None:
+    """Return the live proposal id for a document-source identity, if any."""
+    with sessions()() as db:
+        return db.scalar(
+            select(CorrectionProposal.id)
+            .filter_by(
+                project_id=project_id,
+                doc_ref=doc_ref,
+                section_ref=section_ref,
+                target_key=target_key,
+            )
+            .where(CorrectionProposal.status.in_(("pending", "applying", "reverting")))
+            .order_by(CorrectionProposal.created_at.desc())
+            .limit(1)
+        )
 
 
 def _check_approval_snapshot(
